@@ -1,16 +1,20 @@
 package com.raster.moneycraft.desktop.keyboard;
 
 import java.awt.Component;
+import java.awt.GraphicsEnvironment;
+import java.awt.Toolkit;
 import java.awt.event.ActionEvent;
 import java.awt.event.InputEvent;
 import java.awt.event.KeyEvent;
 import java.util.ArrayDeque;
 import java.util.ArrayList;
+import java.util.Collection;
 import java.util.Collections;
 import java.util.Deque;
 import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.List;
+import java.util.Locale;
 import java.util.Map;
 import java.util.Objects;
 import java.util.Optional;
@@ -233,6 +237,14 @@ public final class DesktopCommandRegistry {
 
     public synchronized Optional<String> activeModalContextId() {
         return modalStack.isEmpty() ? Optional.empty() : Optional.of(modalStack.peek().contextId());
+    }
+
+    public synchronized long activeModalGeneration() {
+        return modalStack.isEmpty() ? contextGeneration.get() : modalStack.peek().generation();
+    }
+
+    public synchronized List<ModalActionSpec> activeModalActions() {
+        return modalStack.isEmpty() ? List.of() : modalStack.peek().actions();
     }
 
     public synchronized void markMutationCompleted(String commandId) {
@@ -499,11 +511,63 @@ public final class DesktopCommandRegistry {
         return contextGeneration.incrementAndGet();
     }
 
+    /**
+     * Resolves the platform-native command accelerator modifier via {@link Toolkit#getMenuShortcutKeyMaskEx()}
+     * when running with a toolkit, or deterministic OS convention in headless mode ([SW-S05], GAP-W1-SWG-015).
+     */
+    public static int resolvePlatformMenuShortcutMask() {
+        if (!GraphicsEnvironment.isHeadless()) {
+            try {
+                return Toolkit.getDefaultToolkit().getMenuShortcutKeyMaskEx();
+            } catch (Exception ignored) {
+                // Fall back to OS-derived convention below.
+            }
+        }
+        String os = System.getProperty("os.name", "").toLowerCase(Locale.ROOT);
+        return (os.contains("mac") || os.contains("darwin"))
+            ? InputEvent.META_DOWN_MASK
+            : InputEvent.CTRL_DOWN_MASK;
+    }
+
+    /**
+     * Detects any primary or alternative chord collisions across a scoped set of command IDs.
+     */
+    public synchronized Map<KeyStroke, List<String>> findChordCollisionsInScope(Collection<String> commandIds) {
+        Map<KeyStroke, List<String>> owners = new LinkedHashMap<>();
+        if (commandIds == null) {
+            return Map.of();
+        }
+        for (String commandId : commandIds) {
+            DesktopCommandDefinition def = definitions.get(commandId);
+            if (def == null) {
+                continue;
+            }
+            KeyStroke primary = selectScopedChord(def);
+            if (primary != null) {
+                owners.computeIfAbsent(primary, k -> new ArrayList<>()).add(commandId);
+            }
+            KeyStroke alt = def.qualifiedAlternativeBinding();
+            if (alt != null && !alt.equals(primary)) {
+                owners.computeIfAbsent(alt, k -> new ArrayList<>()).add(commandId);
+            }
+        }
+        Map<KeyStroke, List<String>> collisions = new LinkedHashMap<>();
+        for (Map.Entry<KeyStroke, List<String>> entry : owners.entrySet()) {
+            if (entry.getValue().size() > 1) {
+                collisions.put(entry.getKey(), List.copyOf(entry.getValue()));
+            }
+        }
+        return collisions;
+    }
+
     private void registerDefaultDefinitions() {
+        int platformMask = resolvePlatformMenuShortcutMask();
+        boolean macMask = (platformMask & InputEvent.META_DOWN_MASK) != 0;
+
         registerCommand(new DesktopCommandDefinition(
             "company.open", "Open company", "company.read", StateTokenRole.ACTION_PRIMARY,
             "mc.icon.company", false, KeyStroke.getKeyStroke(KeyEvent.VK_F3, 0),
-            KeyStroke.getKeyStroke("ctrl shift O"), "Company > Open Company", List.of("macOS Mission Control F3")
+            KeyStroke.getKeyStroke("ctrl alt O"), "Company > Open Company", List.of("macOS Mission Control F3")
         ));
         registerCommand(new DesktopCommandDefinition(
             "company.features", "Company features", "company.manage", StateTokenRole.ACTION_SECONDARY,
@@ -512,8 +576,8 @@ public final class DesktopCommandRegistry {
         ));
         registerCommand(new DesktopCommandDefinition(
             "ledger.select", "Select", "master.read", StateTokenRole.ACTION_PRIMARY,
-            "mc.icon.ledger", false, KeyStroke.getKeyStroke("ctrl ENTER"),
-            KeyStroke.getKeyStroke("ctrl shift L"), "Masters > Select Ledger", List.of()
+            "mc.icon.ledger", false, KeyStroke.getKeyStroke("alt shift L"),
+            null, "Masters > Select Ledger", List.of()
         ));
         registerCommand(new DesktopCommandDefinition(
             "ledger.create", "Create ledger", "master.create", StateTokenRole.ACTION_SECONDARY,
@@ -522,8 +586,8 @@ public final class DesktopCommandRegistry {
         ));
         registerCommand(new DesktopCommandDefinition(
             "ledger.save", "Save", "master.create", StateTokenRole.ACTION_PRIMARY,
-            "mc.icon.save-document", true, KeyStroke.getKeyStroke("ctrl A"),
-            KeyStroke.getKeyStroke("ctrl shift S"), "Masters > Save Ledger", List.of()
+            "mc.icon.save-document", true, KeyStroke.getKeyStroke("ctrl alt S"),
+            null, "Masters > Save Ledger", List.of()
         ));
         registerCommand(new DesktopCommandDefinition(
             "journal.saveDraft", "Save draft", "voucher.create", StateTokenRole.ACTION_PRIMARY,
@@ -532,63 +596,64 @@ public final class DesktopCommandRegistry {
         ));
         registerCommand(new DesktopCommandDefinition(
             "journal.approve", "Approve", "voucher.approve", StateTokenRole.ACTION_PRIMARY,
-            "mc.icon.approve-shield", true, KeyStroke.getKeyStroke("ctrl shift A"),
-            KeyStroke.getKeyStroke("alt shift A"), "Voucher > Approve", List.of()
+            "mc.icon.approve-shield", true, KeyStroke.getKeyStroke("alt shift A"),
+            null, "Voucher > Approve", List.of()
         ));
         registerCommand(new DesktopCommandDefinition(
             "journal.post", "Post", "voucher.post", StateTokenRole.ACTION_PRIMARY,
-            "mc.icon.post-ledger", true, KeyStroke.getKeyStroke("ctrl A"),
-            KeyStroke.getKeyStroke("ctrl shift P"), "Voucher > Post", List.of()
+            "mc.icon.post-ledger", true, KeyStroke.getKeyStroke("ctrl alt P"),
+            null, "Voucher > Post", List.of()
         ));
         registerCommand(new DesktopCommandDefinition(
             "context.date", "Change date", "company.read", StateTokenRole.ACTION_SECONDARY,
             "mc.icon.calendar", false, KeyStroke.getKeyStroke(KeyEvent.VK_F2, 0),
-            KeyStroke.getKeyStroke("ctrl shift D"), "Context > Change Date", List.of()
+            KeyStroke.getKeyStroke("ctrl alt 2"), "Context > Change Date", List.of()
         ));
         registerCommand(new DesktopCommandDefinition(
             "context.applyDate", "Apply", "company.read", StateTokenRole.ACTION_PRIMARY,
-            "mc.icon.calendar", false, KeyStroke.getKeyStroke("ctrl ENTER"),
-            KeyStroke.getKeyStroke("ctrl shift A"), "Context > Apply Date", List.of()
+            "mc.icon.calendar", false, KeyStroke.getKeyStroke("alt shift ENTER"),
+            null, "Context > Apply Date", List.of()
         ));
         registerCommand(new DesktopCommandDefinition(
             "report.open", "Ledger report", "report.read", StateTokenRole.ACTION_SECONDARY,
-            "mc.icon.ledger", false, KeyStroke.getKeyStroke("alt G"),
-            KeyStroke.getKeyStroke("ctrl shift R"), "Reports > Open Report", List.of()
+            "mc.icon.ledger", false, KeyStroke.getKeyStroke("alt shift G"),
+            null, "Reports > Open Report", List.of()
         ));
         registerCommand(new DesktopCommandDefinition(
             "report.back", "Return to report", "report.read", StateTokenRole.ACTION_SECONDARY,
-            "mc.icon.back", false, KeyStroke.getKeyStroke(KeyEvent.VK_ESCAPE, 0),
-            KeyStroke.getKeyStroke("ctrl shift B"), "Reports > Return", List.of()
+            "mc.icon.back", false, KeyStroke.getKeyStroke("alt LEFT"),
+            null, "Reports > Return", List.of()
         ));
         registerCommand(new DesktopCommandDefinition(
             "report.refresh", "Refresh report", "report.read", StateTokenRole.ACTION_SECONDARY,
-            "mc.icon.refresh", false, KeyStroke.getKeyStroke(KeyEvent.VK_F5, 0),
-            KeyStroke.getKeyStroke("ctrl shift H"), "Reports > Refresh", List.of()
+            "mc.icon.refresh", false, KeyStroke.getKeyStroke("alt shift R"),
+            null, "Reports > Refresh", List.of()
         ));
         registerCommand(new DesktopCommandDefinition(
             "report.applyFilters", "Apply", "report.read", StateTokenRole.ACTION_PRIMARY,
-            "mc.icon.filter", false, KeyStroke.getKeyStroke("ctrl ENTER"),
-            KeyStroke.getKeyStroke("ctrl shift F"), "Reports > Apply Filters", List.of()
+            "mc.icon.filter", false, KeyStroke.getKeyStroke("ctrl shift F"),
+            null, "Reports > Apply Filters", List.of()
         ));
         registerCommand(new DesktopCommandDefinition(
             "report.clearFilters", "Clear", "report.read", StateTokenRole.ACTION_SECONDARY,
-            "mc.icon.clear-filter", false, KeyStroke.getKeyStroke("ctrl shift L"),
-            KeyStroke.getKeyStroke("alt shift L"), "Reports > Clear Filters", List.of()
+            "mc.icon.clear-filter", false, KeyStroke.getKeyStroke("ctrl alt L"),
+            null, "Reports > Clear Filters", List.of()
         ));
         registerCommand(new DesktopCommandDefinition(
             "report.output", "Report output", "export", StateTokenRole.ACTION_SECONDARY,
-            "mc.icon.print", false, KeyStroke.getKeyStroke("ctrl P"),
-            KeyStroke.getKeyStroke("ctrl shift U"), "Reports > Print / Export", List.of()
+            "mc.icon.print", false, KeyStroke.getKeyStroke(KeyEvent.VK_P, platformMask),
+            macMask ? KeyStroke.getKeyStroke(KeyEvent.VK_P, InputEvent.CTRL_DOWN_MASK) : null,
+            "Reports > Print / Export", List.of()
         ));
         registerCommand(new DesktopCommandDefinition(
             "report.print", "Print", "export", StateTokenRole.ACTION_SECONDARY,
             "mc.icon.print", false, KeyStroke.getKeyStroke("ctrl shift P"),
-            KeyStroke.getKeyStroke("alt shift P"), "Reports > Print", List.of()
+            null, "Reports > Print", List.of()
         ));
         registerCommand(new DesktopCommandDefinition(
             "report.export", "Export PDF", "export", StateTokenRole.ACTION_SECONDARY,
             "mc.icon.export", false, KeyStroke.getKeyStroke("ctrl E"),
-            KeyStroke.getKeyStroke("ctrl shift E"), "Reports > Export PDF", List.of()
+            KeyStroke.getKeyStroke("ctrl alt E"), "Reports > Export PDF", List.of()
         ));
         registerCommand(new DesktopCommandDefinition(
             "editor.close", "Close", "authenticated", StateTokenRole.ACTION_SECONDARY,
@@ -598,42 +663,43 @@ public final class DesktopCommandRegistry {
         registerCommand(new DesktopCommandDefinition(
             "editor.discard", "Discard", "authenticated", StateTokenRole.ACTION_DANGER,
             "mc.icon.discard-draft", false, KeyStroke.getKeyStroke("ctrl shift D"),
-            KeyStroke.getKeyStroke("alt shift D"), "Voucher > Discard Unsaved Edits", List.of()
+            null, "Voucher > Discard Unsaved Edits", List.of()
         ));
         registerCommand(new DesktopCommandDefinition(
             "editor.stay", "Stay", "authenticated", StateTokenRole.ACTION_SECONDARY,
-            null, false, KeyStroke.getKeyStroke(KeyEvent.VK_ESCAPE, 0),
-            KeyStroke.getKeyStroke("ctrl shift T"), "Voucher > Stay in Editor", List.of()
+            null, false, KeyStroke.getKeyStroke("ctrl shift T"),
+            null, "Voucher > Stay in Editor", List.of()
         ));
         registerCommand(new DesktopCommandDefinition(
             "request.check", "Check status", "authenticated", StateTokenRole.ACTION_SECONDARY,
             "mc.icon.refresh", false, KeyStroke.getKeyStroke("ctrl shift K"),
-            KeyStroke.getKeyStroke("alt shift K"), "Recovery > Check Status", List.of()
+            null, "Recovery > Check Status", List.of()
         ));
         registerCommand(new DesktopCommandDefinition(
             "request.retryOriginal", "Retry original", "authenticated", StateTokenRole.ACTION_SECONDARY,
-            "mc.icon.refresh", true, KeyStroke.getKeyStroke("ctrl shift R"),
-            KeyStroke.getKeyStroke("alt shift R"), "Recovery > Retry Original", List.of()
+            "mc.icon.refresh", true, KeyStroke.getKeyStroke("ctrl alt R"),
+            null, "Recovery > Retry Original", List.of()
         ));
         registerCommand(new DesktopCommandDefinition(
             "request.details", "Details", "authenticated", StateTokenRole.ACTION_SECONDARY,
             "mc.icon.details", false, KeyStroke.getKeyStroke("ctrl shift I"),
-            KeyStroke.getKeyStroke("alt shift I"), "Recovery > Diagnostic Details", List.of()
+            null, "Recovery > Diagnostic Details", List.of()
         ));
         registerCommand(new DesktopCommandDefinition(
             "keyboard.open", "Keyboard settings", "public", StateTokenRole.ACTION_SECONDARY,
-            "mc.icon.keyboard", false, KeyStroke.getKeyStroke("ctrl COMMA"),
-            KeyStroke.getKeyStroke("ctrl shift K"), "Preferences > Keyboard Settings", List.of()
+            "mc.icon.keyboard", false, KeyStroke.getKeyStroke(KeyEvent.VK_COMMA, platformMask),
+            macMask ? KeyStroke.getKeyStroke(KeyEvent.VK_COMMA, InputEvent.CTRL_DOWN_MASK) : null,
+            "Preferences > Keyboard Settings", List.of()
         ));
         registerCommand(new DesktopCommandDefinition(
             "keyboard.apply", "Apply", "public", StateTokenRole.ACTION_PRIMARY,
-            null, false, KeyStroke.getKeyStroke("ctrl ENTER"),
-            KeyStroke.getKeyStroke("ctrl shift A"), "Preferences > Apply Keyboard Settings", List.of()
+            null, false, KeyStroke.getKeyStroke("alt shift V"),
+            null, "Preferences > Apply Keyboard Settings", List.of()
         ));
         registerCommand(new DesktopCommandDefinition(
             "keyboard.defaults", "Reset defaults", "public", StateTokenRole.ACTION_SECONDARY,
-            null, false, KeyStroke.getKeyStroke("ctrl shift D"),
-            KeyStroke.getKeyStroke("alt shift D"), "Preferences > Reset Keyboard Defaults", List.of()
+            null, false, KeyStroke.getKeyStroke("alt shift X"),
+            null, "Preferences > Reset Keyboard Defaults", List.of()
         ));
         registerCommand(new DesktopCommandDefinition(
             "device.captureScale", "Capture scale weight", "voucher.create", StateTokenRole.ACTION_SECONDARY,
@@ -650,10 +716,10 @@ public final class DesktopCommandRegistry {
             "mc.icon.print", false, KeyStroke.getKeyStroke("ctrl shift M"),
             KeyStroke.getKeyStroke("alt shift M"), "Devices > Reprint Duplicate Copy", List.of()
         ));
-        registerFullShortcutParityDefinitions();
+        registerFullShortcutParityDefinitions(platformMask, macMask);
     }
 
-    private void registerFullShortcutParityDefinitions() {
+    private void registerFullShortcutParityDefinitions(int platformMask, boolean macMask) {
         registerCommand(new DesktopCommandDefinition(
             "help.open", "Contextual help", "public", StateTokenRole.ACTION_SECONDARY,
             "mc.icon.details", false, KeyStroke.getKeyStroke(KeyEvent.VK_F1, 0),
@@ -662,7 +728,7 @@ public final class DesktopCommandRegistry {
         registerCommand(new DesktopCommandDefinition(
             "report.toggleDetailed", "Detailed / Condensed", "report.read", StateTokenRole.ACTION_SECONDARY,
             null, false, KeyStroke.getKeyStroke(KeyEvent.VK_F1, InputEvent.ALT_DOWN_MASK),
-            KeyStroke.getKeyStroke("ctrl shift F1"), "Reports > Toggle Detailed", List.of()
+            KeyStroke.getKeyStroke("shift F1"), "Reports > Toggle Detailed", List.of()
         ));
         registerCommand(new DesktopCommandDefinition(
             "context.period", "Change period", "company.read", StateTokenRole.ACTION_SECONDARY,
@@ -695,9 +761,20 @@ public final class DesktopCommandRegistry {
             KeyStroke.getKeyStroke("ctrl alt G"), "Navigation > Switch To", List.of()
         ));
         registerCommand(new DesktopCommandDefinition(
+            "commands.menu", "Commands palette", "public", StateTokenRole.ACTION_SECONDARY,
+            "mc.icon.search", false, KeyStroke.getKeyStroke(KeyEvent.VK_K, platformMask),
+            macMask ? KeyStroke.getKeyStroke(KeyEvent.VK_K, InputEvent.CTRL_DOWN_MASK) : null,
+            "Navigation > Commands Palette", List.of()
+        ));
+        registerCommand(new DesktopCommandDefinition(
+            "shell.calculator", "Commercial calculator", "authenticated", StateTokenRole.ACTION_SECONDARY,
+            null, false, KeyStroke.getKeyStroke("ctrl N"),
+            KeyStroke.getKeyStroke("ctrl alt N"), "Utilities > Calculator", List.of()
+        ));
+        registerCommand(new DesktopCommandDefinition(
             "menu.company", "Company menu", "authenticated", StateTokenRole.ACTION_SECONDARY,
             "mc.icon.company", false, KeyStroke.getKeyStroke("alt K"),
-            KeyStroke.getKeyStroke("ctrl shift K"), "Top Bar > Company", List.of()
+            KeyStroke.getKeyStroke("alt shift K"), "Top Bar > Company", List.of()
         ));
         registerCommand(new DesktopCommandDefinition(
             "menu.data", "Data menu", "authenticated", StateTokenRole.ACTION_SECONDARY,
@@ -722,12 +799,12 @@ public final class DesktopCommandRegistry {
         registerCommand(new DesktopCommandDefinition(
             "menu.share", "Share menu", "export", StateTokenRole.ACTION_SECONDARY,
             null, false, KeyStroke.getKeyStroke("alt M"),
-            KeyStroke.getKeyStroke("ctrl shift M"), "Top Bar > Share", List.of()
+            KeyStroke.getKeyStroke("alt shift N"), "Top Bar > Share", List.of()
         ));
         registerCommand(new DesktopCommandDefinition(
             "menu.print", "Print menu", "export", StateTokenRole.ACTION_SECONDARY,
             "mc.icon.print", false, KeyStroke.getKeyStroke("alt P"),
-            KeyStroke.getKeyStroke("ctrl shift P"), "Top Bar > Print", List.of()
+            KeyStroke.getKeyStroke("alt shift P"), "Top Bar > Print", List.of()
         ));
         registerCommand(new DesktopCommandDefinition(
             "voucher.contra", "Contra voucher", "voucher.create", StateTokenRole.ACTION_SECONDARY,
@@ -817,7 +894,7 @@ public final class DesktopCommandRegistry {
         registerCommand(new DesktopCommandDefinition(
             "voucher.changeMode", "Change voucher mode", "voucher.create", StateTokenRole.ACTION_SECONDARY,
             null, false, KeyStroke.getKeyStroke("ctrl H"),
-            KeyStroke.getKeyStroke("ctrl shift H"), "Vouchers > Change Mode", List.of()
+            KeyStroke.getKeyStroke("alt H"), "Vouchers > Change Mode", List.of()
         ));
         registerCommand(new DesktopCommandDefinition(
             "voucher.toggleOptional", "Toggle Optional voucher", "voucher.create", StateTokenRole.ACTION_SECONDARY,
@@ -827,12 +904,12 @@ public final class DesktopCommandRegistry {
         registerCommand(new DesktopCommandDefinition(
             "voucher.togglePostDated", "Toggle Post-Dated voucher", "voucher.create", StateTokenRole.ACTION_SECONDARY,
             null, false, KeyStroke.getKeyStroke("ctrl T"),
-            KeyStroke.getKeyStroke("ctrl shift T"), "Vouchers > Post-Dated", List.of()
+            KeyStroke.getKeyStroke("alt T"), "Vouchers > Post-Dated", List.of()
         ));
         registerCommand(new DesktopCommandDefinition(
             "voucher.moreDetails", "More details / Tax analysis", "voucher.read", StateTokenRole.ACTION_SECONDARY,
             "mc.icon.details", false, KeyStroke.getKeyStroke("ctrl I"),
-            KeyStroke.getKeyStroke("ctrl shift I"), "Vouchers > More Details", List.of()
+            KeyStroke.getKeyStroke("ctrl alt I"), "Vouchers > More Details", List.of()
         ));
         registerCommand(new DesktopCommandDefinition(
             "voucher.inlineAlter", "Inline master alter", "master.create", StateTokenRole.ACTION_SECONDARY,
@@ -857,7 +934,7 @@ public final class DesktopCommandRegistry {
         registerCommand(new DesktopCommandDefinition(
             "voucher.deleteLine", "Delete voucher line", "voucher.create", StateTokenRole.ACTION_DANGER,
             "mc.icon.delete", false, KeyStroke.getKeyStroke("ctrl D"),
-            KeyStroke.getKeyStroke("ctrl shift D"), "Vouchers > Delete Line", List.of()
+            KeyStroke.getKeyStroke("alt shift D"), "Vouchers > Delete Line", List.of()
         ));
         registerCommand(new DesktopCommandDefinition(
             "voucher.accept", "Accept voucher", "voucher.create", StateTokenRole.ACTION_PRIMARY,
@@ -867,7 +944,7 @@ public final class DesktopCommandRegistry {
         registerCommand(new DesktopCommandDefinition(
             "app.quitOrBack", "Quit or step back", "public", StateTokenRole.ACTION_SECONDARY,
             "mc.icon.close", false, KeyStroke.getKeyStroke("ctrl Q"),
-            KeyStroke.getKeyStroke("ctrl shift Q"), "File > Exit", List.of("Cmd+Q reserved by macOS QuitHandler")
+            null, "File > Exit", List.of("Cmd+Q reserved by macOS QuitHandler")
         ));
         registerCommand(new DesktopCommandDefinition(
             "daybook.duplicate", "Duplicate voucher", "voucher.create", StateTokenRole.ACTION_SECONDARY,
@@ -877,7 +954,7 @@ public final class DesktopCommandRegistry {
         registerCommand(new DesktopCommandDefinition(
             "daybook.insert", "Insert voucher", "voucher.create", StateTokenRole.ACTION_SECONDARY,
             null, false, KeyStroke.getKeyStroke("alt I"),
-            KeyStroke.getKeyStroke("ctrl shift I"), "Day Book > Insert Voucher", List.of()
+            KeyStroke.getKeyStroke("alt shift I"), "Day Book > Insert Voucher", List.of()
         ));
         registerCommand(new DesktopCommandDefinition(
             "daybook.cancel", "Cancel voucher", "voucher.post", StateTokenRole.ACTION_DANGER,
@@ -897,7 +974,7 @@ public final class DesktopCommandRegistry {
         registerCommand(new DesktopCommandDefinition(
             "grid.removeLine", "Remove / hide line", "report.read", StateTokenRole.ACTION_SECONDARY,
             null, false, KeyStroke.getKeyStroke("alt R"),
-            KeyStroke.getKeyStroke("ctrl alt R"), "Grid > Hide Selected Row", List.of()
+            null, "Grid > Hide Selected Row", List.of()
         ));
         registerCommand(new DesktopCommandDefinition(
             "grid.restoreLine", "Restore last hidden line", "report.read", StateTokenRole.ACTION_SECONDARY,
@@ -916,13 +993,13 @@ public final class DesktopCommandRegistry {
         ));
         registerCommand(new DesktopCommandDefinition(
             "report.addColumn", "New comparative column", "report.read", StateTokenRole.ACTION_SECONDARY,
-            null, false, KeyStroke.getKeyStroke("alt C"),
-            KeyStroke.getKeyStroke("ctrl alt C"), "Reports > New Column", List.of()
+            null, false, KeyStroke.getKeyStroke("ctrl alt C"),
+            null, "Reports > New Column", List.of()
         ));
         registerCommand(new DesktopCommandDefinition(
             "report.autoColumn", "Auto column", "report.read", StateTokenRole.ACTION_SECONDARY,
             null, false, KeyStroke.getKeyStroke("alt N"),
-            KeyStroke.getKeyStroke("ctrl alt N"), "Reports > Auto Column", List.of()
+            null, "Reports > Auto Column", List.of()
         ));
         registerCommand(new DesktopCommandDefinition(
             "audit.editLog", "MCA Edit Log viewer", "report.read", StateTokenRole.ACTION_SECONDARY,
@@ -962,7 +1039,7 @@ public final class DesktopCommandRegistry {
         registerCommand(new DesktopCommandDefinition(
             "banking.autoMatch", "Auto BRS Matching", "voucher.create", StateTokenRole.ACTION_SECONDARY,
             "mc.icon.refresh", true, KeyStroke.getKeyStroke("ctrl alt M"),
-            KeyStroke.getKeyStroke("alt shift M"), "Banking > Auto BRS", List.of()
+            null, "Banking > Auto BRS", List.of()
         ));
     }
 
@@ -1003,7 +1080,10 @@ public final class DesktopCommandRegistry {
         @Override
         public void actionPerformed(ActionEvent event) {
             synchronized (DesktopCommandRegistry.this) {
-                if (!modalStack.isEmpty()) {
+                boolean allowedInsideModal = "editor.close".equals(commandId)
+                    || "help.open".equals(commandId)
+                    || "voucher.accept".equals(commandId);
+                if (!modalStack.isEmpty() && !allowedInsideModal) {
                     return;
                 }
                 if (!enabledSupplier.getAsBoolean()) {
@@ -1014,7 +1094,7 @@ public final class DesktopCommandRegistry {
                     && event.getActionCommand().length() == 1) {
                     return;
                 }
-                if (mutation) {
+                if (mutation && modalStack.isEmpty()) {
                     if (inFlightMutationCommandId != null) {
                         return;
                     }

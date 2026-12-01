@@ -26,6 +26,7 @@ import { CodeBadgeComponent } from '../../shared/components/code-badge/code-badg
 import { ReportOutputModalComponent } from '../../shared/components/report-output-modal/report-output-modal.component';
 import { SemanticIconComponent } from '../../shared/components/semantic-icon/semantic-icon.component';
 import { CompanyContextStore } from '../../state/company-context.store';
+import { EditorDraftCoordinatorService } from '../../state/editor-draft-coordinator.service';
 import { NavigationStackStore } from '../../state/navigation-stack.store';
 import { ChartOfAccountsStore } from '../masters/chart-of-accounts.store';
 import { VoucherBaseCategory } from '../masters/masters.models';
@@ -936,6 +937,7 @@ export class DayBookComponent implements OnInit {
   private readonly reportsService = inject(ReportsService);
   private readonly coaStore = inject(ChartOfAccountsStore);
   private readonly shortcutRegistry = inject(ShortcutCommandRegistry);
+  private readonly draftCoordinator = inject(EditorDraftCoordinatorService);
   private readonly editLogModal = inject(EditLogModalService);
   private readonly navStack = inject(NavigationStackStore);
   private readonly router = inject(Router);
@@ -1325,13 +1327,14 @@ export class DayBookComponent implements OnInit {
         () => screenActive() && Boolean(this.selectedVoucher()),
       ),
       this.shortcutRegistry.bindHandler(
-        'menu.print',
+        'print.current',
         'SCREEN',
         () => {
           void this.printDayBookPdf();
         },
         screenActive,
       ),
+      this.draftCoordinator.registerReportRefresher(() => this.reloadVouchers()),
       this.shortcutRegistry.bindHandler(
         'nav.escape',
         'MODAL',

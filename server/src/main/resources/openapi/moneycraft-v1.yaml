@@ -338,7 +338,10 @@ paths:
             enum: [S256]
       responses:
         '302':
-          description: Redirect to registered callback with 60s code or to /login?nativeAuthorize=...
+          description: >-
+            Redirect to registered loopback/HTTPS callback with 60s authorization code, or to
+            <contextPath>/login?nativeAuthorize=<encoded <contextPath>/api/v1/auth/native/authorize?...>
+            preserving non-root Jakarta EE WAR deployment context paths.
 
   /auth/native/authorize/approve:
     post:
@@ -454,8 +457,25 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/MeUiPreferencesResponse'
+        '400':
+          description: Closed schema, keyboard registry (profileId/contextId/commandId/chordId), or ETag validation error
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/ProblemDetail'
         '412':
-          $ref: '#/components/responses/ProblemPreconditionFailed'
+          description: >-
+            Stale If-Match revision conflict. Returns ETag header and structured RFC 9457 ProblemDetail
+            including current ({preferences, revision, subjectScope, etag}) plus backward-compatible
+            serverCurrent/serverRevision/serverEtag properties.
+          headers:
+            ETag:
+              schema:
+                type: string
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/UiPreferencesConflictProblem'
 
   /admin/super-admin-designations/{principalId}:
     put:
@@ -1028,12 +1048,16 @@ paths:
     get:
       operationId: getCompanyF12Config
       tags: [Companies]
-      summary: Fetch company context-sensitive F12 configuration (Voucher, Master, Report, Print)
+      summary: Fetch company context-sensitive F12 configuration (Voucher, Master, Report, Print) with ETag
       parameters:
         - $ref: '#/components/parameters/CompanyIdPath'
       responses:
         '200':
-          description: Company F12 configuration
+          description: Company F12 configuration and current company ETag
+          headers:
+            ETag:
+              schema:
+                type: string
           content:
             application/json:
               schema:
@@ -1043,9 +1067,12 @@ paths:
     put:
       operationId: updateCompanyF12Config
       tags: [Companies]
-      summary: Persist company F12 configuration JSONB and append MC-AUDIT-2 event
+      summary: >-
+        Persist company F12 configuration JSONB (COMPANY_ADMIN or INSTALLATION_OWNER only)
+        with If-Match optimistic concurrency and MC-AUDIT-2 event
       parameters:
         - $ref: '#/components/parameters/CompanyIdPath'
+        - $ref: '#/components/parameters/OptionalIfMatch'
         - $ref: '#/components/parameters/OptionalIdempotencyKey'
       requestBody:
         required: true
@@ -1055,13 +1082,19 @@ paths:
               $ref: '#/components/schemas/CompanyF12ConfigDto'
       responses:
         '200':
-          description: Updated company F12 configuration
+          description: Updated company F12 configuration and incremented ETag
+          headers:
+            ETag:
+              schema:
+                type: string
           content:
             application/json:
               schema:
                 $ref: '#/components/schemas/CompanyF12ConfigDto'
         '403':
           $ref: '#/components/responses/ProblemForbidden'
+        '412':
+          $ref: '#/components/responses/ProblemPreconditionFailed'
 
   /companies/{companyId}/fiscal-years:
     get:
@@ -5145,6 +5178,13 @@ components:
       description: Current resource ETag (e.g. "v1")
       schema:
         type: string
+    OptionalIfMatch:
+      name: If-Match
+      in: header
+      required: false
+      description: Optional current resource ETag (e.g. "v1") checked for 412 optimistic concurrency when supplied
+      schema:
+        type: string
 
   responses:
     ProblemUnauthorized:
@@ -5441,6 +5481,40 @@ components:
           type: string
         subjectScope:
           type: string
+
+    UiPreferencesConflictCurrent:
+      type: object
+      required: [preferences, revision, subjectScope, etag]
+      properties:
+        preferences:
+          $ref: '#/components/schemas/UiPreferencesV2Dto'
+        revision:
+          type: string
+        subjectScope:
+          type: string
+        etag:
+          type: string
+
+    UiPreferencesConflictProblem:
+      allOf:
+        - $ref: '#/components/schemas/ProblemDetail'
+        - type: object
+          required: [current, serverCurrent, serverRevision, serverEtag, subjectScope, conflictingFields]
+          properties:
+            current:
+              $ref: '#/components/schemas/UiPreferencesConflictCurrent'
+            serverCurrent:
+              $ref: '#/components/schemas/UiPreferencesV2Dto'
+            serverRevision:
+              type: string
+            serverEtag:
+              type: string
+            subjectScope:
+              type: string
+            conflictingFields:
+              type: array
+              items:
+                type: string
 
     PatchUiPreferencesRequest:
       type: object
@@ -6066,7 +6140,93 @@ components:
     CreateOrUpdateCompanyRequest:
       type: object
       required: [code, legalName]
+      description: >-
+        Company creation and alteration payload. On PUT /companies/{companyId}, omitted (null)
+        optional profile and feature properties preserve existing persisted values in mc_company.
       properties:
+        code:
+          type: string
+        legalName:
+          type: string
+        mailingName:
+          type: string
+        addressLines:
+          type: [string, 'null']
+        countryCode:
+          type: string
+        stateCode:
+          type: string
+        stateName:
+          type: [string, 'null']
+        pinCode:
+          type: [string, 'null']
+          description: Postal code (alias 'pincode' is also accepted on input)
+        pincode:
+          type: [string, 'null']
+          description: Input alias for pinCode
+        telephone:
+          type: [string, 'null']
+          maxLength: 40
+        email:
+          type: [string, 'null']
+          maxLength: 255
+        website:
+          type: [string, 'null']
+          maxLength: 255
+        pan:
+          type: [string, 'null']
+          description: Plaintext 10-character PAN (encrypted via Tink AES256_SIV; masked placeholders with '*' are ignored on update)
+        cin:
+          type: [string, 'null']
+          maxLength: 25
+        baseCurrencyCode:
+          type: string
+        currencySymbol:
+          type: string
+        currencyScale:
+          type: integer
+        financialYearFrom:
+          type: string
+          format: date
+        booksBeginningFrom:
+          type: string
+          format: date
+        versionNo:
+          type: [integer, 'null']
+          format: int64
+        tcsEnabled:
+          type: [boolean, 'null']
+        payrollEnabled:
+          type: [boolean, 'null']
+        features:
+          $ref: '#/components/schemas/CompanyFeaturesDto'
+
+    CompanySummaryDto:
+      type: object
+      required:
+        - id
+        - code
+        - legalName
+        - mailingName
+        - addressLines
+        - countryCode
+        - stateCode
+        - stateName
+        - pinCode
+        - pincode
+        - baseCurrencyCode
+        - currencySymbol
+        - currencyScale
+        - financialYearFrom
+        - booksBeginningFrom
+        - versionNo
+        - tcsEnabled
+        - payrollEnabled
+        - features
+      properties:
+        id:
+          type: string
+          format: uuid
         code:
           type: string
         legalName:
@@ -6083,59 +6243,21 @@ components:
           type: string
         pinCode:
           type: string
-        pan:
+        pincode:
           type: string
-        baseCurrencyCode:
-          type: string
-        currencySymbol:
-          type: string
-        currencyScale:
-          type: integer
-        financialYearFrom:
-          type: string
-          format: date
-        booksBeginningFrom:
-          type: string
-          format: date
-        versionNo:
-          type: [integer, 'null']
-          format: int64
-        features:
-          $ref: '#/components/schemas/CompanyFeaturesDto'
-
-    CompanySummaryDto:
-      type: object
-      required:
-        - id
-        - code
-        - legalName
-        - mailingName
-        - countryCode
-        - stateCode
-        - baseCurrencyCode
-        - currencySymbol
-        - currencyScale
-        - financialYearFrom
-        - booksBeginningFrom
-        - versionNo
-        - features
-      properties:
-        id:
-          type: string
-          format: uuid
-        code:
-          type: string
-        legalName:
-          type: string
-        mailingName:
-          type: string
-        countryCode:
-          type: string
-        stateCode:
-          type: string
-        pinCode:
-          type: string
+          description: Mirror of pinCode for backward/canonical client compatibility
+        telephone:
+          type: [string, 'null']
+        email:
+          type: [string, 'null']
+        website:
+          type: [string, 'null']
         panMasked:
+          type: [string, 'null']
+        pan:
+          type: [string, 'null']
+          description: Masked PAN mirror (never exposes plaintext PAN)
+        cin:
           type: [string, 'null']
         baseCurrencyCode:
           type: string
@@ -6155,6 +6277,10 @@ components:
         versionNo:
           type: integer
           format: int64
+        tcsEnabled:
+          type: boolean
+        payrollEnabled:
+          type: boolean
         features:
           $ref: '#/components/schemas/CompanyFeaturesDto'
 
@@ -8968,6 +9094,34 @@ components:
         totalPendingAmount:
           type: string
 
+    SmartFindHitDto:
+      type: object
+      properties:
+        id:
+          type: string
+        companyId:
+          type: string
+          format: uuid
+        companyName:
+          type: string
+        category:
+          type: string
+        entityType:
+          type: string
+        title:
+          type: string
+        subtitle:
+          type: string
+        matchedField:
+          type: string
+        matchedSnippet:
+          type: string
+        amount:
+          type: [string, 'null']
+        route:
+          type: string
+          description: Canonical SPA route prefixed with /app/ (e.g. /app/masters/ledgers, /app/vouchers/{id})
+
     SmartFindResponseDto:
       type: object
       properties:
@@ -8975,13 +9129,15 @@ components:
           type: string
         scope:
           type: string
-        elapsedMs:
+        tookMs:
           type: integer
           format: int64
+        totalHits:
+          type: integer
         results:
           type: array
           items:
-            type: object
+            $ref: '#/components/schemas/SmartFindHitDto'
 
     ChequeBookDto:
       type: object

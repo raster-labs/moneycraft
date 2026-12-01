@@ -32,6 +32,7 @@ import {
 } from '../../shared/components/typeahead-select/typeahead-select.component';
 import { GridCellNavDirective } from '../../shared/directives/grid-cell-nav.directive';
 import { CompanyContextStore, CompanyFeaturesConfig } from '../../state/company-context.store';
+import { EditorDraftCoordinatorService } from '../../state/editor-draft-coordinator.service';
 import { NavigationStackStore } from '../../state/navigation-stack.store';
 import { ChartOfAccountsStore } from '../masters/chart-of-accounts.store';
 import {
@@ -2641,6 +2642,7 @@ export class VoucherGridComponent implements OnInit {
   private readonly voucherService = inject(VoucherService);
   private readonly secondaryMasterModal = inject(SecondaryMasterModalService);
   private readonly shortcutRegistry = inject(ShortcutCommandRegistry);
+  private readonly draftCoordinator = inject(EditorDraftCoordinatorService);
   private readonly navStack = inject(NavigationStackStore);
   private readonly route = inject(ActivatedRoute);
   private readonly router = inject(Router);
@@ -3485,12 +3487,21 @@ export class VoucherGridComponent implements OnInit {
         () => noModalGuard() && Boolean(this.editingVoucherId()),
       ),
       this.shortcutRegistry.bindHandler(
-        'menu.print',
+        'print.current',
         'SCREEN',
         () => {
           void this.printSavedVoucher();
         },
         () => noModalGuard() && Boolean(this.editingVoucherId()),
+      ),
+      this.draftCoordinator.registerAsyncDraftSaver((intent) =>
+        this.submitVoucher(
+          intent === 'POST'
+            ? 'POST'
+            : intent === 'APPROVE'
+              ? 'SUBMIT_FOR_APPROVAL'
+              : 'SAVE_DRAFT',
+        ),
       ),
       this.navStack.registerDraftLifecycleHooks(
         () => this.captureDraftSnapshot(),
@@ -5825,8 +5836,8 @@ export class VoucherGridComponent implements OnInit {
     );
   }
 
-  async submitVoucher(overrideAction?: VoucherSubmitAction): Promise<void> {
-    if (this.saving()) return;
+  async submitVoucher(overrideAction?: VoucherSubmitAction): Promise<boolean> {
+    if (this.saving()) return false;
     this.flushAllPendingCellEdits();
     this.errorBanner.set(null);
     this.savedBanner.set(null);
@@ -5834,7 +5845,7 @@ export class VoucherGridComponent implements OnInit {
     const cid = this.companyContext.activeCompany()?.id;
     if (!cid) {
       this.errorBanner.set('Select an active company (F3) before saving vouchers.');
-      return;
+      return false;
     }
 
     let request: UpsertVoucherRequest;
@@ -5842,7 +5853,7 @@ export class VoucherGridComponent implements OnInit {
       request = this.buildUpsertRequest(overrideAction);
     } catch (err: unknown) {
       this.errorBanner.set(err instanceof Error ? err.message : 'Invalid voucher lines.');
-      return;
+      return false;
     }
 
     this.saving.set(true);
@@ -5873,8 +5884,10 @@ export class VoucherGridComponent implements OnInit {
         );
       }
       this.companyContext.setHasUnsavedDraft(false);
+      return true;
     } catch (err: unknown) {
       this.errorBanner.set(err instanceof Error ? err.message : 'Failed to save voucher.');
+      return false;
     } finally {
       this.saving.set(false);
     }

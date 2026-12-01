@@ -189,7 +189,16 @@ public final class DesktopSessionCoordinator implements AutoCloseable {
     }
 
     public CompletableFuture<List<CompanyDto>> hydrateSessionFromCurrentTokenAsync() {
-        return apiClient.getAuthenticatedMe()
+        CompletableFuture<Void> ensureTokenReady = CompletableFuture.completedFuture(null);
+        if (authClient != null && issuerProfile != null && authClient.currentAccessToken().isEmpty()) {
+            ensureTokenReady = CompletableFuture.runAsync(() -> {
+                if (authClient.currentAccessTokenOrRefresh(issuerProfile).isPresent()) {
+                    // Fresh access token rotated from OS secret vault off-EDT.
+                }
+            });
+        }
+        return ensureTokenReady
+            .thenCompose(ignored -> apiClient.getAuthenticatedMe())
             .handle((meNode, err) -> {
                 if (meNode != null) {
                     JsonNode pidNode = meNode.get("principalId");

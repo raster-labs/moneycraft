@@ -124,6 +124,38 @@ export class NavigationStackStore {
     this.depthLimitReachedSignal.set(false);
   }
 
+  /**
+   * GAP-W1-WEB-004: Captures the originating active element ID and workspace scroll position
+   * BEFORE a palette/modal steals focus to its internal search input.
+   */
+  captureOriginFocusContext(): {
+    readonly activeElementId: string | null;
+    readonly scrollTop: number;
+  } {
+    return {
+      activeElementId: this.captureActiveElementId(),
+      scrollTop: this.captureWorkspaceScrollTop(),
+    };
+  }
+
+  restoreFocusById(activeElementId: string | null, scrollTop?: number): void {
+    if (scrollTop !== undefined) {
+      this.restoreScrollAndFocus(scrollTop, activeElementId);
+      return;
+    }
+    if (!activeElementId) {
+      return;
+    }
+    const apply = (): void => {
+      const target = this.document.getElementById(activeElementId);
+      if (target instanceof HTMLElement) {
+        target.focus({ preventScroll: true });
+      }
+    };
+    apply();
+    queueMicrotask(apply);
+  }
+
   private captureActiveElementId(): string | null {
     const active = this.document.activeElement;
     if (!(active instanceof HTMLElement) || active === this.document.body) {

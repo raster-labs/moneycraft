@@ -1,10 +1,12 @@
 package com.raster.moneycraft.desktop.client;
 
+import com.raster.moneycraft.desktop.auth.PlatformSecretStoreCredentialVault;
 import com.raster.moneycraft.desktop.client.dto.AccountBookReportDto;
 import com.raster.moneycraft.desktop.client.dto.ApproveVoucherCommand;
 import com.raster.moneycraft.desktop.client.dto.BalanceSheetReportDto;
 import com.raster.moneycraft.desktop.client.dto.CoaTreeDto;
 import com.raster.moneycraft.desktop.client.dto.CompanyDto;
+import com.raster.moneycraft.desktop.client.dto.CompanyF12ConfigDto;
 import com.raster.moneycraft.desktop.client.dto.CreateCompanyCommand;
 import com.raster.moneycraft.desktop.client.dto.CreateLedgerCommand;
 import com.raster.moneycraft.desktop.client.dto.CursorPageDto;
@@ -16,6 +18,7 @@ import com.raster.moneycraft.desktop.client.dto.UpsertVoucherCommand;
 import com.raster.moneycraft.desktop.client.dto.VoucherDto;
 import com.raster.moneycraft.desktop.client.dto.VoucherSummaryDto;
 import com.raster.moneycraft.desktop.preferences.UiPreferencesEnvelopeDto;
+import com.raster.moneycraft.desktop.preferences.UiPreferencesV2Dto;
 import java.io.IOException;
 import java.io.InputStream;
 import java.math.BigDecimal;
@@ -27,6 +30,7 @@ import java.net.http.HttpResponse;
 import java.nio.charset.StandardCharsets;
 import java.time.Instant;
 import java.time.LocalDate;
+import java.util.ArrayList;
 import java.util.Collections;
 import java.util.LinkedHashMap;
 import java.util.List;
@@ -198,6 +202,38 @@ public final class DesktopApiClient implements AutoCloseable {
             idempotencyKey,
             null,
             CompanyDto.class
+        );
+    }
+
+    public CompletableFuture<VersionedResponse<CompanyF12ConfigDto>> getF12Config(UUID companyId) {
+        Objects.requireNonNull(companyId, "companyId must not be null");
+        return CompletableFuture.supplyAsync(() -> {
+            recordOffEdtExecution();
+            URI uri = resolvePath("/api/v1/companies/" + companyId + "/f12-config");
+            HttpRequest req = baseRequest(uri, true).GET().build();
+            return executeJsonVersioned(req, CompanyF12ConfigDto.class);
+        }, ioExecutor);
+    }
+
+    public CompletableFuture<VersionedResponse<CompanyF12ConfigDto>> updateF12Config(
+        UUID companyId,
+        CompanyF12ConfigDto payload,
+        String ifMatchEtag,
+        UUID intentionId
+    ) {
+        Objects.requireNonNull(companyId, "companyId must not be null");
+        Objects.requireNonNull(payload, "payload must not be null");
+        UUID resolvedIntention = intentionId == null ? UUID.randomUUID() : intentionId;
+        String idempotencyKey = canonicalizer.deriveIdempotencyKey("company.f12Config", resolvedIntention, payload);
+        return sendMutationJson(
+            resolvedIntention,
+            "company.f12Config",
+            "PUT",
+            "/api/v1/companies/" + companyId + "/f12-config",
+            payload,
+            idempotencyKey,
+            ifMatchEtag,
+            CompanyF12ConfigDto.class
         );
     }
 
@@ -1562,10 +1598,17 @@ public final class DesktopApiClient implements AutoCloseable {
     }
 
     public CompletableFuture<JsonNode> smartFind(UUID companyId, String query, Integer limit) {
+        return smartFind(companyId, query, "ACTIVE", limit);
+    }
+
+    public CompletableFuture<JsonNode> smartFind(UUID companyId, String query, String scope, Integer limit) {
         Objects.requireNonNull(companyId, "companyId must not be null");
         Map<String, String> params = new LinkedHashMap<>();
         if (query != null && !query.isBlank()) {
             params.put("q", query);
+        }
+        if (scope != null && !scope.isBlank()) {
+            params.put("scope", scope);
         }
         if (limit != null) {
             params.put("limit", limit.toString());
@@ -2306,7 +2349,11 @@ public final class DesktopApiClient implements AutoCloseable {
                 try (InputStream in = response.body()) {
                     byte[] bytes = in.readAllBytes();
                     if (response.statusCode() >= 400) {
-                        throw parseProblemException(response.statusCode(), new String(bytes, StandardCharsets.UTF_8));
+                        throw parseProblemException(
+                            response.statusCode(),
+                            new String(bytes, StandardCharsets.UTF_8),
+                            response.headers().firstValue("ETag").orElse(null)
+                        );
                     }
                     verifyPdfSignature(bytes);
                     return bytes;
@@ -2335,7 +2382,11 @@ public final class DesktopApiClient implements AutoCloseable {
                     HttpResponse.BodyHandlers.ofString(StandardCharsets.UTF_8)
                 );
                 if (response.statusCode() >= 400) {
-                    throw parseProblemException(response.statusCode(), response.body());
+                    throw parseProblemException(
+                        response.statusCode(),
+                        response.body(),
+                        response.headers().firstValue("ETag").orElse(null)
+                    );
                 }
                 return canonicalizer.wireMapper().readValue(response.body(), typeReference);
             } catch (InterruptedException ex) {
@@ -2398,7 +2449,11 @@ public final class DesktopApiClient implements AutoCloseable {
             );
             unresolvedMutations.remove(intention.intentionId());
             if (response.statusCode() >= 400) {
-                throw parseProblemException(response.statusCode(), response.body());
+                throw parseProblemException(
+                    response.statusCode(),
+                    response.body(),
+                    response.headers().firstValue("ETag").orElse(null)
+                );
             }
             T parsed = canonicalizer.wireMapper().readValue(response.body(), responseType);
             String etag = response.headers().firstValue("ETag").orElse(null);
@@ -2423,7 +2478,11 @@ public final class DesktopApiClient implements AutoCloseable {
                 HttpResponse.BodyHandlers.ofString(StandardCharsets.UTF_8)
             );
             if (response.statusCode() >= 400) {
-                throw parseProblemException(response.statusCode(), response.body());
+                throw parseProblemException(
+                    response.statusCode(),
+                    response.body(),
+                    response.headers().firstValue("ETag").orElse(null)
+                );
             }
             T parsed = canonicalizer.wireMapper().readValue(response.body(), responseType);
             String etag = response.headers().firstValue("ETag").orElse(null);
@@ -2446,6 +2505,7 @@ public final class DesktopApiClient implements AutoCloseable {
         if (authenticated) {
             String token = accessTokenSupplier.get()
                 .filter(val -> !val.isBlank())
+                .filter(val -> !PlatformSecretStoreCredentialVault.REFRESH_REQUIRED_SENTINEL.equals(val))
                 .orElseThrow(() -> new ApiProblemException(
                     401,
                     "MC-AUTH-REQUIRED",
@@ -2464,9 +2524,11 @@ public final class DesktopApiClient implements AutoCloseable {
         return builder;
     }
 
-    private ApiProblemException parseProblemException(int statusCode, String rawBody) {
+    private ApiProblemException parseProblemException(int statusCode, String rawBody, String responseEtagHeader) {
         if (rawBody == null || rawBody.isBlank()) {
-            return new ApiProblemException(statusCode, null, null, "HTTP " + statusCode, "", Map.of());
+            return new ApiProblemException(
+                statusCode, null, null, "HTTP " + statusCode, "", Map.of(), null, responseEtagHeader, List.of()
+            );
         }
         try {
             JsonNode root = canonicalizer.wireMapper().readTree(rawBody);
@@ -2481,9 +2543,77 @@ public final class DesktopApiClient implements AutoCloseable {
                     fieldErrors.put(entry.getKey(), entry.getValue().asString(""));
                 }
             }
-            return new ApiProblemException(statusCode, code, errorCode, title, detail, fieldErrors);
+            String conflictServerEtag = responseEtagHeader;
+            UiPreferencesEnvelopeDto conflictEnvelope = null;
+            List<String> conflictingFields = new ArrayList<>();
+
+            JsonNode conflictingNode = root.get("conflictingFields");
+            if (conflictingNode != null && conflictingNode.isArray()) {
+                for (int i = 0; i < conflictingNode.size(); i++) {
+                    String f = conflictingNode.get(i).asString(null);
+                    if (f != null && !f.isBlank()) {
+                        conflictingFields.add(f);
+                    }
+                }
+            }
+
+            JsonNode currentNode = root.get("current");
+            if (currentNode != null && currentNode.isObject()) {
+                String currentEtag = textOrNull(currentNode, "etag");
+                if (currentEtag != null && !currentEtag.isBlank()) {
+                    conflictServerEtag = currentEtag;
+                }
+                conflictEnvelope = tryParsePreferenceEnvelope(
+                    currentNode.get("preferences"),
+                    textOrNull(currentNode, "revision"),
+                    textOrNull(currentNode, "subjectScope")
+                );
+            }
+            if (conflictEnvelope == null) {
+                String serverEtag = textOrNull(root, "serverEtag");
+                if (serverEtag != null && !serverEtag.isBlank()) {
+                    conflictServerEtag = serverEtag;
+                }
+                conflictEnvelope = tryParsePreferenceEnvelope(
+                    root.get("serverCurrent"),
+                    textOrNull(root, "serverRevision"),
+                    textOrNull(root, "subjectScope")
+                );
+            }
+            return new ApiProblemException(
+                statusCode,
+                code,
+                errorCode,
+                title,
+                detail,
+                fieldErrors,
+                conflictEnvelope,
+                conflictServerEtag,
+                conflictingFields
+            );
         } catch (JacksonException ignored) {
-            return new ApiProblemException(statusCode, null, null, "HTTP " + statusCode, rawBody, Map.of());
+            return new ApiProblemException(
+                statusCode, null, null, "HTTP " + statusCode, rawBody, Map.of(), null, responseEtagHeader, List.of()
+            );
+        }
+    }
+
+    private UiPreferencesEnvelopeDto tryParsePreferenceEnvelope(
+        JsonNode prefsNode,
+        String revision,
+        String subjectScope
+    ) {
+        if (prefsNode == null || prefsNode.isNull() || revision == null || subjectScope == null) {
+            return null;
+        }
+        try {
+            UiPreferencesV2Dto prefs = canonicalizer.wireMapper().treeToValue(prefsNode, UiPreferencesV2Dto.class);
+            if (prefs == null) {
+                return null;
+            }
+            return new UiPreferencesEnvelopeDto(prefs, revision, subjectScope);
+        } catch (Exception ignored) {
+            return null;
         }
     }
 

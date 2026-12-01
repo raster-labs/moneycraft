@@ -17,6 +17,7 @@ import {
   ShortcutCommandRegistry,
   asciiPair,
 } from '../../../core/keyboard/shortcut-command.registry';
+import { EditorDraftCoordinatorService } from '../../../state/editor-draft-coordinator.service';
 import {
   MAX_NAVIGATION_STACK_DEPTH,
   NavigationStackStore,
@@ -238,22 +239,29 @@ export const GOTO_DESTINATIONS: readonly GoToDestination[] = [
 export class GoToPaletteComponent {
   readonly navStack = inject(NavigationStackStore);
   private readonly shortcutRegistry = inject(ShortcutCommandRegistry);
+  private readonly draftCoordinator = inject(EditorDraftCoordinatorService);
   private readonly router = inject(Router);
   private readonly destroyRef = inject(DestroyRef);
 
   readonly isOpen = input.required<boolean>();
   readonly mode = input<'GO_TO' | 'SWITCH_TO'>('GO_TO');
+  readonly originActiveElementId = input<string | null>(null);
+  readonly originScrollTop = input<number | null>(null);
   readonly closed = output<void>();
 
   private readonly searchInputRef = viewChild<ElementRef<HTMLInputElement>>('searchInput');
   private modalHandle: ActiveModalContextHandle | null = null;
+  private capturedOriginFocus: {
+    readonly activeElementId: string | null;
+    readonly scrollTop: number;
+  } | null = null;
 
   readonly maxDepth = MAX_NAVIGATION_STACK_DEPTH;
   readonly filterQuery = signal<string>('');
   readonly selectedIndex = signal<number>(0);
 
   readonly closeHint = computed(() =>
-    this.shortcutRegistry.effectiveActionHint('message.details', 'editor.close', asciiPair('C/c')),
+    this.shortcutRegistry.effectiveActionHint('nav.goTo', 'editor.close', asciiPair('C/c')),
   );
 
   readonly filteredDestinations = computed(() => {
@@ -269,20 +277,22 @@ export class GoToPaletteComponent {
   constructor() {
     effect(() => {
       if (this.isOpen()) {
+        // GAP-W1-WEB-004: Capture originating element BEFORE moving focus into #searchInput
+        this.capturedOriginFocus = this.navStack.captureOriginFocusContext();
         this.filterQuery.set('');
         this.selectedIndex.set(0);
         this.releaseModal();
         this.modalHandle = this.shortcutRegistry.openModalContext(
           [
             {
-              contextId: 'message.details',
+              contextId: 'nav.goTo',
               locale: 'en-GB',
               commandId: 'editor.close',
               label: 'Close',
               letterPair: asciiPair('C/c'),
               permissionRef: 'authenticated',
               effect: 'Close Go To palette without abandoning draft.',
-              normalActivation: () => this.closed.emit(),
+              normalActivation: () => this.dismissPalette(),
               iconSemanticId: 'mc.icon.close',
               stateTokenRole: 'action.secondary',
             },
@@ -312,7 +322,7 @@ export class GoToPaletteComponent {
     if (event.key === 'Escape') {
       event.preventDefault();
       event.stopPropagation();
-      this.closed.emit();
+      this.dismissPalette();
       return;
     }
 
@@ -343,24 +353,46 @@ export class GoToPaletteComponent {
 
   activateDestination(dest: GoToDestination): void {
     if (this.mode() === 'GO_TO') {
+      const originId =
+        this.originActiveElementId() ?? this.capturedOriginFocus?.activeElementId ?? null;
+      const originScroll =
+        this.originScrollTop() ?? this.capturedOriginFocus?.scrollTop ?? 0;
       const pushed = this.navStack.push({
         title: dest.title,
         route: dest.route,
         params: dest.params ?? {},
+        activeElementId: originId,
+        scrollTop: originScroll,
       });
       if (pushed) {
+        this.capturedOriginFocus = null;
         this.closed.emit();
       }
       return;
     }
 
+    // GAP-W1-WEB-002: Ctrl+G Switch To MUST pass through editor.dirty guard when a draft is dirty.
+    this.capturedOriginFocus = null;
     this.closed.emit();
-    void this.router.navigate([dest.route], { queryParams: dest.params });
+    this.draftCoordinator.requestGuardedNavigation(() => {
+      this.navStack.clear();
+      void this.router.navigate([dest.route], { queryParams: dest.params });
+    });
   }
 
   onBackdropClick(event: MouseEvent): void {
     if (event.target === event.currentTarget) {
-      this.closed.emit();
+      this.dismissPalette();
+    }
+  }
+
+  private dismissPalette(): void {
+    const originId =
+      this.originActiveElementId() ?? this.capturedOriginFocus?.activeElementId ?? null;
+    this.capturedOriginFocus = null;
+    this.closed.emit();
+    if (originId) {
+      this.navStack.restoreFocusById(originId);
     }
   }
 

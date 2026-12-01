@@ -31,6 +31,17 @@ public final class ContextualHelpCatalog {
         registerEntry(new HelpEntry(
             "HELP-110-026",
             "en-GB",
+            "Keyboard shortcuts and function bar reference",
+            "keyboardShortcuts",
+            "Navigate MoneyCraft mouselessly using TallyPrime 7.2 chords (F1-F12, Alt+G Go To, Ctrl+G Switch To, Alt+F SmartFind, Ctrl+A Accept, and 6-layer Escape).",
+            "Single-underline top menus use Alt+K/Y/Z/O/E/M/P. Voucher types use F4-F10, Alt+F5-F9, and Ctrl+F5-F9. "
+                + "Inside modals, press bracketed [X] action letters in CHARACTER mode or qualified chords in MODIFIER mode. "
+                + "Press Escape to unwind Help -> Dropdown -> Modal -> Alt+G Stack -> Gateway -> Dirty Guard.",
+            "All users"
+        ));
+        registerEntry(new HelpEntry(
+            "HELP-110-027",
+            "en-GB",
             "Local printers, scales and barcode workflows",
             "localDevices",
             "Bind only admitted printer, serial scale and barcode profiles; spool acceptance is not physical paper completion.",

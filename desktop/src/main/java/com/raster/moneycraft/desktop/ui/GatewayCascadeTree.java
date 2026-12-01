@@ -121,32 +121,50 @@ public final class GatewayCascadeTree {
         return new DrillOutcome(false, node.targetActionId(), breadcrumbPath() + " > " + node.label());
     }
 
-    private static List<MenuNode> buildGatewayRootItems() {
-        List<MenuNode> createAndAlterChildren = List.of(
+    private static List<MenuNode> buildMasterCategoryChildren(String masterPrefix, String statutoryPrefix) {
+        return List.of(
             MenuNode.branch('A', "Accounting Masters", List.of(
-                MenuNode.leaf('G', "Group", "MASTER:GROUP"),
-                MenuNode.leaf('L', "Ledger", "MASTER:LEDGER"),
-                MenuNode.leaf('C', "Currency", "MASTER:CURRENCY"),
-                MenuNode.leaf('F', "Forex Rates", "MASTER:FOREX_RATES"),
-                MenuNode.leaf('O', "Cost Category", "MASTER:COST_CATEGORY"),
-                MenuNode.leaf('E', "Cost Centre", "MASTER:COST_CENTRE"),
-                MenuNode.leaf('V', "Voucher Type", "MASTER:VOUCHER_TYPE")
+                MenuNode.leaf('G', "Group", masterPrefix + "GROUP"),
+                MenuNode.leaf('L', "Ledger", masterPrefix + "LEDGER"),
+                MenuNode.leaf('C', "Currency", masterPrefix + "CURRENCY"),
+                MenuNode.leaf('F', "Forex Rates", masterPrefix + "FOREX_RATES"),
+                MenuNode.leaf('O', "Cost Category", masterPrefix + "COST_CATEGORY"),
+                MenuNode.leaf('E', "Cost Centre", masterPrefix + "COST_CENTRE"),
+                MenuNode.leaf('V', "Voucher Type", masterPrefix + "VOUCHER_TYPE")
             )),
             MenuNode.branch('I', "Inventory Masters", List.of(
-                MenuNode.leaf('G', "Stock Group", "MASTER:STOCK_GROUP"),
-                MenuNode.leaf('C', "Stock Category", "MASTER:STOCK_CATEGORY"),
-                MenuNode.leaf('I', "Stock Item", "MASTER:STOCK_ITEM"),
-                MenuNode.leaf('U', "Unit (UOM)", "MASTER:UOM"),
-                MenuNode.leaf('L', "Godown / Location", "MASTER:GODOWN"),
-                MenuNode.leaf('P', "Price Levels & Price List", "MASTER:PRICE_LIST"),
-                MenuNode.leaf('B', "Bill of Materials (BOM)", "MASTER:BOM")
+                MenuNode.leaf('G', "Stock Group", masterPrefix + "STOCK_GROUP"),
+                MenuNode.leaf('C', "Stock Category", masterPrefix + "STOCK_CATEGORY"),
+                MenuNode.leaf('I', "Stock Item", masterPrefix + "STOCK_ITEM"),
+                MenuNode.leaf('U', "Unit (UOM)", masterPrefix + "UOM"),
+                MenuNode.leaf('L', "Godown / Location", masterPrefix + "GODOWN"),
+                MenuNode.leaf('P', "Price Levels & Price List", masterPrefix + "PRICE_LIST"),
+                MenuNode.leaf('B', "Bill of Materials (BOM)", masterPrefix + "BOM")
             )),
             MenuNode.branch('S', "Statutory Masters & Details", List.of(
-                MenuNode.leaf('G', "GST Registrations (Multi-GSTIN)", "STATUTORY:GST_REGISTRATIONS"),
-                MenuNode.leaf('D', "Company GST Details", "STATUTORY:GST_DETAILS"),
-                MenuNode.leaf('T', "TDS Nature of Payment", "STATUTORY:TDS_NATURE"),
-                MenuNode.leaf('P', "Company PAN / CIN Details", "STATUTORY:COMPANY_PAN_CIN")
+                MenuNode.leaf('G', "GST Registrations (Multi-GSTIN)", statutoryPrefix + "GST_REGISTRATIONS"),
+                MenuNode.leaf('D', "Company GST Details", statutoryPrefix + "GST_DETAILS"),
+                MenuNode.leaf('T', "TDS Nature of Payment", statutoryPrefix + "TDS_NATURE"),
+                MenuNode.leaf('P', "Company PAN / CIN Details", statutoryPrefix + "COMPANY_PAN_CIN")
             ))
+        );
+    }
+
+    private static List<MenuNode> buildGatewayRootItems() {
+        List<MenuNode> createChildren = buildMasterCategoryChildren("MASTER_CREATE:", "STATUTORY_CREATE:");
+        List<MenuNode> alterChildren = buildMasterCategoryChildren("MASTER_ALTER:", "STATUTORY_ALTER:");
+        List<MenuNode> exploreChildren = buildMasterCategoryChildren("MASTER:", "STATUTORY:");
+
+        List<MenuNode> statutoryReportsChildren = List.of(
+            MenuNode.leaf('1', "GSTR-1", "STAT_REPORT:GSTR_1"),
+            MenuNode.leaf('2', "GSTR-2B Reconciliation", "STAT_REPORT:GSTR_2B"),
+            MenuNode.leaf('I', "IMS Inward Workbench", "STAT_REPORT:IMS"),
+            MenuNode.leaf('3', "GSTR-3B", "STAT_REPORT:GSTR_3B"),
+            MenuNode.leaf('9', "One-Click GSTR-9 Annual", "STAT_REPORT:GSTR_9"),
+            MenuNode.leaf('E', "e-Invoice Register", "STAT_REPORT:EINVOICE"),
+            MenuNode.leaf('W', "e-Way Bill Register", "STAT_REPORT:EWAY_BILL"),
+            MenuNode.leaf('Q', "Form 26Q Quarterly TDS", "STAT_REPORT:TDS_26Q"),
+            MenuNode.leaf('C', "Challan ITNS 281 Register", "STAT_REPORT:TDS_CHALLAN")
         );
 
         List<MenuNode> displayMoreChildren = List.of(
@@ -193,17 +211,7 @@ public final class GatewayCascadeTree {
                 MenuNode.leaf('Q', "Stock Query", "INV_STMT:STOCK_QUERY"),
                 MenuNode.leaf('B', "BOM Cost Estimation", "INV_STMT:BOM_ESTIMATION")
             )),
-            MenuNode.branch('O', "Statutory Reports", List.of(
-                MenuNode.leaf('1', "GSTR-1", "STAT_REPORT:GSTR_1"),
-                MenuNode.leaf('2', "GSTR-2B Reconciliation", "STAT_REPORT:GSTR_2B"),
-                MenuNode.leaf('I', "IMS Inward Workbench", "STAT_REPORT:IMS"),
-                MenuNode.leaf('3', "GSTR-3B", "STAT_REPORT:GSTR_3B"),
-                MenuNode.leaf('9', "One-Click GSTR-9 Annual", "STAT_REPORT:GSTR_9"),
-                MenuNode.leaf('E', "e-Invoice Register", "STAT_REPORT:EINVOICE"),
-                MenuNode.leaf('W', "e-Way Bill Register", "STAT_REPORT:EWAY_BILL"),
-                MenuNode.leaf('Q', "Form 26Q Quarterly TDS", "STAT_REPORT:TDS_26Q"),
-                MenuNode.leaf('C', "Challan ITNS 281 Register", "STAT_REPORT:TDS_CHALLAN")
-            )),
+            MenuNode.branch('O', "Statutory Reports", statutoryReportsChildren),
             MenuNode.branch('X', "Exception Reports", List.of(
                 MenuNode.leaf('S', "Negative Stock", "EXCEPTION:NEGATIVE_STOCK"),
                 MenuNode.leaf('L', "Negative Ledgers", "EXCEPTION:NEGATIVE_LEDGERS"),
@@ -225,11 +233,11 @@ public final class GatewayCascadeTree {
 
         List<MenuNode> chartOfAccountsChildren = new ArrayList<>();
         chartOfAccountsChildren.add(MenuNode.leaf('T', "Chart of Accounts Tree Explorer", "MASTER:COA_TREE"));
-        chartOfAccountsChildren.addAll(createAndAlterChildren);
+        chartOfAccountsChildren.addAll(exploreChildren);
 
         return List.of(
-            MenuNode.branch('C', "Create", createAndAlterChildren),
-            MenuNode.branch('A', "Alter", createAndAlterChildren),
+            MenuNode.branch('C', "Create", createChildren),
+            MenuNode.branch('A', "Alter", alterChildren),
             MenuNode.branch('H', "Chart of Accounts", List.copyOf(chartOfAccountsChildren)),
             MenuNode.leaf('V', "Vouchers", MoneyCraftDesktopFrame.VIEW_VOUCHER_ENTRY),
             MenuNode.leaf('K', "Day Book", MoneyCraftDesktopFrame.VIEW_DAY_BOOK),
@@ -253,7 +261,8 @@ public final class GatewayCascadeTree {
             MenuNode.leaf('P', "Profit & Loss A/c", "REPORT:PROFIT_AND_LOSS"),
             MenuNode.leaf('S', "Stock Summary", "REPORT:STOCK_SUMMARY"),
             MenuNode.leaf('R', "Ratio Analysis", "REPORT:RATIO_ANALYSIS"),
-            MenuNode.branch('D', "Display More Reports", displayMoreChildren)
+            MenuNode.branch('D', "Display More Reports", displayMoreChildren),
+            MenuNode.branch('O', "Statutory Reports", statutoryReportsChildren)
         );
     }
 

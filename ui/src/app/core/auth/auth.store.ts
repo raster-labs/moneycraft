@@ -1,9 +1,14 @@
 import { HttpClient } from '@angular/common/http';
 import { Injectable, computed, inject, signal } from '@angular/core';
 import { firstValueFrom } from 'rxjs';
+import { CompanyContextStore } from '../../state/company-context.store';
+import { NavigationStackStore } from '../../state/navigation-stack.store';
+import { SmartFindStore } from '../../state/smart-find.store';
+import { EtagCacheService } from '../http/etag.interceptor';
 import { RuntimeConfigService } from '../http/runtime-config.service';
 import { ShortcutCommandRegistry } from '../keyboard/shortcut-command.registry';
 import { UiPreferencesService } from '../preferences/ui-preferences.service';
+import { clearPendingNativeAuthorize } from './native-authorize.util';
 
 export type SystemRole = 'INSTALLATION_OWNER' | 'SECURITY_AUDITOR' | 'SYSTEM_OPERATOR';
 
@@ -59,6 +64,12 @@ export class AuthStore {
   private readonly runtimeConfig = inject(RuntimeConfigService);
   private readonly shortcutRegistry = inject(ShortcutCommandRegistry);
   private readonly uiPreferences = inject(UiPreferencesService);
+  private readonly companyContext = inject(CompanyContextStore);
+  private readonly navStack = inject(NavigationStackStore);
+  private readonly smartFind = inject(SmartFindStore);
+  private readonly etagCache = inject(EtagCacheService);
+
+  private lastResolvedPrincipalId: string | null = null;
 
   private readonly principalSignal = signal<AuthenticatedPrincipal | null>(null);
   private readonly sessionCheckedSignal = signal<boolean>(false);
@@ -98,12 +109,21 @@ export class AuthStore {
   });
 
   setAuthenticatedPrincipal(principal: AuthenticatedPrincipal | null): void {
+    const prevPrincipalId = this.lastResolvedPrincipalId;
+    const nextPrincipalId = principal?.principalId ?? null;
+    if (
+      nextPrincipalId === null ||
+      (prevPrincipalId !== null && prevPrincipalId !== nextPrincipalId)
+    ) {
+      this.resetTenantAndTransientState();
+    }
+    this.lastResolvedPrincipalId = nextPrincipalId;
     this.principalSignal.set(principal);
     this.sessionCheckedSignal.set(true);
     this.errorSignal.set(null);
-    this.shortcutRegistry.syncAuthenticatedPrincipal(principal?.principalId ?? null);
-    if (principal?.principalId) {
-      void this.uiPreferences.onAuthenticatedSessionResolved(principal.principalId);
+    this.shortcutRegistry.syncAuthenticatedPrincipal(nextPrincipalId);
+    if (nextPrincipalId) {
+      void this.uiPreferences.onAuthenticatedSessionResolved(nextPrincipalId);
     } else {
       this.uiPreferences.handleLogoutOrSessionExpiry();
     }
@@ -135,15 +155,25 @@ export class AuthStore {
           withCredentials: true,
         }),
       );
+      const nextId = me?.principalId ?? null;
+      if (
+        nextId === null ||
+        (this.lastResolvedPrincipalId !== null && this.lastResolvedPrincipalId !== nextId)
+      ) {
+        this.resetTenantAndTransientState();
+      }
+      this.lastResolvedPrincipalId = nextId;
       this.principalSignal.set(me);
       this.sessionCheckedSignal.set(true);
       this.errorSignal.set(null);
-      this.shortcutRegistry.syncAuthenticatedPrincipal(me?.principalId ?? null);
-      void this.uiPreferences.onAuthenticatedSessionResolved(me?.principalId ?? null);
+      this.shortcutRegistry.syncAuthenticatedPrincipal(nextId);
+      void this.uiPreferences.onAuthenticatedSessionResolved(nextId);
       return me;
     } catch {
+      this.lastResolvedPrincipalId = null;
       this.principalSignal.set(null);
       this.sessionCheckedSignal.set(true);
+      this.resetTenantAndTransientState();
       this.shortcutRegistry.syncAuthenticatedPrincipal(null);
       this.uiPreferences.handleLogoutOrSessionExpiry();
       return null;
@@ -163,6 +193,13 @@ export class AuthStore {
           { withCredentials: true },
         ),
       );
+      if (
+        this.lastResolvedPrincipalId !== null &&
+        this.lastResolvedPrincipalId !== principal.principalId
+      ) {
+        this.resetTenantAndTransientState();
+      }
+      this.lastResolvedPrincipalId = principal.principalId;
       this.principalSignal.set(principal);
       this.sessionCheckedSignal.set(true);
       this.shortcutRegistry.syncAuthenticatedPrincipal(principal.principalId);
@@ -186,11 +223,21 @@ export class AuthStore {
     } catch {
       // Clear local session state regardless of server error
     } finally {
+      this.lastResolvedPrincipalId = null;
       this.principalSignal.set(null);
+      this.resetTenantAndTransientState();
+      clearPendingNativeAuthorize();
       this.shortcutRegistry.syncAuthenticatedPrincipal(null);
       this.uiPreferences.handleLogoutOrSessionExpiry();
       this.loadingSignal.set(false);
     }
+  }
+
+  private resetTenantAndTransientState(): void {
+    this.companyContext.resetForLogout();
+    this.navStack.clear();
+    this.smartFind.reset();
+    this.etagCache.clear();
   }
 
   async loadPublicOidcIssuers(): Promise<readonly OidcIssuerInfo[]> {
@@ -244,6 +291,13 @@ export class AuthStore {
           { withCredentials: true },
         ),
       );
+      if (
+        this.lastResolvedPrincipalId !== null &&
+        this.lastResolvedPrincipalId !== principal.principalId
+      ) {
+        this.resetTenantAndTransientState();
+      }
+      this.lastResolvedPrincipalId = principal.principalId;
       this.principalSignal.set(principal);
       this.sessionCheckedSignal.set(true);
       this.shortcutRegistry.syncAuthenticatedPrincipal(principal.principalId);

@@ -2,18 +2,30 @@ import {
   ChangeDetectionStrategy,
   Component,
   DestroyRef,
+  ElementRef,
   OnInit,
   computed,
   inject,
   signal,
+  viewChild,
 } from '@angular/core';
 import { FormsModule } from '@angular/forms';
 import { ActivatedRoute, Router, RouterLink } from '@angular/router';
 import { AuthStore } from '../../core/auth/auth.store';
+import {
+  consumePendingNativeAuthorize,
+  persistPendingNativeAuthorize,
+  validateNativeAuthorizeTarget,
+} from '../../core/auth/native-authorize.util';
 import { PasskeyService } from '../../core/auth/passkey.service';
 import { RuntimeConfigService } from '../../core/http/runtime-config.service';
-import { ShortcutCommandRegistry } from '../../core/keyboard/shortcut-command.registry';
+import {
+  ActiveModalContextHandle,
+  ShortcutCommandRegistry,
+  asciiPair,
+} from '../../core/keyboard/shortcut-command.registry';
 import { CodeBadgeComponent } from '../../shared/components/code-badge/code-badge.component';
+import { ContextualHelpService } from '../../shared/components/contextual-help/contextual-help.service';
 import { HelpPanelComponent } from '../../shared/components/contextual-help/help-panel.component';
 import { KeyboardSettingsModalComponent } from '../../shared/components/keyboard-settings-modal/keyboard-settings-modal.component';
 import { SemanticIconComponent } from '../../shared/components/semantic-icon/semantic-icon.component';
@@ -46,6 +58,14 @@ import { GridCellNavDirective } from '../../shared/directives/grid-cell-nav.dire
             <button
               type="button"
               class="mc-btn mc-btn-secondary mc-kbd-trigger-btn"
+              data-testid="login-commands-btn"
+              (click)="openLoginCommandsModal()"
+            >
+              <span>Commands</span>
+            </button>
+            <button
+              type="button"
+              class="mc-btn mc-btn-secondary mc-kbd-trigger-btn"
               data-testid="login-api-config-toggle-btn"
               (click)="toggleApiConfigPanel()"
             >
@@ -60,7 +80,7 @@ import { GridCellNavDirective } from '../../shared/directives/grid-cell-nav.dire
               <mc-icon name="keyboard" [size]="16" />
               <span>Keyboard settings</span>
             </button>
-            <span class="mc-badge mc-badge-slate">v1.0.0</span>
+            <span class="mc-badge mc-badge-slate">v1.1.0</span>
           </div>
         </div>
 
@@ -231,6 +251,70 @@ import { GridCellNavDirective } from '../../shared/directives/grid-cell-nav.dire
         </div>
       </div>
 
+      @if (loginCommandsOpen()) {
+        <div
+          class="mc-modal-backdrop"
+          role="dialog"
+          aria-modal="true"
+          aria-label="Sign-In Commands Menu"
+          data-testid="login-commands-modal"
+          (click)="closeLoginCommandsModal()"
+        >
+          <div
+            class="mc-modal-dialog mc-login-commands-dialog"
+            (click)="$event.stopPropagation()"
+            (keydown.escape)="closeLoginCommandsModal()"
+          >
+            <div class="mc-modal-header">
+              <span>Commands</span>
+              <button
+                type="button"
+                class="mc-btn mc-btn-secondary"
+                data-testid="login-commands-close-btn"
+                (click)="closeLoginCommandsModal()"
+              >
+                <mc-icon name="close" [size]="16" />
+                <span>Close</span>
+                @if (loginCommandHint('editor.close', 'C/c'); as hint) {
+                  <span class="mc-action-key-badge" aria-hidden="true">[{{ hint }}]</span>
+                }
+              </button>
+            </div>
+            <div class="mc-modal-body mc-login-commands-body">
+              <input
+                #loginCommandsSearch
+                type="text"
+                class="mc-input"
+                data-testid="login-commands-search"
+                [ngModel]="loginCommandsQuery()"
+                (ngModelChange)="loginCommandsQuery.set($event)"
+                placeholder="Filter sign-in commands..."
+                aria-label="Filter sign-in commands"
+              />
+              <ul class="mc-login-commands-list">
+                @for (item of filteredLoginCommands(); track item.id) {
+                  <li>
+                    <button
+                      type="button"
+                      class="mc-btn mc-btn-secondary mc-login-cmd-row"
+                      [attr.data-testid]="'login-cmd-' + item.id"
+                      (click)="executeLoginCommand(item.id)"
+                    >
+                      <span>{{ item.label }}</span>
+                      @if (loginCommandHint(item.commandId, item.pairSpec); as hint) {
+                        <span class="mc-action-key-badge" aria-hidden="true">[{{ hint }}]</span>
+                      }
+                    </button>
+                  </li>
+                } @empty {
+                  <li class="mc-empty-records">No matching commands</li>
+                }
+              </ul>
+            </div>
+          </div>
+        </div>
+      }
+
       <mc-keyboard-settings-modal />
       <mc-help-panel />
     </div>
@@ -379,6 +463,30 @@ import { GridCellNavDirective } from '../../shared/directives/grid-cell-nav.dire
       font-weight: 600;
       text-decoration: none;
     }
+
+    .mc-login-commands-dialog {
+      width: min(440px, 94vw);
+    }
+
+    .mc-login-commands-body {
+      display: flex;
+      flex-direction: column;
+      gap: var(--mc-space-2);
+    }
+
+    .mc-login-commands-list {
+      list-style: none;
+      margin: 0;
+      padding: 0;
+      display: flex;
+      flex-direction: column;
+      gap: 6px;
+    }
+
+    .mc-login-cmd-row {
+      width: 100%;
+      justify-content: space-between;
+    }
   `,
 })
 export class LoginComponent implements OnInit {
@@ -386,9 +494,14 @@ export class LoginComponent implements OnInit {
   readonly passkeyService = inject(PasskeyService);
   readonly runtimeConfig = inject(RuntimeConfigService);
   readonly shortcutRegistry = inject(ShortcutCommandRegistry);
+  readonly contextualHelp = inject(ContextualHelpService);
   private readonly router = inject(Router);
   private readonly route = inject(ActivatedRoute, { optional: true });
   private readonly destroyRef = inject(DestroyRef);
+
+  private readonly loginCommandsSearchRef =
+    viewChild<ElementRef<HTMLInputElement>>('loginCommandsSearch');
+  private loginCommandsModalHandle: ActiveModalContextHandle | null = null;
 
   username = '';
   password = '';
@@ -399,6 +512,28 @@ export class LoginComponent implements OnInit {
   readonly apiConfigOpen = signal<boolean>(false);
   readonly apiConfigMessage = signal<string | null>(null);
   readonly errorMessage = signal<string | null>(null);
+  readonly loginCommandsOpen = signal<boolean>(false);
+  readonly loginCommandsQuery = signal<string>('');
+
+  private readonly loginCommandEntries: readonly {
+    readonly id: 'keyboard' | 'help' | 'server' | 'setup';
+    readonly commandId: string;
+    readonly label: string;
+    readonly pairSpec: 'K/k' | 'H/h' | 'S/s' | 'U/u';
+  }[] = [
+    { id: 'keyboard', commandId: 'keyboard.open', label: 'Appearance, Text Scale & Keyboard Settings', pairSpec: 'K/k' },
+    { id: 'help', commandId: 'help.open', label: 'Contextual Help (F1)', pairSpec: 'H/h' },
+    { id: 'server', commandId: 'server.config', label: 'Backend API Server (IP & Port)', pairSpec: 'S/s' },
+    { id: 'setup', commandId: 'setup.open', label: 'First-Run Setup Ceremony', pairSpec: 'U/u' },
+  ];
+
+  readonly filteredLoginCommands = computed(() => {
+    const q = this.loginCommandsQuery().trim().toLowerCase();
+    if (!q) {
+      return this.loginCommandEntries;
+    }
+    return this.loginCommandEntries.filter((c) => c.label.toLowerCase().includes(q));
+  });
 
   readonly enabledOidcIssuers = computed(() =>
     this.authStore.oidcIssuers().filter((issuer) => issuer.enabled !== false && issuer.issuerId.length > 0),
@@ -406,12 +541,137 @@ export class LoginComponent implements OnInit {
 
   ngOnInit(): void {
     this.syncApiFieldsFromRuntimeConfig();
+    this.captureNativeAuthorizeFromQuery();
     void this.authStore.loadPublicOidcIssuers();
 
-    const dispose = this.shortcutRegistry.bindHandler('screen.accept', 'SCREEN', () => {
-      void this.signInWithPassword();
+    const disposers = [
+      this.shortcutRegistry.bindHandler('screen.accept', 'SCREEN', () => {
+        void this.signInWithPassword();
+      }),
+      this.shortcutRegistry.bindHandler('commands.menu', 'SCREEN', () => {
+        this.openLoginCommandsModal();
+      }),
+      this.shortcutRegistry.bindHandler('help.contextual', 'SCREEN', () => {
+        this.contextualHelp.openHelpPanel('HELP-110-023', { controlName: 'Sign-in screen' });
+      }),
+      this.shortcutRegistry.bindHandler(
+        'nav.escape',
+        'MODAL',
+        () => {
+          if (this.loginCommandsOpen()) {
+            this.closeLoginCommandsModal();
+            return true;
+          }
+          return false;
+        },
+        () => this.loginCommandsOpen(),
+      ),
+    ];
+    this.destroyRef.onDestroy(() => {
+      for (const dispose of disposers) {
+        dispose();
+      }
+      this.closeLoginCommandsModal();
     });
-    this.destroyRef.onDestroy(dispose);
+  }
+
+  loginCommandHint(
+    commandId: string,
+    pairSpec: 'K/k' | 'H/h' | 'S/s' | 'U/u' | 'C/c',
+  ): string | null {
+    return this.shortcutRegistry.effectiveActionHint('commands.menu', commandId, asciiPair(pairSpec));
+  }
+
+  openLoginCommandsModal(): void {
+    this.loginCommandsQuery.set('');
+    this.loginCommandsOpen.set(true);
+    this.loginCommandsModalHandle?.close();
+    this.loginCommandsModalHandle = this.shortcutRegistry.openModalContext([
+      {
+        contextId: 'commands.menu',
+        locale: 'en-GB',
+        commandId: 'keyboard.open',
+        label: 'Keyboard settings',
+        letterPair: asciiPair('K/k'),
+        permissionRef: 'public',
+        effect: 'Open Appearance, Text Scale & Keyboard settings.',
+        normalActivation: () => this.executeLoginCommand('keyboard'),
+        iconSemanticId: 'mc.icon.keyboard',
+        stateTokenRole: 'action.secondary',
+      },
+      {
+        contextId: 'commands.menu',
+        locale: 'en-GB',
+        commandId: 'help.open',
+        label: 'Contextual Help',
+        letterPair: asciiPair('H/h'),
+        permissionRef: 'public',
+        effect: 'Open sign-in contextual help.',
+        normalActivation: () => this.executeLoginCommand('help'),
+        iconSemanticId: 'mc.icon.details',
+        stateTokenRole: 'action.secondary',
+      },
+      {
+        contextId: 'commands.menu',
+        locale: 'en-GB',
+        commandId: 'server.config',
+        label: 'Server IP & Port',
+        letterPair: asciiPair('S/s'),
+        permissionRef: 'public',
+        effect: 'Toggle backend server endpoint configuration.',
+        normalActivation: () => this.executeLoginCommand('server'),
+        iconSemanticId: null,
+        stateTokenRole: 'action.secondary',
+      },
+      {
+        contextId: 'commands.menu',
+        locale: 'en-GB',
+        commandId: 'setup.open',
+        label: 'First-Run Setup',
+        letterPair: asciiPair('U/u'),
+        permissionRef: 'public',
+        effect: 'Navigate to First-Run Setup Ceremony.',
+        normalActivation: () => this.executeLoginCommand('setup'),
+        iconSemanticId: null,
+        stateTokenRole: 'action.secondary',
+      },
+      {
+        contextId: 'commands.menu',
+        locale: 'en-GB',
+        commandId: 'editor.close',
+        label: 'Close',
+        letterPair: asciiPair('C/c'),
+        permissionRef: 'public',
+        effect: 'Close sign-in commands dialog.',
+        normalActivation: () => this.closeLoginCommandsModal(),
+        iconSemanticId: 'mc.icon.close',
+        stateTokenRole: 'action.secondary',
+      },
+    ]);
+    queueMicrotask(() => {
+      this.loginCommandsSearchRef()?.nativeElement.focus();
+    });
+  }
+
+  closeLoginCommandsModal(): void {
+    this.loginCommandsModalHandle?.close();
+    this.loginCommandsModalHandle = null;
+    this.loginCommandsOpen.set(false);
+  }
+
+  executeLoginCommand(id: 'keyboard' | 'help' | 'server' | 'setup'): void {
+    this.closeLoginCommandsModal();
+    if (id === 'keyboard') {
+      this.openKeyboardSettings();
+    } else if (id === 'help') {
+      this.contextualHelp.openHelpPanel('HELP-110-023', { controlName: 'Sign-in screen' });
+    } else if (id === 'server') {
+      if (!this.apiConfigOpen()) {
+        this.toggleApiConfigPanel();
+      }
+    } else if (id === 'setup') {
+      void this.router.navigateByUrl('/setup');
+    }
   }
 
   toggleApiConfigPanel(): void {
@@ -488,15 +748,26 @@ export class LoginComponent implements OnInit {
     window.location.assign(url);
   }
 
+  navigateToExternalOidcUrl(url: string): void {
+    window.location.assign(url);
+  }
+
+  private captureNativeAuthorizeFromQuery(): string | null {
+    const raw = this.route?.snapshot.queryParamMap.get('nativeAuthorize') ?? null;
+    const validated = validateNativeAuthorizeTarget(raw, this.runtimeConfig);
+    if (validated) {
+      persistPendingNativeAuthorize(validated);
+    }
+    return validated;
+  }
+
   private async completePostAuthenticationRedirect(): Promise<void> {
-    const nativeAuthorize = this.route?.snapshot.queryParamMap.get('nativeAuthorize')?.trim() ?? '';
-    if (
-      nativeAuthorize.startsWith('/api/v1/auth/native/authorize') &&
-      !nativeAuthorize.startsWith('//')
-    ) {
-      const targetUrl = this.runtimeConfig.hasCustomEndpointOverride()
-        ? this.runtimeConfig.url(nativeAuthorize.replace(/^\/api\/v1/, ''))
-        : nativeAuthorize;
+    const fromQuery = this.route?.snapshot.queryParamMap.get('nativeAuthorize') ?? null;
+    const fromStorage = consumePendingNativeAuthorize();
+    const targetUrl =
+      validateNativeAuthorizeTarget(fromQuery, this.runtimeConfig) ??
+      validateNativeAuthorizeTarget(fromStorage, this.runtimeConfig);
+    if (targetUrl) {
       this.navigateToNativeAuthorize(targetUrl);
       return;
     }
@@ -515,9 +786,10 @@ export class LoginComponent implements OnInit {
       return;
     }
     this.errorMessage.set(null);
+    this.captureNativeAuthorizeFromQuery();
     try {
       const authUrl = await this.authStore.initiateOidcLogin(issuer);
-      window.location.assign(authUrl);
+      this.navigateToExternalOidcUrl(authUrl);
     } catch (err: unknown) {
       this.errorMessage.set(err instanceof Error ? err.message : 'OIDC redirect failed.');
     }

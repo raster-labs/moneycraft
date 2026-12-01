@@ -42,6 +42,50 @@ public class CompanyService {
 
     private static final BigDecimal DEFAULT_EWAY_THRESHOLD = new BigDecimal("50000.00");
 
+    private static final Map<String, String> INDIAN_GST_STATE_NAMES = Map.ofEntries(
+        Map.entry("01", "Jammu and Kashmir"),
+        Map.entry("02", "Himachal Pradesh"),
+        Map.entry("03", "Punjab"),
+        Map.entry("04", "Chandigarh"),
+        Map.entry("05", "Uttarakhand"),
+        Map.entry("06", "Haryana"),
+        Map.entry("07", "Delhi"),
+        Map.entry("08", "Rajasthan"),
+        Map.entry("09", "Uttar Pradesh"),
+        Map.entry("10", "Bihar"),
+        Map.entry("11", "Sikkim"),
+        Map.entry("12", "Arunachal Pradesh"),
+        Map.entry("13", "Nagaland"),
+        Map.entry("14", "Manipur"),
+        Map.entry("15", "Mizoram"),
+        Map.entry("16", "Tripura"),
+        Map.entry("17", "Meghalaya"),
+        Map.entry("18", "Assam"),
+        Map.entry("19", "West Bengal"),
+        Map.entry("20", "Jharkhand"),
+        Map.entry("21", "Odisha"),
+        Map.entry("22", "Chhattisgarh"),
+        Map.entry("23", "Madhya Pradesh"),
+        Map.entry("24", "Gujarat"),
+        Map.entry("25", "Daman and Diu"),
+        Map.entry("26", "Dadra and Nagar Haveli and Daman and Diu"),
+        Map.entry("27", "Maharashtra"),
+        Map.entry("28", "Andhra Pradesh (Old)"),
+        Map.entry("29", "Karnataka"),
+        Map.entry("30", "Goa"),
+        Map.entry("31", "Lakshadweep"),
+        Map.entry("32", "Kerala"),
+        Map.entry("33", "Tamil Nadu"),
+        Map.entry("34", "Puducherry"),
+        Map.entry("35", "Andaman and Nicobar Islands"),
+        Map.entry("36", "Telangana"),
+        Map.entry("37", "Andhra Pradesh"),
+        Map.entry("38", "Ladakh"),
+        Map.entry("96", "Foreign Country"),
+        Map.entry("97", "Other Territory"),
+        Map.entry("99", "Centre Jurisdiction")
+    );
+
     private final AuthorityGuard authorityGuard;
     private final AuthService moneyCraftAuthService;
     private final RbacAuthorizationService rbacGuard;
@@ -158,7 +202,7 @@ public class CompanyService {
         CompanyDtos.CreateOrUpdateCompanyRequest request
     ) {
         authorityGuard.assertWritable();
-        NormalizedCompanySpec spec = validateAndNormalize(request);
+        NormalizedCompanySpec spec = validateAndNormalize(request, null);
 
         UUID installationId = moneyCraftAuthService.requireActiveInstallationId();
         UUID companyId = UUID.randomUUID();
@@ -200,7 +244,8 @@ public class CompanyService {
                     INSERT INTO mc_company (
                         id, code, legal_name, mailing_name, address_lines,
                         country_code, state_code, state_name, pincode,
-                        pan_siv, pan_plain_masked,
+                        telephone, email, website,
+                        pan_siv, pan_plain_masked, cin,
                         base_currency_code, base_currency_symbol, currency_scale,
                         books_beginning_from, financial_year_from,
                         maintain_accounts, bill_wise_enabled, cost_centres_enabled, interest_calculation_enabled,
@@ -216,7 +261,8 @@ public class CompanyService {
                     ) VALUES (
                         ?, ?, ?, ?, ?,
                         ?, ?, ?, ?,
-                        ?, ?,
+                        ?, ?, ?,
+                        ?, ?, ?,
                         ?, ?, ?,
                         ?, ?,
                         ?, ?, ?, ?,
@@ -240,8 +286,12 @@ public class CompanyService {
                     spec.stateCode(),
                     spec.stateName(),
                     spec.pinCode(),
+                    spec.telephone(),
+                    spec.email(),
+                    spec.website(),
                     storedPanSiv,
                     storedPanMask,
+                    spec.cin(),
                     spec.baseCurrencyCode(),
                     spec.currencySymbol(),
                     (short) spec.currencyScale(),
@@ -305,6 +355,7 @@ public class CompanyService {
                     companyId,
                     spec,
                     storedPanMask,
+                    null,
                     1L
                 );
 
@@ -363,8 +414,16 @@ public class CompanyService {
         authorityGuard.assertWritable();
         rbacGuard.requireCompanyRole(actor, companyId, Set.of(CompanyRole.COMPANY_ADMIN));
 
-        long expectedVersion = parseExpectedVersion(ifMatchHeader, request == null ? null : request.versionNo());
-        NormalizedCompanySpec spec = validateAndNormalize(request);
+        if (request == null) {
+            throw new MoneyCraftException(
+                HttpStatus.BAD_REQUEST,
+                "MC-COMPANY-INVALID",
+                "Missing Company Update Payload",
+                "Request body is required to alter a company."
+            );
+        }
+
+        long expectedVersion = parseExpectedVersion(ifMatchHeader, request.versionNo());
 
         CompanyDtos.CompanySummaryDto altered = businessTxTemplate.execute(tx -> {
             List<LockedCompanyState> lockedRows = businessJdbcTemplate.query(
@@ -398,9 +457,15 @@ public class CompanyService {
                     HttpStatus.PRECONDITION_FAILED,
                     "MC-CONCURRENCY-STALE-VERSION",
                     "Stale Resource Version (ETag Mismatch)",
-                    "Expected company version v" + expectedVersion + " but current version is v" + locked.versionNo() + "."
+                    "Expected company version v" + expectedVersion + " but current version is v" + locked.versionNo() + ".",
+                    Map.of(),
+                    Map.of("currentVersionNo", locked.versionNo()),
+                    "\"v" + locked.versionNo() + "\""
                 );
             }
+
+            CompanyDtos.CompanySummaryDto beforeDto = getCompany(actor, companyId);
+            NormalizedCompanySpec spec = validateAndNormalize(request, beforeDto);
 
             if (locked.mcaEditLogEnforced() && !spec.mcaEditLogEnforced()) {
                 throw new MoneyCraftException(
@@ -410,8 +475,6 @@ public class CompanyService {
                     "Once MCA Audit Trail (mcaEditLogEnforced) is enabled, disabling it is prohibited."
                 );
             }
-
-            CompanyDtos.CompanySummaryDto beforeDto = getCompany(actor, companyId);
 
             byte[] updatedPanSiv = null;
             String updatedPanMask = locked.panMasked();
@@ -439,8 +502,12 @@ public class CompanyService {
                        state_code = ?,
                        state_name = ?,
                        pincode = ?,
+                       telephone = ?,
+                       email = ?,
+                       website = ?,
                        pan_siv = COALESCE(?, pan_siv),
                        pan_plain_masked = COALESCE(?, pan_plain_masked),
+                       cin = ?,
                        base_currency_code = ?,
                        base_currency_symbol = ?,
                        currency_scale = ?,
@@ -488,8 +555,12 @@ public class CompanyService {
                 spec.stateCode(),
                 spec.stateName(),
                 spec.pinCode(),
+                spec.telephone(),
+                spec.email(),
+                spec.website(),
                 updatedPanSiv,
                 updatedPanMask,
+                spec.cin(),
                 spec.baseCurrencyCode(),
                 spec.currencySymbol(),
                 (short) spec.currencyScale(),
@@ -536,6 +607,7 @@ public class CompanyService {
                 companyId,
                 spec,
                 updatedPanMask,
+                beforeDto.lastEntryDate(),
                 nextVersion
             );
 
@@ -584,10 +656,14 @@ public class CompanyService {
     }
 
     public CompanyDtos.CompanyF12ConfigDto getF12Config(MoneyCraftPrincipal principal, UUID companyId) {
+        return getF12ConfigVersioned(principal, companyId).config();
+    }
+
+    public VersionedF12Config getF12ConfigVersioned(MoneyCraftPrincipal principal, UUID companyId) {
         rbacGuard.requireCompanyAccess(principal, companyId);
-        List<String> rows = businessJdbcTemplate.query(
-            "SELECT f12_config::text FROM mc_company WHERE id = ?",
-            (rs, rowNum) -> rs.getString(1),
+        List<F12ConfigRow> rows = businessJdbcTemplate.query(
+            "SELECT f12_config::text AS f12_json, version_no FROM mc_company WHERE id = ?",
+            (rs, rowNum) -> new F12ConfigRow(rs.getString("f12_json"), rs.getLong("version_no")),
             companyId
         );
         if (rows.isEmpty()) {
@@ -598,7 +674,8 @@ public class CompanyService {
                 "Company " + companyId + " does not exist."
             );
         }
-        return parseF12ConfigJson(rows.getFirst());
+        F12ConfigRow row = rows.getFirst();
+        return new VersionedF12Config(parseF12ConfigJson(row.f12Json()), row.versionNo());
     }
 
     public CompanyDtos.CompanyF12ConfigDto updateF12Config(
@@ -606,8 +683,22 @@ public class CompanyService {
         UUID companyId,
         CompanyDtos.CompanyF12ConfigDto request
     ) {
+        return updateF12ConfigVersioned(actor, companyId, null, request).config();
+    }
+
+    public VersionedF12Config updateF12ConfigVersioned(
+        MoneyCraftPrincipal actor,
+        UUID companyId,
+        String ifMatchHeader,
+        CompanyDtos.CompanyF12ConfigDto request
+    ) {
         authorityGuard.assertWritable();
-        rbacGuard.requireCompanyAccess(actor, companyId);
+        rbacGuard.requireCompanyRole(actor, companyId, Set.of(CompanyRole.COMPANY_ADMIN));
+
+        Long expectedVersion = (ifMatchHeader != null && !ifMatchHeader.isBlank())
+            ? parseExpectedVersion(ifMatchHeader, null)
+            : null;
+
         CompanyDtos.CompanyF12ConfigDto normalized = normalizeF12Config(request);
         String jsonPayload;
         try {
@@ -621,13 +712,13 @@ public class CompanyService {
             );
         }
 
-        CompanyDtos.CompanyF12ConfigDto saved = businessTxTemplate.execute(tx -> {
-            List<UUID> locked = businessJdbcTemplate.query(
-                "SELECT id FROM mc_company WHERE id = ? FOR UPDATE",
-                (rs, rowNum) -> rs.getObject("id", UUID.class),
+        VersionedF12Config saved = businessTxTemplate.execute(tx -> {
+            List<Long> lockedVersions = businessJdbcTemplate.query(
+                "SELECT version_no FROM mc_company WHERE id = ? FOR UPDATE",
+                (rs, rowNum) -> rs.getLong("version_no"),
                 companyId
             );
-            if (locked.isEmpty()) {
+            if (lockedVersions.isEmpty()) {
                 throw new MoneyCraftException(
                     HttpStatus.NOT_FOUND,
                     "MC-COMPANY-NOT-FOUND",
@@ -636,14 +727,31 @@ public class CompanyService {
                 );
             }
 
+            long currentVersion = lockedVersions.getFirst();
+            if (expectedVersion != null && currentVersion != expectedVersion) {
+                throw new MoneyCraftException(
+                    HttpStatus.PRECONDITION_FAILED,
+                    "MC-CONCURRENCY-STALE-VERSION",
+                    "Stale F12 Configuration Version (ETag Mismatch)",
+                    "Expected company version v" + expectedVersion + " but current version is v" + currentVersion + ".",
+                    Map.of(),
+                    Map.of("currentVersionNo", currentVersion),
+                    "\"v" + currentVersion + "\""
+                );
+            }
+
+            long nextVersion = currentVersion + 1L;
+
             businessJdbcTemplate.update(
                 """
                 UPDATE mc_company
                    SET f12_config = ?::jsonb,
+                       version_no = ?,
                        updated_at = clock_timestamp()
                  WHERE id = ?
                 """,
                 jsonPayload,
+                nextVersion,
                 companyId
             );
 
@@ -657,19 +765,24 @@ public class CompanyService {
                 "SUCCESS",
                 null,
                 Map.of(
+                    "versionNo", nextVersion,
                     "reportFormat", normalized.reportFormat(),
                     "scaleFactor", normalized.scaleFactor(),
                     "sortingMethod", normalized.sortingMethod(),
                     "useCrDrInsteadOfToBy", normalized.useCrDrInsteadOfToBy()
                 )
             );
-            return normalized;
+            return new VersionedF12Config(normalized, nextVersion);
         });
 
         sseBroadcaster.broadcast(
             "COMPANY_F12_UPDATED",
             companyId,
-            Map.of("companyId", companyId.toString(), "reportFormat", saved.reportFormat())
+            Map.of(
+                "companyId", companyId.toString(),
+                "versionNo", saved.versionNo(),
+                "reportFormat", saved.config().reportFormat()
+            )
         );
         return saved;
     }
@@ -803,8 +916,11 @@ public class CompanyService {
     private static String companySelectSql(String customWhereClause) {
         String predicate = customWhereClause == null ? "c.visibility = 'ACTIVE'" : customWhereClause;
         return """
-            SELECT c.id, c.code, c.legal_name, c.mailing_name, c.country_code, c.state_code,
-                   c.pincode, c.pan_plain_masked, c.base_currency_code, c.base_currency_symbol,
+            SELECT c.id, c.code, c.legal_name, c.mailing_name, c.address_lines,
+                   c.country_code, c.state_code, c.state_name, c.pincode,
+                   c.telephone, c.email::text AS email, c.website,
+                   c.pan_plain_masked, c.cin,
+                   c.base_currency_code, c.base_currency_symbol,
                    c.currency_scale, c.financial_year_from, c.books_beginning_from,
                    c.maintain_accounts, c.bill_wise_enabled, c.cost_centres_enabled,
                    c.interest_calculation_enabled, c.maintain_inventory, c.inventory_integrated,
@@ -839,6 +955,11 @@ public class CompanyService {
         LocalDate gstEff = rs.getObject("effective_from", LocalDate.class);
         int ccyScale = rs.getShort("currency_scale");
         BigDecimal ewayThreshold = rs.getBigDecimal("eway_bill_threshold_limit");
+        String stateCode = rs.getString("state_code");
+        String persistedStateName = rs.getString("state_name");
+        String resolvedStateName = resolvePersistedStateName(stateCode, persistedStateName);
+        boolean tcsEnabled = rs.getBoolean("tcs_enabled");
+        boolean payrollEnabled = rs.getBoolean("payroll_enabled");
 
         CompanyDtos.CompanyFeaturesDto features = new CompanyDtos.CompanyFeaturesDto(
             rs.getBoolean("maintain_accounts"),
@@ -865,11 +986,11 @@ public class CompanyService {
             rs.getBoolean("eway_bill_applicable"),
             formatThresholdLimit(ewayThreshold, ccyScale),
             rs.getBoolean("tds_enabled"),
-            rs.getBoolean("tcs_enabled"),
+            tcsEnabled,
             rs.getBoolean("vat_enabled"),
             rs.getBoolean("excise_enabled"),
             rs.getBoolean("service_tax_enabled"),
-            rs.getBoolean("payroll_enabled"),
+            payrollEnabled,
             rs.getBoolean("payroll_statutory_enabled"),
             rs.getBoolean("multiple_addresses_enabled"),
             rs.getBoolean("mark_modified_vouchers"),
@@ -881,10 +1002,16 @@ public class CompanyService {
             rs.getString("code"),
             rs.getString("legal_name"),
             rs.getString("mailing_name"),
+            rs.getString("address_lines") == null ? "" : rs.getString("address_lines"),
             rs.getString("country_code"),
-            rs.getString("state_code"),
+            stateCode,
+            resolvedStateName,
             rs.getString("pincode") == null ? "" : rs.getString("pincode"),
+            rs.getString("telephone"),
+            rs.getString("email"),
+            rs.getString("website"),
             rs.getString("pan_plain_masked"),
+            rs.getString("cin"),
             rs.getString("base_currency_code"),
             rs.getString("base_currency_symbol"),
             ccyScale,
@@ -892,6 +1019,8 @@ public class CompanyService {
             rs.getObject("books_beginning_from", LocalDate.class),
             rs.getObject("last_voucher_date", LocalDate.class),
             rs.getLong("version_no"),
+            tcsEnabled,
+            payrollEnabled,
             features
         );
     }
@@ -900,6 +1029,7 @@ public class CompanyService {
         UUID companyId,
         NormalizedCompanySpec spec,
         String panMasked,
+        LocalDate lastEntryDate,
         long versionNo
     ) {
         CompanyDtos.CompanyFeaturesDto features = new CompanyDtos.CompanyFeaturesDto(
@@ -942,24 +1072,34 @@ public class CompanyService {
             spec.code(),
             spec.legalName(),
             spec.mailingName(),
+            spec.addressLines(),
             spec.countryCode(),
             spec.stateCode(),
+            spec.stateName(),
             spec.pinCode(),
+            spec.telephone(),
+            spec.email(),
+            spec.website(),
             panMasked,
+            spec.cin(),
             spec.baseCurrencyCode(),
             spec.currencySymbol(),
             spec.currencyScale(),
             spec.financialYearFrom(),
             spec.booksBeginningFrom(),
-            null,
+            lastEntryDate,
             versionNo,
+            spec.tcsEnabled(),
+            spec.payrollEnabled(),
             features
         );
     }
 
-    private NormalizedCompanySpec validateAndNormalize(CompanyDtos.CreateOrUpdateCompanyRequest req) {
-        if (req == null || req.code() == null || req.code().isBlank()
-            || req.legalName() == null || req.legalName().isBlank()) {
+    static NormalizedCompanySpec validateAndNormalize(
+        CompanyDtos.CreateOrUpdateCompanyRequest req,
+        CompanyDtos.CompanySummaryDto existing
+    ) {
+        if (req == null) {
             throw new MoneyCraftException(
                 HttpStatus.BAD_REQUEST,
                 "MC-COMPANY-INVALID",
@@ -968,7 +1108,18 @@ public class CompanyService {
             );
         }
 
-        String code = req.code().trim().toUpperCase();
+        String rawCode = req.code() != null ? req.code() : (existing != null ? existing.code() : null);
+        String rawLegalName = req.legalName() != null ? req.legalName() : (existing != null ? existing.legalName() : null);
+        if (rawCode == null || rawCode.isBlank() || rawLegalName == null || rawLegalName.isBlank()) {
+            throw new MoneyCraftException(
+                HttpStatus.BAD_REQUEST,
+                "MC-COMPANY-INVALID",
+                "Missing Required Company Fields",
+                "code and legalName are required."
+            );
+        }
+
+        String code = rawCode.trim().toUpperCase(Locale.ROOT);
         if (!code.matches("^[A-Za-z0-9_-]{1,24}$")) {
             throw new MoneyCraftException(
                 HttpStatus.BAD_REQUEST,
@@ -978,28 +1129,119 @@ public class CompanyService {
             );
         }
 
-        String legalName = req.legalName().trim();
-        String mailingName = (req.mailingName() == null || req.mailingName().isBlank())
-            ? legalName
-            : req.mailingName().trim();
-        String addressLines = req.addressLines() == null ? "" : req.addressLines().trim();
-        String countryCode = (req.countryCode() == null || req.countryCode().isBlank())
-            ? "IN"
-            : req.countryCode().trim().toUpperCase();
-        String stateCode = (req.stateCode() == null || req.stateCode().isBlank())
-            ? "33"
-            : req.stateCode().trim();
-        String stateName = (req.stateName() == null || req.stateName().isBlank())
-            ? defaultStateLabel(stateCode)
-            : req.stateName().trim();
-        String pinCode = req.pinCode() == null ? "" : req.pinCode().trim();
-        String baseCurrency = (req.baseCurrencyCode() == null || req.baseCurrencyCode().isBlank())
-            ? "INR"
-            : req.baseCurrencyCode().trim().toUpperCase();
-        String currencySymbol = (req.currencySymbol() == null || req.currencySymbol().isBlank())
-            ? ("INR".equals(baseCurrency) ? "\u20B9" : baseCurrency)
-            : req.currencySymbol().trim();
-        int scale = req.currencyScale() == null ? 2 : req.currencyScale();
+        String legalName = rawLegalName.trim();
+        String mailingName;
+        if (req.mailingName() != null) {
+            mailingName = req.mailingName().isBlank() ? legalName : req.mailingName().trim();
+        } else if (existing != null && existing.mailingName() != null && !existing.mailingName().isBlank()) {
+            mailingName = existing.mailingName();
+        } else {
+            mailingName = legalName;
+        }
+
+        String addressLines;
+        if (req.addressLines() != null) {
+            addressLines = req.addressLines().trim();
+        } else if (existing != null && existing.addressLines() != null) {
+            addressLines = existing.addressLines();
+        } else {
+            addressLines = "";
+        }
+
+        String countryCode;
+        if (req.countryCode() != null && !req.countryCode().isBlank()) {
+            countryCode = req.countryCode().trim().toUpperCase(Locale.ROOT);
+        } else if (existing != null && existing.countryCode() != null && !existing.countryCode().isBlank()) {
+            countryCode = existing.countryCode().trim().toUpperCase(Locale.ROOT);
+        } else {
+            countryCode = "IN";
+        }
+
+        String stateCode;
+        if (req.stateCode() != null && !req.stateCode().isBlank()) {
+            stateCode = normalizeStateCode(req.stateCode());
+        } else if (existing != null && existing.stateCode() != null && !existing.stateCode().isBlank()) {
+            stateCode = normalizeStateCode(existing.stateCode());
+        } else {
+            stateCode = "33";
+        }
+
+        boolean stateCodeChanged = existing != null
+            && existing.stateCode() != null
+            && !normalizeStateCode(existing.stateCode()).equals(stateCode);
+        String stateName;
+        if (req.stateName() != null && !req.stateName().isBlank()) {
+            stateName = req.stateName().trim();
+        } else if (existing != null && !stateCodeChanged) {
+            stateName = resolvePersistedStateName(stateCode, existing.stateName());
+        } else {
+            stateName = resolveDefaultStateName(stateCode);
+        }
+
+        String pinCode;
+        if (req.pinCode() != null) {
+            pinCode = req.pinCode().trim();
+        } else if (existing != null && existing.pinCode() != null) {
+            pinCode = existing.pinCode();
+        } else {
+            pinCode = "";
+        }
+        if (pinCode.length() > 16) {
+            throw new MoneyCraftException(
+                HttpStatus.BAD_REQUEST,
+                "MC-COMPANY-PINCODE-INVALID",
+                "Invalid Pincode Length",
+                "pinCode cannot exceed 16 characters."
+            );
+        }
+
+        String telephone = resolveOptionalNullableField(
+            req.telephone(),
+            existing == null ? null : existing.telephone(),
+            40,
+            "telephone"
+        );
+        String email = resolveOptionalNullableField(
+            req.email(),
+            existing == null ? null : existing.email(),
+            255,
+            "email"
+        );
+        String website = resolveOptionalNullableField(
+            req.website(),
+            existing == null ? null : existing.website(),
+            255,
+            "website"
+        );
+        String cinRaw = resolveOptionalNullableField(
+            req.cin(),
+            existing == null ? null : existing.cin(),
+            25,
+            "cin"
+        );
+        String cin = cinRaw == null ? null : cinRaw.toUpperCase(Locale.ROOT);
+
+        String baseCurrency;
+        if (req.baseCurrencyCode() != null && !req.baseCurrencyCode().isBlank()) {
+            baseCurrency = req.baseCurrencyCode().trim().toUpperCase(Locale.ROOT);
+        } else if (existing != null && existing.baseCurrencyCode() != null && !existing.baseCurrencyCode().isBlank()) {
+            baseCurrency = existing.baseCurrencyCode().trim().toUpperCase(Locale.ROOT);
+        } else {
+            baseCurrency = "INR";
+        }
+
+        String currencySymbol;
+        if (req.currencySymbol() != null && !req.currencySymbol().isBlank()) {
+            currencySymbol = req.currencySymbol().trim();
+        } else if (existing != null && existing.currencySymbol() != null && !existing.currencySymbol().isBlank()) {
+            currencySymbol = existing.currencySymbol();
+        } else {
+            currencySymbol = "INR".equals(baseCurrency) ? "\u20B9" : baseCurrency;
+        }
+
+        int scale = req.currencyScale() != null
+            ? req.currencyScale()
+            : (existing != null ? existing.currencyScale() : 2);
         if (scale < 0 || scale > 6) {
             throw new MoneyCraftException(
                 HttpStatus.BAD_REQUEST,
@@ -1009,8 +1251,16 @@ public class CompanyService {
             );
         }
 
-        LocalDate fyFrom = req.financialYearFrom() == null ? LocalDate.of(2025, 4, 1) : req.financialYearFrom();
-        LocalDate booksFrom = req.booksBeginningFrom() == null ? fyFrom : req.booksBeginningFrom();
+        LocalDate fyFrom = req.financialYearFrom() != null
+            ? req.financialYearFrom()
+            : (existing != null && existing.financialYearFrom() != null
+                ? existing.financialYearFrom()
+                : LocalDate.of(2025, 4, 1));
+        LocalDate booksFrom = req.booksBeginningFrom() != null
+            ? req.booksBeginningFrom()
+            : (existing != null && existing.booksBeginningFrom() != null
+                ? existing.booksBeginningFrom()
+                : fyFrom);
         if (booksFrom.isBefore(fyFrom)) {
             throw new MoneyCraftException(
                 HttpStatus.BAD_REQUEST,
@@ -1021,35 +1271,152 @@ public class CompanyService {
         }
 
         CompanyDtos.CompanyFeaturesDto f = req.features();
-        boolean maintainAccounts = f == null || f.maintainAccounts() == null || f.maintainAccounts();
-        boolean billWise = f == null || f.billWiseEnabled() == null || f.billWiseEnabled();
-        boolean costCentres = f != null && Boolean.TRUE.equals(f.costCentresEnabled());
-        boolean interestCalc = f != null && Boolean.TRUE.equals(f.interestCalculationEnabled());
-        boolean maintainInv = f == null || f.maintainInventory() == null || f.maintainInventory();
-        boolean invIntegrated = f == null || f.inventoryIntegrated() == null || f.inventoryIntegrated();
-        boolean multiplePriceLevels = f != null && Boolean.TRUE.equals(f.multiplePriceLevelsEnabled());
-        boolean batches = f == null || f.batchesEnabled() == null || f.batchesEnabled();
-        boolean expiryBatches = f == null || f.expiryDateForBatchesEnabled() == null || f.expiryDateForBatchesEnabled();
-        boolean jobOrderProcessing = f != null && Boolean.TRUE.equals(f.jobOrderProcessingEnabled());
-        boolean costTracking = f != null && Boolean.TRUE.equals(f.costTrackingEnabled());
-        boolean jobCosting = f != null && Boolean.TRUE.equals(f.jobCostingEnabled());
-        boolean useDiscountCol = f == null || f.useDiscountColumnInInvoices() == null || f.useDiscountColumnInInvoices();
-        boolean useSeparateActualBilled =
-            f == null || f.useSeparateActualAndBilledQty() == null || f.useSeparateActualAndBilledQty();
-        boolean gstEnabled = f == null || f.gstEnabled() == null || f.gstEnabled();
-        boolean multiGstin = f != null && Boolean.TRUE.equals(f.multiGstinEnabled());
-        boolean eInvoiceApp = f != null && Boolean.TRUE.equals(f.eInvoiceApplicable());
-        boolean eWayBillApp = f == null || f.eWayBillApplicable() == null || f.eWayBillApplicable();
-        boolean tdsEnabled = f != null && Boolean.TRUE.equals(f.tdsEnabled());
-        boolean tcsEnabled = f != null && Boolean.TRUE.equals(f.tcsEnabled());
-        boolean vatEnabled = f != null && Boolean.TRUE.equals(f.vatEnabled());
-        boolean exciseEnabled = f != null && Boolean.TRUE.equals(f.exciseEnabled());
-        boolean serviceTaxEnabled = f != null && Boolean.TRUE.equals(f.serviceTaxEnabled());
-        boolean payrollEnabled = f != null && Boolean.TRUE.equals(f.payrollEnabled());
-        boolean payrollStatEnabled = f != null && Boolean.TRUE.equals(f.payrollStatutoryEnabled());
-        boolean multipleAddresses = f != null && Boolean.TRUE.equals(f.multipleAddressesEnabled());
-        boolean markModifiedVouchers = f != null && Boolean.TRUE.equals(f.markModifiedVouchers());
-        boolean mcaEditLog = f != null && Boolean.TRUE.equals(f.mcaEditLogEnforced());
+        CompanyDtos.CompanyFeaturesDto ef = existing == null ? null : existing.features();
+
+        boolean maintainAccounts = resolveFeatureFlag(
+            f == null ? null : f.maintainAccounts(),
+            ef == null ? null : ef.maintainAccounts(),
+            true
+        );
+        boolean billWise = resolveFeatureFlag(
+            f == null ? null : f.billWiseEnabled(),
+            ef == null ? null : ef.billWiseEnabled(),
+            true
+        );
+        boolean costCentres = resolveFeatureFlag(
+            f == null ? null : f.costCentresEnabled(),
+            ef == null ? null : ef.costCentresEnabled(),
+            false
+        );
+        boolean interestCalc = resolveFeatureFlag(
+            f == null ? null : f.interestCalculationEnabled(),
+            ef == null ? null : ef.interestCalculationEnabled(),
+            false
+        );
+        boolean maintainInv = resolveFeatureFlag(
+            f == null ? null : f.maintainInventory(),
+            ef == null ? null : ef.maintainInventory(),
+            true
+        );
+        boolean invIntegrated = resolveFeatureFlag(
+            f == null ? null : f.inventoryIntegrated(),
+            ef == null ? null : ef.inventoryIntegrated(),
+            true
+        );
+        boolean multiplePriceLevels = resolveFeatureFlag(
+            f == null ? null : f.multiplePriceLevelsEnabled(),
+            ef == null ? null : ef.multiplePriceLevelsEnabled(),
+            false
+        );
+        boolean batches = resolveFeatureFlag(
+            f == null ? null : f.batchesEnabled(),
+            ef == null ? null : ef.batchesEnabled(),
+            true
+        );
+        boolean expiryBatches = resolveFeatureFlag(
+            f == null ? null : f.expiryDateForBatchesEnabled(),
+            ef == null ? null : ef.expiryDateForBatchesEnabled(),
+            true
+        );
+        boolean jobOrderProcessing = resolveFeatureFlag(
+            f == null ? null : f.jobOrderProcessingEnabled(),
+            ef == null ? null : ef.jobOrderProcessingEnabled(),
+            false
+        );
+        boolean costTracking = resolveFeatureFlag(
+            f == null ? null : f.costTrackingEnabled(),
+            ef == null ? null : ef.costTrackingEnabled(),
+            false
+        );
+        boolean jobCosting = resolveFeatureFlag(
+            f == null ? null : f.jobCostingEnabled(),
+            ef == null ? null : ef.jobCostingEnabled(),
+            false
+        );
+        boolean useDiscountCol = resolveFeatureFlag(
+            f == null ? null : f.useDiscountColumnInInvoices(),
+            ef == null ? null : ef.useDiscountColumnInInvoices(),
+            true
+        );
+        boolean useSeparateActualBilled = resolveFeatureFlag(
+            f == null ? null : f.useSeparateActualAndBilledQty(),
+            ef == null ? null : ef.useSeparateActualAndBilledQty(),
+            true
+        );
+        boolean gstEnabled = resolveFeatureFlag(
+            f == null ? null : f.gstEnabled(),
+            ef == null ? null : ef.gstEnabled(),
+            true
+        );
+        boolean multiGstin = resolveFeatureFlag(
+            f == null ? null : f.multiGstinEnabled(),
+            ef == null ? null : ef.multiGstinEnabled(),
+            false
+        );
+        boolean eInvoiceApp = resolveFeatureFlag(
+            f == null ? null : f.eInvoiceApplicable(),
+            ef == null ? null : ef.eInvoiceApplicable(),
+            false
+        );
+        boolean eWayBillApp = resolveFeatureFlag(
+            f == null ? null : f.eWayBillApplicable(),
+            ef == null ? null : ef.eWayBillApplicable(),
+            true
+        );
+        boolean tdsEnabled = resolveFeatureFlag(
+            f == null ? null : f.tdsEnabled(),
+            ef == null ? null : ef.tdsEnabled(),
+            false
+        );
+        Boolean requestedTcs = (f != null && f.tcsEnabled() != null) ? f.tcsEnabled() : req.tcsEnabled();
+        boolean tcsEnabled = resolveFeatureFlag(
+            requestedTcs,
+            ef == null ? (existing == null ? null : existing.tcsEnabled()) : ef.tcsEnabled(),
+            false
+        );
+        boolean vatEnabled = resolveFeatureFlag(
+            f == null ? null : f.vatEnabled(),
+            ef == null ? null : ef.vatEnabled(),
+            false
+        );
+        boolean exciseEnabled = resolveFeatureFlag(
+            f == null ? null : f.exciseEnabled(),
+            ef == null ? null : ef.exciseEnabled(),
+            false
+        );
+        boolean serviceTaxEnabled = resolveFeatureFlag(
+            f == null ? null : f.serviceTaxEnabled(),
+            ef == null ? null : ef.serviceTaxEnabled(),
+            false
+        );
+        Boolean requestedPayroll = (f != null && f.payrollEnabled() != null)
+            ? f.payrollEnabled()
+            : req.payrollEnabled();
+        boolean payrollEnabled = resolveFeatureFlag(
+            requestedPayroll,
+            ef == null ? (existing == null ? null : existing.payrollEnabled()) : ef.payrollEnabled(),
+            false
+        );
+        boolean payrollStatEnabled = resolveFeatureFlag(
+            f == null ? null : f.payrollStatutoryEnabled(),
+            ef == null ? null : ef.payrollStatutoryEnabled(),
+            false
+        );
+        boolean multipleAddresses = resolveFeatureFlag(
+            f == null ? null : f.multipleAddressesEnabled(),
+            ef == null ? null : ef.multipleAddressesEnabled(),
+            false
+        );
+        boolean markModifiedVouchers = resolveFeatureFlag(
+            f == null ? null : f.markModifiedVouchers(),
+            ef == null ? null : ef.markModifiedVouchers(),
+            false
+        );
+        boolean mcaEditLog = resolveFeatureFlag(
+            f == null ? null : f.mcaEditLogEnforced(),
+            ef == null ? null : ef.mcaEditLogEnforced(),
+            false
+        );
 
         // Enforce TallyPrime 7.2 dependent feature invariants
         if (!maintainAccounts) {
@@ -1084,24 +1451,59 @@ public class CompanyService {
                 false,
                 "eWayBillThresholdLimit"
             );
+        } else if (ef != null && ef.eWayBillThresholdLimit() != null && !ef.eWayBillThresholdLimit().isBlank()) {
+            eWayBillThreshold = ExactMoneyValidator.parseAndValidateBoundedDecimal(
+                ef.eWayBillThresholdLimit(),
+                6,
+                BigDecimal.ZERO,
+                null,
+                false,
+                "eWayBillThresholdLimit"
+            );
         }
 
-        String gstRegType = (f == null || f.gstRegistrationType() == null || f.gstRegistrationType().isBlank())
-            ? "REGULAR"
-            : f.gstRegistrationType().trim().toUpperCase();
-        String periodicity = (f == null || f.gstr1Periodicity() == null || f.gstr1Periodicity().isBlank())
-            ? "MONTHLY"
-            : f.gstr1Periodicity().trim().toUpperCase();
-        LocalDate gstEff = (f == null || f.gstEffectiveFrom() == null) ? fyFrom : f.gstEffectiveFrom();
-        String gstin = (f == null || f.gstin() == null) ? "" : f.gstin().trim().toUpperCase();
+        String gstRegType;
+        if (f != null && f.gstRegistrationType() != null && !f.gstRegistrationType().isBlank()) {
+            gstRegType = f.gstRegistrationType().trim().toUpperCase(Locale.ROOT);
+        } else if (ef != null && ef.gstRegistrationType() != null && !ef.gstRegistrationType().isBlank()) {
+            gstRegType = ef.gstRegistrationType().trim().toUpperCase(Locale.ROOT);
+        } else {
+            gstRegType = "REGULAR";
+        }
 
-        String panPlain = req.pan() == null ? null : req.pan().trim().toUpperCase();
+        String periodicity;
+        if (f != null && f.gstr1Periodicity() != null && !f.gstr1Periodicity().isBlank()) {
+            periodicity = f.gstr1Periodicity().trim().toUpperCase(Locale.ROOT);
+        } else if (ef != null && ef.gstr1Periodicity() != null && !ef.gstr1Periodicity().isBlank()) {
+            periodicity = ef.gstr1Periodicity().trim().toUpperCase(Locale.ROOT);
+        } else {
+            periodicity = "MONTHLY";
+        }
+
+        LocalDate gstEff = (f != null && f.gstEffectiveFrom() != null)
+            ? f.gstEffectiveFrom()
+            : (ef != null && ef.gstEffectiveFrom() != null ? ef.gstEffectiveFrom() : fyFrom);
+
+        String gstin;
+        if (f != null && f.gstin() != null) {
+            gstin = f.gstin().trim().toUpperCase(Locale.ROOT);
+        } else if (ef != null && ef.gstin() != null) {
+            gstin = ef.gstin().trim().toUpperCase(Locale.ROOT);
+        } else {
+            gstin = "";
+        }
+
+        // Masked round-trip values (containing '*') preserve the existing encrypted PAN rather than overwriting it.
+        String panPlain = null;
+        if (req.pan() != null && !req.pan().isBlank() && !req.pan().contains("*")) {
+            panPlain = req.pan().trim().toUpperCase(Locale.ROOT);
+        }
         if (gstEnabled && !gstin.isEmpty()) {
             gstin = ExactMoneyValidator.validateGstin(
                 gstin,
                 "IN".equals(countryCode) ? stateCode : null
             );
-            if (panPlain == null || panPlain.isEmpty()) {
+            if ((panPlain == null || panPlain.isEmpty()) && (existing == null || existing.panMasked() == null)) {
                 panPlain = gstin.substring(2, 12);
             }
         }
@@ -1115,7 +1517,11 @@ public class CompanyService {
             stateCode,
             stateName,
             pinCode,
+            telephone,
+            email,
+            website,
             panPlain,
+            cin,
             baseCurrency,
             currencySymbol,
             scale,
@@ -1155,6 +1561,65 @@ public class CompanyService {
             markModifiedVouchers,
             mcaEditLog
         );
+    }
+
+    private static boolean resolveFeatureFlag(Boolean requested, Boolean existing, boolean defaultValue) {
+        if (requested != null) {
+            return requested;
+        }
+        if (existing != null) {
+            return existing;
+        }
+        return defaultValue;
+    }
+
+    private static String resolveOptionalNullableField(
+        String requested,
+        String existing,
+        int maxLength,
+        String fieldName
+    ) {
+        String value;
+        if (requested != null) {
+            String trimmed = requested.trim();
+            value = trimmed.isEmpty() ? null : trimmed;
+        } else {
+            value = existing;
+        }
+        if (value != null && value.length() > maxLength) {
+            throw new MoneyCraftException(
+                HttpStatus.BAD_REQUEST,
+                "MC-COMPANY-FIELD-TOO-LONG",
+                "Company Field Exceeds Maximum Length",
+                "Field '" + fieldName + "' cannot exceed " + maxLength + " characters.",
+                Map.of(fieldName, "Maximum length is " + maxLength)
+            );
+        }
+        return value;
+    }
+
+    private static String normalizeStateCode(String rawStateCode) {
+        String trimmed = rawStateCode.trim();
+        if (trimmed.length() == 1 && Character.isDigit(trimmed.charAt(0))) {
+            return "0" + trimmed;
+        }
+        return trimmed;
+    }
+
+    private static String resolvePersistedStateName(String stateCode, String persistedStateName) {
+        if (persistedStateName != null && !persistedStateName.isBlank()
+            && !persistedStateName.startsWith("State-")) {
+            return persistedStateName.trim();
+        }
+        return resolveDefaultStateName(stateCode);
+    }
+
+    public static String resolveDefaultStateName(String stateCode) {
+        if (stateCode == null || stateCode.isBlank()) {
+            return "";
+        }
+        String normalized = normalizeStateCode(stateCode);
+        return INDIAN_GST_STATE_NAMES.getOrDefault(normalized, "State-" + normalized);
     }
 
     private CompanyDtos.CompanyF12ConfigDto parseF12ConfigJson(String rawJson) {
@@ -1275,20 +1740,23 @@ public class CompanyService {
         return safe.setScale(targetScale, RoundingMode.UNNECESSARY).toPlainString();
     }
 
-    private static String defaultStateLabel(String stateCode) {
-        return switch (stateCode) {
-            case "27" -> "Maharashtra";
-            case "29" -> "Karnataka";
-            case "33" -> "Tamil Nadu";
-            default -> "State-" + stateCode;
-        };
-    }
-
     private static String maskPanValue(String pan) {
         if (pan == null || pan.length() < 10) {
             return pan;
         }
         return pan.substring(0, 5) + "****" + pan.substring(9);
+    }
+
+    public record VersionedF12Config(
+        CompanyDtos.CompanyF12ConfigDto config,
+        long versionNo
+    ) {
+    }
+
+    private record F12ConfigRow(
+        String f12Json,
+        long versionNo
+    ) {
     }
 
     private record LockedCompanyState(
@@ -1299,7 +1767,7 @@ public class CompanyService {
     ) {
     }
 
-    private record NormalizedCompanySpec(
+    record NormalizedCompanySpec(
         String code,
         String legalName,
         String mailingName,
@@ -1308,7 +1776,11 @@ public class CompanyService {
         String stateCode,
         String stateName,
         String pinCode,
+        String telephone,
+        String email,
+        String website,
         String panPlain,
+        String cin,
         String baseCurrencyCode,
         String currencySymbol,
         int currencyScale,

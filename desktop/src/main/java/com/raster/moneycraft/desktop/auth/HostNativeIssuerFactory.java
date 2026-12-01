@@ -44,12 +44,12 @@ public final class HostNativeIssuerFactory {
         boolean allowLoopbackHttpForTesting
     ) {
         Objects.requireNonNull(hostOrigin, "hostOrigin must not be null");
-        URI normalized = EnrolledHostTrustManager.normalizeOrigin(hostOrigin);
-        String base = normalized.toString();
+        URI normalizedBase = EnrolledHostTrustManager.normalizeBaseUriPreservingContextPath(hostOrigin);
+        String base = normalizedBase.toString();
         return new AdmittedNativeIssuerProfile(
             "moneycraft-host-native",
             AdmittedNativeIssuerProfile.IssuerCategory.LOCAL_INSTALLATION_ISSUER,
-            normalized,
+            normalizedBase,
             URI.create(base + "/api/v1/auth/native/authorize"),
             URI.create(base + "/api/v1/auth/native/token"),
             URI.create(base + "/api/v1/auth/native/revoke"),
@@ -72,8 +72,8 @@ public final class HostNativeIssuerFactory {
     ) {
         Objects.requireNonNull(hostOrigin, "hostOrigin must not be null");
         Objects.requireNonNull(httpClient, "httpClient must not be null");
-        URI normalized = EnrolledHostTrustManager.normalizeOrigin(hostOrigin);
-        URI discoveryUri = URI.create(normalized + "/api/v1/auth/native/.well-known/openid-configuration");
+        URI normalizedBase = EnrolledHostTrustManager.normalizeBaseUriPreservingContextPath(hostOrigin);
+        URI discoveryUri = URI.create(normalizedBase + "/api/v1/auth/native/.well-known/openid-configuration");
         HttpRequest req = HttpRequest.newBuilder(discoveryUri)
             .timeout(Duration.ofSeconds(5))
             .header("Accept", "application/json")
@@ -85,19 +85,19 @@ public final class HostNativeIssuerFactory {
                 HttpResponse.BodyHandlers.ofString(StandardCharsets.UTF_8)
             );
             if (response.statusCode() != 200) {
-                return forHostOrigin(normalized, allowLoopbackHttpForTesting);
+                return forHostOrigin(normalizedBase, allowLoopbackHttpForTesting);
             }
             JsonNode root = new DesktopJcsCanonicalizer().wireMapper().readTree(response.body());
             JsonNode pemNode = root.get("public_key_pem");
             PublicKey key = pemNode != null && !pemNode.isNull() && !pemNode.asString("").isBlank()
                 ? parsePublicKeyPem(pemNode.asString())
                 : null;
-            return forHostOriginWithPublicKey(normalized, key, allowLoopbackHttpForTesting);
+            return forHostOriginWithPublicKey(normalizedBase, key, allowLoopbackHttpForTesting);
         } catch (InterruptedException ex) {
             Thread.currentThread().interrupt();
-            return forHostOrigin(normalized, allowLoopbackHttpForTesting);
+            return forHostOrigin(normalizedBase, allowLoopbackHttpForTesting);
         } catch (IOException ex) {
-            return forHostOrigin(normalized, allowLoopbackHttpForTesting);
+            return forHostOrigin(normalizedBase, allowLoopbackHttpForTesting);
         }
     }
 

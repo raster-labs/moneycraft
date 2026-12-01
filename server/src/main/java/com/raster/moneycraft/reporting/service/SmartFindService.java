@@ -149,7 +149,7 @@ public class SmartFindService {
                     matchedField,
                     snippet,
                     ob != null && ob.signum() > 0 ? ExactMoneyValidator.formatExactScale(ob, scale) : null,
-                    "/masters/ledgers"
+                    canonicalRoute("LEDGER", id)
                 ));
             },
             cid, pattern, pattern, pattern, maxHits
@@ -182,7 +182,7 @@ public class SmartFindService {
                     "name",
                     name,
                     null,
-                    "/masters/groups"
+                    canonicalRoute("ACCOUNT_GROUP", id)
                 ));
             },
             cid, pattern, pattern, maxHits - hits.size()
@@ -229,7 +229,7 @@ public class SmartFindService {
                     matchedField,
                     snippet,
                     null,
-                    "/inventory/stock-items"
+                    canonicalRoute("STOCK_ITEM", id)
                 ));
             },
             cid, pattern, pattern, pattern, pattern, maxHits - hits.size()
@@ -299,7 +299,7 @@ public class SmartFindService {
                     matchedField,
                     snippet,
                     amtStr,
-                    "/vouchers/" + id
+                    canonicalRoute("VOUCHER", id)
                 ));
             },
             cid, pattern, pattern, pattern, exactNumeric, exactNumeric, exactNumeric, maxHits - hits.size()
@@ -337,7 +337,7 @@ public class SmartFindService {
                     "billName",
                     billName,
                     ExactMoneyValidator.formatExactScale(amt, scale),
-                    "/vouchers/" + jid
+                    canonicalRoute("BILL_ALLOCATION", jid)
                 ));
             },
             cid, pattern, maxHits - hits.size()
@@ -374,13 +374,27 @@ public class SmartFindService {
                     "gstin",
                     gstin,
                     null,
-                    "/statutory/gst-registrations"
+                    canonicalRoute("GST_REGISTRATION", id)
                 ));
             },
             cid, pattern, pattern, maxHits - hits.size()
         );
 
         return hits;
+    }
+
+    public static String canonicalRoute(String entityType, UUID targetId) {
+        if (entityType == null) {
+            return "/app/gateway";
+        }
+        return switch (entityType.trim().toUpperCase(Locale.ROOT)) {
+            case "LEDGER" -> "/app/masters/ledgers";
+            case "ACCOUNT_GROUP" -> "/app/masters/groups";
+            case "STOCK_ITEM" -> "/app/inventory/stock-items";
+            case "VOUCHER", "BILL_ALLOCATION" -> targetId == null ? "/app/vouchers/new" : "/app/vouchers/" + targetId;
+            case "GST_REGISTRATION" -> "/app/statutory/gst-registrations";
+            default -> "/app/gateway";
+        };
     }
 
     private static String normalizeScope(String rawScope) {

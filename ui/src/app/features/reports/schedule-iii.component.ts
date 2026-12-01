@@ -16,6 +16,7 @@ import { CodeBadgeComponent } from '../../shared/components/code-badge/code-badg
 import { ReportOutputModalComponent } from '../../shared/components/report-output-modal/report-output-modal.component';
 import { SemanticIconComponent } from '../../shared/components/semantic-icon/semantic-icon.component';
 import { CompanyContextStore } from '../../state/company-context.store';
+import { EditorDraftCoordinatorService } from '../../state/editor-draft-coordinator.service';
 import {
   ScheduleIiiEntityFormat,
   ScheduleIiiReportDto,
@@ -567,6 +568,7 @@ export class ScheduleIiiComponent implements OnInit {
   private readonly companyContext = inject(CompanyContextStore);
   private readonly reportsService = inject(ReportsService);
   private readonly shortcutRegistry = inject(ShortcutCommandRegistry);
+  private readonly draftCoordinator = inject(EditorDraftCoordinatorService);
   private readonly destroyRef = inject(DestroyRef);
 
   readonly asOfDate = signal<string>(this.companyContext.periodTo());
@@ -604,9 +606,10 @@ export class ScheduleIiiComponent implements OnInit {
     }
 
     const disposers = [
-      this.shortcutRegistry.bindHandler('menu.print', 'SCREEN', () => {
+      this.shortcutRegistry.bindHandler('print.current', 'SCREEN', () => {
         void this.exportPdf();
       }),
+      this.draftCoordinator.registerReportRefresher(() => this.reload()),
       this.shortcutRegistry.bindHandler('register.removeLine', 'SCREEN', () => {
         this.removeSelectedLine();
       }),

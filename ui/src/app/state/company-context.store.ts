@@ -1,4 +1,4 @@
-import { HttpClient } from '@angular/common/http';
+import { HttpClient, HttpResponse } from '@angular/common/http';
 import { Injectable, computed, inject, signal } from '@angular/core';
 import { firstValueFrom } from 'rxjs';
 import { ProblemFeedbackStore } from '../core/http/problem-details.interceptor';
@@ -173,9 +173,18 @@ export interface CompanySummary {
   readonly code: string;
   readonly legalName: string;
   readonly mailingName: string;
+  readonly addressLines?: string;
   readonly countryCode: string;
   readonly stateCode: string;
+  readonly stateName?: string;
   readonly pinCode: string;
+  readonly pincode?: string;
+  readonly telephone?: string | null;
+  readonly email?: string | null;
+  readonly website?: string | null;
+  readonly panMasked?: string | null;
+  readonly pan?: string | null;
+  readonly cin?: string | null;
   readonly baseCurrencyCode: string;
   readonly currencySymbol: string;
   readonly currencyScale: number;
@@ -183,6 +192,8 @@ export interface CompanySummary {
   readonly booksBeginningFrom: string;
   readonly lastEntryDate: string | null;
   readonly versionNo: number;
+  readonly tcsEnabled?: boolean;
+  readonly payrollEnabled?: boolean;
   readonly features: CompanyFeaturesConfig;
 }
 
@@ -230,14 +241,48 @@ export interface CreateOrUpdateCompanyPayload {
   readonly stateCode: string;
   readonly stateName?: string;
   readonly pinCode: string;
-  readonly pan?: string;
+  readonly telephone?: string | null;
+  readonly email?: string | null;
+  readonly website?: string | null;
+  readonly pan?: string | null;
+  readonly cin?: string | null;
   readonly baseCurrencyCode: string;
   readonly currencySymbol: string;
   readonly currencyScale: number;
   readonly financialYearFrom: string;
   readonly booksBeginningFrom: string;
   readonly versionNo?: number;
+  readonly tcsEnabled?: boolean;
+  readonly payrollEnabled?: boolean;
   readonly features: CompanyFeaturesConfig;
+}
+
+function normalizeCompanySummary(c: CompanySummary): CompanySummary {
+  const normalizedFeatures = normalizeCompanyFeatures({
+    ...c.features,
+    ...(c.tcsEnabled !== undefined && c.features?.tcsEnabled === undefined
+      ? { tcsEnabled: c.tcsEnabled }
+      : {}),
+    ...(c.payrollEnabled !== undefined && c.features?.payrollEnabled === undefined
+      ? { payrollEnabled: c.payrollEnabled }
+      : {}),
+  });
+  return {
+    ...c,
+    addressLines: c.addressLines ?? '',
+    stateName: c.stateName ?? '',
+    pinCode: c.pinCode ?? c.pincode ?? '',
+    pincode: c.pincode ?? c.pinCode ?? '',
+    telephone: c.telephone ?? null,
+    email: c.email ?? null,
+    website: c.website ?? null,
+    panMasked: c.panMasked ?? c.pan ?? null,
+    pan: c.pan ?? c.panMasked ?? null,
+    cin: c.cin ?? null,
+    tcsEnabled: c.tcsEnabled ?? Boolean(normalizedFeatures.tcsEnabled),
+    payrollEnabled: c.payrollEnabled ?? Boolean(normalizedFeatures.payrollEnabled),
+    features: normalizedFeatures,
+  };
 }
 
 const SESSION_ACTIVE_COMPANY_KEY = 'mc.activeCompanyId';
@@ -273,6 +318,42 @@ function writeSessionValue(key: string, value: string): void {
   }
 }
 
+function removeSessionValue(key: string): void {
+  try {
+    if (typeof sessionStorage !== 'undefined') {
+      sessionStorage.removeItem(key);
+    }
+  } catch {
+    // Ignore restricted context errors
+  }
+}
+
+function clearCompanySessionStorage(): void {
+  try {
+    if (typeof sessionStorage === 'undefined') {
+      return;
+    }
+    const keysToRemove: string[] = [];
+    for (let i = 0; i < sessionStorage.length; i += 1) {
+      const k = sessionStorage.key(i);
+      if (
+        k &&
+        (k === SESSION_ACTIVE_COMPANY_KEY ||
+          k.startsWith(SESSION_PERIOD_PREFIX) ||
+          k.startsWith(SESSION_WORKDATE_PREFIX) ||
+          k.startsWith(SESSION_F12_PREFIX))
+      ) {
+        keysToRemove.push(k);
+      }
+    }
+    for (const k of keysToRemove) {
+      sessionStorage.removeItem(k);
+    }
+  } catch {
+    // Ignore storage access errors
+  }
+}
+
 @Injectable({ providedIn: 'root' })
 export class CompanyContextStore {
   private readonly http = inject(HttpClient);
@@ -285,7 +366,8 @@ export class CompanyContextStore {
   private readonly fenceEpochSignal = signal<number>(1);
   private readonly quarantineReasonSignal = signal<string | null>(null);
 
-  private readonly openCompaniesSignal = signal<readonly CompanySummary[]>([]);
+  private readonly authorizedCompaniesSignal = signal<readonly CompanySummary[]>([]);
+  private readonly openCompanyIdsSignal = signal<readonly string[]>([]);
   private readonly activeCompanyIdSignal = signal<string | null>(
     readSessionValue(SESSION_ACTIVE_COMPANY_KEY),
   );
@@ -296,6 +378,7 @@ export class CompanyContextStore {
   private readonly workingDateSignal = signal<string>('2025-04-01');
   private readonly hasUnsavedDraftSignal = signal<boolean>(false);
   private readonly f12ConfigSignal = signal<CompanyF12Config>(DEFAULT_COMPANY_F12_CONFIG);
+  private readonly f12EtagSignal = signal<string | null>(null);
 
   readonly systemStatus = this.systemStatusSignal.asReadonly();
   readonly statusLoaded = this.statusLoadedSignal.asReadonly();
@@ -303,7 +386,12 @@ export class CompanyContextStore {
   readonly fenceEpoch = this.fenceEpochSignal.asReadonly();
   readonly quarantineReason = this.quarantineReasonSignal.asReadonly();
 
-  readonly openCompanies = this.openCompaniesSignal.asReadonly();
+  readonly authorizedCompanies = this.authorizedCompaniesSignal.asReadonly();
+  readonly openCompanyIds = this.openCompanyIdsSignal.asReadonly();
+  readonly openCompanies = computed<readonly CompanySummary[]>(() => {
+    const openIds = new Set(this.openCompanyIdsSignal());
+    return this.authorizedCompaniesSignal().filter((c) => openIds.has(c.id));
+  });
   readonly activeCompanyId = this.activeCompanyIdSignal.asReadonly();
   readonly periods = this.periodsSignal.asReadonly();
   readonly periodFrom = this.periodFromSignal.asReadonly();
@@ -311,14 +399,14 @@ export class CompanyContextStore {
   readonly workingDate = this.workingDateSignal.asReadonly();
   readonly hasUnsavedDraft = this.hasUnsavedDraftSignal.asReadonly();
   readonly f12Config = this.f12ConfigSignal.asReadonly();
+  readonly f12Etag = this.f12EtagSignal.asReadonly();
 
   readonly activeCompany = computed<CompanySummary | null>(() => {
     const id = this.activeCompanyIdSignal();
-    const list = this.openCompaniesSignal();
     if (!id) {
-      return list[0] ?? null;
+      return null;
     }
-    return list.find((c) => c.id === id) ?? list[0] ?? null;
+    return this.openCompanies().find((c) => c.id === id) ?? null;
   });
 
   readonly currencyScale = computed<number>(() => this.activeCompany()?.currencyScale ?? 2);
@@ -400,23 +488,77 @@ export class CompanyContextStore {
     }
   }
 
-  setCompanies(companies: readonly CompanySummary[], selectId?: string): void {
-    const normalized = companies.map((c) => ({
-      ...c,
-      features: normalizeCompanyFeatures(c.features),
-    }));
-    this.openCompaniesSignal.set(normalized);
+  /**
+   * GAP-W1-WEB-001: Completely resets tenant company state & sessionStorage pointers on sign-out
+   * or principal switch so a subsequent user can never inherit a prior user's company context.
+   */
+  resetForLogout(): void {
+    this.authorizedCompaniesSignal.set([]);
+    this.openCompanyIdsSignal.set([]);
+    this.activeCompanyIdSignal.set(null);
+    this.companiesLoadedSignal.set(false);
+    this.periodsSignal.set([]);
+    this.periodFromSignal.set('2025-04-01');
+    this.periodToSignal.set('2026-03-31');
+    this.workingDateSignal.set('2025-04-01');
+    this.hasUnsavedDraftSignal.set(false);
+    this.f12ConfigSignal.set(DEFAULT_COMPANY_F12_CONFIG);
+    this.f12EtagSignal.set(null);
+    clearCompanySessionStorage();
+  }
+
+  isCompanyOpen(companyId: string): boolean {
+    return this.openCompanyIdsSignal().includes(companyId);
+  }
+
+  setCompanies(companies: readonly CompanySummary[], selectId?: string | null): void {
+    const normalized = companies.map((c) => normalizeCompanySummary(c));
+    this.authorizedCompaniesSignal.set(normalized);
     this.companiesLoadedSignal.set(true);
-    const chosenId = selectId ?? this.activeCompanyIdSignal() ?? normalized[0]?.id ?? null;
-    if (chosenId) {
-      this.selectActiveCompany(chosenId, true);
+
+    if (normalized.length === 0 || selectId === null) {
+      this.openCompanyIdsSignal.set([]);
+      this.activeCompanyIdSignal.set(null);
+      this.f12ConfigSignal.set(DEFAULT_COMPANY_F12_CONFIG);
+      this.f12EtagSignal.set(null);
+      removeSessionValue(SESSION_ACTIVE_COMPANY_KEY);
+      return;
+    }
+
+    if (typeof selectId === 'string') {
+      const targetExists = normalized.some((c) => c.id === selectId);
+      this.openCompanyIdsSignal.set(normalized.map((c) => c.id));
+      if (targetExists) {
+        this.selectActiveCompany(selectId, true);
+      } else {
+        this.activeCompanyIdSignal.set(null);
+        removeSessionValue(SESSION_ACTIVE_COMPANY_KEY);
+      }
+      return;
+    }
+
+    // No explicit selectId: restore remembered active company if still authorized; otherwise stay on
+    // startup Select Company (`company.initial`) per WF-SHL-004 / GAP-W1-WEB-007.
+    const rememberedId = this.activeCompanyIdSignal() ?? readSessionValue(SESSION_ACTIVE_COMPANY_KEY);
+    if (rememberedId && normalized.some((c) => c.id === rememberedId)) {
+      this.openCompanyIdsSignal.set(normalized.map((c) => c.id));
+      this.selectActiveCompany(rememberedId, true);
+    } else {
+      this.openCompanyIdsSignal.set([]);
+      this.activeCompanyIdSignal.set(null);
+      removeSessionValue(SESSION_ACTIVE_COMPANY_KEY);
     }
   }
 
   /**
    * UX-002: Switching company must never silently redirect an unsaved transaction into another company.
+   * Re-opens a previously shut company automatically if it exists in `authorizedCompanies`.
    */
-  selectActiveCompany(companyId: string, forceDiscardDraft = false): boolean {
+  selectActiveCompany(
+    companyId: string,
+    forceDiscardDraft = false,
+    options?: { readonly hydrateRemote?: boolean },
+  ): boolean {
     if (
       this.hasUnsavedDraftSignal() &&
       !forceDiscardDraft &&
@@ -426,9 +568,13 @@ export class CompanyContextStore {
       return false;
     }
 
-    const found = this.openCompaniesSignal().find((c) => c.id === companyId);
+    const found = this.authorizedCompaniesSignal().find((c) => c.id === companyId);
     if (!found) {
       return false;
+    }
+
+    if (!this.openCompanyIdsSignal().includes(found.id)) {
+      this.openCompanyIdsSignal.set([...this.openCompanyIdsSignal(), found.id]);
     }
 
     this.activeCompanyIdSignal.set(found.id);
@@ -470,18 +616,41 @@ export class CompanyContextStore {
     } else {
       this.f12ConfigSignal.set(DEFAULT_COMPANY_F12_CONFIG);
     }
+    this.f12EtagSignal.set(null);
 
     if (forceDiscardDraft) {
       this.hasUnsavedDraftSignal.set(false);
     }
+
+    // GAP-W1-WEB-012: Hydrate authoritative server F12 configuration (and ETag) on company selection.
+    const shouldHydrate =
+      options?.hydrateRemote === true ||
+      (options?.hydrateRemote !== false && isBrowserStorageAvailable());
+    if (shouldHydrate) {
+      void this.loadF12Config(found.id);
+    }
     return true;
   }
 
+  /**
+   * GAP-W1-WEB-005: Closes company from the open-session list ONLY (retaining it in
+   * `authorizedCompanies` so Select Company can re-open it without a page reload) and clears
+   * `sessionStorage['mc.activeCompanyId']` when no open company remains.
+   */
   shutCompany(companyId: string): void {
-    const remaining = this.openCompaniesSignal().filter((c) => c.id !== companyId);
-    this.openCompaniesSignal.set(remaining);
+    const remainingIds = this.openCompanyIdsSignal().filter((id) => id !== companyId);
+    this.openCompanyIdsSignal.set(remainingIds);
     if (this.activeCompanyIdSignal() === companyId) {
-      this.activeCompanyIdSignal.set(remaining[0]?.id ?? null);
+      const remainingOpen = this.openCompanies();
+      if (remainingOpen.length > 0) {
+        this.selectActiveCompany(remainingOpen[0].id, true);
+      } else {
+        this.activeCompanyIdSignal.set(null);
+        this.f12ConfigSignal.set(DEFAULT_COMPANY_F12_CONFIG);
+        this.f12EtagSignal.set(null);
+        this.periodsSignal.set([]);
+        removeSessionValue(SESSION_ACTIVE_COMPANY_KEY);
+      }
     }
   }
 
@@ -515,9 +684,9 @@ export class CompanyContextStore {
         }),
       );
       this.setCompanies(companies);
-      return companies;
+      return this.authorizedCompaniesSignal();
     } catch {
-      return this.openCompaniesSignal();
+      return this.authorizedCompaniesSignal();
     } finally {
       this.companiesLoadedSignal.set(true);
     }
@@ -529,16 +698,22 @@ export class CompanyContextStore {
         withCredentials: true,
       }),
     );
-    const updated = [...this.openCompaniesSignal(), created];
-    this.setCompanies(updated, created.id);
-    return created;
+    const normalizedCreated = normalizeCompanySummary(created);
+    const updated = [...this.authorizedCompaniesSignal(), normalizedCreated];
+    this.authorizedCompaniesSignal.set(updated);
+    this.companiesLoadedSignal.set(true);
+    if (!this.openCompanyIdsSignal().includes(normalizedCreated.id)) {
+      this.openCompanyIdsSignal.set([...this.openCompanyIdsSignal(), normalizedCreated.id]);
+    }
+    this.selectActiveCompany(normalizedCreated.id, true);
+    return normalizedCreated;
   }
 
   async updateCompany(
     companyId: string,
     payload: CreateOrUpdateCompanyPayload,
   ): Promise<CompanySummary> {
-    const existing = this.openCompaniesSignal().find((c) => c.id === companyId);
+    const existing = this.authorizedCompaniesSignal().find((c) => c.id === companyId);
     const versionNo = payload.versionNo ?? existing?.versionNo;
     const headers: Record<string, string> =
       versionNo !== undefined ? { 'If-Match': `"v${versionNo}"` } : {};
@@ -552,14 +727,11 @@ export class CompanyContextStore {
         { headers, withCredentials: true },
       ),
     );
-    const normalizedUpdated: CompanySummary = {
-      ...updatedCompany,
-      features: normalizeCompanyFeatures(updatedCompany.features),
-    };
-    const updatedList = this.openCompaniesSignal().map((c) =>
+    const normalizedUpdated = normalizeCompanySummary(updatedCompany);
+    const updatedList = this.authorizedCompaniesSignal().map((c) =>
       c.id === companyId ? normalizedUpdated : c,
     );
-    this.openCompaniesSignal.set(updatedList);
+    this.authorizedCompaniesSignal.set(updatedList);
     return normalizedUpdated;
   }
 
@@ -569,14 +741,23 @@ export class CompanyContextStore {
       return this.f12ConfigSignal();
     }
     try {
-      const remote = await firstValueFrom(
+      const response: HttpResponse<Partial<CompanyF12Config>> = await firstValueFrom(
         this.http.get<Partial<CompanyF12Config>>(
           this.runtimeConfig.url(`/companies/${encodeURIComponent(cid)}/f12-config`),
-          { withCredentials: true },
+          { observe: 'response', withCredentials: true },
         ),
       );
-      const merged: CompanyF12Config = { ...DEFAULT_COMPANY_F12_CONFIG, ...remote };
-      this.f12ConfigSignal.set(merged);
+      const etag = response.headers?.get('ETag');
+      const merged: CompanyF12Config = {
+        ...DEFAULT_COMPANY_F12_CONFIG,
+        ...(response.body ?? {}),
+      };
+      if (this.activeCompanyIdSignal() === cid || !companyId) {
+        if (etag && etag.trim().length > 0) {
+          this.f12EtagSignal.set(etag.trim());
+        }
+        this.f12ConfigSignal.set(merged);
+      }
       writeSessionValue(SESSION_F12_PREFIX + cid, JSON.stringify(merged));
       return merged;
     } catch {
@@ -584,34 +765,53 @@ export class CompanyContextStore {
     }
   }
 
-  async updateF12Config(patch: Partial<CompanyF12Config>): Promise<CompanyF12Config> {
-    const merged: CompanyF12Config = { ...this.f12ConfigSignal(), ...patch };
+  async updateF12Config(
+    patch: Partial<CompanyF12Config>,
+    options?: { readonly forceHttp?: boolean },
+  ): Promise<CompanyF12Config> {
+    const previous = this.f12ConfigSignal();
+    const merged: CompanyF12Config = { ...previous, ...patch };
     this.f12ConfigSignal.set(merged);
     const cid = this.activeCompany()?.id;
     if (cid) {
       writeSessionValue(SESSION_F12_PREFIX + cid, JSON.stringify(merged));
-      if (isBrowserStorageAvailable()) {
+      if (options?.forceHttp || isBrowserStorageAvailable()) {
+        const etag = this.f12EtagSignal();
+        const headers: Record<string, string> = etag ? { 'If-Match': etag } : {};
         try {
-          const remote = await firstValueFrom(
+          const response: HttpResponse<Partial<CompanyF12Config>> = await firstValueFrom(
             this.http.put<Partial<CompanyF12Config>>(
               this.runtimeConfig.url(`/companies/${encodeURIComponent(cid)}/f12-config`),
               merged,
-              { withCredentials: true },
+              { headers, observe: 'response', withCredentials: true },
             ),
           );
-          const synced: CompanyF12Config = { ...DEFAULT_COMPANY_F12_CONFIG, ...merged, ...remote };
+          const nextEtag = response.headers?.get('ETag');
+          if (nextEtag && nextEtag.trim().length > 0) {
+            this.f12EtagSignal.set(nextEtag.trim());
+          }
+          const synced: CompanyF12Config = {
+            ...DEFAULT_COMPANY_F12_CONFIG,
+            ...merged,
+            ...(response.body ?? {}),
+          };
           this.f12ConfigSignal.set(synced);
           writeSessionValue(SESSION_F12_PREFIX + cid, JSON.stringify(synced));
           return synced;
-        } catch {
-          return merged;
+        } catch (err: unknown) {
+          this.f12ConfigSignal.set(previous);
+          writeSessionValue(SESSION_F12_PREFIX + cid, JSON.stringify(previous));
+          throw err;
         }
       }
     }
     return merged;
   }
 
-  async patchFeatureToggle(patch: Partial<CompanyFeaturesConfig>): Promise<CompanySummary | null> {
+  async patchFeatureToggle(
+    patch: Partial<CompanyFeaturesConfig>,
+    options?: { readonly forceHttp?: boolean },
+  ): Promise<CompanySummary | null> {
     const active = this.activeCompany();
     if (!active) {
       return null;
@@ -623,33 +823,45 @@ export class CompanyContextStore {
         ? true
         : (patch.mcaEditLogEnforced ?? active.features.mcaEditLogEnforced),
     });
+    const previousCompanies = this.authorizedCompaniesSignal();
     const optimistic: CompanySummary = {
       ...active,
+      tcsEnabled: Boolean(mergedFeatures.tcsEnabled),
+      payrollEnabled: Boolean(mergedFeatures.payrollEnabled),
       features: mergedFeatures,
     };
-    this.openCompaniesSignal.set(
-      this.openCompaniesSignal().map((c) => (c.id === active.id ? optimistic : c)),
+    this.authorizedCompaniesSignal.set(
+      previousCompanies.map((c) => (c.id === active.id ? optimistic : c)),
     );
 
-    if (isBrowserStorageAvailable()) {
+    if (options?.forceHttp || isBrowserStorageAvailable()) {
       try {
         return await this.updateCompany(active.id, {
           code: active.code,
           legalName: active.legalName,
           mailingName: active.mailingName,
+          addressLines: active.addressLines,
           countryCode: active.countryCode,
           stateCode: active.stateCode,
+          stateName: active.stateName,
           pinCode: active.pinCode,
+          telephone: active.telephone,
+          email: active.email,
+          website: active.website,
+          cin: active.cin,
           baseCurrencyCode: active.baseCurrencyCode,
           currencySymbol: active.currencySymbol,
           currencyScale: active.currencyScale,
           financialYearFrom: active.financialYearFrom,
           booksBeginningFrom: active.booksBeginningFrom,
           versionNo: active.versionNo,
+          tcsEnabled: Boolean(mergedFeatures.tcsEnabled),
+          payrollEnabled: Boolean(mergedFeatures.payrollEnabled),
           features: mergedFeatures,
         });
-      } catch {
-        return optimistic;
+      } catch (err: unknown) {
+        this.authorizedCompaniesSignal.set(previousCompanies);
+        throw err;
       }
     }
     return optimistic;

@@ -984,23 +984,24 @@ export class UiPreferencesService {
     let latestRev: string | null = null;
     let latestEtag: string | null = null;
 
-    // Check if the 412 response body itself supplied `{ current: { preferences, revision, subjectScope } }`
+    // Check if the 412 response body itself supplied `{ current: { preferences, revision, subjectScope, etag } }`
+    // or top-level `{ serverCurrent, serverRevision, subjectScope, serverEtag }`
     if (err.error && typeof err.error === 'object') {
       const errRec = err.error as Record<string, unknown>;
       const candidateCurrent = (errRec['current'] ?? errRec) as Record<string, unknown>;
-      if (
-        candidateCurrent &&
-        isValidSubjectScope(candidateCurrent['subjectScope']) &&
-        isValidRevisionString(candidateCurrent['revision'])
-      ) {
-        const validated = validateClosedUiPreferencesV2(candidateCurrent['preferences']);
+      const rawScope = candidateCurrent?.['subjectScope'] ?? errRec['subjectScope'];
+      const rawRevision = candidateCurrent?.['revision'] ?? errRec['serverRevision'];
+      const rawPrefs = candidateCurrent?.['preferences'] ?? errRec['serverCurrent'];
+      const rawEtag = candidateCurrent?.['etag'] ?? errRec['serverEtag'];
+      if (isValidSubjectScope(rawScope) && isValidRevisionString(rawRevision)) {
+        const validated = validateClosedUiPreferencesV2(rawPrefs);
         if (validated.valid) {
           latestServerPrefs = validated.value;
-          latestRev = candidateCurrent['revision'];
-          latestEtag = formatUiPreferencesEtag(
-            candidateCurrent['subjectScope'],
-            candidateCurrent['revision'],
-          );
+          latestRev = rawRevision;
+          latestEtag =
+            typeof rawEtag === 'string' && rawEtag.trim().length > 0
+              ? rawEtag.trim()
+              : formatUiPreferencesEtag(rawScope, rawRevision);
         }
       }
     }

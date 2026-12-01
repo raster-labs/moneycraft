@@ -45,11 +45,19 @@ import tools.jackson.databind.JsonNode;
  */
 public final class MastersWorkbenchPanel extends JPanel {
 
+    public enum WorkbenchMode {
+        CREATE,
+        ALTER,
+        EXPLORE
+    }
+
     private final BrandSwingTheme theme;
     private final DefaultTableModel tableModel;
     private final JLabel activeMasterRouteLabel;
     private final JLabel statusBannerLabel;
     private final JLabel workbenchTitleLabel;
+    private final JButton saveMasterBtn;
+    private final JTable mastersTable;
     private final JTextField codeOrSymbolField;
     private final JTextField nameField;
     private final JTextField parentOrGroupField;
@@ -59,6 +67,7 @@ public final class MastersWorkbenchPanel extends JPanel {
     private final ContextEpochGuard epochGuard;
 
     private String currentRoute = "MASTER:LEDGER";
+    private WorkbenchMode activeMode = WorkbenchMode.EXPLORE;
     private volatile UUID lastResolvedGroupId;
 
     public MastersWorkbenchPanel(
@@ -120,16 +129,21 @@ public final class MastersWorkbenchPanel extends JPanel {
         formBar.add(statutoryOrHsnField);
         centerContainer.add(formBar, BorderLayout.NORTH);
 
-        JTable table = new JTable(tableModel);
-        table.setFont(theme.bodyFont(13));
-        centerContainer.add(new JScrollPane(table), BorderLayout.CENTER);
+        this.mastersTable = new JTable(tableModel);
+        this.mastersTable.setFont(theme.bodyFont(13));
+        this.mastersTable.getSelectionModel().addListSelectionListener(e -> {
+            if (!e.getValueIsAdjusting() && activeMode == WorkbenchMode.ALTER) {
+                populateFormFromSelectedTableRow();
+            }
+        });
+        centerContainer.add(new JScrollPane(mastersTable), BorderLayout.CENTER);
         add(centerContainer, BorderLayout.CENTER);
 
         JPanel actions = new JPanel(new FlowLayout(FlowLayout.RIGHT, 8, 0));
         actions.setBackground(BrandSwingTheme.WHITE);
 
-        JButton saveMasterBtn = theme.createStyledActionButton("Save Master [Ctrl+A]", StateTokenRole.ACTION_PRIMARY);
-        saveMasterBtn.addActionListener(e -> submitActiveMasterCreateOrAlter());
+        this.saveMasterBtn = theme.createStyledActionButton("Save Master [Ctrl+A]", StateTokenRole.ACTION_PRIMARY);
+        this.saveMasterBtn.addActionListener(e -> submitActiveMasterCreateOrAlter());
 
         JButton createLedgerBtn = theme.createStyledActionButton("New Ledger [Alt+C]", StateTokenRole.ACTION_PRIMARY);
         createLedgerBtn.addActionListener(e -> onOpenInlineLedgerModal.accept(created -> {
@@ -148,6 +162,14 @@ public final class MastersWorkbenchPanel extends JPanel {
 
     public String currentRoute() {
         return currentRoute;
+    }
+
+    public WorkbenchMode activeMode() {
+        return activeMode;
+    }
+
+    public JButton saveMasterButton() {
+        return saveMasterBtn;
     }
 
     public JTextField codeOrSymbolField() {
@@ -230,13 +252,53 @@ public final class MastersWorkbenchPanel extends JPanel {
     }
 
     public void activateRoute(String route) {
-        this.currentRoute = Objects.requireNonNull(route, "route must not be null");
-        this.epochGuard.onViewChanged(route);
-        this.activeMasterRouteLabel.setText("Master: " + route);
-        this.tableModel.setColumnIdentifiers(columnHeadersForRoute(route));
-        this.workbenchTitleLabel.setText("Masters Workbench — " + route);
-        seedOfflineDefaultsForRoute(route);
-        loadRouteFromServerOrSeed(route);
+        Objects.requireNonNull(route, "route must not be null");
+        String canonicalRoute;
+        if (route.startsWith("MASTER_CREATE:")) {
+            this.activeMode = WorkbenchMode.CREATE;
+            canonicalRoute = "MASTER:" + route.substring("MASTER_CREATE:".length());
+        } else if (route.startsWith("STATUTORY_CREATE:")) {
+            this.activeMode = WorkbenchMode.CREATE;
+            canonicalRoute = "STATUTORY:" + route.substring("STATUTORY_CREATE:".length());
+        } else if (route.startsWith("MASTER_ALTER:")) {
+            this.activeMode = WorkbenchMode.ALTER;
+            canonicalRoute = "MASTER:" + route.substring("MASTER_ALTER:".length());
+        } else if (route.startsWith("STATUTORY_ALTER:")) {
+            this.activeMode = WorkbenchMode.ALTER;
+            canonicalRoute = "STATUTORY:" + route.substring("STATUTORY_ALTER:".length());
+        } else {
+            this.activeMode = WorkbenchMode.EXPLORE;
+            canonicalRoute = route;
+        }
+        this.currentRoute = canonicalRoute;
+        this.epochGuard.onViewChanged(canonicalRoute);
+        String modeTag = activeMode == WorkbenchMode.EXPLORE ? "" : " [" + activeMode.name() + "]";
+        this.activeMasterRouteLabel.setText("Master: " + canonicalRoute + modeTag);
+        this.tableModel.setColumnIdentifiers(columnHeadersForRoute(canonicalRoute));
+        this.workbenchTitleLabel.setText("Masters Workbench" + modeTag + " — " + canonicalRoute);
+        this.saveMasterBtn.setText(switch (activeMode) {
+            case CREATE -> "Create Master [Ctrl+A]";
+            case ALTER -> "Alter Master [Ctrl+A]";
+            case EXPLORE -> "Save Master [Ctrl+A]";
+        });
+        seedOfflineDefaultsForRoute(canonicalRoute);
+        if (activeMode == WorkbenchMode.ALTER && tableModel.getRowCount() > 0) {
+            mastersTable.setRowSelectionInterval(0, 0);
+            populateFormFromSelectedTableRow();
+        }
+        loadRouteFromServerOrSeed(canonicalRoute);
+    }
+
+    private void populateFormFromSelectedTableRow() {
+        int row = mastersTable.getSelectedRow();
+        if (row < 0 || row >= tableModel.getRowCount()) {
+            return;
+        }
+        codeOrSymbolField.setText(String.valueOf(tableModel.getValueAt(row, 0)));
+        nameField.setText(String.valueOf(tableModel.getValueAt(row, 1)));
+        parentOrGroupField.setText(String.valueOf(tableModel.getValueAt(row, 2)));
+        amountOrRateField.setText(String.valueOf(tableModel.getValueAt(row, 3)));
+        statutoryOrHsnField.setText(String.valueOf(tableModel.getValueAt(row, 4)));
     }
 
     public void submitActiveMasterCreateOrAlter() {

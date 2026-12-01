@@ -719,7 +719,8 @@ describe('Phase 6 — Financial Statements, SmartFind, Auto-BRS & Clean-Room .18
     fixture.detectChanges();
 
     expect(smartFind.isOpen()).toBe(false);
-    expect(navStack.topFrame()?.route).toBe('/app/vouchers/vch-55');
+    // Clean SmartFind navigation must not leave phantom frames on NavigationStackStore (GAP-W1-WEB-004)
+    expect(navStack.depth()).toBe(0);
     expect(navSpy).toHaveBeenCalledWith('/app/vouchers/vch-55');
 
     // Double-Ctrl+F passthrough closes SmartFind without intercepting native browser Find

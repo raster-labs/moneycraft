@@ -1,5 +1,7 @@
 package com.raster.moneycraft.foundation.company;
 
+import com.fasterxml.jackson.annotation.JsonAlias;
+import com.fasterxml.jackson.annotation.JsonProperty;
 import java.time.LocalDate;
 import java.util.List;
 import java.util.UUID;
@@ -151,16 +153,65 @@ public final class CompanyDtos {
         String countryCode,
         String stateCode,
         String stateName,
-        String pinCode,
+        @JsonAlias("pincode") String pinCode,
+        String telephone,
+        String email,
+        String website,
         String pan,
+        String cin,
         String baseCurrencyCode,
         String currencySymbol,
         Integer currencyScale,
         LocalDate financialYearFrom,
         LocalDate booksBeginningFrom,
         Long versionNo,
+        Boolean tcsEnabled,
+        Boolean payrollEnabled,
         CompanyFeaturesDto features
     ) {
+        public CreateOrUpdateCompanyRequest(
+            String code,
+            String legalName,
+            String mailingName,
+            String addressLines,
+            String countryCode,
+            String stateCode,
+            String stateName,
+            String pinCode,
+            String pan,
+            String baseCurrencyCode,
+            String currencySymbol,
+            Integer currencyScale,
+            LocalDate financialYearFrom,
+            LocalDate booksBeginningFrom,
+            Long versionNo,
+            CompanyFeaturesDto features
+        ) {
+            this(
+                code,
+                legalName,
+                mailingName,
+                addressLines,
+                countryCode,
+                stateCode,
+                stateName,
+                pinCode,
+                null,
+                null,
+                null,
+                pan,
+                null,
+                baseCurrencyCode,
+                currencySymbol,
+                currencyScale,
+                financialYearFrom,
+                booksBeginningFrom,
+                versionNo,
+                null,
+                null,
+                features
+            );
+        }
     }
 
     public record CompanySummaryDto(
@@ -168,10 +219,16 @@ public final class CompanyDtos {
         String code,
         String legalName,
         String mailingName,
+        String addressLines,
         String countryCode,
         String stateCode,
+        String stateName,
         String pinCode,
+        String telephone,
+        String email,
+        String website,
         String panMasked,
+        String cin,
         String baseCurrencyCode,
         String currencySymbol,
         int currencyScale,
@@ -179,8 +236,65 @@ public final class CompanyDtos {
         LocalDate booksBeginningFrom,
         LocalDate lastEntryDate,
         long versionNo,
+        boolean tcsEnabled,
+        boolean payrollEnabled,
         CompanyFeaturesDto features
     ) {
+        public CompanySummaryDto(
+            UUID id,
+            String code,
+            String legalName,
+            String mailingName,
+            String countryCode,
+            String stateCode,
+            String pinCode,
+            String panMasked,
+            String baseCurrencyCode,
+            String currencySymbol,
+            int currencyScale,
+            LocalDate financialYearFrom,
+            LocalDate booksBeginningFrom,
+            LocalDate lastEntryDate,
+            long versionNo,
+            CompanyFeaturesDto features
+        ) {
+            this(
+                id,
+                code,
+                legalName,
+                mailingName,
+                "",
+                countryCode,
+                stateCode,
+                "",
+                pinCode,
+                null,
+                null,
+                null,
+                panMasked,
+                null,
+                baseCurrencyCode,
+                currencySymbol,
+                currencyScale,
+                financialYearFrom,
+                booksBeginningFrom,
+                lastEntryDate,
+                versionNo,
+                features != null && Boolean.TRUE.equals(features.tcsEnabled()),
+                features != null && Boolean.TRUE.equals(features.payrollEnabled()),
+                features
+            );
+        }
+
+        @JsonProperty("pincode")
+        public String pincode() {
+            return pinCode;
+        }
+
+        @JsonProperty("pan")
+        public String pan() {
+            return panMasked;
+        }
     }
 
     public record AccountingPeriodDto(

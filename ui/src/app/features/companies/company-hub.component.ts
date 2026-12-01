@@ -8,8 +8,12 @@ import {
   signal,
 } from '@angular/core';
 import { FormsModule } from '@angular/forms';
-import { ActivatedRoute, Router } from '@angular/router';
-import { ShortcutCommandRegistry } from '../../core/keyboard/shortcut-command.registry';
+import { ActivatedRoute, ParamMap, Router } from '@angular/router';
+import {
+  ActiveModalContextHandle,
+  ShortcutCommandRegistry,
+  asciiPair,
+} from '../../core/keyboard/shortcut-command.registry';
 import { INDIAN_GST_STATES, validateGstin } from '../../core/validation/gstin-validator';
 import { CodeBadgeComponent } from '../../shared/components/code-badge/code-badge.component';
 import { GridCellNavDirective } from '../../shared/directives/grid-cell-nav.directive';
@@ -19,6 +23,7 @@ import {
   CreateOrUpdateCompanyPayload,
   FiscalPeriodState,
 } from '../../state/company-context.store';
+import { EditorDraftCoordinatorService } from '../../state/editor-draft-coordinator.service';
 
 @Component({
   selector: 'mc-company-hub',
@@ -77,24 +82,34 @@ import {
                 <th>State</th>
                 <th>FY From</th>
                 <th>GSTIN</th>
+                <th>Status</th>
                 <th>MCA Edit Log</th>
                 <th>Actions</th>
               </tr>
             </thead>
             <tbody>
-              @for (comp of companyContext.openCompanies(); track comp.id) {
+              @for (comp of companyContext.authorizedCompanies(); track comp.id) {
                 <tr [class.mc-row-selected]="companyContext.activeCompany()?.id === comp.id">
                   <td><mc-code-badge [code]="comp.code" /></td>
                   <td>
                     <strong>{{ comp.legalName }}</strong>
                   </td>
-                  <td>{{ stateName(comp.stateCode) }} ({{ comp.stateCode }})</td>
+                  <td>{{ comp.stateName || stateName(comp.stateCode) }} ({{ comp.stateCode }})</td>
                   <td><mc-code-badge [code]="comp.financialYearFrom" /></td>
                   <td>
                     @if (comp.features.gstEnabled && comp.features.gstin) {
                       <mc-code-badge [code]="comp.features.gstin" />
                     } @else {
                       <span>—</span>
+                    }
+                  </td>
+                  <td>
+                    @if (companyContext.activeCompany()?.id === comp.id) {
+                      <span class="mc-badge mc-badge-jade">Active</span>
+                    } @else if (companyContext.isCompanyOpen(comp.id)) {
+                      <span class="mc-badge mc-badge-slate">Open</span>
+                    } @else {
+                      <span class="mc-badge mc-badge-slate">Shut</span>
                     }
                   </td>
                   <td>
@@ -108,13 +123,15 @@ import {
                     <button
                       type="button"
                       class="mc-btn"
+                      [attr.data-testid]="'hub-select-company-' + comp.id"
                       (click)="selectCompany(comp.id)"
                     >
-                      Select
+                      {{ companyContext.isCompanyOpen(comp.id) ? 'Select' : 'Open' }}
                     </button>
                     <button
                       type="button"
                       class="mc-btn"
+                      [attr.data-testid]="'hub-alter-company-' + comp.id"
                       (click)="startAlterCompany(comp)"
                     >
                       Alter / F11
@@ -122,7 +139,9 @@ import {
                     <button
                       type="button"
                       class="mc-btn"
-                      (click)="companyContext.shutCompany(comp.id)"
+                      [attr.data-testid]="'hub-shut-company-' + comp.id"
+                      [disabled]="!companyContext.isCompanyOpen(comp.id)"
+                      (click)="shutCompanyFromHub(comp)"
                     >
                       Shut
                     </button>
@@ -130,7 +149,7 @@ import {
                 </tr>
               } @empty {
                 <tr>
-                  <td colspan="7">
+                  <td colspan="8">
                     No companies available yet. Click <strong>Create Company</strong> to bootstrap
                     your first set of books (28 predefined Tally groups + Cash + Profit &amp; Loss A/c).
                   </td>
@@ -246,6 +265,93 @@ import {
                   [(ngModel)]="formCurrencyScale"
                 />
               </div>
+            </div>
+          </div>
+
+          <div class="mc-grid-2">
+            <div>
+              <label class="mc-field-label" for="comp-address">Address</label>
+              <textarea
+                id="comp-address"
+                name="addressLines"
+                rows="2"
+                class="mc-input"
+                data-testid="comp-address-input"
+                [(ngModel)]="formAddressLines"
+                placeholder="Registered / corporate street address..."
+              ></textarea>
+            </div>
+            <div class="mc-grid-2">
+              <div>
+                <label class="mc-field-label" for="comp-telephone">Telephone</label>
+                <input
+                  id="comp-telephone"
+                  type="text"
+                  name="telephone"
+                  class="mc-input mc-code"
+                  data-testid="comp-telephone-input"
+                  mcGridCellNav
+                  [(ngModel)]="formTelephone"
+                  placeholder="+91 44 2815 0000"
+                />
+              </div>
+              <div>
+                <label class="mc-field-label" for="comp-email">E-mail</label>
+                <input
+                  id="comp-email"
+                  type="email"
+                  name="email"
+                  class="mc-input"
+                  data-testid="comp-email-input"
+                  mcGridCellNav
+                  [(ngModel)]="formEmail"
+                  placeholder="accounts@company.in"
+                />
+              </div>
+            </div>
+          </div>
+
+          <div class="mc-grid-3">
+            <div>
+              <label class="mc-field-label" for="comp-website">Website</label>
+              <input
+                id="comp-website"
+                type="text"
+                name="website"
+                class="mc-input"
+                data-testid="comp-website-input"
+                mcGridCellNav
+                [(ngModel)]="formWebsite"
+                placeholder="https://company.in"
+              />
+            </div>
+            <div>
+              <label class="mc-field-label" for="comp-pan">Income Tax PAN</label>
+              <input
+                id="comp-pan"
+                type="text"
+                maxlength="10"
+                name="pan"
+                class="mc-input mc-code"
+                data-testid="comp-pan-input"
+                mcGridCellNav
+                [(ngModel)]="formPan"
+                placeholder="AABCM1234F"
+              />
+            </div>
+            <div>
+              <label class="mc-field-label" for="comp-cin">Corporate Identity Number (CIN)</label>
+              <input
+                id="comp-cin"
+                type="text"
+                maxlength="21"
+                name="cin"
+                class="mc-input mc-code"
+                data-testid="comp-cin-input"
+                mcGridCellNav
+                [(ngModel)]="formCin"
+                placeholder="U72900TN2025PTC123456"
+              />
             </div>
           </div>
 
@@ -861,6 +967,16 @@ import {
                         placeholder="33AABCM1234F1Z4"
                       />
                     </div>
+                    <div>
+                      <label class="mc-field-label" for="modal-ewb-limit">e-Way Bill Threshold Limit</label>
+                      <input
+                        id="modal-ewb-limit"
+                        type="text"
+                        name="modalEwbLimit"
+                        class="mc-input mc-code"
+                        [(ngModel)]="featEWayBillThreshold"
+                      />
+                    </div>
                   }
                   <label class="mc-toggle-line">
                     <input type="checkbox" name="modalTdsEnabled" [(ngModel)]="featTdsEnabled" />
@@ -931,6 +1047,11 @@ import {
                 </div>
               </div>
             </div>
+            @if (formError(); as postErr) {
+              <div class="mc-field-error" role="alert" data-testid="post-create-f11-error">
+                {{ postErr }}
+              </div>
+            }
             <div class="mc-modal-footer">
               <button
                 type="button"
@@ -939,6 +1060,9 @@ import {
                 (click)="confirmPostCreateFeatures()"
               >
                 Accept Features &amp; Open Gateway (<span class="mc-key-ctrl">A</span>)
+                @if (postCreateHint('screen.accept', 'A/a'); as hint) {
+                  <span class="mc-action-key-badge" aria-hidden="true">[{{ hint }}]</span>
+                }
               </button>
             </div>
           </div>
@@ -1138,9 +1262,12 @@ import {
 export class CompanyHubComponent implements OnInit {
   readonly companyContext = inject(CompanyContextStore);
   private readonly shortcutRegistry = inject(ShortcutCommandRegistry);
+  private readonly draftCoordinator = inject(EditorDraftCoordinatorService);
   private readonly route = inject(ActivatedRoute);
   private readonly router = inject(Router);
   private readonly destroyRef = inject(DestroyRef);
+
+  private postCreateModalHandle: ActiveModalContextHandle | null = null;
 
   readonly states = INDIAN_GST_STATES;
 
@@ -1158,9 +1285,15 @@ export class CompanyHubComponent implements OnInit {
   formCode = 'MCPB01';
   formLegalName = '';
   formMailingName = '';
+  formAddressLines = '';
   formCountryCode = 'IN';
   readonly formStateCode = signal<string>('33');
   formPinCode = '600001';
+  formTelephone = '';
+  formEmail = '';
+  formWebsite = '';
+  formPan = '';
+  formCin = '';
   formCurrencyCode = 'INR';
   formCurrencyScale = 2;
   formFyFrom = '2025-04-01';
@@ -1221,19 +1354,78 @@ export class CompanyHubComponent implements OnInit {
   }
 
   ngOnInit(): void {
-    const mode = this.route.snapshot.queryParamMap.get('mode');
+    this.applyQueryParams(this.route.snapshot.queryParamMap);
+    const qpSub = this.route.queryParamMap?.subscribe((qp) => {
+      this.applyQueryParams(qp);
+    });
+
+    // GAP-W1-WEB-012: Route Ctrl+A at MODAL priority to Post-Create F11 when open (never re-submitting underlying form!).
+    const disposeModalAccept = this.shortcutRegistry.bindHandler(
+      'screen.accept',
+      'MODAL',
+      () => {
+        void this.confirmPostCreateFeatures();
+        return true;
+      },
+      () => this.postCreateF11ModalOpen(),
+    );
+    const disposeModalEsc = this.shortcutRegistry.bindHandler(
+      'nav.escape',
+      'MODAL',
+      () => {
+        this.closePostCreateF11Modal();
+        return true;
+      },
+      () => this.postCreateF11ModalOpen(),
+    );
+    const disposeAccept = this.shortcutRegistry.bindHandler(
+      'screen.accept',
+      'SCREEN',
+      () => {
+        if (this.activeTab() === 'form' && !this.postCreateF11ModalOpen()) {
+          void this.saveCompanyForm();
+        }
+      },
+      () => !this.postCreateF11ModalOpen(),
+    );
+    this.destroyRef.onDestroy(() => {
+      qpSub?.unsubscribe();
+      disposeModalAccept();
+      disposeModalEsc();
+      disposeAccept();
+      this.releasePostCreateModalContext();
+    });
+  }
+
+  postCreateHint(commandId: string, pairSpec: 'A/a' | 'C/c'): string | null {
+    return this.shortcutRegistry.effectiveActionHint(
+      'company.features',
+      commandId,
+      asciiPair(pairSpec),
+    );
+  }
+
+  private applyQueryParams(qp: ParamMap): void {
+    const mode = qp.get('mode');
+    const targetCompanyId = qp.get('companyId');
     if (mode === 'create') {
       this.startCreateCompany();
-    } else if ((mode === 'alter' || mode === 'features') && this.companyContext.activeCompany()) {
-      this.startAlterCompany(this.companyContext.activeCompany()!);
-    }
-
-    const disposeAccept = this.shortcutRegistry.bindHandler('screen.accept', 'SCREEN', () => {
-      if (this.activeTab() === 'form') {
-        void this.saveCompanyForm();
+    } else if (mode === 'alter' || mode === 'features') {
+      const target =
+        (targetCompanyId
+          ? this.companyContext.authorizedCompanies().find((c) => c.id === targetCompanyId)
+          : null) ??
+        this.companyContext.activeCompany() ??
+        this.companyContext.authorizedCompanies()[0] ??
+        null;
+      if (target) {
+        this.startAlterCompany(target);
       }
-    });
-    this.destroyRef.onDestroy(disposeAccept);
+    } else if (mode === 'periods') {
+      this.openPeriodsTab();
+    } else if (mode === 'list') {
+      this.activeTab.set('list');
+    }
   }
 
   stateName(code: string): string {
@@ -1251,19 +1443,42 @@ export class CompanyHubComponent implements OnInit {
     if (ok) {
       this.feedbackMessage.set('Switched active company.');
     } else {
-      this.formError.set('Cannot switch companies while an unsaved draft is open.');
+      this.draftCoordinator.requestGuardedNavigation(() => {
+        this.companyContext.selectActiveCompany(companyId, true);
+        this.feedbackMessage.set('Switched active company.');
+      });
     }
+  }
+
+  shutCompanyFromHub(comp: CompanySummary): void {
+    const isActive = this.companyContext.activeCompany()?.id === comp.id;
+    if (isActive && this.companyContext.hasUnsavedDraft()) {
+      this.draftCoordinator.requestGuardedNavigation(() => {
+        this.companyContext.shutCompany(comp.id);
+        this.feedbackMessage.set(`Shut company "${comp.legalName}".`);
+      });
+      return;
+    }
+    this.companyContext.shutCompany(comp.id);
+    this.feedbackMessage.set(`Shut company "${comp.legalName}".`);
   }
 
   startCreateCompany(): void {
     this.editingCompanyId.set(null);
     this.mcaEditLogLocked.set(false);
     this.formError.set(null);
-    this.formCode = `COMP${String(this.companyContext.openCompanies().length + 1).padStart(2, '0')}`;
+    this.formCode = `COMP${String(this.companyContext.authorizedCompanies().length + 1).padStart(2, '0')}`;
     this.formLegalName = '';
     this.formMailingName = '';
+    this.formAddressLines = '';
+    this.formCountryCode = 'IN';
     this.formStateCode.set('33');
     this.formPinCode = '600001';
+    this.formTelephone = '';
+    this.formEmail = '';
+    this.formWebsite = '';
+    this.formPan = '';
+    this.formCin = '';
     this.formCurrencyCode = 'INR';
     this.formCurrencyScale = 2;
     this.formFyFrom = '2025-04-01';
@@ -1307,9 +1522,15 @@ export class CompanyHubComponent implements OnInit {
     this.formCode = comp.code;
     this.formLegalName = comp.legalName;
     this.formMailingName = comp.mailingName;
+    this.formAddressLines = comp.addressLines ?? '';
     this.formCountryCode = comp.countryCode;
     this.formStateCode.set(comp.stateCode);
-    this.formPinCode = comp.pinCode;
+    this.formPinCode = comp.pinCode || comp.pincode || '';
+    this.formTelephone = comp.telephone ?? '';
+    this.formEmail = comp.email ?? '';
+    this.formWebsite = comp.website ?? '';
+    this.formPan = comp.panMasked ?? comp.pan ?? '';
+    this.formCin = comp.cin ?? '';
     this.formCurrencyCode = comp.baseCurrencyCode;
     this.formCurrencyScale = comp.currencyScale;
     this.formFyFrom = comp.financialYearFrom;
@@ -1337,11 +1558,11 @@ export class CompanyHubComponent implements OnInit {
     this.featEWayBillApplicable = comp.features.eWayBillApplicable !== false;
     this.featEWayBillThreshold = comp.features.eWayBillThresholdLimit ?? '50000.00';
     this.featTdsEnabled = comp.features.tdsEnabled;
-    this.featTcsEnabled = Boolean(comp.features.tcsEnabled);
+    this.featTcsEnabled = Boolean(comp.tcsEnabled ?? comp.features.tcsEnabled);
     this.featVatEnabled = Boolean(comp.features.vatEnabled);
     this.featExciseEnabled = Boolean(comp.features.exciseEnabled);
     this.featServiceTaxEnabled = Boolean(comp.features.serviceTaxEnabled);
-    this.featPayrollEnabled = Boolean(comp.features.payrollEnabled);
+    this.featPayrollEnabled = Boolean(comp.payrollEnabled ?? comp.features.payrollEnabled);
     this.featPayrollStatutoryEnabled = Boolean(comp.features.payrollStatutoryEnabled);
     this.featMultipleAddresses = Boolean(comp.features.multipleAddressesEnabled);
     this.featMarkModifiedVouchers = Boolean(comp.features.markModifiedVouchers);
@@ -1370,23 +1591,34 @@ export class CompanyHubComponent implements OnInit {
     }
 
     const editingExisting = this.editingCompanyId()
-      ? this.companyContext.openCompanies().find((c) => c.id === this.editingCompanyId())
+      ? this.companyContext.authorizedCompanies().find((c) => c.id === this.editingCompanyId())
       : undefined;
+
+    const rawPan = this.formPan.trim().toUpperCase();
+    const isMaskedPan = rawPan.includes('*');
 
     const payload: CreateOrUpdateCompanyPayload = {
       code: this.formCode.trim().toUpperCase(),
       legalName: this.formLegalName.trim(),
       mailingName: (this.formMailingName || this.formLegalName).trim(),
+      addressLines: this.formAddressLines.trim(),
       countryCode: this.formCountryCode.trim().toUpperCase(),
       stateCode: this.formStateCode(),
       stateName: this.stateName(this.formStateCode()),
       pinCode: this.formPinCode.trim(),
+      telephone: this.formTelephone.trim() || null,
+      email: this.formEmail.trim() || null,
+      website: this.formWebsite.trim() || null,
+      ...(rawPan && !isMaskedPan ? { pan: rawPan } : {}),
+      cin: this.formCin.trim().toUpperCase() || null,
       baseCurrencyCode: this.formCurrencyCode.trim().toUpperCase(),
       currencySymbol: this.formCurrencyCode.trim().toUpperCase() === 'INR' ? '\u20B9' : this.formCurrencyCode.trim(),
       currencyScale: Math.min(6, Math.max(0, Math.trunc(this.formCurrencyScale))),
       financialYearFrom: this.formFyFrom,
       booksBeginningFrom: this.formBooksFrom,
       versionNo: editingExisting?.versionNo,
+      tcsEnabled: this.featTcsEnabled,
+      payrollEnabled: this.featPayrollEnabled,
       features: {
         maintainAccounts: this.featMaintainAccounts,
         billWiseEnabled: this.featMaintainAccounts ? this.featBillWise : false,
@@ -1432,20 +1664,60 @@ export class CompanyHubComponent implements OnInit {
       if (editId) {
         await this.companyContext.updateCompany(editId, payload);
         this.feedbackMessage.set(`Updated company "${payload.legalName}".`);
-        this.activeTab.set('list');
+        if (!this.postCreateF11ModalOpen()) {
+          this.activeTab.set('list');
+        }
       } else {
         const created = await this.companyContext.createCompany(payload);
         this.feedbackMessage.set(`Created company "${payload.legalName}" with 28 predefined groups.`);
         this.createdCompanySummary.set(created);
         this.startAlterCompany(created);
-        this.postCreateF11ModalOpen.set(true);
+        this.openPostCreateF11Modal();
       }
     } catch (err: unknown) {
       this.formError.set(err instanceof Error ? err.message : 'Failed to save company.');
     }
   }
 
+  private openPostCreateF11Modal(): void {
+    this.postCreateF11ModalOpen.set(true);
+    this.releasePostCreateModalContext();
+    this.postCreateModalHandle = this.shortcutRegistry.openModalContext([
+      {
+        contextId: 'company.features',
+        locale: 'en-GB',
+        commandId: 'screen.accept',
+        label: 'Accept features',
+        letterPair: asciiPair('A/a'),
+        permissionRef: 'company.update',
+        effect: 'Confirm Post-Create F11 features and enter Gateway.',
+        normalActivation: () => this.confirmPostCreateFeatures(),
+        iconSemanticId: 'mc.icon.save-document',
+        stateTokenRole: 'action.primary',
+        isMutation: true,
+      },
+      {
+        contextId: 'company.features',
+        locale: 'en-GB',
+        commandId: 'editor.close',
+        label: 'Close',
+        letterPair: asciiPair('C/c'),
+        permissionRef: 'authenticated',
+        effect: 'Close Post-Create F11 modal keeping default features.',
+        normalActivation: () => this.closePostCreateF11Modal(),
+        iconSemanticId: 'mc.icon.close',
+        stateTokenRole: 'action.secondary',
+      },
+    ]);
+  }
+
+  private releasePostCreateModalContext(): void {
+    this.postCreateModalHandle?.close();
+    this.postCreateModalHandle = null;
+  }
+
   closePostCreateF11Modal(): void {
+    this.releasePostCreateModalContext();
     this.postCreateF11ModalOpen.set(false);
     this.activeTab.set('list');
   }
@@ -1453,6 +1725,7 @@ export class CompanyHubComponent implements OnInit {
   async confirmPostCreateFeatures(): Promise<void> {
     await this.saveCompanyForm();
     if (!this.formError()) {
+      this.releasePostCreateModalContext();
       this.postCreateF11ModalOpen.set(false);
       await this.router.navigateByUrl('/app/gateway');
     }

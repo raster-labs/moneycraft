@@ -4,6 +4,7 @@ import com.raster.moneycraft.desktop.keyboard.StateTokenRole;
 import java.awt.BasicStroke;
 import java.awt.Color;
 import java.awt.Component;
+import java.awt.Container;
 import java.awt.Font;
 import java.awt.FontFormatException;
 import java.awt.Graphics;
@@ -23,6 +24,17 @@ import java.util.HashMap;
 import java.util.Map;
 import java.util.Objects;
 import javax.swing.JButton;
+import javax.swing.JCheckBox;
+import javax.swing.JComboBox;
+import javax.swing.JLabel;
+import javax.swing.JList;
+import javax.swing.JMenuBar;
+import javax.swing.JPanel;
+import javax.swing.JScrollPane;
+import javax.swing.JTable;
+import javax.swing.JTextArea;
+import javax.swing.JTextField;
+import javax.swing.SwingUtilities;
 import javax.swing.UIManager;
 import javax.swing.border.AbstractBorder;
 
@@ -161,6 +173,132 @@ public final class BrandSwingTheme {
         UIManager.put("Table.selectionForeground", INK);
     }
 
+    /**
+     * Applies Light/Dark palette and scaled typography live across an existing Swing component tree
+     * without requiring a restart (Doc 50 §4, GAP-W1-SWG-012).
+     */
+    public void applyThemeRecursively(Component root, boolean darkTheme, BigDecimal scalePercent) {
+        applyGlobalDefaults(darkTheme, scalePercent);
+        if (root == null) {
+            return;
+        }
+        try {
+            SwingUtilities.updateComponentTreeUI(root);
+        } catch (Exception ignored) {
+            // Headless environments without a full display L&F still receive direct recursive color/font updates below.
+        }
+        Color pageBg = darkTheme ? DARK_PAGE : PAPER;
+        Color surfaceBg = darkTheme ? DARK_SURFACE : WHITE;
+        Color textFg = darkTheme ? DARK_TEXT : INK;
+        Color accentFg = darkTheme ? MINT : FOLD;
+        Color warningFg = darkTheme ? DARK_WARNING : WARNING;
+        int bodyPx = scaleFontPx(14, scalePercent);
+        int headingPx = scaleFontPx(16, scalePercent);
+        int monoPx = scaleFontPx(13, scalePercent);
+        Font scaledBody = bodyFont(bodyPx);
+        Font scaledHeading = headingFont(headingPx);
+        Font scaledMono = identifierMonoFont(monoPx);
+        applyComponentTreeColorsAndFonts(
+            root, darkTheme, pageBg, surfaceBg, textFg, accentFg, warningFg,
+            scaledBody, scaledHeading, scaledMono, Math.max(22, bodyPx + 10)
+        );
+        root.invalidate();
+        root.repaint();
+    }
+
+    private void applyComponentTreeColorsAndFonts(
+        Component comp,
+        boolean darkTheme,
+        Color pageBg,
+        Color surfaceBg,
+        Color textFg,
+        Color accentFg,
+        Color warningFg,
+        Font scaledBody,
+        Font scaledHeading,
+        Font scaledMono,
+        int rowHeight
+    ) {
+        if (comp instanceof ThemedActionButton actionButton) {
+            actionButton.setFont(scaledBody);
+            styleButtonForCurrentState(actionButton, actionButton.role, darkTheme);
+        } else if (comp instanceof JPanel panel) {
+            if (panel.isOpaque()) {
+                Color curBg = panel.getBackground();
+                boolean isPaperSurface = PAPER.equals(curBg) || DARK_PAGE.equals(curBg);
+                panel.setBackground(isPaperSurface ? pageBg : surfaceBg);
+            }
+            panel.setForeground(textFg);
+        } else if (comp instanceof JLabel label) {
+            Color curFg = label.getForeground();
+            if (ERROR.equals(curFg)) {
+                label.setForeground(darkTheme ? DARK_WARNING : ERROR);
+            } else if (WARNING.equals(curFg) || DARK_WARNING.equals(curFg)) {
+                label.setForeground(warningFg);
+            } else if (FOLD.equals(curFg) || MINT.equals(curFg)) {
+                label.setForeground(accentFg);
+            } else {
+                label.setForeground(textFg);
+            }
+            Font curFont = label.getFont();
+            if (curFont != null && curFont.getFamily().toLowerCase().contains("jetbrains")) {
+                label.setFont(scaledMono);
+            } else if (curFont != null && curFont.getSize() >= 15) {
+                label.setFont(scaledHeading);
+            } else {
+                label.setFont(scaledBody);
+            }
+        } else if (comp instanceof JTextField tf) {
+            tf.setBackground(surfaceBg);
+            tf.setForeground(textFg);
+            tf.setCaretColor(textFg);
+            Font curFont = tf.getFont();
+            tf.setFont(curFont != null && curFont.getFamily().toLowerCase().contains("jetbrains")
+                ? scaledMono
+                : scaledBody);
+        } else if (comp instanceof JTextArea ta) {
+            ta.setBackground(surfaceBg);
+            ta.setForeground(textFg);
+            ta.setCaretColor(textFg);
+            ta.setFont(scaledBody);
+        } else if (comp instanceof JCheckBox cb) {
+            cb.setBackground(pageBg);
+            cb.setForeground(textFg);
+            cb.setFont(scaledBody);
+        } else if (comp instanceof JComboBox<?> combo) {
+            combo.setBackground(surfaceBg);
+            combo.setForeground(textFg);
+            combo.setFont(scaledBody);
+        } else if (comp instanceof JTable table) {
+            table.setBackground(surfaceBg);
+            table.setForeground(textFg);
+            table.setSelectionBackground(MINT);
+            table.setSelectionForeground(INK);
+            table.setFont(scaledBody);
+            table.setRowHeight(rowHeight);
+        } else if (comp instanceof JList<?> list) {
+            list.setBackground(surfaceBg);
+            list.setForeground(textFg);
+            list.setSelectionBackground(MINT);
+            list.setSelectionForeground(INK);
+            list.setFont(scaledBody);
+        } else if (comp instanceof JScrollPane sp) {
+            sp.getViewport().setBackground(surfaceBg);
+        } else if (comp instanceof JMenuBar bar) {
+            bar.setBackground(surfaceBg);
+            bar.setForeground(textFg);
+            bar.setFont(scaledBody);
+        }
+        if (comp instanceof Container container) {
+            for (Component child : container.getComponents()) {
+                applyComponentTreeColorsAndFonts(
+                    child, darkTheme, pageBg, surfaceBg, textFg, accentFg, warningFg,
+                    scaledBody, scaledHeading, scaledMono, rowHeight
+                );
+            }
+        }
+    }
+
     public static int scaleFontPx(int basePx, BigDecimal scalePercent) {
         if (scalePercent == null) {
             return basePx;
@@ -190,9 +328,13 @@ public final class BrandSwingTheme {
     }
 
     public static void styleButtonForCurrentState(JButton button, StateTokenRole role) {
+        styleButtonForCurrentState(button, role, false);
+    }
+
+    public static void styleButtonForCurrentState(JButton button, StateTokenRole role, boolean darkTheme) {
         if (!button.isEnabled()) {
-            button.setBackground(PAPER);
-            button.setForeground(INK);
+            button.setBackground(darkTheme ? DARK_PAGE : PAPER);
+            button.setForeground(darkTheme ? DARK_TEXT : INK);
             button.setBorder(new BrandButtonBorder(role, true, button.isFocusOwner()));
             return;
         }
@@ -206,8 +348,8 @@ public final class BrandSwingTheme {
                 button.setForeground(WHITE);
             }
             case ACTION_SECONDARY -> {
-                button.setBackground(WHITE);
-                button.setForeground(INK);
+                button.setBackground(darkTheme ? DARK_SURFACE : WHITE);
+                button.setForeground(darkTheme ? DARK_TEXT : INK);
             }
         }
         button.setBorder(new BrandButtonBorder(role, false, button.isFocusOwner()));

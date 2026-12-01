@@ -47,6 +47,22 @@ const MASTERS_CHILD_ROUTES: Routes = [
         (m) => m.VoucherTypeWorkbenchComponent,
       ),
   },
+  {
+    path: 'budgets',
+    data: { workbenchKind: 'BUDGET' },
+    loadComponent: () =>
+      import('./features/masters/budget-scenario-workbench.component').then(
+        (m) => m.BudgetScenarioWorkbenchComponent,
+      ),
+  },
+  {
+    path: 'scenarios',
+    data: { workbenchKind: 'SCENARIO' },
+    loadComponent: () =>
+      import('./features/masters/budget-scenario-workbench.component').then(
+        (m) => m.BudgetScenarioWorkbenchComponent,
+      ),
+  },
 ];
 
 const VOUCHERS_CHILD_ROUTES: Routes = [
@@ -256,6 +272,14 @@ const BANKING_CHILD_ROUTES: Routes = [
   {
     path: 'ocr-queue',
     data: { bankingTab: 'OCR_QUEUE' },
+    loadComponent: () =>
+      import('./features/banking/banking-brs-workbench.component').then(
+        (m) => m.BankingBrsWorkbenchComponent,
+      ),
+  },
+  {
+    path: 'payroll',
+    data: { bankingTab: 'PAYROLL' },
     loadComponent: () =>
       import('./features/banking/banking-brs-workbench.component').then(
         (m) => m.BankingBrsWorkbenchComponent,

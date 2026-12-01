@@ -816,6 +816,106 @@ export const INITIAL_BROWSER_MODAL_INVENTORY: readonly CanonicalContextActionSpe
   },
 ]);
 
+/**
+ * Extended KEY-001 modal contexts registered in Wave 1 parity (matching backend
+ * `ADMITTED_KEYBOARD_CONTEXTS` in `UiPreferencesService.java`). Kept separate from
+ * `INITIAL_BROWSER_MODAL_INVENTORY` to preserve Doc 45 §3 baseline 15-context invariant.
+ */
+export const EXTENDED_MODAL_ACTION_INVENTORY: readonly CanonicalContextActionSpec[] = Object.freeze([
+  {
+    contextId: 'company.features',
+    commandId: 'screen.accept',
+    label: 'Apply features',
+    pairSpec: 'A/a',
+    iconSemanticId: 'mc.icon.save-document',
+    stateTokenRole: 'action.primary',
+    permissionRef: 'company.update',
+    effect: 'Persist F11 Company Features.',
+    isMutation: true,
+  },
+  {
+    contextId: 'company.features',
+    commandId: 'editor.close',
+    label: 'Close',
+    pairSpec: 'C/c',
+    iconSemanticId: 'mc.icon.close',
+    stateTokenRole: 'action.secondary',
+    permissionRef: 'authenticated',
+    effect: 'Close F11 Company Features without applying.',
+  },
+  {
+    contextId: 'company.configure',
+    commandId: 'screen.accept',
+    label: 'Apply configuration',
+    pairSpec: 'A/a',
+    iconSemanticId: 'mc.icon.save-document',
+    stateTokenRole: 'action.primary',
+    permissionRef: 'company.update',
+    effect: 'Persist F12 Screen Configuration.',
+    isMutation: true,
+  },
+  {
+    contextId: 'company.configure',
+    commandId: 'editor.close',
+    label: 'Close',
+    pairSpec: 'C/c',
+    iconSemanticId: 'mc.icon.close',
+    stateTokenRole: 'action.secondary',
+    permissionRef: 'authenticated',
+    effect: 'Close F12 Screen Configuration without applying.',
+  },
+  {
+    contextId: 'print.configure',
+    commandId: 'screen.accept',
+    label: 'Apply print configuration',
+    pairSpec: 'A/a',
+    iconSemanticId: 'mc.icon.print',
+    stateTokenRole: 'action.primary',
+    permissionRef: 'authenticated',
+    effect: 'Apply Print Configuration settings.',
+  },
+  {
+    contextId: 'print.configure',
+    commandId: 'editor.close',
+    label: 'Close',
+    pairSpec: 'C/c',
+    iconSemanticId: 'mc.icon.close',
+    stateTokenRole: 'action.secondary',
+    permissionRef: 'authenticated',
+    effect: 'Close Print Configuration dialog.',
+  },
+  {
+    contextId: 'nav.goTo',
+    commandId: 'editor.close',
+    label: 'Close',
+    pairSpec: 'C/c',
+    iconSemanticId: 'mc.icon.close',
+    stateTokenRole: 'action.secondary',
+    permissionRef: 'authenticated',
+    effect: 'Close Go To / Switch To palette without abandoning draft.',
+  },
+  {
+    contextId: 'search.smartFind',
+    commandId: 'editor.close',
+    label: 'Close',
+    pairSpec: 'C/c',
+    iconSemanticId: 'mc.icon.close',
+    stateTokenRole: 'action.secondary',
+    permissionRef: 'authenticated',
+    effect: 'Close SmartFind modal.',
+  },
+  {
+    contextId: 'shell.calculator',
+    commandId: 'editor.close',
+    label: 'Close',
+    pairSpec: 'C/c',
+    iconSemanticId: 'mc.icon.close',
+    stateTokenRole: 'action.secondary',
+    permissionRef: 'authenticated',
+    effect: 'Close ExactDecimal Calculator modal.',
+  },
+]);
+
 const BROWSER_STOLEN_CTRL_SHIFT_LETTERS: ReadonlySet<string> = new Set([
   'N', // New Incognito/Private Window
   'T', // Reopen Closed Tab
@@ -893,5 +993,8 @@ export const QUALIFIED_DESKTOP_MODIFIER_PROFILE: QualifiedModifierProfile = Obje
     ime: 'Inactive',
     assistiveTech: 'Compatible (non-intercepting)',
   }),
-  bindings: buildQualifiedProfileBindings(INITIAL_BROWSER_MODAL_INVENTORY),
+  bindings: buildQualifiedProfileBindings([
+    ...INITIAL_BROWSER_MODAL_INVENTORY,
+    ...EXTENDED_MODAL_ACTION_INVENTORY,
+  ]),
 });

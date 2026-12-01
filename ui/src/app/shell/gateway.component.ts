@@ -5,17 +5,25 @@ import {
   HostListener,
   OnInit,
   computed,
+  effect,
   inject,
   signal,
 } from '@angular/core';
+import { FormsModule } from '@angular/forms';
 import { ActivatedRoute, Router, RouterLink } from '@angular/router';
 import { isEditableTextElement, isStrictInputOwnerElement } from '../core/keyboard/collision-guard';
-import { ShortcutCommandRegistry } from '../core/keyboard/shortcut-command.registry';
+import {
+  ActiveModalContextHandle,
+  ShortcutCommandRegistry,
+  asciiPair,
+} from '../core/keyboard/shortcut-command.registry';
 import { IndianCurrencyPipe } from '../core/money/indian-currency.pipe';
 import { CodeBadgeComponent } from '../shared/components/code-badge/code-badge.component';
 import { SemanticIconComponent } from '../shared/components/semantic-icon/semantic-icon.component';
 import { CompanyContextStore, CompanyFeaturesConfig } from '../state/company-context.store';
+import { EditorDraftCoordinatorService } from '../state/editor-draft-coordinator.service';
 import { NavigationStackStore } from '../state/navigation-stack.store';
+import { SmartFindStore } from '../state/smart-find.store';
 
 export interface GatewayMenuNode {
   readonly key: string;
@@ -36,6 +44,7 @@ export interface GatewayMenuItem {
   readonly suffixText: string;
   readonly panelId: string;
   readonly directRoute?: string;
+  readonly action?: 'SMART_FIND';
   readonly requiredFeature?: keyof CompanyFeaturesConfig;
   readonly requiredFeatureLabel?: string;
   readonly children?: readonly GatewayMenuNode[];
@@ -82,13 +91,13 @@ function buildMasterSubTree(mode: 'create' | 'alter'): readonly GatewayMenuNode[
         {
           key: 'B',
           label: 'Budget',
-          route: `/app/masters/groups?mode=${mode}`,
+          route: `/app/masters/budgets?mode=${mode}`,
           showMoreOnly: true,
         },
         {
           key: 'N',
           label: 'Scenario',
-          route: `/app/masters/voucher-types?mode=${mode}`,
+          route: `/app/masters/scenarios?mode=${mode}`,
           showMoreOnly: true,
         },
         { key: 'V', label: 'Voucher Type', route: `/app/masters/voucher-types?mode=${mode}` },
@@ -169,14 +178,14 @@ function buildMasterSubTree(mode: 'create' | 'alter'): readonly GatewayMenuNode[
         {
           key: 'G',
           label: 'Employee Group',
-          route: `/app/masters/cost-centres?mode=${mode}`,
+          route: `/app/banking/payroll?mode=${mode}&section=employee-groups`,
           requiredFeature: 'payrollEnabled',
           requiredFeatureLabel: 'Maintain Payroll',
         },
         {
           key: 'E',
           label: 'Employee',
-          route: `/app/masters/cost-centres?mode=${mode}`,
+          route: `/app/banking/payroll?mode=${mode}&section=employees`,
           requiredFeature: 'payrollEnabled',
           requiredFeatureLabel: 'Maintain Payroll',
         },
@@ -190,14 +199,14 @@ function buildMasterSubTree(mode: 'create' | 'alter'): readonly GatewayMenuNode[
         {
           key: 'A',
           label: 'Attendance / Production Type',
-          route: `/app/masters/voucher-types?mode=${mode}`,
+          route: `/app/banking/payroll?mode=${mode}&section=attendance`,
           requiredFeature: 'payrollEnabled',
           requiredFeatureLabel: 'Maintain Payroll',
         },
         {
           key: 'H',
           label: 'Pay Heads',
-          route: `/app/masters/ledgers?mode=${mode}`,
+          route: `/app/banking/payroll?mode=${mode}&section=pay-heads`,
           requiredFeature: 'payrollEnabled',
           requiredFeatureLabel: 'Maintain Payroll',
         },
@@ -274,11 +283,18 @@ function buildMasterSubTree(mode: 'create' | 'alter'): readonly GatewayMenuNode[
 
 const STATUTORY_SUB_MENU: readonly GatewayMenuNode[] = [
   { key: '1', label: 'GSTR-1 Outward Supplies', section: 'GST REPORTS', route: '/app/statutory/gstr1' },
+  { key: '2', label: 'GSTR-2B Reconciliation', section: 'GST REPORTS', route: '/app/statutory/ims?view=gstr2b' },
   { key: '3', label: 'GSTR-3B Monthly Summary', section: 'GST REPORTS', route: '/app/statutory/gstr3b' },
   { key: '9', label: 'GSTR-9 Annual Return', section: 'GST REPORTS', route: '/app/statutory/gstr9' },
   { key: 'I', label: 'IMS Inward Invoice Workbench', section: 'GST REPORTS', route: '/app/statutory/ims' },
   { key: 'E', label: 'e-Invoice & IRN Register', section: 'GST REPORTS', route: '/app/statutory/einvoice' },
-  { key: 'T', label: 'Form 26Q Quarterly TDS', section: 'TDS REPORTS', route: '/app/statutory/tds-26q' },
+  { key: 'W', label: 'e-Way Bill Register', section: 'GST REPORTS', route: '/app/statutory/einvoice?view=eway-bill' },
+  { key: 'U', label: 'Uncertain Transactions (GST)', section: 'GST REPORTS', route: '/app/statutory/gstr1?view=uncertain' },
+  { key: 'H', label: 'HSN / SAC Summary', section: 'GST REPORTS', route: '/app/statutory/gstr1?view=hsn' },
+  { key: 'T', label: 'Form 26Q Quarterly TDS', section: 'TDS / TCS REPORTS', route: '/app/statutory/tds-26q' },
+  { key: 'C', label: 'Challan Reconciliation (ITNS 281)', section: 'TDS / TCS REPORTS', route: '/app/statutory/tds-26q?view=challan' },
+  { key: 'O', label: 'TDS Outstandings', section: 'TDS / TCS REPORTS', route: '/app/statutory/tds-26q?view=outstandings' },
+  { key: 'S', label: 'TCS Reports (Form 27EQ)', section: 'TDS / TCS REPORTS', route: '/app/statutory/tds-26q?view=tcs' },
   { key: 'G', label: 'GST Registrations (Multi-GSTIN)', section: 'REGISTRATIONS', route: '/app/statutory/gst-registrations' },
 ];
 
@@ -304,6 +320,7 @@ const DISPLAY_MORE_REPORTS_TREE: readonly GatewayMenuNode[] = [
       { key: 'J', label: 'Journal Register', route: '/app/reports/account-books?bookType=JOURNAL_REGISTER' },
       { key: 'D', label: 'Debit Note Register', route: '/app/reports/account-books?bookType=DEBIT_NOTE_REGISTER' },
       { key: 'N', label: 'Credit Note Register', route: '/app/reports/account-books?bookType=CREDIT_NOTE_REGISTER' },
+      { key: 'Q', label: 'Voucher Clarification (Approvals)', route: '/app/approvals' },
     ],
   },
   {
@@ -311,9 +328,11 @@ const DISPLAY_MORE_REPORTS_TREE: readonly GatewayMenuNode[] = [
     label: 'Statements of Accounts',
     section: 'BOOKS & REGISTERS',
     children: [
+      { key: 'O', label: 'Outstandings (Receivables / Payables)', route: '/app/reports/bills-receivable' },
       { key: 'R', label: 'Bills Receivable', route: '/app/reports/bills-receivable' },
       { key: 'P', label: 'Bills Payable', route: '/app/reports/bills-payable' },
       { key: 'A', label: 'Outstandings Ageing Analysis', route: '/app/reports/ageing' },
+      { key: 'I', label: 'Interest Calculations', route: '/app/reports/ageing?view=interest' },
       { key: 'C', label: 'Cost Centres Summary', route: '/app/masters/cost-centres' },
       { key: 'T', label: 'Statistics (Vouchers & Masters)', route: '/app/reports/statistics' },
     ],
@@ -325,8 +344,13 @@ const DISPLAY_MORE_REPORTS_TREE: readonly GatewayMenuNode[] = [
     children: [
       { key: 'S', label: 'Stock Item Summary', route: '/app/reports/stock-summary' },
       { key: 'G', label: 'Stock Group Summary', route: '/app/inventory/stock-groups' },
+      { key: 'L', label: 'Godown / Location Summary', route: '/app/reports/godown-summary' },
+      { key: 'T', label: 'Stock Transfers', route: '/app/daybook?category=STOCK_JOURNAL' },
+      { key: 'P', label: 'Physical Stock Register', route: '/app/daybook?category=PHYSICAL_STOCK' },
+      { key: 'M', label: 'Movement Analysis', route: '/app/reports/movement-analysis' },
       { key: 'B', label: 'Batch & Expiry Ageing', route: '/app/reports/batch-ageing' },
-      { key: 'O', label: 'Sales & Purchase Order Outstandings', route: '/app/reports/open-orders' },
+      { key: 'O', label: 'Sales Order Outstandings', route: '/app/reports/open-orders?kind=SALES_ORDER' },
+      { key: 'U', label: 'Purchase Order Outstandings', route: '/app/reports/open-orders?kind=PURCHASE_ORDER' },
     ],
   },
   {
@@ -335,6 +359,10 @@ const DISPLAY_MORE_REPORTS_TREE: readonly GatewayMenuNode[] = [
     section: 'INVENTORY',
     children: [
       { key: 'G', label: 'Godown / Location Summary', route: '/app/reports/godown-summary' },
+      { key: 'C', label: 'Stock Categories', route: '/app/inventory/stock-groups?tab=categories' },
+      { key: 'R', label: 'Reorder Status', route: '/app/reports/stock-summary?view=reorder' },
+      { key: 'M', label: 'Movement Analysis', route: '/app/reports/movement-analysis' },
+      { key: 'A', label: 'Stock Ageing Analysis', route: '/app/reports/batch-ageing' },
       { key: 'Q', label: 'Stock Query (360° Item View)', route: '/app/reports/stock-query' },
       { key: 'B', label: 'BOM & Cost Estimation', route: '/app/inventory/stock-items' },
     ],
@@ -356,6 +384,7 @@ const DISPLAY_MORE_REPORTS_TREE: readonly GatewayMenuNode[] = [
       { key: 'P', label: 'Overdue Payables', route: '/app/reports/exceptions?type=OVERDUE_PAYABLES' },
       { key: 'O', label: 'Optional Vouchers', route: '/app/reports/exceptions?type=OPTIONAL_VOUCHERS' },
       { key: 'C', label: 'Cancelled Vouchers', route: '/app/reports/exceptions?type=CANCELLED_VOUCHERS' },
+      { key: 'T', label: 'Post-Dated Vouchers', route: '/app/reports/exceptions?type=POST_DATED_VOUCHERS' },
       { key: 'M', label: 'Memorandum Vouchers', route: '/app/reports/exceptions?type=MEMORANDUM_VOUCHERS' },
       { key: 'J', label: 'Reversing Journals', route: '/app/reports/exceptions?type=REVERSING_JOURNALS' },
       { key: 'A', label: 'Maker-Checker Approval Queue', route: '/app/approvals' },
@@ -366,6 +395,9 @@ const DISPLAY_MORE_REPORTS_TREE: readonly GatewayMenuNode[] = [
     label: 'Analysis & Verification',
     section: 'STATUTORY & EXCEPTIONS',
     children: [
+      { key: 'E', label: 'MCA Edit Log Explorer', route: '/app/daybook?view=edit-log' },
+      { key: 'V', label: 'Voucher Verification (Approvals)', route: '/app/approvals' },
+      { key: 'D', label: 'Data Analysis & Statistics', route: '/app/reports/statistics' },
       { key: 'T', label: 'Trial Balance Verification', route: '/app/reports/trial-balance' },
       { key: 'A', label: 'MC-AUDIT-2 Chain & Admin Console', route: '/app/admin' },
     ],
@@ -406,8 +438,15 @@ export const GATEWAY_MENU_ITEMS: readonly GatewayMenuItem[] = [
       { key: 'G', label: 'Account Groups', route: '/app/masters/groups' },
       { key: 'L', label: 'Ledgers', route: '/app/masters/ledgers' },
       { key: 'V', label: 'Voucher Types (24 Predefined)', route: '/app/masters/voucher-types' },
-      { key: 'I', label: 'Stock Items', route: '/app/inventory/stock-items' },
+      { key: 'U', label: 'Currencies', route: '/app/masters/currencies' },
+      { key: 'B', label: 'Budgets', route: '/app/masters/budgets' },
+      { key: 'O', label: 'Scenarios', route: '/app/masters/scenarios' },
+      { key: 'Y', label: 'Cost Categories', route: '/app/masters/cost-centres?tab=categories' },
       { key: 'C', label: 'Cost Centres', route: '/app/masters/cost-centres' },
+      { key: 'S', label: 'Stock Groups', route: '/app/inventory/stock-groups' },
+      { key: 'I', label: 'Stock Items', route: '/app/inventory/stock-items' },
+      { key: 'N', label: 'Units (UOM)', route: '/app/inventory/uoms' },
+      { key: 'D', label: 'Godowns / Locations', route: '/app/inventory/godowns' },
     ],
   },
   {
@@ -438,9 +477,23 @@ export const GATEWAY_MENU_ITEMS: readonly GatewayMenuItem[] = [
     directRoute: '/app/banking/brs',
     children: [
       { key: 'B', label: 'Bank Reconciliation (Auto/Manual BRS)', route: '/app/banking/brs' },
-      { key: 'C', label: 'Cheque Books & Cheque Register', route: '/app/banking/cheque-books' },
+      { key: 'C', label: 'Cheque Printing & Cheque Books', route: '/app/banking/cheque-books' },
+      { key: 'R', label: 'Cheque Register', route: '/app/banking/cheque-books?view=register' },
+      { key: 'P', label: 'Post-Dated Summary', route: '/app/reports/exceptions?type=POST_DATED_VOUCHERS' },
+      { key: 'D', label: 'Deposit Slips', route: '/app/banking/cheque-books?view=deposit-slips' },
+      { key: 'A', label: 'Payment Advice', route: '/app/banking/cheque-books?view=payment-advice' },
       { key: 'O', label: 'Bank Statement / OCR Staging Queue', route: '/app/banking/ocr-queue' },
+      { key: 'Y', label: 'Payroll & Employees', route: '/app/banking/payroll' },
     ],
+  },
+  {
+    key: 'F',
+    section: 'UTILITIES',
+    prefixText: 'Smart',
+    mnemonicChar: 'F',
+    suffixText: 'ind (Alt+F / Ctrl+F)',
+    panelId: 'smart-find',
+    action: 'SMART_FIND',
   },
   {
     key: 'M',
@@ -533,7 +586,7 @@ interface GatewayDrillFrame {
 @Component({
   selector: 'mc-gateway',
   standalone: true,
-  imports: [RouterLink, CodeBadgeComponent, IndianCurrencyPipe, SemanticIconComponent],
+  imports: [FormsModule, RouterLink, CodeBadgeComponent, IndianCurrencyPipe, SemanticIconComponent],
   changeDetection: ChangeDetectionStrategy.OnPush,
   template: `
     <div class="mc-gateway-grid">
@@ -603,20 +656,50 @@ interface GatewayDrillFrame {
             </div>
           </div>
         } @else {
-          <!-- UM-110-03 Classic Windows Startup Select Company Card -->
+          <!-- UM-110-03 Classic Windows Startup Select Company Card (company.initial KEY-001) -->
           <div class="mc-startup-company-box" data-testid="windows-startup-select-company">
             <div class="mc-gateway-section-head">
               <h2>Select Company</h2>
               <div class="mc-gateway-quick-links">
+                <button
+                  type="button"
+                  class="mc-btn mc-btn-primary"
+                  data-testid="startup-open-company-btn"
+                  [disabled]="!selectedStartupCompany()"
+                  (click)="openStartupSelectedCompany()"
+                >
+                  <span>Open</span>
+                  @if (startupOpenHint(); as hint) {
+                    <span class="mc-modal-action-badge">{{ hint }}</span>
+                  }
+                </button>
                 <a
                   routerLink="/app/companies"
                   [queryParams]="{ mode: 'create' }"
-                  class="mc-btn mc-btn-primary"
+                  class="mc-btn mc-btn-secondary"
                   data-testid="startup-create-company-btn"
                 >
                   <mc-icon name="company" [size]="16" />
                   <span>Create Company</span>
                 </a>
+                <button
+                  type="button"
+                  class="mc-btn mc-btn-secondary"
+                  data-testid="startup-alter-company-btn"
+                  [disabled]="!selectedStartupCompany()"
+                  (click)="alterStartupSelectedCompany()"
+                >
+                  Alter
+                </button>
+                <button
+                  type="button"
+                  class="mc-btn mc-btn-secondary"
+                  data-testid="startup-shut-company-btn"
+                  [disabled]="!selectedStartupCompany() || !isCompanyCurrentlyOpen(selectedStartupCompany()!.id)"
+                  (click)="shutStartupSelectedCompany()"
+                >
+                  Shut
+                </button>
                 <a
                   routerLink="/app/exchange/migrate-1800"
                   class="mc-btn mc-btn-secondary"
@@ -628,29 +711,54 @@ interface GatewayDrillFrame {
               </div>
             </div>
             <p class="mc-preview-desc">
-              Select an existing company below or choose <strong>Create Company</strong> to configure
-              your books and post-create <strong>F11: Company Features</strong>.
+              Use <strong>Arrow Up/Down + Enter</strong> or type to search authorised companies, or
+              choose <strong>Create Company</strong> to configure books and post-create
+              <strong>F11: Company Features</strong>.
             </p>
+            <div class="mc-startup-search-row">
+              <label class="mc-sr-only" for="startup-company-search">Search companies</label>
+              <input
+                id="startup-company-search"
+                type="search"
+                class="mc-input"
+                placeholder="Type company name, code, or FY to filter..."
+                [ngModel]="startupSearchQuery()"
+                (ngModelChange)="onStartupSearchChange($event)"
+                (keydown)="onStartupSearchKeyDown($event)"
+                data-testid="startup-company-search"
+              />
+            </div>
             <table class="mc-table">
               <thead>
                 <tr>
                   <th scope="col">Code</th>
                   <th scope="col">Name of Company</th>
+                  <th scope="col">Status</th>
                   <th scope="col">FY From</th>
                   <th scope="col">Last Entry</th>
                 </tr>
               </thead>
               <tbody>
-                @for (comp of companyContext.openCompanies(); track comp.id) {
-                  <tr (click)="companyContext.selectActiveCompany(comp.id)">
+                @for (comp of filteredStartupCompanies(); track comp.id; let i = $index) {
+                  <tr
+                    class="mc-startup-row"
+                    [class.mc-startup-row-selected]="startupSelectedIndex() === i"
+                    [attr.data-testid]="'startup-company-row-' + comp.id"
+                    (click)="selectStartupRowAndOpen(i, comp.id)"
+                  >
                     <td><mc-code-badge [code]="comp.code" /></td>
                     <td><strong>{{ comp.legalName }}</strong></td>
+                    <td>
+                      <span class="mc-badge mc-badge-slate">
+                        {{ isCompanyCurrentlyOpen(comp.id) ? 'Open' : 'Shut' }}
+                      </span>
+                    </td>
                     <td class="mc-code">{{ comp.financialYearFrom }}</td>
                     <td class="mc-code">{{ comp.lastEntryDate ?? 'No Vouchers' }}</td>
                   </tr>
                 } @empty {
                   <tr>
-                    <td colspan="4" class="mc-empty-records">No matching records</td>
+                    <td colspan="5" class="mc-empty-records">No matching records</td>
                   </tr>
                 }
               </tbody>
@@ -769,6 +877,7 @@ interface GatewayDrillFrame {
                         type="button"
                         class="mc-gateway-item-btn"
                         [class.mc-gateway-item-active]="activeMnemonicKey() === item.key"
+                        [disabled]="!companyContext.activeCompany()"
                         [attr.data-testid]="'gateway-l1-' + item.key"
                         (click)="activateMenuItem(item)"
                       >
@@ -1102,6 +1211,41 @@ interface GatewayDrillFrame {
       text-align: center;
     }
 
+    .mc-startup-search-row {
+      margin-bottom: var(--mc-space-2);
+    }
+
+    .mc-startup-row {
+      cursor: pointer;
+    }
+
+    .mc-startup-row-selected {
+      background: rgba(0, 141, 135, 0.12);
+      outline: 1px solid var(--mc-color-teal);
+    }
+
+    .mc-modal-action-badge {
+      display: inline-block;
+      margin-left: 6px;
+      padding: 1px 5px;
+      border-radius: var(--mc-radius-xs);
+      font-family: var(--mc-font-mono);
+      font-size: 0.7rem;
+      background: rgba(255, 255, 255, 0.22);
+    }
+
+    .mc-sr-only {
+      position: absolute;
+      width: 1px;
+      height: 1px;
+      padding: 0;
+      margin: -1px;
+      overflow: hidden;
+      clip: rect(0, 0, 0, 0);
+      white-space: nowrap;
+      border: 0;
+    }
+
     .mc-feature-prompt-dialog {
       width: min(460px, 94vw);
     }
@@ -1117,7 +1261,9 @@ interface GatewayDrillFrame {
 export class GatewayComponent implements OnInit {
   readonly companyContext = inject(CompanyContextStore);
   private readonly shortcutRegistry = inject(ShortcutCommandRegistry);
+  private readonly draftCoordinator = inject(EditorDraftCoordinatorService);
   private readonly navStack = inject(NavigationStackStore);
+  private readonly smartFind = inject(SmartFindStore);
   private readonly router = inject(Router);
   private readonly route = inject(ActivatedRoute);
   private readonly destroyRef = inject(DestroyRef);
@@ -1137,6 +1283,38 @@ export class GatewayComponent implements OnInit {
   readonly showMore = signal<boolean>(false);
   readonly showInactive = signal<boolean>(false);
   readonly pendingFeatureNode = signal<GatewayMenuNode | null>(null);
+
+  // GAP-W1-WEB-007: Startup Select Company (company.initial) instant search & keyboard cursor
+  readonly startupSearchQuery = signal<string>('');
+  readonly startupSelectedIndex = signal<number>(0);
+  private startupInitialModalHandle: ActiveModalContextHandle | null = null;
+
+  readonly filteredStartupCompanies = computed(() => {
+    const q = this.startupSearchQuery().trim().toLowerCase();
+    const list = this.companyContext.authorizedCompanies();
+    if (!q) return list;
+    return list.filter(
+      (c) =>
+        c.legalName.toLowerCase().includes(q) ||
+        c.code.toLowerCase().includes(q) ||
+        c.financialYearFrom.toLowerCase().includes(q),
+    );
+  });
+
+  readonly selectedStartupCompany = computed(() => {
+    const list = this.filteredStartupCompanies();
+    if (list.length === 0) return null;
+    const idx = Math.min(Math.max(0, this.startupSelectedIndex()), list.length - 1);
+    return list[idx] ?? null;
+  });
+
+  startupOpenHint(): string | null {
+    return this.shortcutRegistry.effectiveActionHint(
+      'company.initial',
+      'company.open',
+      asciiPair('O/o'),
+    );
+  }
 
   readonly activeDrillFrame = computed<GatewayDrillFrame | null>(() => {
     const stack = this.drillStack();
@@ -1182,6 +1360,33 @@ export class GatewayComponent implements OnInit {
   );
 
   constructor() {
+    effect(() => {
+      const noActiveCompany = !this.companyContext.activeCompany();
+      if (noActiveCompany && !this.startupInitialModalHandle) {
+        this.startupInitialModalHandle = this.shortcutRegistry.openModalContext(
+          [
+            {
+              contextId: 'company.initial',
+              locale: 'en-GB',
+              commandId: 'company.open',
+              label: 'Open',
+              letterPair: asciiPair('O/o'),
+              permissionRef: 'company.read',
+              effect: 'Open ACTIVE selected company under current company.read authority.',
+              normalActivation: () => this.openStartupSelectedCompany(),
+              enabledWhen: () => Boolean(this.selectedStartupCompany()),
+              iconSemanticId: 'mc.icon.company',
+              stateTokenRole: 'action.primary',
+            },
+          ],
+          'en-GB',
+        );
+      } else if (!noActiveCompany && this.startupInitialModalHandle) {
+        this.startupInitialModalHandle.close();
+        this.startupInitialModalHandle = null;
+      }
+    });
+
     const initialPanel = this.route.snapshot.queryParamMap.get('panel');
     if (initialPanel) {
       const matched = GATEWAY_MENU_ITEMS.find((i) => i.panelId === initialPanel);
@@ -1210,7 +1415,63 @@ export class GatewayComponent implements OnInit {
       },
       () => (this.drillStack().length > 0 || Boolean(this.pendingFeatureNode())) && !this.navStack.hasOverlays(),
     );
-    this.destroyRef.onDestroy(disposeEsc);
+    this.destroyRef.onDestroy(() => {
+      disposeEsc();
+      if (this.startupInitialModalHandle) {
+        this.startupInitialModalHandle.close();
+        this.startupInitialModalHandle = null;
+      }
+    });
+  }
+
+  isCompanyCurrentlyOpen(companyId: string): boolean {
+    return this.companyContext.isCompanyOpen(companyId);
+  }
+
+  onStartupSearchChange(value: string): void {
+    this.startupSearchQuery.set(value);
+    this.startupSelectedIndex.set(0);
+  }
+
+  onStartupSearchKeyDown(event: KeyboardEvent): void {
+    const list = this.filteredStartupCompanies();
+    if (event.key === 'ArrowDown' && list.length > 0) {
+      event.preventDefault();
+      this.startupSelectedIndex.update((i) => (i + 1) % list.length);
+    } else if (event.key === 'ArrowUp' && list.length > 0) {
+      event.preventDefault();
+      this.startupSelectedIndex.update((i) => (i - 1 + list.length) % list.length);
+    } else if (event.key === 'Enter' && list.length > 0) {
+      event.preventDefault();
+      this.openStartupSelectedCompany();
+    }
+  }
+
+  selectStartupRowAndOpen(index: number, companyId: string): void {
+    this.startupSelectedIndex.set(index);
+    this.companyContext.selectActiveCompany(companyId);
+  }
+
+  openStartupSelectedCompany(): void {
+    const selected = this.selectedStartupCompany();
+    if (!selected) return;
+    this.companyContext.selectActiveCompany(selected.id);
+  }
+
+  alterStartupSelectedCompany(): void {
+    const selected = this.selectedStartupCompany();
+    if (!selected) return;
+    void this.router.navigate(['/app/companies'], {
+      queryParams: { mode: 'alter', companyId: selected.id },
+    });
+  }
+
+  shutStartupSelectedCompany(): void {
+    const selected = this.selectedStartupCompany();
+    if (!selected || !this.isCompanyCurrentlyOpen(selected.id)) return;
+    this.draftCoordinator.requestGuardedNavigation(() => {
+      this.companyContext.shutCompany(selected.id);
+    });
   }
 
   toggleShowMore(): void {
@@ -1310,10 +1571,37 @@ export class GatewayComponent implements OnInit {
       event.metaKey ||
       event.isComposing ||
       this.navStack.hasOverlays() ||
-      this.shortcutRegistry.hasActiveModalContext() ||
       isEditableTextElement(event.target) ||
       isStrictInputOwnerElement(event.target)
     ) {
+      return;
+    }
+
+    // GAP-W1-WEB-007: When no active company is selected, handle ONLY startup Select Company arrows/Enter
+    // and never fire Gateway Level-1 shortcuts (C/V/B/D/etc.).
+    if (!this.companyContext.activeCompany()) {
+      const topCtx = this.shortcutRegistry.topModalContextId();
+      if (topCtx && topCtx !== 'company.initial') {
+        return;
+      }
+      const list = this.filteredStartupCompanies();
+      if (list.length === 0 || event.ctrlKey) {
+        return;
+      }
+      if (event.key === 'ArrowDown') {
+        event.preventDefault();
+        this.startupSelectedIndex.update((i) => (i + 1) % list.length);
+      } else if (event.key === 'ArrowUp') {
+        event.preventDefault();
+        this.startupSelectedIndex.update((i) => (i - 1 + list.length) % list.length);
+      } else if (event.key === 'Enter') {
+        event.preventDefault();
+        this.openStartupSelectedCompany();
+      }
+      return;
+    }
+
+    if (this.shortcutRegistry.hasActiveModalContext()) {
       return;
     }
 
@@ -1430,7 +1718,14 @@ export class GatewayComponent implements OnInit {
   }
 
   activateMenuItem(item: GatewayMenuItem): void {
+    if (!this.companyContext.activeCompany()) {
+      return;
+    }
     this.activeMnemonicKey.set(item.key);
+    if (item.action === 'SMART_FIND') {
+      this.smartFind.open();
+      return;
+    }
     if (item.children && item.children.length > 0) {
       this.pushDrillFrame(
         `${item.prefixText}${item.mnemonicChar}${item.suffixText}`,

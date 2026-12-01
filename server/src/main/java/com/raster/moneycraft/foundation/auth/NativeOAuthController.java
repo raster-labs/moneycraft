@@ -3,6 +3,7 @@ package com.raster.moneycraft.foundation.auth;
 import com.raster.moneycraft.foundation.error.MoneyCraftException;
 import jakarta.servlet.http.HttpServletRequest;
 import java.io.IOException;
+import java.net.URI;
 import java.nio.charset.StandardCharsets;
 import java.util.LinkedHashMap;
 import java.util.Locale;
@@ -64,11 +65,19 @@ public class NativeOAuthController {
     ) {
         NativeOAuthPkceService.AuthorizeOutcome outcome =
             nativeOAuthService.handleBrowserAuthorizeGet(request, queryParams);
+        URI redirectTarget = applyContextPathToRelativeRedirect(request, outcome.redirectTarget());
         return ResponseEntity.status(HttpStatus.FOUND)
             .header(HttpHeaders.CACHE_CONTROL, "no-store")
             .header(HttpHeaders.PRAGMA, "no-cache")
-            .location(outcome.redirectTarget())
+            .location(redirectTarget)
             .build();
+    }
+
+    private static URI applyContextPathToRelativeRedirect(HttpServletRequest request, URI target) {
+        if (target == null || target.isAbsolute()) {
+            return target;
+        }
+        return URI.create(NativeOAuthPkceService.prefixContextPath(request, target.toString()));
     }
 
     @PostMapping("/authorize/approve")

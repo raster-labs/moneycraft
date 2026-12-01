@@ -87,20 +87,32 @@ public class CompanyController {
     }
 
     @GetMapping("/{companyId}/f12-config")
-    public CompanyDtos.CompanyF12ConfigDto getCompanyF12Config(
+    public ResponseEntity<CompanyDtos.CompanyF12ConfigDto> getCompanyF12Config(
         @PathVariable("companyId") UUID companyId
     ) {
         MoneyCraftPrincipal principal = rbacGuard.requireAuthenticatedPrincipal();
-        return companyService.getF12Config(principal, companyId);
+        CompanyService.VersionedF12Config config = companyService.getF12ConfigVersioned(principal, companyId);
+        return ResponseEntity.ok()
+            .eTag("\"v" + config.versionNo() + "\"")
+            .body(config.config());
     }
 
     @PutMapping("/{companyId}/f12-config")
-    public CompanyDtos.CompanyF12ConfigDto updateCompanyF12Config(
+    public ResponseEntity<CompanyDtos.CompanyF12ConfigDto> updateCompanyF12Config(
         @PathVariable("companyId") UUID companyId,
+        @RequestHeader(value = "If-Match", required = false) String ifMatchHeader,
         @RequestBody CompanyDtos.CompanyF12ConfigDto payload
     ) {
         MoneyCraftPrincipal actor = rbacGuard.requireAuthenticatedPrincipal();
-        return companyService.updateF12Config(actor, companyId, payload);
+        CompanyService.VersionedF12Config updated = companyService.updateF12ConfigVersioned(
+            actor,
+            companyId,
+            ifMatchHeader,
+            payload
+        );
+        return ResponseEntity.ok()
+            .eTag("\"v" + updated.versionNo() + "\"")
+            .body(updated.config());
     }
 
     @GetMapping("/{companyId}/fiscal-years")

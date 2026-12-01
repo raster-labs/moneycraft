@@ -1,20 +1,92 @@
 package com.raster.moneycraft.desktop.client.dto;
 
+import com.fasterxml.jackson.annotation.JsonAlias;
+import com.fasterxml.jackson.annotation.JsonIgnoreProperties;
 import java.time.LocalDate;
 import java.util.UUID;
 
+/**
+ * Full multi-company summary DTO mirroring server {@code CompanySummaryDto} including address,
+ * stateName, pincode, contact, PAN/CIN, statutory flags, and nested F11 features (GAP-W1-SWG-017).
+ */
+@JsonIgnoreProperties(ignoreUnknown = true)
 public record CompanyDto(
     UUID id,
     String code,
     String legalName,
     String mailingName,
+    String addressLines,
     String countryCode,
     String stateCode,
+    String stateName,
+    @JsonAlias("pincode") String pinCode,
+    String telephone,
+    String email,
+    String website,
+    @JsonAlias("pan") String panMasked,
+    String cin,
     String baseCurrencyCode,
     String currencySymbol,
     int currencyScale,
     LocalDate financialYearFrom,
     LocalDate booksBeginningFrom,
-    long versionNo
+    LocalDate lastEntryDate,
+    long versionNo,
+    boolean tcsEnabled,
+    boolean payrollEnabled,
+    CreateCompanyCommand.Features features
 ) {
+
+    /**
+     * Backward-compatible 12-argument constructor preserved for existing tests and offline fixtures.
+     */
+    public CompanyDto(
+        UUID id,
+        String code,
+        String legalName,
+        String mailingName,
+        String countryCode,
+        String stateCode,
+        String baseCurrencyCode,
+        String currencySymbol,
+        int currencyScale,
+        LocalDate financialYearFrom,
+        LocalDate booksBeginningFrom,
+        long versionNo
+    ) {
+        this(
+            id,
+            code,
+            legalName,
+            mailingName,
+            "",
+            countryCode,
+            stateCode,
+            "",
+            "",
+            null,
+            null,
+            null,
+            null,
+            null,
+            baseCurrencyCode,
+            currencySymbol,
+            currencyScale,
+            financialYearFrom,
+            booksBeginningFrom,
+            null,
+            versionNo,
+            false,
+            false,
+            CreateCompanyCommand.Features.defaults()
+        );
+    }
+
+    public String pincode() {
+        return pinCode;
+    }
+
+    public String pan() {
+        return panMasked;
+    }
 }

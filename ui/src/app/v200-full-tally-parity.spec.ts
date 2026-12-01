@@ -381,9 +381,10 @@ describe('MoneyCraft v2.0.0 — Full TallyPrime 7.2 Functional & Keyboard Parity
     const store = TestBed.inject(CompanyContextStore);
     store.setCompanies([BASE_COMPANY], BASE_COMPANY.id);
 
-    // Verify new shortcut bindings in registry
+    // Verify new shortcut bindings in registry (Alt+F5 collision with voucher.debitNote eliminated per GAP-W1-WEB-011)
     expect(registry.getCommand('help.contextual')?.alternateBindings).toContain('Ctrl+F1');
-    expect(registry.getCommand('report.toggleDetailed')?.alternateBindings).toContain('Alt+F5');
+    expect(registry.getCommand('report.toggleDetailed')?.alternateBindings).toContain('Shift+F1');
+    expect(registry.getCommand('report.toggleDetailed')?.alternateBindings).not.toContain('Alt+F5');
     expect(registry.getCommand('report.explodeRow')?.alternateBindings).toContain('Alt+Enter');
     expect(registry.getCommand('register.invertSelection')?.primaryBinding).toBe('Ctrl+Alt+I');
     expect(registry.getCommand('voucher.unusedNumbers')?.primaryBinding).toBe('Ctrl+Alt+U');

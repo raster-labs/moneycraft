@@ -224,7 +224,7 @@ class Dev003AndKey002DesktopCaptureAndUiTest {
         assertEquals(MoneyCraftDesktopFrame.VIEW_COMPANY_SELECTOR, frame.activeViewName());
 
         registry.refreshAfterLookAndFeelChange();
-        assertEquals("report.open", shellPanel.getInputMap(JComponent.WHEN_ANCESTOR_OF_FOCUSED_COMPONENT)
+        assertEquals("nav.goTo", shellPanel.getInputMap(JComponent.WHEN_ANCESTOR_OF_FOCUSED_COMPONENT)
             .get(KeyStroke.getKeyStroke("alt G")));
 
         // Verify non-Save/Cancel modal action set + held-key/text-field/IME/generation/disabled guards

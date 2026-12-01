@@ -7,11 +7,13 @@ import com.raster.moneycraft.desktop.client.DesktopApiClient;
 import com.raster.moneycraft.desktop.client.DesktopClientConfig;
 import com.raster.moneycraft.desktop.client.DesktopSessionCoordinator;
 import com.raster.moneycraft.desktop.client.UncertainTransportException;
+import com.raster.moneycraft.desktop.client.VersionedResponse;
 import com.raster.moneycraft.desktop.client.dto.AccountBookReportDto;
 import com.raster.moneycraft.desktop.client.dto.ApproveVoucherCommand;
 import com.raster.moneycraft.desktop.client.dto.BalanceSheetReportDto;
 import com.raster.moneycraft.desktop.client.dto.CoaTreeDto;
 import com.raster.moneycraft.desktop.client.dto.CompanyDto;
+import com.raster.moneycraft.desktop.client.dto.CompanyF12ConfigDto;
 import com.raster.moneycraft.desktop.client.dto.CreateCompanyCommand;
 import com.raster.moneycraft.desktop.client.dto.CreateLedgerCommand;
 import com.raster.moneycraft.desktop.client.dto.LedgerDto;
@@ -34,11 +36,14 @@ import com.raster.moneycraft.desktop.help.ContextualHelpCatalog;
 import com.raster.moneycraft.desktop.keyboard.DesktopCommandRegistry;
 import com.raster.moneycraft.desktop.keyboard.KeyboardPreferenceState;
 import com.raster.moneycraft.desktop.keyboard.ModalActionSpec;
+import com.raster.moneycraft.desktop.keyboard.ShortcutMode;
 import com.raster.moneycraft.desktop.keyboard.StateTokenRole;
 import com.raster.moneycraft.desktop.platform.NativeDesktopPlatformAdapter;
 import com.raster.moneycraft.desktop.preferences.AppearanceMode;
 import com.raster.moneycraft.desktop.preferences.DesktopPreferencesManager;
 import com.raster.moneycraft.desktop.preferences.UiPreferencesEnvelopeDto;
+import com.raster.moneycraft.desktop.preferences.UiPreferencesV2Dto;
+import com.raster.moneycraft.desktop.security.EnrolledHostTrustManager;
 import java.awt.BorderLayout;
 import java.awt.CardLayout;
 import java.awt.Component;
@@ -47,7 +52,13 @@ import java.awt.FlowLayout;
 import java.awt.Graphics2D;
 import java.awt.GraphicsEnvironment;
 import java.awt.GridLayout;
+import java.awt.KeyEventDispatcher;
+import java.awt.KeyboardFocusManager;
+import java.awt.event.ActionEvent;
+import java.awt.event.KeyAdapter;
 import java.awt.event.KeyEvent;
+import java.awt.event.WindowAdapter;
+import java.awt.event.WindowEvent;
 import java.awt.image.BufferedImage;
 import java.math.BigDecimal;
 import java.math.RoundingMode;
@@ -56,27 +67,36 @@ import java.nio.file.Path;
 import java.time.Duration;
 import java.time.Instant;
 import java.time.LocalDate;
+import java.time.format.DateTimeFormatter;
+import java.time.format.DateTimeParseException;
 import java.util.ArrayDeque;
 import java.util.ArrayList;
+import java.util.Collections;
 import java.util.Deque;
 import java.util.HashSet;
 import java.util.LinkedHashMap;
+import java.util.LinkedHashSet;
 import java.util.List;
+import java.util.Locale;
 import java.util.Map;
 import java.util.Objects;
 import java.util.Optional;
 import java.util.Properties;
 import java.util.Set;
 import java.util.UUID;
+import java.util.concurrent.CompletionException;
 import java.util.function.BooleanSupplier;
 import java.util.function.Consumer;
 import java.util.function.Function;
 import javax.swing.BorderFactory;
+import javax.swing.DefaultListModel;
 import javax.swing.JButton;
 import javax.swing.JCheckBox;
 import javax.swing.JComboBox;
+import javax.swing.JComponent;
 import javax.swing.JFrame;
 import javax.swing.JLabel;
+import javax.swing.JList;
 import javax.swing.JMenu;
 import javax.swing.JMenuBar;
 import javax.swing.JMenuItem;
@@ -86,7 +106,16 @@ import javax.swing.JScrollPane;
 import javax.swing.JTable;
 import javax.swing.JTextField;
 import javax.swing.KeyStroke;
+import javax.swing.ListSelectionModel;
+import javax.swing.MenuSelectionManager;
+import javax.swing.RowFilter;
+import javax.swing.SwingUtilities;
+import javax.swing.event.DocumentEvent;
+import javax.swing.event.DocumentListener;
 import javax.swing.table.DefaultTableModel;
+import javax.swing.table.TableRowSorter;
+import javax.swing.text.JTextComponent;
+import tools.jackson.databind.JsonNode;
 
 /**
  * Headless-testable MoneyCraft Native Desktop Swing workspace shell (SWG-001/002, KEY-002,
@@ -109,6 +138,7 @@ public final class MoneyCraftDesktopFrame {
     public static final String VIEW_GATEWAY = "GATEWAY";
     public static final String VIEW_COMPANY_SELECTOR = "COMPANY_SELECTOR";
     public static final String VIEW_COMPANY_CREATE = "COMPANY_CREATE";
+    public static final String VIEW_COMPANY_ALTER = "COMPANY_ALTER";
     public static final String VIEW_MASTERS = "MASTERS";
     public static final String VIEW_VOUCHER_ENTRY = "VOUCHER_ENTRY";
     public static final String VIEW_DAY_BOOK = "DAY_BOOK";
@@ -116,6 +146,17 @@ public final class MoneyCraftDesktopFrame {
     public static final String VIEW_REPORTS_EXPLORER = "REPORTS_EXPLORER";
     public static final String VIEW_PREFERENCES_AND_HELP = "PREFERENCES_AND_HELP";
     public static final String VIEW_DEVICE_CONSOLE = "DEVICE_CONSOLE";
+    public static final int MAX_GOTO_STACK_DEPTH = 8;
+
+    private static final DateTimeFormatter[] FLEXIBLE_DATE_FORMATS = new DateTimeFormatter[]{
+        DateTimeFormatter.ISO_LOCAL_DATE,
+        DateTimeFormatter.ofPattern("dd-MM-yyyy", Locale.ENGLISH),
+        DateTimeFormatter.ofPattern("d-M-yyyy", Locale.ENGLISH),
+        DateTimeFormatter.ofPattern("dd/MM/yyyy", Locale.ENGLISH),
+        DateTimeFormatter.ofPattern("d/M/yyyy", Locale.ENGLISH),
+        DateTimeFormatter.ofPattern("dd-MMM-yyyy", Locale.ENGLISH),
+        DateTimeFormatter.ofPattern("d-MMM-yyyy", Locale.ENGLISH)
+    };
 
     public static final List<String> ALL_24_VOUCHER_TYPES = List.of(
         "Contra", "Payment", "Receipt", "Journal", "Sales", "Purchase",
@@ -141,6 +182,8 @@ public final class MoneyCraftDesktopFrame {
 
     private final JRootPane rootPane;
     private final JMenuBar topMenuBar;
+    private final Map<String, JMenu> topMenusByKey = new LinkedHashMap<>();
+    private final JPanel shellContentPanel;
     private final CardLayout cardLayout;
     private final JPanel cardHost;
     private final JLabel activeViewBadge;
@@ -165,9 +208,116 @@ public final class MoneyCraftDesktopFrame {
 
     private final JTextField companySearchField;
     private final DefaultTableModel companyTableModel;
+    private final JTable companyTable;
+    private final TableRowSorter<DefaultTableModel> companyTableSorter;
+    private final List<CompanyDto> loadedCompanies = new ArrayList<>();
+    private final Set<UUID> openCompanyIds = new LinkedHashSet<>();
+
+    private final JLabel companyFormHeadingLabel;
+    private final JLabel companyFormErrorLabel;
+    private final JButton companyFormAcceptButton;
     private final JTextField createCompanyCodeField;
     private final JTextField createCompanyNameField;
+    private final JTextField createCompanyMailingNameField;
+    private final JTextField createCompanyAddressField;
+    private final JTextField createCompanyCountryField;
     private final JTextField createCompanyStateField;
+    private final JComboBox<String> createCompanyStateComboBox;
+    private final JTextField createCompanyPincodeField;
+    private final JTextField createCompanyTelephoneField;
+    private final JTextField createCompanyEmailField;
+    private final JTextField createCompanyWebsiteField;
+    private final JTextField createCompanyPanField;
+    private final JTextField createCompanyCinField;
+    private final JTextField createCompanyFyFromField;
+    private final JTextField createCompanyBooksFromField;
+    private boolean companyFormAlterMode;
+    private CompanyDto companyBeingAltered;
+
+    private final JCheckBox f11MaintainAccountsCheckBox = new JCheckBox("Maintain Accounts", true);
+    private final JCheckBox f11BillWiseCheckBox = new JCheckBox("Enable Bill-wise Entry", true);
+    private final JCheckBox f11CostCentresCheckBox = new JCheckBox("Enable Cost Centres", true);
+    private final JCheckBox f11MaintainInventoryCheckBox = new JCheckBox("Maintain Inventory", true);
+    private final JCheckBox f11InventoryIntegratedCheckBox = new JCheckBox("Integrate Accounts with Inventory", true);
+    private final JCheckBox f11MultiplePriceLevelsCheckBox = new JCheckBox("Enable Multiple Price Levels", false);
+    private final JCheckBox f11BatchesCheckBox = new JCheckBox("Enable Batches & Expiry", true);
+    private final JCheckBox f11GstEnabledCheckBox = new JCheckBox("Enable Goods & Services Tax (GST)", true);
+    private final JCheckBox f11MultiGstinCheckBox = new JCheckBox("Enable Multi-GSTIN", false);
+    private final JComboBox<String> f11GstRegTypeComboBox = new JComboBox<>(
+        new String[]{"REGULAR", "COMPOSITION", "SEZ", "ISD"}
+    );
+    private final JTextField f11GstinField = new JTextField(16);
+    private final JComboBox<String> f11Gstr1PeriodicityComboBox = new JComboBox<>(new String[]{"MONTHLY", "QUARTERLY"});
+    private final JTextField f11EWayBillThresholdField = new JTextField("50000.00", 12);
+    private final JCheckBox f11TdsEnabledCheckBox = new JCheckBox("Enable TDS", true);
+    private final JCheckBox f11TcsEnabledCheckBox = new JCheckBox("Enable TCS", false);
+    private final JCheckBox f11PayrollEnabledCheckBox = new JCheckBox("Enable Payroll", false);
+    private final JCheckBox f11McaEditLogCheckBox = new JCheckBox("Enforce MCA Edit Log (Audit Trail)", true);
+    private final JLabel f11ErrorLabel = new JLabel(" ");
+
+    private CompanyF12ConfigDto activeF12Config = CompanyF12ConfigDto.defaults();
+    private String activeF12ConfigEtag;
+    private final Map<String, JCheckBox> f12CheckBoxes = new LinkedHashMap<>();
+    private final JComboBox<String> f12ReportFormatBox = new JComboBox<>(new String[]{"CONDENSED", "DETAILED"});
+    private final JComboBox<String> f12ScaleFactorBox = new JComboBox<>(
+        new String[]{"DEFAULT", "HUNDREDS", "THOUSANDS", "LAKHS", "MILLIONS", "CRORES"}
+    );
+    private final JComboBox<String> f12SortingMethodBox = new JComboBox<>(
+        new String[]{"DEFAULT", "ALPHABETICAL", "AMOUNT_DESC"}
+    );
+    private final JLabel f12ErrorLabel = new JLabel(" ");
+
+    private JTextField contextDateInputField;
+    private JLabel contextDateErrorLabel;
+    private JTextField reportFromDateInputField;
+    private JTextField reportToDateInputField;
+    private JLabel reportPeriodErrorLabel;
+
+    private JTextField goToSearchField;
+    private JList<String> goToResultsList;
+    private DefaultListModel<String> goToResultsModel;
+    private List<GoToDestination> goToFilteredDestinations = List.of();
+    private boolean goToLauncherSwitchMode;
+    private Component goToOriginFocusComponent;
+    private Component lastRestoredFocusComponent;
+    private Runnable pendingDirtyProceedAction;
+
+    private JTextField smartFindSearchField;
+    private JList<String> smartFindResultsList;
+    private DefaultListModel<String> smartFindResultsModel;
+    private List<SmartFindHit> smartFindHits = List.of();
+    private String smartFindScope = "ACTIVE";
+    private JLabel smartFindScopeLabel;
+
+    private JTextField commandsMenuSearchField;
+    private JList<String> commandsMenuResultsList;
+    private DefaultListModel<String> commandsMenuResultsModel;
+    private List<CommandPaletteEntry> commandsMenuFiltered = List.of();
+
+    private JComboBox<ShortcutMode> keyboardModeComboBox;
+    private JComboBox<String> keyboardProfileComboBox;
+    private JComboBox<String> keyboardOverrideCommandBox;
+    private JTextField keyboardOverrideChordField;
+    private JCheckBox keyboardModalWedgeCheckBox;
+    private JLabel keyboardSettingsErrorLabel;
+
+    private JComboBox<AppearanceMode> preferencesAppearanceBox;
+    private JComboBox<String> preferencesScaleBox;
+    private JLabel preferencesMaskingStatusLabel;
+    private JLabel preferencesStatusLabel;
+
+    private KeyEventDispatcher activeKeyEventDispatcher;
+    private Component modalReturnFocusComponent;
+    private Component helpReturnFocusComponent;
+    private Runnable activeModalAcceptHandler;
+    private boolean topMenuDropdownOpen;
+    private boolean syncingStateCombo;
+
+    private String printPaperSize = "A4";
+    private String printOrientation = "PORTRAIT";
+    private int printCopies = 1;
+    private boolean printIncludeGstQr = true;
+    private boolean printIncludeBankDetails = true;
 
     private final JLabel activeVoucherTypeLabel;
     private final JLabel activeVoucherModeLabel;
@@ -275,10 +425,15 @@ public final class MoneyCraftDesktopFrame {
                 () -> openHelpForContext("nativeSignIn", "About MoneyCraft"),
                 () -> showView(VIEW_PREFERENCES_AND_HELP),
                 this::handleWindowReopen,
-                () -> !voucherDraftDirty && commandRegistry.inFlightMutationCommandId().isEmpty()
+                () -> !voucherDraftDirty
+                    && commandRegistry.inFlightMutationCommandId().isEmpty()
+                    && !"request.uncertain".equals(commandRegistry.activeModalContextId().orElse(null))
             );
 
-        refreshThemeAndScale();
+        theme.applyGlobalDefaults(
+            preferencesManager.isEffectiveDarkTheme(),
+            preferencesManager.effectiveTextScalePercent()
+        );
 
         this.rootPane = new JRootPane();
         this.cardLayout = new CardLayout();
@@ -301,10 +456,53 @@ public final class MoneyCraftDesktopFrame {
         this.companyTableModel = new DefaultTableModel(
             new String[]{"Code", "Legal Name", "Period", "Last Entry Date", "Currency"},
             0
-        );
+        ) {
+            @Override
+            public boolean isCellEditable(int row, int column) {
+                return false;
+            }
+        };
+        this.companyTable = new JTable(companyTableModel);
+        this.companyTable.setSelectionMode(ListSelectionModel.SINGLE_SELECTION);
+        this.companyTableSorter = new TableRowSorter<>(companyTableModel);
+        this.companyTable.setRowSorter(companyTableSorter);
+
+        this.companyFormHeadingLabel = new JLabel("Create Company — TallyPrime Classic Master Setup");
+        this.companyFormHeadingLabel.setFont(theme.headingFont(15));
+        this.companyFormHeadingLabel.setForeground(BrandSwingTheme.INK);
+        this.companyFormErrorLabel = new JLabel(" ");
+        this.companyFormErrorLabel.setForeground(BrandSwingTheme.ERROR);
+        this.companyFormAcceptButton = theme.createStyledActionButton("Accept [Ctrl+A]", StateTokenRole.ACTION_PRIMARY);
         this.createCompanyCodeField = new JTextField("100001", 12);
         this.createCompanyNameField = new JTextField("Raster Enterprise Pvt. Ltd.", 28);
+        this.createCompanyMailingNameField = new JTextField("Raster Enterprise Pvt. Ltd.", 28);
+        this.createCompanyAddressField = new JTextField("Corporate Office", 32);
+        this.createCompanyCountryField = new JTextField("IN", 8);
         this.createCompanyStateField = new JTextField("29-Karnataka", 18);
+        this.createCompanyStateComboBox = new JComboBox<>(IndianGstStates.displayOptions());
+        this.createCompanyStateComboBox.setSelectedItem(IndianGstStates.displayOptionForCode("29"));
+        this.createCompanyStateComboBox.addActionListener(e -> {
+            if (!syncingStateCombo) {
+                Object sel = createCompanyStateComboBox.getSelectedItem();
+                if (sel != null) {
+                    syncingStateCombo = true;
+                    createCompanyStateField.setText(sel.toString());
+                    syncingStateCombo = false;
+                }
+            }
+        });
+        this.createCompanyPincodeField = new JTextField("560001", 10);
+        this.createCompanyTelephoneField = new JTextField("", 16);
+        this.createCompanyEmailField = new JTextField("", 24);
+        this.createCompanyWebsiteField = new JTextField("", 24);
+        this.createCompanyPanField = new JTextField("", 14);
+        this.createCompanyCinField = new JTextField("", 22);
+        this.createCompanyFyFromField = new JTextField("2026-04-01", 12);
+        this.createCompanyBooksFromField = new JTextField("2026-04-01", 12);
+        this.f11ErrorLabel.setForeground(BrandSwingTheme.ERROR);
+        this.f12ErrorLabel.setForeground(BrandSwingTheme.ERROR);
+        this.f11GstinField.setFont(theme.identifierMonoFont(12));
+        this.f11EWayBillThresholdField.setFont(theme.amountFont(13));
 
         this.activeVoucherTypeLabel = new JLabel("Journal [F7]");
         this.activeVoucherTypeLabel.setFont(theme.headingFont(15));
@@ -414,13 +612,13 @@ public final class MoneyCraftDesktopFrame {
         this.topMenuBar = buildTopMenuBar();
         rootPane.setJMenuBar(topMenuBar);
 
-        JPanel shellContent = new JPanel(new BorderLayout(8, 8));
-        shellContent.setBackground(BrandSwingTheme.PAPER);
-        shellContent.setBorder(BorderFactory.createEmptyBorder(10, 10, 10, 10));
-        shellContent.add(buildTopHeader(), BorderLayout.NORTH);
-        shellContent.add(cardHost, BorderLayout.CENTER);
-        shellContent.add(buildRightFunctionRail(), BorderLayout.EAST);
-        shellContent.add(buildStatusFooter(), BorderLayout.SOUTH);
+        this.shellContentPanel = new JPanel(new BorderLayout(8, 8));
+        shellContentPanel.setBackground(BrandSwingTheme.PAPER);
+        shellContentPanel.setBorder(BorderFactory.createEmptyBorder(10, 10, 10, 10));
+        shellContentPanel.add(buildTopHeader(), BorderLayout.NORTH);
+        shellContentPanel.add(cardHost, BorderLayout.CENTER);
+        shellContentPanel.add(buildRightFunctionRail(), BorderLayout.EAST);
+        shellContentPanel.add(buildStatusFooter(), BorderLayout.SOUTH);
 
         JPanel rightOverlays = new JPanel(new BorderLayout(4, 4));
         rightOverlays.setOpaque(false);
@@ -428,11 +626,12 @@ public final class MoneyCraftDesktopFrame {
         rightOverlays.add(modalOverlayPanel, BorderLayout.CENTER);
 
         rootPane.getContentPane().setLayout(new BorderLayout());
-        rootPane.getContentPane().add(shellContent, BorderLayout.CENTER);
+        rootPane.getContentPane().add(shellContentPanel, BorderLayout.CENTER);
         rootPane.getContentPane().add(rightOverlays, BorderLayout.EAST);
 
         rebuildGatewayMenuButtons();
-        bindAllShellAndWorkflowShortcuts(shellContent);
+        bindAllShellAndWorkflowShortcuts(shellContentPanel);
+        refreshThemeAndScale();
         showView(VIEW_GATEWAY);
     }
 
@@ -620,7 +819,11 @@ public final class MoneyCraftDesktopFrame {
     }
 
     public URI configuredBackendApiBaseUri() {
-        return configuredBackendHostOrigin.resolve("/api/v1");
+        String base = configuredBackendHostOrigin.toString();
+        while (base.endsWith("/")) {
+            base = base.substring(0, base.length() - 1);
+        }
+        return URI.create(base + "/api/v1");
     }
 
     public JComboBox<String> backendApiSchemeBox() {
@@ -713,15 +916,23 @@ public final class MoneyCraftDesktopFrame {
         if (origin == null) {
             return;
         }
-        String scheme = origin.getScheme() != null ? origin.getScheme().toLowerCase() : "https";
-        String host = origin.getHost() != null ? origin.getHost().replace("[", "").replace("]", "") : "localhost";
-        int port = origin.getPort() > 0 ? origin.getPort() : ("http".equals(scheme) ? 80 : 443);
+        URI normalized = EnrolledHostTrustManager.normalizeBaseUriPreservingContextPath(origin);
+        String scheme = normalized.getScheme() != null ? normalized.getScheme().toLowerCase(Locale.ROOT) : "https";
+        String host = normalized.getHost() != null ? normalized.getHost().replace("[", "").replace("]", "") : "localhost";
+        int port = normalized.getPort() > 0 ? normalized.getPort() : ("http".equals(scheme) ? 80 : 443);
         String formattedHost = host.contains(":") ? "[" + host + "]" : host;
-        this.configuredBackendHostOrigin = URI.create(scheme + "://" + formattedHost + ":" + port);
+        String contextPath = normalized.getPath() == null ? "" : normalized.getPath();
+        if (contextPath.endsWith("/api/v1")) {
+            contextPath = contextPath.substring(0, contextPath.length() - "/api/v1".length());
+        }
+        while (contextPath.endsWith("/")) {
+            contextPath = contextPath.substring(0, contextPath.length() - 1);
+        }
+        this.configuredBackendHostOrigin = URI.create(scheme + "://" + formattedHost + ":" + port + contextPath);
         this.backendApiSchemeBox.setSelectedItem(scheme);
         this.backendApiHostField.setText(host);
         this.backendApiPortField.setText(String.valueOf(port));
-        this.backendApiEndpointBadge.setText("API: " + this.configuredBackendHostOrigin.resolve("/api/v1"));
+        this.backendApiEndpointBadge.setText("API: " + configuredBackendApiBaseUri());
     }
 
     public String activeMasterRoute() {
@@ -802,30 +1013,87 @@ public final class MoneyCraftDesktopFrame {
      * (S-02, S-06, AT-ITER110-023/025).
      */
     public boolean handleWindowCloseRequest() {
+        if (voucherDraftDirty && VIEW_VOUCHER_ENTRY.equals(activeViewName)) {
+            openEditorDirtyModalWithAction(() -> {
+                if (platformAdapter.requestWindowClose()) {
+                    finalizePermittedWindowClose();
+                }
+            });
+            return false;
+        }
         boolean closed = platformAdapter.requestWindowClose();
-        if (closed && sessionCoordinator != null) {
-            sessionCoordinator.onWindowClosed(platformAdapter.isApplicationTerminated());
-            if (platformAdapter.isApplicationTerminated()) {
-                showView(VIEW_COMPANY_SELECTOR);
-            }
+        if (closed) {
+            finalizePermittedWindowClose();
         }
         return closed;
+    }
+
+    private void finalizePermittedWindowClose() {
+        if (sessionCoordinator != null) {
+            sessionCoordinator.onWindowClosed(platformAdapter.isApplicationTerminated());
+        }
+        if (platformAdapter.isApplicationTerminated()) {
+            unregisterPhysicalKeyboardDispatcher();
+            if (nativeWindow != null) {
+                nativeWindow.dispose();
+            }
+            showView(VIEW_COMPANY_SELECTOR);
+        } else if (nativeWindow != null) {
+            nativeWindow.setVisible(false);
+        }
     }
 
     public void handleWindowReopen() {
         if (sessionCoordinator != null && !sessionCoordinator.onWindowReopened()) {
             statusBannerLabel.setText("Session expired (OS vault locked — interactive browser sign-in required)");
             showView(VIEW_COMPANY_SELECTOR);
+            if (nativeWindow != null) {
+                nativeWindow.setVisible(true);
+                nativeWindow.toFront();
+            }
             return;
         }
         showView(activeViewName);
+        if (nativeWindow != null) {
+            nativeWindow.setVisible(true);
+            nativeWindow.toFront();
+        }
     }
 
     public void refreshThemeAndScale() {
-        theme.applyGlobalDefaults(
-            preferencesManager.isEffectiveDarkTheme(),
-            preferencesManager.effectiveTextScalePercent()
-        );
+        boolean dark = preferencesManager.isEffectiveDarkTheme();
+        BigDecimal scale = preferencesManager.effectiveTextScalePercent();
+        theme.applyThemeRecursively(rootPane, dark, scale);
+        if (nativeWindow != null) {
+            theme.applyThemeRecursively(nativeWindow, dark, scale);
+        }
+        commandRegistry.refreshAfterLookAndFeelChange();
+        syncPreferencesPanelWidgets();
+    }
+
+    private void syncPreferencesPanelWidgets() {
+        if (preferencesAppearanceBox != null) {
+            AppearanceMode eff = preferencesManager.effectiveAppearanceChoice();
+            if (!Objects.equals(preferencesAppearanceBox.getSelectedItem(), eff)) {
+                preferencesAppearanceBox.setSelectedItem(eff);
+            }
+        }
+        if (preferencesScaleBox != null) {
+            String effScale = preferencesManager.effectiveTextScalePercent().stripTrailingZeros().toPlainString();
+            if (!Objects.equals(preferencesScaleBox.getSelectedItem(), effScale)) {
+                preferencesScaleBox.setSelectedItem(effScale);
+            }
+        }
+        if (preferencesMaskingStatusLabel != null) {
+            preferencesMaskingStatusLabel.setText(
+                preferencesManager.isLocalAppearanceMaskingAccount()
+                    ? "This desktop overrides My account"
+                    : "Following My account defaults"
+            );
+        }
+        if (preferencesStatusLabel != null) {
+            preferencesStatusLabel.setText(preferencesManager.statusBanner());
+        }
     }
 
     /**
@@ -839,51 +1107,484 @@ public final class MoneyCraftDesktopFrame {
         }
     }
 
-    /**
-     * Submits the classic Create Company form and immediately opens the automatic post-create
-     * {@code F11: Company Features} configuration modal (UM-110-03).
-     */
-    public long submitCreateCompanyAndOpenF11Features(UUID assignedCompanyId) {
-        UUID companyId = assignedCompanyId == null ? UUID.randomUUID() : assignedCompanyId;
-        String code = createCompanyCodeField.getText().trim();
-        String name = createCompanyNameField.getText().trim();
-        String stateRaw = createCompanyStateField.getText().trim();
-        String stateCode = stateRaw.length() >= 2 ? stateRaw.substring(0, 2) : "29";
-        companyTableModel.addRow(new Object[]{code, name, "2026-04-01 to 2027-03-31", "No Vouchers Entered", "INR (\u20B9)"});
-        epochGuard.onCompanySwitched(companyId);
-        if (sessionCoordinator != null) {
+    public void openCreateCompanyView() {
+        this.companyFormAlterMode = false;
+        this.companyBeingAltered = null;
+        this.companyFormHeadingLabel.setText("Create Company — TallyPrime Classic Master Setup");
+        this.companyFormAcceptButton.setText("Accept [Ctrl+A]");
+        this.companyFormErrorLabel.setText(" ");
+        showView(VIEW_COMPANY_CREATE);
+    }
+
+    public void openAlterCompanyView() {
+        CompanyDto target = resolveSelectedOrActiveCompany().orElse(null);
+        if (target == null) {
+            statusBannerLabel.setText("Select a company first before altering.");
+            showView(VIEW_COMPANY_SELECTOR);
+            return;
+        }
+        openAlterCompanyView(target);
+    }
+
+    public void openAlterCompanyView(CompanyDto target) {
+        Objects.requireNonNull(target, "target company must not be null");
+        this.companyFormAlterMode = true;
+        this.companyBeingAltered = target;
+        this.companyFormHeadingLabel.setText("Alter Company — " + target.legalName() + " [" + target.code() + "]");
+        this.companyFormAcceptButton.setText("Save Alteration [Ctrl+A]");
+        this.companyFormErrorLabel.setText(" ");
+        hydrateCompanyFormFields(target);
+        showView(VIEW_COMPANY_ALTER);
+        if (sessionCoordinator != null && target.id() != null) {
             ContextEpochGuard.EpochSnapshot snap = epochGuard.captureSnapshot();
-            CreateCompanyCommand cmd = new CreateCompanyCommand(
-                code.isEmpty() ? "100001" : code,
-                name.isEmpty() ? "Raster Enterprise Pvt. Ltd." : name,
-                name.isEmpty() ? "Raster Enterprise Pvt. Ltd." : name,
-                "Corporate Office",
-                "IN",
-                stateCode,
-                stateRaw,
-                "560001",
-                "INR",
-                "\u20B9",
-                2,
-                LocalDate.of(2026, 4, 1),
-                LocalDate.of(2026, 4, 1),
-                1L,
-                CreateCompanyCommand.Features.defaults()
-            );
             DesktopApiClient.deliverOnEdtIfCurrent(
                 epochGuard,
                 snap,
-                sessionCoordinator.apiClient().createCompany(cmd, UUID.randomUUID()),
-                resp -> sessionCoordinator.selectCompany(resp.body(), resp.etag()),
-                err -> { },
+                sessionCoordinator.apiClient().getCompany(target.id()),
+                resp -> {
+                    if (resp != null && resp.body() != null) {
+                        this.companyBeingAltered = resp.body();
+                        hydrateCompanyFormFields(resp.body());
+                        if (target.id().equals(epochGuard.activeCompanyId())) {
+                            sessionCoordinator.selectCompany(resp.body(), resp.etag());
+                        }
+                    }
+                },
+                err -> companyFormErrorLabel.setText("Failed loading latest company record: " + extractErrorMessage(err)),
                 null
             );
         }
+    }
+
+    private void hydrateCompanyFormFields(CompanyDto dto) {
+        createCompanyCodeField.setText(nonNull(dto.code()));
+        createCompanyNameField.setText(nonNull(dto.legalName()));
+        createCompanyMailingNameField.setText(
+            dto.mailingName() != null && !dto.mailingName().isBlank() ? dto.mailingName() : nonNull(dto.legalName())
+        );
+        createCompanyAddressField.setText(nonNull(dto.addressLines()));
+        createCompanyCountryField.setText(
+            dto.countryCode() != null && !dto.countryCode().isBlank() ? dto.countryCode() : "IN"
+        );
+        String stateOpt = IndianGstStates.displayOptionForCode(dto.stateCode());
+        syncingStateCombo = true;
+        createCompanyStateField.setText(stateOpt);
+        createCompanyStateComboBox.setSelectedItem(stateOpt);
+        syncingStateCombo = false;
+        createCompanyPincodeField.setText(nonNull(dto.pinCode()));
+        createCompanyTelephoneField.setText(nonNull(dto.telephone()));
+        createCompanyEmailField.setText(nonNull(dto.email()));
+        createCompanyWebsiteField.setText(nonNull(dto.website()));
+        createCompanyPanField.setText(nonNull(dto.panMasked()));
+        createCompanyCinField.setText(nonNull(dto.cin()));
+        createCompanyFyFromField.setText(
+            dto.financialYearFrom() != null ? dto.financialYearFrom().toString() : "2026-04-01"
+        );
+        createCompanyBooksFromField.setText(
+            dto.booksBeginningFrom() != null ? dto.booksBeginningFrom().toString() : "2026-04-01"
+        );
+    }
+
+    public void triggerShutActiveCompany() {
+        if (voucherDraftDirty && VIEW_VOUCHER_ENTRY.equals(activeViewName)) {
+            openEditorDirtyModalWithAction(this::performShutActiveCompany);
+            return;
+        }
+        performShutActiveCompany();
+    }
+
+    private void performShutActiveCompany() {
+        UUID currentId = epochGuard.activeCompanyId();
+        if (currentId != null) {
+            openCompanyIds.remove(currentId);
+        }
+        goToStack.clear();
+        if (!openCompanyIds.isEmpty()) {
+            UUID nextOpenId = openCompanyIds.iterator().next();
+            Optional<CompanyDto> nextComp = loadedCompanies.stream()
+                .filter(c -> nextOpenId.equals(c.id()))
+                .findFirst();
+            if (nextComp.isPresent()) {
+                activateSelectedCompany(nextComp.get());
+                statusBannerLabel.setText("Shut prior company; switched to " + nextComp.get().legalName());
+                return;
+            }
+        }
+        epochGuard.onCompanySwitched(null);
+        if (sessionCoordinator != null) {
+            sessionCoordinator.selectCompany(null, null);
+        }
+        statusBannerLabel.setText("Company shut — select or create a company");
+        showView(VIEW_COMPANY_SELECTOR);
+    }
+
+    private CreateCompanyCommand buildCompanyCommandFromForm(
+        Long versionNoOrNull,
+        CreateCompanyCommand.Features features
+    ) {
+        String code = createCompanyCodeField.getText().trim();
+        String legalName = createCompanyNameField.getText().trim();
+        if (code.isEmpty() || legalName.isEmpty()) {
+            throw new IllegalArgumentException("Company code and legal name are required.");
+        }
+        String mailingName = createCompanyMailingNameField.getText().trim();
+        if (mailingName.isEmpty()) {
+            mailingName = legalName;
+        }
+        String address = createCompanyAddressField.getText().trim();
+        String country = createCompanyCountryField.getText().trim();
+        if (country.isEmpty()) {
+            country = "IN";
+        }
+        String stateRaw = createCompanyStateField.getText().trim();
+        if (stateRaw.isEmpty() && createCompanyStateComboBox.getSelectedItem() != null) {
+            stateRaw = String.valueOf(createCompanyStateComboBox.getSelectedItem());
+        }
+        String stateCode = IndianGstStates.extractCode(stateRaw);
+        String stateName = IndianGstStates.nameForCode(stateCode);
+        String pincode = createCompanyPincodeField.getText().trim();
+        String telephone = blankToNull(createCompanyTelephoneField.getText());
+        String email = blankToNull(createCompanyEmailField.getText());
+        String website = blankToNull(createCompanyWebsiteField.getText());
+        String pan = blankToNull(createCompanyPanField.getText());
+        String cin = blankToNull(createCompanyCinField.getText());
+
+        LocalDate fyFrom = parseFlexibleLocalDate(createCompanyFyFromField.getText());
+        LocalDate booksFrom = parseFlexibleLocalDate(createCompanyBooksFromField.getText());
+        if (booksFrom.isBefore(fyFrom)) {
+            throw new IllegalArgumentException("Books Beginning From cannot precede Financial Year From.");
+        }
+        CreateCompanyCommand.Features effectiveFeatures = features != null
+            ? features
+            : CreateCompanyCommand.Features.defaults();
+
+        return new CreateCompanyCommand(
+            code,
+            legalName,
+            mailingName,
+            address,
+            country,
+            stateCode,
+            stateName,
+            pincode,
+            telephone,
+            email,
+            website,
+            pan,
+            cin,
+            "INR",
+            "\u20B9",
+            2,
+            fyFrom,
+            booksFrom,
+            versionNoOrNull,
+            effectiveFeatures.tcsEnabled(),
+            effectiveFeatures.payrollEnabled(),
+            effectiveFeatures
+        );
+    }
+
+    /**
+     * Submits the classic Create Company (or Alter Company) form, awaiting authoritative server
+     * confirmation before updating table/epoch state, surfacing errors cleanly, and opening
+     * the automatic post-create {@code F11: Company Features} modal on create (UM-110-03, GAP-W1-SWG-003).
+     */
+    public long submitCreateCompanyAndOpenF11Features(UUID assignedCompanyId) {
+        if (companyFormAlterMode && companyBeingAltered != null) {
+            submitAlterCompany();
+            return commandRegistry.currentGeneration();
+        }
+        companyFormErrorLabel.setText(" ");
+        CreateCompanyCommand cmd;
+        try {
+            cmd = buildCompanyCommandFromForm(1L, CreateCompanyCommand.Features.defaults());
+        } catch (IllegalArgumentException ex) {
+            companyFormErrorLabel.setText(ex.getMessage());
+            statusBannerLabel.setText("Company validation error: " + ex.getMessage());
+            return -1L;
+        }
+
+        if (sessionCoordinator != null) {
+            if (SwingUtilities.isEventDispatchThread()) {
+                ContextEpochGuard.EpochSnapshot snap = epochGuard.captureSnapshot();
+                DesktopApiClient.deliverOnEdtIfCurrent(
+                    epochGuard,
+                    snap,
+                    sessionCoordinator.apiClient().createCompany(cmd, UUID.randomUUID()),
+                    resp -> applyConfirmedCreatedCompany(resp.body(), resp.etag()),
+                    err -> handleCompanyFormServerError("Create company failed", err),
+                    null
+                );
+                return commandRegistry.currentGeneration();
+            }
+            try {
+                VersionedResponse<CompanyDto> resp = sessionCoordinator.apiClient()
+                    .createCompany(cmd, UUID.randomUUID())
+                    .join();
+                return applyConfirmedCreatedCompany(resp.body(), resp.etag());
+            } catch (RuntimeException ex) {
+                Throwable cause = ex instanceof CompletionException && ex.getCause() != null ? ex.getCause() : ex;
+                handleCompanyFormServerError("Create company failed", cause);
+                return -1L;
+            }
+        }
+
+        UUID companyId = assignedCompanyId == null ? UUID.randomUUID() : assignedCompanyId;
+        CompanyDto offlineDto = new CompanyDto(
+            companyId,
+            cmd.code(),
+            cmd.legalName(),
+            cmd.mailingName(),
+            cmd.addressLines(),
+            cmd.countryCode(),
+            cmd.stateCode(),
+            cmd.stateName(),
+            cmd.pinCode(),
+            cmd.telephone(),
+            cmd.email(),
+            cmd.website(),
+            cmd.pan(),
+            cmd.cin(),
+            cmd.baseCurrencyCode(),
+            cmd.currencySymbol(),
+            cmd.currencyScale(),
+            cmd.financialYearFrom(),
+            cmd.booksBeginningFrom(),
+            null,
+            1L,
+            Boolean.TRUE.equals(cmd.tcsEnabled()),
+            Boolean.TRUE.equals(cmd.payrollEnabled()),
+            cmd.features()
+        );
+        return applyConfirmedCreatedCompany(offlineDto, "\"v1\"");
+    }
+
+    public boolean submitAlterCompany() {
+        CompanyDto existing = companyBeingAltered != null
+            ? companyBeingAltered
+            : resolveSelectedOrActiveCompany().orElse(null);
+        if (existing == null) {
+            companyFormErrorLabel.setText("No company selected for alteration.");
+            return false;
+        }
+        companyFormErrorLabel.setText(" ");
+        CreateCompanyCommand cmd;
+        try {
+            cmd = buildCompanyCommandFromForm(
+                existing.versionNo(),
+                existing.features() != null ? existing.features() : CreateCompanyCommand.Features.defaults()
+            );
+        } catch (IllegalArgumentException ex) {
+            companyFormErrorLabel.setText(ex.getMessage());
+            statusBannerLabel.setText("Company validation error: " + ex.getMessage());
+            return false;
+        }
+
+        if (sessionCoordinator != null && existing.id() != null) {
+            String etag = sessionCoordinator.activeCompanyEtag()
+                .filter(e -> !e.isBlank())
+                .orElse("\"v" + existing.versionNo() + "\"");
+            if (SwingUtilities.isEventDispatchThread()) {
+                ContextEpochGuard.EpochSnapshot snap = epochGuard.captureSnapshot();
+                DesktopApiClient.deliverOnEdtIfCurrent(
+                    epochGuard,
+                    snap,
+                    sessionCoordinator.apiClient().updateCompanyFeatures(existing.id(), cmd, etag, UUID.randomUUID()),
+                    resp -> applyConfirmedAlteredCompany(resp.body(), resp.etag()),
+                    err -> handleCompanyFormServerError("Alter company failed", err),
+                    null
+                );
+                return true;
+            }
+            try {
+                VersionedResponse<CompanyDto> resp = sessionCoordinator.apiClient()
+                    .updateCompanyFeatures(existing.id(), cmd, etag, UUID.randomUUID())
+                    .join();
+                applyConfirmedAlteredCompany(resp.body(), resp.etag());
+                return true;
+            } catch (RuntimeException ex) {
+                Throwable cause = ex instanceof CompletionException && ex.getCause() != null ? ex.getCause() : ex;
+                handleCompanyFormServerError("Alter company failed", cause);
+                return false;
+            }
+        }
+
+        CompanyDto alteredOffline = new CompanyDto(
+            existing.id(),
+            cmd.code(),
+            cmd.legalName(),
+            cmd.mailingName(),
+            cmd.addressLines(),
+            cmd.countryCode(),
+            cmd.stateCode(),
+            cmd.stateName(),
+            cmd.pinCode(),
+            cmd.telephone(),
+            cmd.email(),
+            cmd.website(),
+            cmd.pan(),
+            cmd.cin(),
+            cmd.baseCurrencyCode(),
+            cmd.currencySymbol(),
+            cmd.currencyScale(),
+            cmd.financialYearFrom(),
+            cmd.booksBeginningFrom(),
+            existing.lastEntryDate(),
+            existing.versionNo() + 1L,
+            Boolean.TRUE.equals(cmd.tcsEnabled()),
+            Boolean.TRUE.equals(cmd.payrollEnabled()),
+            cmd.features()
+        );
+        applyConfirmedAlteredCompany(alteredOffline, "\"v" + alteredOffline.versionNo() + "\"");
+        return true;
+    }
+
+    private long applyConfirmedCreatedCompany(CompanyDto created, String etag) {
+        upsertLoadedCompany(created);
+        openCompanyIds.add(created.id());
+        if (sessionCoordinator != null) {
+            sessionCoordinator.selectCompany(created, etag != null ? etag : "\"v" + created.versionNo() + "\"");
+        } else {
+            epochGuard.onCompanySwitched(created.id());
+        }
+        hydrateF11ControlsFromCompany(created);
+        loadCompanyF12ConfigIfConnected(created.id());
+        showView(VIEW_GATEWAY);
         statusBannerLabel.setText("Company created successfully — Configure F11 Features");
         return openF11CompanyFeaturesModal();
     }
 
+    private void applyConfirmedAlteredCompany(CompanyDto altered, String etag) {
+        this.companyBeingAltered = altered;
+        this.companyFormAlterMode = false;
+        upsertLoadedCompany(altered);
+        if (sessionCoordinator != null && altered.id() != null && altered.id().equals(epochGuard.activeCompanyId())) {
+            sessionCoordinator.selectCompany(altered, etag != null ? etag : "\"v" + altered.versionNo() + "\"");
+        }
+        hydrateF11ControlsFromCompany(altered);
+        statusBannerLabel.setText("Company altered: " + altered.legalName());
+        showView(VIEW_GATEWAY);
+    }
+
+    private void handleCompanyFormServerError(String prefix, Throwable err) {
+        String msg = extractErrorMessage(err);
+        companyFormErrorLabel.setText(prefix + ": " + msg);
+        statusBannerLabel.setText(prefix + ": " + msg);
+        openErrorRecoverableModal(prefix + " — " + msg, false, null);
+    }
+
+    private void upsertLoadedCompany(CompanyDto dto) {
+        if (dto == null) {
+            return;
+        }
+        int existingIdx = -1;
+        for (int i = 0; i < loadedCompanies.size(); i++) {
+            if (Objects.equals(loadedCompanies.get(i).id(), dto.id())) {
+                existingIdx = i;
+                break;
+            }
+        }
+        if (existingIdx >= 0) {
+            loadedCompanies.set(existingIdx, dto);
+        } else {
+            loadedCompanies.add(dto);
+        }
+        rebuildCompanyTableFromLoadedList();
+    }
+
+    private void rebuildCompanyTableFromLoadedList() {
+        companyTableModel.setRowCount(0);
+        for (CompanyDto dto : loadedCompanies) {
+            LocalDate fyFrom = dto.financialYearFrom() != null ? dto.financialYearFrom() : LocalDate.of(2026, 4, 1);
+            String periodLabel = fyFrom + " to " + fyFrom.plusYears(1).minusDays(1);
+            String lastEntry = dto.lastEntryDate() != null ? dto.lastEntryDate().toString() : "Active";
+            String sym = dto.currencySymbol() != null ? dto.currencySymbol() : "\u20B9";
+            String curr = dto.baseCurrencyCode() != null ? dto.baseCurrencyCode() : "INR";
+            companyTableModel.addRow(new Object[]{
+                dto.code(),
+                dto.legalName(),
+                periodLabel,
+                lastEntry,
+                curr + " (" + sym + ")"
+            });
+        }
+        if (companyTable.getRowCount() > 0 && companyTable.getSelectedRow() < 0) {
+            companyTable.setRowSelectionInterval(0, 0);
+        }
+    }
+
+    private void hydrateF11ControlsFromCompany(CompanyDto company) {
+        CreateCompanyCommand.Features f = company != null && company.features() != null
+            ? company.features()
+            : CreateCompanyCommand.Features.defaults();
+        f11MaintainAccountsCheckBox.setSelected(f.maintainAccounts());
+        f11BillWiseCheckBox.setSelected(f.billWiseEnabled());
+        f11CostCentresCheckBox.setSelected(f.costCentresEnabled());
+        f11MaintainInventoryCheckBox.setSelected(f.maintainInventory());
+        f11InventoryIntegratedCheckBox.setSelected(f.inventoryIntegrated());
+        f11MultiplePriceLevelsCheckBox.setSelected(f.multiplePriceLevelsEnabled());
+        f11BatchesCheckBox.setSelected(f.batchesEnabled());
+        f11GstEnabledCheckBox.setSelected(f.gstEnabled());
+        f11MultiGstinCheckBox.setSelected(f.multiGstinEnabled());
+        f11GstRegTypeComboBox.setSelectedItem(
+            f.gstRegistrationType() != null && !f.gstRegistrationType().isBlank()
+                ? f.gstRegistrationType()
+                : "REGULAR"
+        );
+        f11GstinField.setText(f.gstin() != null ? f.gstin() : "");
+        f11Gstr1PeriodicityComboBox.setSelectedItem(
+            f.gstr1Periodicity() != null && !f.gstr1Periodicity().isBlank()
+                ? f.gstr1Periodicity()
+                : "MONTHLY"
+        );
+        f11EWayBillThresholdField.setText(
+            f.eWayBillThresholdLimit() != null && !f.eWayBillThresholdLimit().isBlank()
+                ? f.eWayBillThresholdLimit()
+                : "50000.00"
+        );
+        f11TdsEnabledCheckBox.setSelected(f.tdsEnabled());
+        f11TcsEnabledCheckBox.setSelected(f.tcsEnabled() || (company != null && company.tcsEnabled()));
+        f11PayrollEnabledCheckBox.setSelected(f.payrollEnabled() || (company != null && company.payrollEnabled()));
+        f11McaEditLogCheckBox.setSelected(f.mcaEditLogEnforced());
+        f11GstEnabled = f.gstEnabled();
+        f11InventoryIntegrated = f.inventoryIntegrated();
+        f11BillWiseEnabled = f.billWiseEnabled();
+    }
+
     public long openF11CompanyFeaturesModal() {
+        CompanyDto active = resolveActiveCompanyDto().orElse(null);
+        if (active != null) {
+            hydrateF11ControlsFromCompany(active);
+        }
+        f11ErrorLabel.setText(" ");
+
+        JPanel f11Body = new JPanel(new GridLayout(0, 2, 8, 4));
+        f11Body.setBackground(BrandSwingTheme.WHITE);
+        f11Body.setBorder(BorderFactory.createEmptyBorder(6, 10, 6, 10));
+        f11Body.add(f11MaintainAccountsCheckBox);
+        f11Body.add(f11BillWiseCheckBox);
+        f11Body.add(f11CostCentresCheckBox);
+        f11Body.add(f11MaintainInventoryCheckBox);
+        f11Body.add(f11InventoryIntegratedCheckBox);
+        f11Body.add(f11MultiplePriceLevelsCheckBox);
+        f11Body.add(f11BatchesCheckBox);
+        f11Body.add(f11GstEnabledCheckBox);
+        f11Body.add(f11MultiGstinCheckBox);
+        f11Body.add(f11McaEditLogCheckBox);
+        f11Body.add(new JLabel("GST Registration Type:"));
+        f11Body.add(f11GstRegTypeComboBox);
+        f11Body.add(new JLabel("Company GSTIN (Mod-36):"));
+        f11Body.add(f11GstinField);
+        f11Body.add(new JLabel("GSTR-1 Periodicity:"));
+        f11Body.add(f11Gstr1PeriodicityComboBox);
+        f11Body.add(new JLabel("e-Way Bill Threshold (\u20B9):"));
+        f11Body.add(f11EWayBillThresholdField);
+        f11Body.add(f11TdsEnabledCheckBox);
+        f11Body.add(f11TcsEnabledCheckBox);
+        f11Body.add(f11PayrollEnabledCheckBox);
+        f11Body.add(f11ErrorLabel);
+
+        Runnable applyAction = this::applyF11FeaturesFromModalControls;
         List<ModalActionSpec> specs = List.of(
             new ModalActionSpec(
                 "f11.companyFeatures",
@@ -897,44 +1598,7 @@ public final class MoneyCraftDesktopFrame {
                 "mc.icon.confirmed",
                 "company.manage",
                 () -> true,
-                () -> {
-                    f11GstEnabled = true;
-                    f11InventoryIntegrated = true;
-                    f11BillWiseEnabled = true;
-                    if (sessionCoordinator != null && epochGuard.activeCompanyId() != null) {
-                        UUID cid = epochGuard.activeCompanyId();
-                        String etag = sessionCoordinator.activeCompanyEtag().orElse("\"1\"");
-                        ContextEpochGuard.EpochSnapshot snap = epochGuard.captureSnapshot();
-                        CreateCompanyCommand cmd = new CreateCompanyCommand(
-                            createCompanyCodeField.getText().trim().isEmpty() ? "100000" : createCompanyCodeField.getText().trim(),
-                            createCompanyNameField.getText().trim().isEmpty() ? "ABC & Co" : createCompanyNameField.getText().trim(),
-                            createCompanyNameField.getText().trim().isEmpty() ? "ABC & Co" : createCompanyNameField.getText().trim(),
-                            "Corporate Office",
-                            "IN",
-                            "33",
-                            createCompanyStateField.getText().trim(),
-                            "600001",
-                            "INR",
-                            "\u20B9",
-                            2,
-                            LocalDate.of(2026, 4, 1),
-                            LocalDate.of(2026, 4, 1),
-                            1L,
-                            CreateCompanyCommand.Features.defaults()
-                        );
-                        DesktopApiClient.deliverOnEdtIfCurrent(
-                            epochGuard,
-                            snap,
-                            sessionCoordinator.apiClient().updateCompanyFeatures(cid, cmd, etag, UUID.randomUUID()),
-                            resp -> sessionCoordinator.selectCompany(resp.body(), resp.etag()),
-                            err -> { },
-                            null
-                        );
-                    }
-                    statusBannerLabel.setText("F11 Company Features saved");
-                    closeModal("f11.companyFeatures");
-                    showView(VIEW_GATEWAY);
-                }
+                applyAction
             ),
             new ModalActionSpec(
                 "f11.companyFeatures",
@@ -951,7 +1615,403 @@ public final class MoneyCraftDesktopFrame {
                 () -> closeModal("f11.companyFeatures")
             )
         );
-        return openModal("f11.companyFeatures", "F11: Company Features (Accounting, Inventory, GST/TDS, MCA Edit Log)", specs);
+        this.activeModalAcceptHandler = applyAction;
+        return openModal(
+            "f11.companyFeatures",
+            "F11: Company Features (Accounting, Inventory, GST/TDS/TCS/Payroll, MCA Edit Log)",
+            new JScrollPane(f11Body),
+            specs
+        );
+    }
+
+    private void applyF11FeaturesFromModalControls() {
+        f11ErrorLabel.setText(" ");
+        BigDecimal ewayThreshold;
+        try {
+            ewayThreshold = parseFormattedDecimal(f11EWayBillThresholdField.getText());
+            if (ewayThreshold.signum() < 0) {
+                throw new IllegalArgumentException("e-Way Bill threshold must be >= 0.00");
+            }
+            ewayThreshold = ewayThreshold.setScale(2, RoundingMode.HALF_UP);
+        } catch (IllegalArgumentException ex) {
+            f11ErrorLabel.setText("Invalid e-Way Bill threshold: " + ex.getMessage());
+            statusBannerLabel.setText("F11 validation error: invalid e-Way Bill threshold");
+            return;
+        }
+
+        CompanyDto existing = resolveActiveCompanyDto().orElse(null);
+        CreateCompanyCommand.Features prevFeatures = existing != null && existing.features() != null
+            ? existing.features()
+            : CreateCompanyCommand.Features.defaults();
+
+        String gstinVal = blankToNull(f11GstinField.getText());
+        String regType = String.valueOf(f11GstRegTypeComboBox.getSelectedItem());
+        String periodicity = String.valueOf(f11Gstr1PeriodicityComboBox.getSelectedItem());
+        LocalDate fyFrom = existing != null && existing.financialYearFrom() != null
+            ? existing.financialYearFrom()
+            : LocalDate.of(2026, 4, 1);
+        LocalDate booksFrom = existing != null && existing.booksBeginningFrom() != null
+            ? existing.booksBeginningFrom()
+            : fyFrom;
+
+        CreateCompanyCommand.Features updatedFeatures = new CreateCompanyCommand.Features(
+            f11MaintainAccountsCheckBox.isSelected(),
+            f11BillWiseCheckBox.isSelected(),
+            f11CostCentresCheckBox.isSelected(),
+            prevFeatures.interestCalculationEnabled(),
+            f11MaintainInventoryCheckBox.isSelected(),
+            f11InventoryIntegratedCheckBox.isSelected(),
+            f11MultiplePriceLevelsCheckBox.isSelected(),
+            f11BatchesCheckBox.isSelected(),
+            f11BatchesCheckBox.isSelected(),
+            f11GstEnabledCheckBox.isSelected(),
+            f11MultiGstinCheckBox.isSelected(),
+            regType,
+            gstinVal,
+            periodicity,
+            prevFeatures.gstEffectiveFrom() != null ? prevFeatures.gstEffectiveFrom() : fyFrom,
+            prevFeatures.eInvoiceApplicable(),
+            prevFeatures.eWayBillApplicable(),
+            ewayThreshold.toPlainString(),
+            f11TdsEnabledCheckBox.isSelected(),
+            f11TcsEnabledCheckBox.isSelected(),
+            f11PayrollEnabledCheckBox.isSelected(),
+            f11McaEditLogCheckBox.isSelected()
+        );
+
+        this.f11GstEnabled = updatedFeatures.gstEnabled();
+        this.f11InventoryIntegrated = updatedFeatures.inventoryIntegrated();
+        this.f11BillWiseEnabled = updatedFeatures.billWiseEnabled();
+
+        if (sessionCoordinator != null && epochGuard.activeCompanyId() != null) {
+            UUID cid = epochGuard.activeCompanyId();
+            long versionNo = existing != null ? existing.versionNo() : 1L;
+            String etag = sessionCoordinator.activeCompanyEtag()
+                .filter(e -> !e.isBlank())
+                .orElse("\"v" + versionNo + "\"");
+            String code = existing != null && existing.code() != null && !existing.code().isBlank()
+                ? existing.code()
+                : (createCompanyCodeField.getText().trim().isEmpty() ? "100000" : createCompanyCodeField.getText().trim());
+            String legalName = existing != null && existing.legalName() != null && !existing.legalName().isBlank()
+                ? existing.legalName()
+                : (createCompanyNameField.getText().trim().isEmpty() ? "ABC & Co" : createCompanyNameField.getText().trim());
+            String mailingName = existing != null && existing.mailingName() != null && !existing.mailingName().isBlank()
+                ? existing.mailingName()
+                : legalName;
+            String addressLines = existing != null && existing.addressLines() != null
+                ? existing.addressLines()
+                : createCompanyAddressField.getText().trim();
+            String countryCode = existing != null && existing.countryCode() != null && !existing.countryCode().isBlank()
+                ? existing.countryCode()
+                : "IN";
+            String stateCode = existing != null && existing.stateCode() != null && !existing.stateCode().isBlank()
+                ? existing.stateCode()
+                : IndianGstStates.extractCode(createCompanyStateField.getText());
+            String stateName = existing != null && existing.stateName() != null && !existing.stateName().isBlank()
+                ? existing.stateName()
+                : IndianGstStates.nameForCode(stateCode);
+            String pinCode = existing != null && existing.pinCode() != null
+                ? existing.pinCode()
+                : createCompanyPincodeField.getText().trim();
+            String baseCurrency = existing != null && existing.baseCurrencyCode() != null
+                ? existing.baseCurrencyCode()
+                : "INR";
+            String currencySymbol = existing != null && existing.currencySymbol() != null
+                ? existing.currencySymbol()
+                : "\u20B9";
+            int currencyScale = existing != null && existing.currencyScale() > 0 ? existing.currencyScale() : 2;
+
+            CreateCompanyCommand cmd = new CreateCompanyCommand(
+                code,
+                legalName,
+                mailingName,
+                addressLines,
+                countryCode,
+                stateCode,
+                stateName,
+                pinCode,
+                existing != null ? existing.telephone() : null,
+                existing != null ? existing.email() : null,
+                existing != null ? existing.website() : null,
+                existing != null ? existing.panMasked() : null,
+                existing != null ? existing.cin() : null,
+                baseCurrency,
+                currencySymbol,
+                currencyScale,
+                fyFrom,
+                booksFrom,
+                versionNo,
+                updatedFeatures.tcsEnabled(),
+                updatedFeatures.payrollEnabled(),
+                updatedFeatures
+            );
+            ContextEpochGuard.EpochSnapshot snap = epochGuard.captureSnapshot();
+            DesktopApiClient.deliverOnEdtIfCurrent(
+                epochGuard,
+                snap,
+                sessionCoordinator.apiClient().updateCompanyFeatures(cid, cmd, etag, UUID.randomUUID()),
+                resp -> {
+                    sessionCoordinator.selectCompany(resp.body(), resp.etag());
+                    upsertLoadedCompany(resp.body());
+                    statusBannerLabel.setText("F11 Company Features saved");
+                    closeModal("f11.companyFeatures");
+                    showView(VIEW_GATEWAY);
+                },
+                err -> {
+                    String msg = extractErrorMessage(err);
+                    f11ErrorLabel.setText("F11 save error: " + msg);
+                    statusBannerLabel.setText("F11 save failed: " + msg);
+                },
+                null
+            );
+            return;
+        }
+        statusBannerLabel.setText("F11 Company Features saved");
+        closeModal("f11.companyFeatures");
+        showView(VIEW_GATEWAY);
+    }
+
+    /**
+     * Opens the context-sensitive 31-field F12 Screen Configuration modal backed by
+     * {@code GET/PUT /api/v1/companies/{companyId}/f12-config} (WF-SHL-009, GAP-W1-SWG-005).
+     */
+    public long openF12ConfigureModal() {
+        f12ErrorLabel.setText(" ");
+        hydrateF12ControlsFromConfig(activeF12Config);
+        if (sessionCoordinator != null && epochGuard.activeCompanyId() != null) {
+            loadCompanyF12ConfigIfConnected(epochGuard.activeCompanyId());
+        }
+
+        JPanel f12Body = new JPanel(new GridLayout(0, 2, 6, 4));
+        f12Body.setBackground(BrandSwingTheme.WHITE);
+        f12Body.setBorder(BorderFactory.createEmptyBorder(6, 10, 6, 10));
+        for (JCheckBox cb : f12CheckBoxes.values()) {
+            f12Body.add(cb);
+        }
+        f12Body.add(new JLabel("Report Format (CONDENSED/DETAILED):"));
+        f12Body.add(f12ReportFormatBox);
+        f12Body.add(new JLabel("Scale Factor:"));
+        f12Body.add(f12ScaleFactorBox);
+        f12Body.add(new JLabel("Sorting Method:"));
+        f12Body.add(f12SortingMethodBox);
+        f12Body.add(new JLabel("Status:"));
+        f12Body.add(f12ErrorLabel);
+
+        Runnable applyF12 = this::applyF12ConfigFromModalControls;
+        List<ModalActionSpec> specs = List.of(
+            new ModalActionSpec(
+                "company.configure",
+                "en-GB",
+                "company.configure",
+                "Apply",
+                'a',
+                'A',
+                KeyStroke.getKeyStroke("ctrl shift F12"),
+                StateTokenRole.ACTION_PRIMARY,
+                "mc.icon.confirmed",
+                "company.manage",
+                () -> true,
+                applyF12
+            ),
+            new ModalActionSpec(
+                "company.configure",
+                "en-GB",
+                "editor.close",
+                "Close",
+                'c',
+                'C',
+                KeyStroke.getKeyStroke("ctrl shift C"),
+                StateTokenRole.ACTION_SECONDARY,
+                "mc.icon.close",
+                "authenticated",
+                () -> true,
+                () -> closeModal("company.configure")
+            )
+        );
+        this.activeModalAcceptHandler = applyF12;
+        return openModal(
+            "company.configure",
+            "F12: Configure — Voucher, Master & Report Display Options (31 Server Settings)",
+            new JScrollPane(f12Body),
+            specs
+        );
+    }
+
+    private void hydrateF12ControlsFromConfig(CompanyF12ConfigDto cfg) {
+        CompanyF12ConfigDto c = cfg != null ? cfg : CompanyF12ConfigDto.defaults();
+        ensureF12CheckBoxesInitialized();
+        f12CheckBoxes.get("useCrDrInsteadOfToBy").setSelected(c.useCrDrInsteadOfToBy());
+        f12CheckBoxes.get("provideReferenceNoAndDate").setSelected(c.provideReferenceNoAndDate());
+        f12CheckBoxes.get("provideDispatchOrderExportDetails").setSelected(c.provideDispatchOrderExportDetails());
+        f12CheckBoxes.get("warnOnNegativeCash").setSelected(c.warnOnNegativeCash());
+        f12CheckBoxes.get("warnOnNegativeStock").setSelected(c.warnOnNegativeStock());
+        f12CheckBoxes.get("preallocateBills").setSelected(c.preallocateBills());
+        f12CheckBoxes.get("showBillWiseList").setSelected(c.showBillWiseList());
+        f12CheckBoxes.get("showBillFinalBalances").setSelected(c.showBillFinalBalances());
+        f12CheckBoxes.get("useSingleEntryForPaymentReceiptContra").setSelected(c.useSingleEntryForPaymentReceiptContra());
+        f12CheckBoxes.get("showLedgerCurrentBalance").setSelected(c.showLedgerCurrentBalance());
+        f12CheckBoxes.get("showBalancesAsOnVoucherDate").setSelected(c.showBalancesAsOnVoucherDate());
+        f12CheckBoxes.get("provideLineNarration").setSelected(c.provideLineNarration());
+        f12CheckBoxes.get("provideCommonNarration").setSelected(c.provideCommonNarration());
+        f12CheckBoxes.get("consolidateStockItemsWithSameRate").setSelected(c.consolidateStockItemsWithSameRate());
+        f12CheckBoxes.get("allowGstRateOverride").setSelected(c.allowGstRateOverride());
+        f12CheckBoxes.get("provideAliases").setSelected(c.provideAliases());
+        f12CheckBoxes.get("billWiseForNonTradingAccounts").setSelected(c.billWiseForNonTradingAccounts());
+        f12CheckBoxes.get("provideCreditLimits").setSelected(c.provideCreditLimits());
+        f12CheckBoxes.get("provideLedgerAddresses").setSelected(c.provideLedgerAddresses());
+        f12CheckBoxes.get("provideLedgerBankDetails").setSelected(c.provideLedgerBankDetails());
+        f12CheckBoxes.get("providePartNumbers").setSelected(c.providePartNumbers());
+        f12CheckBoxes.get("provideAlternateUnits").setSelected(c.provideAlternateUnits());
+        f12CheckBoxes.get("provideStandardRates").setSelected(c.provideStandardRates());
+        f12CheckBoxes.get("showOpeningBalances").setSelected(c.showOpeningBalances());
+        f12CheckBoxes.get("showTransactions").setSelected(c.showTransactions());
+        f12CheckBoxes.get("showNettTransactionsOnly").setSelected(c.showNettTransactionsOnly());
+        f12CheckBoxes.get("showClosingBalances").setSelected(c.showClosingBalances());
+        f12CheckBoxes.get("showPercentages").setSelected(c.showPercentages());
+        f12ReportFormatBox.setSelectedItem(c.reportFormat());
+        f12ScaleFactorBox.setSelectedItem(c.scaleFactor());
+        f12SortingMethodBox.setSelectedItem(c.sortingMethod());
+    }
+
+    private void ensureF12CheckBoxesInitialized() {
+        if (!f12CheckBoxes.isEmpty()) {
+            return;
+        }
+        registerF12Box("useCrDrInsteadOfToBy", "Use Cr/Dr instead of To/By");
+        registerF12Box("provideReferenceNoAndDate", "Provide Reference No. & Date");
+        registerF12Box("provideDispatchOrderExportDetails", "Provide Dispatch / Order / Export Details");
+        registerF12Box("warnOnNegativeCash", "Warn on Negative Cash Balance");
+        registerF12Box("warnOnNegativeStock", "Warn on Negative Stock Balance");
+        registerF12Box("preallocateBills", "Pre-allocate Bills for Payment/Receipt");
+        registerF12Box("showBillWiseList", "Show List of Pending Bills");
+        registerF12Box("showBillFinalBalances", "Show Final Balances of Bills");
+        registerF12Box("useSingleEntryForPaymentReceiptContra", "Single Entry Mode for Payment/Receipt/Contra");
+        registerF12Box("showLedgerCurrentBalance", "Show Current Balance of Ledgers");
+        registerF12Box("showBalancesAsOnVoucherDate", "Show Balances as on Voucher Date");
+        registerF12Box("provideLineNarration", "Provide Narration for Each Ledger");
+        registerF12Box("provideCommonNarration", "Provide Common Narration");
+        registerF12Box("consolidateStockItemsWithSameRate", "Consolidate Stock Items with Same Rate");
+        registerF12Box("allowGstRateOverride", "Allow GST Rate/HSN Override");
+        registerF12Box("provideAliases", "Provide Aliases Along with Name");
+        registerF12Box("billWiseForNonTradingAccounts", "Bill-wise Details for Non-Trading Accounts");
+        registerF12Box("provideCreditLimits", "Provide Credit Limits on Ledgers");
+        registerF12Box("provideLedgerAddresses", "Provide Mailing / Address Details");
+        registerF12Box("provideLedgerBankDetails", "Provide Bank Details on Ledgers");
+        registerF12Box("providePartNumbers", "Provide Part Numbers on Stock Items");
+        registerF12Box("provideAlternateUnits", "Provide Alternate Units on Stock Items");
+        registerF12Box("provideStandardRates", "Provide Standard Buying/Selling Rates");
+        registerF12Box("showOpeningBalances", "Show Opening Balances in Reports");
+        registerF12Box("showTransactions", "Show Period Transactions in Reports");
+        registerF12Box("showNettTransactionsOnly", "Show Nett Transactions Only");
+        registerF12Box("showClosingBalances", "Show Closing Balances in Reports");
+        registerF12Box("showPercentages", "Show Percentages in Statements");
+    }
+
+    private void registerF12Box(String key, String label) {
+        JCheckBox box = new JCheckBox(label);
+        box.setBackground(BrandSwingTheme.WHITE);
+        f12CheckBoxes.put(key, box);
+    }
+
+    private CompanyF12ConfigDto collectF12ConfigFromControls() {
+        ensureF12CheckBoxesInitialized();
+        return new CompanyF12ConfigDto(
+            f12CheckBoxes.get("useCrDrInsteadOfToBy").isSelected(),
+            f12CheckBoxes.get("provideReferenceNoAndDate").isSelected(),
+            f12CheckBoxes.get("provideDispatchOrderExportDetails").isSelected(),
+            f12CheckBoxes.get("warnOnNegativeCash").isSelected(),
+            f12CheckBoxes.get("warnOnNegativeStock").isSelected(),
+            f12CheckBoxes.get("preallocateBills").isSelected(),
+            f12CheckBoxes.get("showBillWiseList").isSelected(),
+            f12CheckBoxes.get("showBillFinalBalances").isSelected(),
+            f12CheckBoxes.get("useSingleEntryForPaymentReceiptContra").isSelected(),
+            f12CheckBoxes.get("showLedgerCurrentBalance").isSelected(),
+            f12CheckBoxes.get("showBalancesAsOnVoucherDate").isSelected(),
+            f12CheckBoxes.get("provideLineNarration").isSelected(),
+            f12CheckBoxes.get("provideCommonNarration").isSelected(),
+            f12CheckBoxes.get("consolidateStockItemsWithSameRate").isSelected(),
+            f12CheckBoxes.get("allowGstRateOverride").isSelected(),
+            f12CheckBoxes.get("provideAliases").isSelected(),
+            f12CheckBoxes.get("billWiseForNonTradingAccounts").isSelected(),
+            f12CheckBoxes.get("provideCreditLimits").isSelected(),
+            f12CheckBoxes.get("provideLedgerAddresses").isSelected(),
+            f12CheckBoxes.get("provideLedgerBankDetails").isSelected(),
+            f12CheckBoxes.get("providePartNumbers").isSelected(),
+            f12CheckBoxes.get("provideAlternateUnits").isSelected(),
+            f12CheckBoxes.get("provideStandardRates").isSelected(),
+            f12CheckBoxes.get("showOpeningBalances").isSelected(),
+            f12CheckBoxes.get("showTransactions").isSelected(),
+            f12CheckBoxes.get("showNettTransactionsOnly").isSelected(),
+            f12CheckBoxes.get("showClosingBalances").isSelected(),
+            f12CheckBoxes.get("showPercentages").isSelected(),
+            String.valueOf(f12ReportFormatBox.getSelectedItem()),
+            String.valueOf(f12ScaleFactorBox.getSelectedItem()),
+            String.valueOf(f12SortingMethodBox.getSelectedItem())
+        );
+    }
+
+    private void applyF12ConfigFromModalControls() {
+        f12ErrorLabel.setText(" ");
+        CompanyF12ConfigDto updated = collectF12ConfigFromControls();
+        if (sessionCoordinator != null && epochGuard.activeCompanyId() != null) {
+            UUID cid = epochGuard.activeCompanyId();
+            ContextEpochGuard.EpochSnapshot snap = epochGuard.captureSnapshot();
+            DesktopApiClient.deliverOnEdtIfCurrent(
+                epochGuard,
+                snap,
+                sessionCoordinator.apiClient().updateF12Config(cid, updated, activeF12ConfigEtag, UUID.randomUUID()),
+                resp -> {
+                    this.activeF12Config = resp.body();
+                    this.activeF12ConfigEtag = resp.etag();
+                    applyF12EffectsToActiveScreen(resp.body());
+                    statusBannerLabel.setText("F12 Configuration saved");
+                    closeModal("company.configure");
+                },
+                err -> {
+                    String msg = extractErrorMessage(err);
+                    f12ErrorLabel.setText("F12 save error: " + msg);
+                    statusBannerLabel.setText("F12 save failed: " + msg);
+                },
+                null
+            );
+            return;
+        }
+        this.activeF12Config = updated;
+        applyF12EffectsToActiveScreen(updated);
+        statusBannerLabel.setText("F12 Configuration applied");
+        closeModal("company.configure");
+    }
+
+    private void applyF12EffectsToActiveScreen(CompanyF12ConfigDto cfg) {
+        if (cfg == null) {
+            return;
+        }
+        this.reportDetailedMode = "DETAILED".equalsIgnoreCase(cfg.reportFormat());
+        this.reportDetailModeBadge.setText(reportDetailedMode ? "Detailed" : "Condensed");
+    }
+
+    private void loadCompanyF12ConfigIfConnected(UUID companyId) {
+        if (sessionCoordinator == null || companyId == null) {
+            return;
+        }
+        ContextEpochGuard.EpochSnapshot snap = epochGuard.captureSnapshot();
+        DesktopApiClient.deliverOnEdtIfCurrent(
+            epochGuard,
+            snap,
+            sessionCoordinator.apiClient().getF12Config(companyId),
+            resp -> {
+                if (resp != null && resp.body() != null) {
+                    this.activeF12Config = resp.body();
+                    this.activeF12ConfigEtag = resp.etag();
+                    applyF12EffectsToActiveScreen(resp.body());
+                    if ("company.configure".equals(commandRegistry.activeModalContextId().orElse(null))) {
+                        hydrateF12ControlsFromConfig(resp.body());
+                    }
+                }
+            },
+            err -> { },
+            null
+        );
     }
 
     /**
@@ -970,21 +2030,327 @@ public final class MoneyCraftDesktopFrame {
     }
 
     /**
-     * Non-destructive {@code Alt+G Go To} navigation: pushes current view and dirty voucher draft
-     * onto an in-memory stack so pressing {@code Esc} restores the exact unsaved draft!
+     * Opens the fuzzy-searchable {@code Alt+G Go To} or {@code Ctrl+G Switch To} launcher listing
+     * all Reports, Masters, Vouchers, Banking, Statutory &amp; Utilities (WF-SHL-012/013, GAP-W1-SWG-006).
      */
-    public void triggerGoToOverlay(String targetViewName) {
+    public long openGoToLauncherModal(boolean switchToMode) {
+        this.goToLauncherSwitchMode = switchToMode;
+        this.goToOriginFocusComponent = KeyboardFocusManager.getCurrentKeyboardFocusManager().getFocusOwner();
+        String ctxId = "nav.goTo";
+        String title = switchToMode
+            ? "Switch To [Ctrl+G] — Replace Active Workspace (Dirty Guarded)"
+            : "Go To [Alt+G] — Non-Destructive Stack (" + goToStack.size() + "/" + MAX_GOTO_STACK_DEPTH + ")";
+
+        this.goToSearchField = new JTextField(28);
+        this.goToResultsModel = new DefaultListModel<>();
+        this.goToResultsList = new JList<>(goToResultsModel);
+        this.goToResultsList.setSelectionMode(ListSelectionModel.SINGLE_SELECTION);
+        this.goToResultsList.setVisibleRowCount(10);
+        refreshGoToFilteredList("");
+
+        this.goToSearchField.getDocument().addDocumentListener(new SimpleDocumentListener(
+            () -> refreshGoToFilteredList(goToSearchField.getText())
+        ));
+        this.goToSearchField.addKeyListener(new KeyAdapter() {
+            @Override
+            public void keyPressed(KeyEvent e) {
+                if (e.getKeyCode() == KeyEvent.VK_DOWN) {
+                    moveListSelection(goToResultsList, 1);
+                    e.consume();
+                } else if (e.getKeyCode() == KeyEvent.VK_UP) {
+                    moveListSelection(goToResultsList, -1);
+                    e.consume();
+                } else if (e.getKeyCode() == KeyEvent.VK_ENTER) {
+                    executeSelectedGoToDestination();
+                    e.consume();
+                }
+            }
+        });
+        this.goToResultsList.addKeyListener(new KeyAdapter() {
+            @Override
+            public void keyPressed(KeyEvent e) {
+                if (e.getKeyCode() == KeyEvent.VK_ENTER) {
+                    executeSelectedGoToDestination();
+                    e.consume();
+                }
+            }
+        });
+
+        JPanel body = new JPanel(new BorderLayout(6, 6));
+        body.setBackground(BrandSwingTheme.WHITE);
+        body.setBorder(BorderFactory.createEmptyBorder(6, 10, 6, 10));
+        JPanel topSearch = new JPanel(new BorderLayout(6, 0));
+        topSearch.setBackground(BrandSwingTheme.WHITE);
+        topSearch.add(new JLabel("Search Destination:"), BorderLayout.WEST);
+        topSearch.add(goToSearchField, BorderLayout.CENTER);
+        body.add(topSearch, BorderLayout.NORTH);
+        body.add(new JScrollPane(goToResultsList), BorderLayout.CENTER);
+
+        List<ModalActionSpec> specs = List.of(
+            new ModalActionSpec(
+                ctxId, "en-GB", "report.open", "Open", 'o', 'O',
+                KeyStroke.getKeyStroke("alt shift G"), StateTokenRole.ACTION_PRIMARY,
+                "mc.icon.search", "authenticated", () -> !goToFilteredDestinations.isEmpty(),
+                this::executeSelectedGoToDestination
+            ),
+            new ModalActionSpec(
+                ctxId, "en-GB", "editor.close", "Close", 'c', 'C',
+                KeyStroke.getKeyStroke("ctrl shift C"), StateTokenRole.ACTION_SECONDARY,
+                "mc.icon.close", "authenticated", () -> true,
+                () -> closeModal(ctxId)
+            )
+        );
+        this.activeModalAcceptHandler = this::executeSelectedGoToDestination;
+        long gen = openModal(ctxId, title, body, specs);
+        goToSearchField.requestFocusInWindow();
+        return gen;
+    }
+
+    public boolean activateGoToDestinationByQuery(String query) {
+        if (goToSearchField != null) {
+            goToSearchField.setText(query == null ? "" : query);
+        } else {
+            refreshGoToFilteredList(query == null ? "" : query);
+        }
+        return executeSelectedGoToDestination();
+    }
+
+    private void refreshGoToFilteredList(String rawQuery) {
+        String needle = rawQuery == null ? "" : rawQuery.trim().toLowerCase(Locale.ROOT);
+        List<GoToDestination> all = buildAllGoToDestinations();
+        List<GoToDestination> matched = new ArrayList<>();
+        for (GoToDestination dest : all) {
+            if (needle.isEmpty() || fuzzyMatches(dest.searchText(), needle)) {
+                matched.add(dest);
+            }
+        }
+        this.goToFilteredDestinations = List.copyOf(matched);
+        if (goToResultsModel != null) {
+            goToResultsModel.clear();
+            for (GoToDestination dest : matched) {
+                goToResultsModel.addElement("[" + dest.category() + "] " + dest.label());
+            }
+            if (!matched.isEmpty() && goToResultsList != null) {
+                goToResultsList.setSelectedIndex(0);
+            }
+        }
+    }
+
+    private boolean executeSelectedGoToDestination() {
+        if (goToFilteredDestinations.isEmpty()) {
+            return false;
+        }
+        int idx = goToResultsList != null && goToResultsList.getSelectedIndex() >= 0
+            ? goToResultsList.getSelectedIndex()
+            : 0;
+        if (idx >= goToFilteredDestinations.size()) {
+            idx = 0;
+        }
+        GoToDestination chosen = goToFilteredDestinations.get(idx);
+        closeModal("nav.goTo");
+        if (goToLauncherSwitchMode) {
+            if (voucherDraftDirty && VIEW_VOUCHER_ENTRY.equals(activeViewName)) {
+                openEditorDirtyModalWithAction(() -> {
+                    goToStack.clear();
+                    chosen.activator().run();
+                });
+                return true;
+            }
+            goToStack.clear();
+            chosen.activator().run();
+            statusBannerLabel.setText("Switched To -> " + chosen.label());
+            return true;
+        }
+        if (goToStack.size() >= MAX_GOTO_STACK_DEPTH) {
+            statusBannerLabel.setText(
+                "Go To stack limit reached (" + MAX_GOTO_STACK_DEPTH + "/" + MAX_GOTO_STACK_DEPTH + "). Press Esc to unwind."
+            );
+            return false;
+        }
+        pushCurrentFrameOntoGoToStack(goToOriginFocusComponent);
+        chosen.activator().run();
+        statusBannerLabel.setText(
+            "Go To -> " + chosen.label() + " (stack " + goToStack.size() + "/" + MAX_GOTO_STACK_DEPTH + ", Esc returns)"
+        );
+        return true;
+    }
+
+    private List<GoToDestination> buildAllGoToDestinations() {
+        return List.of(
+            new GoToDestination("trial-balance", "Report", "Trial Balance", "tb accounting", () -> {
+                showView(VIEW_TRIAL_BALANCE);
+                loadTrialBalanceFromServerIfConnected();
+            }),
+            new GoToDestination("balance-sheet", "Report", "Balance Sheet", "bs assets liabilities", () -> {
+                reportsExplorerPanel.activateRoute("REPORT:BALANCE_SHEET", this::loadTrialBalanceFromServerIfConnected);
+                showView(VIEW_REPORTS_EXPLORER);
+            }),
+            new GoToDestination("profit-loss", "Report", "Profit & Loss A/c", "pnl trading income expense", () -> {
+                reportsExplorerPanel.activateRoute("REPORT:PROFIT_AND_LOSS", this::loadTrialBalanceFromServerIfConnected);
+                showView(VIEW_REPORTS_EXPLORER);
+            }),
+            new GoToDestination("day-book", "Report", "Day Book", "vouchers register", () -> {
+                showView(VIEW_DAY_BOOK);
+                loadDayBookFromServerIfConnected();
+            }),
+            new GoToDestination("stock-summary", "Inventory", "Stock Summary", "inventory closing valuation fifo avg", () -> {
+                reportsExplorerPanel.activateRoute("REPORT:STOCK_SUMMARY", this::loadTrialBalanceFromServerIfConnected);
+                showView(VIEW_REPORTS_EXPLORER);
+            }),
+            new GoToDestination("ratio-analysis", "Report", "Ratio Analysis", "ratios liquidity", () -> {
+                reportsExplorerPanel.activateRoute("REPORT:RATIO_ANALYSIS", this::loadTrialBalanceFromServerIfConnected);
+                showView(VIEW_REPORTS_EXPLORER);
+            }),
+            new GoToDestination("cash-flow", "Report", "Cash Flow", "inflow outflow", () -> {
+                reportsExplorerPanel.activateRoute("REPORT:CASH_FLOW", this::loadTrialBalanceFromServerIfConnected);
+                showView(VIEW_REPORTS_EXPLORER);
+            }),
+            new GoToDestination("schedule-iii", "Report", "Funds Flow / Schedule III", "mca statutory balance", () -> {
+                reportsExplorerPanel.activateRoute("REPORT:SCHEDULE_III", this::loadTrialBalanceFromServerIfConnected);
+                showView(VIEW_REPORTS_EXPLORER);
+            }),
+            new GoToDestination("ledger-vouchers", "Account Book", "Ledger Vouchers", "ledger statement account book", () -> {
+                reportsExplorerPanel.activateRoute("BOOK:LEDGER_VOUCHERS", this::loadTrialBalanceFromServerIfConnected);
+                showView(VIEW_REPORTS_EXPLORER);
+            }),
+            new GoToDestination("sales-register", "Account Book", "Sales Register", "sales monthly", () -> {
+                reportsExplorerPanel.activateRoute("BOOK:SALES_REGISTER", this::loadTrialBalanceFromServerIfConnected);
+                showView(VIEW_REPORTS_EXPLORER);
+            }),
+            new GoToDestination("purchase-register", "Account Book", "Purchase Register", "purchase monthly", () -> {
+                reportsExplorerPanel.activateRoute("BOOK:PURCHASE_REGISTER", this::loadTrialBalanceFromServerIfConnected);
+                showView(VIEW_REPORTS_EXPLORER);
+            }),
+            new GoToDestination("cash-bank", "Account Book", "Cash/Bank Book(s)", "cash bank summary", () -> {
+                reportsExplorerPanel.activateRoute("BOOK:CASH_BANK_SUMMARY", this::loadTrialBalanceFromServerIfConnected);
+                showView(VIEW_REPORTS_EXPLORER);
+            }),
+            new GoToDestination("bills-receivable", "Outstandings", "Bills Receivable", "debtors ageing", () -> {
+                reportsExplorerPanel.activateRoute("STATEMENT:BILLS_RECEIVABLE", this::loadTrialBalanceFromServerIfConnected);
+                showView(VIEW_REPORTS_EXPLORER);
+            }),
+            new GoToDestination("bills-payable", "Outstandings", "Bills Payable", "creditors ageing", () -> {
+                reportsExplorerPanel.activateRoute("STATEMENT:BILLS_PAYABLE", this::loadTrialBalanceFromServerIfConnected);
+                showView(VIEW_REPORTS_EXPLORER);
+            }),
+            new GoToDestination("statistics", "Statement", "Statistics", "voucher counts masters", () -> {
+                reportsExplorerPanel.activateRoute("STATEMENT:STATISTICS", this::loadTrialBalanceFromServerIfConnected);
+                showView(VIEW_REPORTS_EXPLORER);
+            }),
+            new GoToDestination("stock-query", "Inventory", "Stock Query", "360 item hsn batch", () -> {
+                reportsExplorerPanel.activateRoute("INV_STMT:STOCK_QUERY", this::loadTrialBalanceFromServerIfConnected);
+                showView(VIEW_REPORTS_EXPLORER);
+            }),
+            new GoToDestination("gstr-1", "Statutory", "GSTR-1 Outward Supplies", "gst return b2b", () -> {
+                reportsExplorerPanel.activateRoute("STAT_REPORT:GSTR_1", this::loadTrialBalanceFromServerIfConnected);
+                showView(VIEW_REPORTS_EXPLORER);
+            }),
+            new GoToDestination("gstr-2b", "Statutory", "GSTR-2B Reconciliation", "gst inward itc", () -> {
+                reportsExplorerPanel.activateRoute("STAT_REPORT:GSTR_2B", this::loadTrialBalanceFromServerIfConnected);
+                showView(VIEW_REPORTS_EXPLORER);
+            }),
+            new GoToDestination("ims", "Statutory", "IMS Inward Workbench", "gst ims accept reject", () -> {
+                reportsExplorerPanel.activateRoute("STAT_REPORT:IMS", this::loadTrialBalanceFromServerIfConnected);
+                showView(VIEW_REPORTS_EXPLORER);
+            }),
+            new GoToDestination("gstr-3b", "Statutory", "GSTR-3B Monthly Summary", "gst summary tax", () -> {
+                reportsExplorerPanel.activateRoute("STAT_REPORT:GSTR_3B", this::loadTrialBalanceFromServerIfConnected);
+                showView(VIEW_REPORTS_EXPLORER);
+            }),
+            new GoToDestination("gstr-9", "Statutory", "One-Click GSTR-9 Annual", "gst annual return", () -> {
+                reportsExplorerPanel.activateRoute("STAT_REPORT:GSTR_9", this::loadTrialBalanceFromServerIfConnected);
+                showView(VIEW_REPORTS_EXPLORER);
+            }),
+            new GoToDestination("einvoice", "Statutory", "e-Invoice & e-Way Bill Register", "irn nic ewb", () -> {
+                reportsExplorerPanel.activateRoute("STAT_REPORT:EINVOICE", this::loadTrialBalanceFromServerIfConnected);
+                showView(VIEW_REPORTS_EXPLORER);
+            }),
+            new GoToDestination("tds-26q", "Statutory", "TDS Form 26Q Quarterly", "tds fvu protean", () -> {
+                reportsExplorerPanel.activateRoute("STAT_REPORT:TDS_26Q", this::loadTrialBalanceFromServerIfConnected);
+                showView(VIEW_REPORTS_EXPLORER);
+            }),
+            new GoToDestination("negative-stock", "Exception", "Exception Reports (Negative Stock)", "exceptions overdue optional", () -> {
+                reportsExplorerPanel.activateRoute("EXCEPTION:NEGATIVE_STOCK", this::loadTrialBalanceFromServerIfConnected);
+                showView(VIEW_REPORTS_EXPLORER);
+            }),
+            new GoToDestination("edit-log", "Audit", "MCA Edit Log Explorer", "audit redline versions", () -> {
+                reportsExplorerPanel.activateRoute("AUDIT:EDIT_LOG", this::loadTrialBalanceFromServerIfConnected);
+                showView(VIEW_REPORTS_EXPLORER);
+            }),
+            new GoToDestination("brs", "Banking", "Bank Reconciliation (BRS)", "banking cheque statement", () -> {
+                reportsExplorerPanel.activateRoute("BANKING:BRS", this::loadTrialBalanceFromServerIfConnected);
+                showView(VIEW_REPORTS_EXPLORER);
+            }),
+            new GoToDestination("create-voucher", "Action", "Create Voucher", "journal sales payment receipt", () ->
+                showView(VIEW_VOUCHER_ENTRY)
+            ),
+            new GoToDestination("create-ledger", "Master", "Create Ledger", "master account create", () -> {
+                mastersPanel.activateRoute("MASTER_CREATE:LEDGER");
+                showView(VIEW_MASTERS);
+            }),
+            new GoToDestination("alter-ledger", "Master", "Alter Ledger", "master account edit", () -> {
+                mastersPanel.activateRoute("MASTER_ALTER:LEDGER");
+                showView(VIEW_MASTERS);
+            }),
+            new GoToDestination("coa-tree", "Master", "Chart of Accounts Tree", "groups 28 ledgers", () -> {
+                mastersPanel.activateRoute("MASTER:COA_TREE");
+                showView(VIEW_MASTERS);
+            }),
+            new GoToDestination("create-stock-item", "Master", "Create Stock Item", "inventory master item", () -> {
+                mastersPanel.activateRoute("MASTER_CREATE:STOCK_ITEM");
+                showView(VIEW_MASTERS);
+            }),
+            new GoToDestination("f11-features", "Company", "F11: Company Features", "gst tds inventory billwise", this::openF11CompanyFeaturesModal),
+            new GoToDestination("f12-configure", "Company", "F12: Screen Configuration", "configure display options", this::openF12ConfigureModal),
+            new GoToDestination("preferences", "Utility", "Appearance, Scaling & Keyboard Preferences", "theme dark scale", () ->
+                showView(VIEW_PREFERENCES_AND_HELP)
+            ),
+            new GoToDestination("devices", "Utility", "Local Print & Device Console", "printer scale barcode spooler", () ->
+                showView(VIEW_DEVICE_CONSOLE)
+            )
+        );
+    }
+
+    private void pushCurrentFrameOntoGoToStack(Component focusOwnerOrNull) {
         goToStack.push(new SavedGoToFrameState(
             activeViewName,
+            activeMasterRoute,
+            reportsExplorerPanel.currentRoute(),
             voucherLedgerField.getText(),
             voucherDebitField.getText(),
             voucherCreditField.getText(),
             voucherNarrationField.getText(),
             voucherDraftDirty,
-            activeVoucherType
+            activeVoucherType,
+            focusOwnerOrNull
         ));
+    }
+
+    /**
+     * Non-destructive {@code Alt+G Go To} navigation: pushes current view, focus component, and
+     * dirty voucher draft onto the bounded depth-8 stack so {@code Esc} restores exact state!
+     */
+    public void triggerGoToOverlay(String targetViewName) {
+        triggerGoToOverlay(targetViewName, KeyboardFocusManager.getCurrentKeyboardFocusManager().getFocusOwner());
+    }
+
+    public void triggerGoToOverlay(String targetViewName, Component originatingFocusComponent) {
+        if (goToStack.size() >= MAX_GOTO_STACK_DEPTH) {
+            statusBannerLabel.setText(
+                "Go To stack limit reached (" + MAX_GOTO_STACK_DEPTH + "/" + MAX_GOTO_STACK_DEPTH + "). Press Esc to unwind."
+            );
+            return;
+        }
+        pushCurrentFrameOntoGoToStack(originatingFocusComponent);
         showView(targetViewName);
-        statusBannerLabel.setText("Go To -> " + targetViewName + " (Esc returns to draft)");
+        if (VIEW_TRIAL_BALANCE.equals(targetViewName)) {
+            loadTrialBalanceFromServerIfConnected();
+        } else if (VIEW_DAY_BOOK.equals(targetViewName)) {
+            loadDayBookFromServerIfConnected();
+        }
+        statusBannerLabel.setText(
+            "Go To -> " + targetViewName + " (stack " + goToStack.size() + "/" + MAX_GOTO_STACK_DEPTH + ", Esc returns)"
+        );
     }
 
     /**
@@ -996,16 +2362,22 @@ public final class MoneyCraftDesktopFrame {
             openEditorDirtyModal(targetViewName);
             return;
         }
+        goToStack.clear();
         showView(targetViewName);
     }
 
     public long openEditorDirtyModal(String destinationView) {
+        return openEditorDirtyModalWithAction(() -> showView(destinationView));
+    }
+
+    public long openEditorDirtyModalWithAction(Runnable proceedAfterSaveOrDiscard) {
+        this.pendingDirtyProceedAction = proceedAfterSaveOrDiscard;
         List<ModalActionSpec> specs = List.of(
             new ModalActionSpec(
                 "editor.dirty", "en-GB", "journal.saveDraft", "Save draft", 's', 'S',
                 KeyStroke.getKeyStroke("ctrl shift S"), StateTokenRole.ACTION_PRIMARY,
                 "mc.icon.save-document", "voucher.create", () -> true,
-                () -> submitVoucherSaveOrAccept(destinationView, "editor.dirty", "journal.saveDraft")
+                () -> submitVoucherSaveOrAccept(null, "editor.dirty", "journal.saveDraft")
             ),
             new ModalActionSpec(
                 "editor.dirty", "en-GB", "editor.discard", "Discard", 'd', 'D',
@@ -1015,15 +2387,22 @@ public final class MoneyCraftDesktopFrame {
                     voucherDraftDirty = false;
                     voucherDebitField.setText("0.00");
                     voucherCreditField.setText("0.00");
+                    Runnable next = pendingDirtyProceedAction;
+                    pendingDirtyProceedAction = null;
                     closeModal("editor.dirty");
-                    showView(destinationView);
+                    if (next != null) {
+                        next.run();
+                    }
                 }
             ),
             new ModalActionSpec(
                 "editor.dirty", "en-GB", "editor.stay", "Stay", 't', 'T',
                 KeyStroke.getKeyStroke("ctrl shift T"), StateTokenRole.ACTION_SECONDARY,
                 null, "authenticated", () -> true,
-                () -> closeModal("editor.dirty")
+                () -> {
+                    pendingDirtyProceedAction = null;
+                    closeModal("editor.dirty");
+                }
             )
         );
         return openModal("editor.dirty", "Unsaved Voucher Changes", specs);
@@ -1083,7 +2462,12 @@ public final class MoneyCraftDesktopFrame {
                         closeModal(modalToCloseOnSuccessOrNull);
                     }
                     if (destinationViewAfterSaveOrNull != null) {
+                        pendingDirtyProceedAction = null;
                         showView(destinationViewAfterSaveOrNull);
+                    } else if ("editor.dirty".equals(modalToCloseOnSuccessOrNull) && pendingDirtyProceedAction != null) {
+                        Runnable next = pendingDirtyProceedAction;
+                        pendingDirtyProceedAction = null;
+                        next.run();
                     }
                 },
                 err -> handleVoucherMutationFailure(err, modalToCloseOnSuccessOrNull, mutationCommandId),
@@ -1099,7 +2483,12 @@ public final class MoneyCraftDesktopFrame {
             closeModal(modalToCloseOnSuccessOrNull);
         }
         if (destinationViewAfterSaveOrNull != null) {
+            pendingDirtyProceedAction = null;
             showView(destinationViewAfterSaveOrNull);
+        } else if ("editor.dirty".equals(modalToCloseOnSuccessOrNull) && pendingDirtyProceedAction != null) {
+            Runnable next = pendingDirtyProceedAction;
+            pendingDirtyProceedAction = null;
+            next.run();
         }
     }
 
@@ -1215,7 +2604,50 @@ public final class MoneyCraftDesktopFrame {
         return dr;
     }
 
+    public String resolveContextualHelpIdForCurrentState() {
+        Optional<String> activeModal = commandRegistry.activeModalContextId();
+        if (activeModal.isPresent()) {
+            return switch (activeModal.get()) {
+                case "request.uncertain" -> "HELP-110-014";
+                case "journal.approveConfirm" -> "HELP-110-012";
+                case "journal.postConfirm" -> "HELP-110-013";
+                case "editor.dirty" -> "HELP-110-011";
+                case "context.dateDialog" -> "HELP-110-009";
+                case "report.filters" -> "HELP-110-016";
+                case "report.output", "print.configure" -> "HELP-110-017";
+                case "keyboard.settings" -> "HELP-110-006";
+                case "preferences.conflict" -> "HELP-110-004";
+                case "company.initial", "company.pick", "company.features", "f11.companyFeatures", "company.configure" -> "HELP-110-007";
+                case "ledger.lookup", "ledger.create" -> "HELP-110-008";
+                case "error.recoverable", "message.details" -> "HELP-110-015";
+                default -> "HELP-110-026";
+            };
+        }
+        if (VIEW_REPORTS_EXPLORER.equals(activeViewName)
+            && reportsExplorerPanel.currentRoute().startsWith("STAT_REPORT:")) {
+            return "HELP-110-022";
+        }
+        return switch (activeViewName) {
+            case VIEW_COMPANY_SELECTOR, VIEW_COMPANY_CREATE, VIEW_COMPANY_ALTER -> "HELP-110-007";
+            case VIEW_MASTERS -> "HELP-110-008";
+            case VIEW_VOUCHER_ENTRY -> "HELP-110-010";
+            case VIEW_DAY_BOOK, VIEW_TRIAL_BALANCE, VIEW_REPORTS_EXPLORER -> "HELP-110-016";
+            case VIEW_PREFERENCES_AND_HELP -> "HELP-110-001";
+            case VIEW_DEVICE_CONSOLE -> "HELP-110-027";
+            default -> "HELP-110-026";
+        };
+    }
+
+    public ContextualHelpCatalog.HelpEntry openContextualHelpForCurrentScreen() {
+        String resolvedId = resolveContextualHelpIdForCurrentState();
+        String controlLabel = commandRegistry.activeModalContextId().orElse(activeViewName);
+        return openHelpForContext(resolvedId, controlLabel);
+    }
+
     public ContextualHelpCatalog.HelpEntry openHelpForContext(String helpIdOrKey, String controlLabel) {
+        if (helpReturnFocusComponent == null) {
+            helpReturnFocusComponent = KeyboardFocusManager.getCurrentKeyboardFocusManager().getFocusOwner();
+        }
         ContextualHelpCatalog.HelpEntry entry = helpCatalog.openHelpOverlay(helpIdOrKey, controlLabel);
         helpOverlayTitleLabel.setText(entry.helpId() + " — " + entry.title());
         helpOverlayBodyLabel.setText(entry.shortText() + " " + entry.instructions());
@@ -1225,51 +2657,129 @@ public final class MoneyCraftDesktopFrame {
     }
 
     /**
-     * Handles {@code Escape} following strict precedence:
-     * 1. Topmost contextual help overlay (HELP-A: never cancels underlying modal or draft!)
-     * 2. Active modal dialog
-     * 3. Active {@code Alt+G Go To} return stack (restoring exact dirty voucher draft!)
-     * 4. Gateway cascading sub-menu step-back ({@code Level 3 -> Level 2 -> Level 1})
-     * 5. Dirty voucher guard or return to Gateway
+     * Handles {@code Escape} following exact 6-layer unwind priority (Doc 59, GAP-W1-SWG-009):
+     * 1. Contextual Help Overlay (HELP-A: restores focus; never cancels underlying modal or draft)
+     * 2. Open Dropdown / Top Menu / JComboBox popup
+     * 3. Topmost Modal Dialog ({@code request.uncertain} STRICT NO-OP; {@code company.initial}
+     *    non-dismissing when no active company; {@code editor.dirty} treats Esc as Stay)
+     * 4. Active {@code Alt+G Go To} return stack (restores view, route, dirty draft, and focus)
+     * 5. Gateway cascading sub-menu step-back ({@code Level 3 -> Level 2 -> Level 1})
+     * 6. Dirty voucher form guard or return to Gateway
      */
     public void handleEscapeKey() {
+        // Layer 1: Contextual Help overlay
         if (helpCatalog.dismissTopmostHelpOnEscape()) {
             helpOverlayPanel.setVisible(false);
+            if (helpReturnFocusComponent != null) {
+                helpReturnFocusComponent.requestFocusInWindow();
+                lastRestoredFocusComponent = helpReturnFocusComponent;
+                helpReturnFocusComponent = null;
+            }
             statusBannerLabel.setText("Help closed");
             return;
         }
-        if (commandRegistry.activeModalContextId().isPresent()) {
-            closeModal(commandRegistry.activeModalContextId().get());
+
+        // Layer 2: Open JMenu / popup / JComboBox dropdown
+        if (dismissOpenDropdownOrMenuPopup()) {
+            statusBannerLabel.setText("Closed open dropdown");
             return;
         }
+
+        // Layer 3: Topmost Modal dialog
+        Optional<String> activeModalOpt = commandRegistry.activeModalContextId();
+        if (activeModalOpt.isPresent()) {
+            String activeModal = activeModalOpt.get();
+            if ("request.uncertain".equals(activeModal)) {
+                statusBannerLabel.setText("Reconcile uncertain outcome before dismissing");
+                return;
+            }
+            if ("company.initial".equals(activeModal) && epochGuard.activeCompanyId() == null) {
+                statusBannerLabel.setText("Select an active company to continue");
+                return;
+            }
+            if ("editor.dirty".equals(activeModal)) {
+                pendingDirtyProceedAction = null;
+                closeModal("editor.dirty");
+                statusBannerLabel.setText("Stayed in voucher editor");
+                return;
+            }
+            closeModal(activeModal);
+            return;
+        }
+
+        // Layer 4: Alt+G Go To stack
         if (!goToStack.isEmpty()) {
             SavedGoToFrameState restored = goToStack.pop();
-            showView(restored.viewName());
+            this.activeMasterRoute = restored.masterRoute();
             this.activeVoucherType = restored.voucherType();
+            this.activeVoucherTypeLabel.setText(restored.voucherType());
+            showView(restored.viewName());
             this.voucherLedgerField.setText(restored.ledgerText());
             this.voucherDebitField.setText(restored.debitText());
             this.voucherCreditField.setText(restored.creditText());
             this.voucherNarrationField.setText(restored.narrationText());
             this.voucherDraftDirty = restored.dirty();
+            if (restored.focusedComponent() != null) {
+                restored.focusedComponent().requestFocusInWindow();
+                this.lastRestoredFocusComponent = restored.focusedComponent();
+            }
             statusBannerLabel.setText("Restored draft from Go To stack");
             return;
         }
+
+        // Layer 5: Gateway cascading sub-menu step-back (Level 3 -> Level 2 -> Level 1)
         if (VIEW_GATEWAY.equals(activeViewName) && gatewayTree.stepBackOnEscape()) {
             gatewayBreadcrumbLabel.setText(gatewayTree.breadcrumbPath());
             rebuildGatewayMenuButtons();
             return;
         }
+
+        // Layer 6: Dirty Form Guard or return to Gateway
         if (voucherDraftDirty && VIEW_VOUCHER_ENTRY.equals(activeViewName)) {
             openEditorDirtyModal(VIEW_GATEWAY);
             return;
         }
-        showView(VIEW_GATEWAY);
+        if (!VIEW_GATEWAY.equals(activeViewName)) {
+            showView(VIEW_GATEWAY);
+        }
+    }
+
+    private boolean dismissOpenDropdownOrMenuPopup() {
+        boolean dismissed = false;
+        if (MenuSelectionManager.defaultManager().getSelectedPath().length > 0) {
+            MenuSelectionManager.defaultManager().clearSelectedPath();
+            dismissed = true;
+        }
+        if (topMenuDropdownOpen) {
+            topMenuDropdownOpen = false;
+            dismissed = true;
+        }
+        Component focusOwner = KeyboardFocusManager.getCurrentKeyboardFocusManager().getFocusOwner();
+        JComboBox<?> combo = findAncestorComboBox(focusOwner);
+        if (combo != null && combo.isPopupVisible()) {
+            combo.hidePopup();
+            dismissed = true;
+        }
+        return dismissed;
+    }
+
+    private static JComboBox<?> findAncestorComboBox(Component component) {
+        Component cursor = component;
+        while (cursor != null) {
+            if (cursor instanceof JComboBox<?> cb) {
+                return cb;
+            }
+            cursor = cursor.getParent();
+        }
+        return null;
     }
 
     public void showView(String viewName) {
         Objects.requireNonNull(viewName, "viewName must not be null");
-        cardLayout.show(cardHost, viewName);
+        String cardKey = VIEW_COMPANY_ALTER.equals(viewName) ? VIEW_COMPANY_CREATE : viewName;
+        cardLayout.show(cardHost, cardKey);
         this.activeViewName = viewName;
+        this.topMenuDropdownOpen = false;
         String effectiveEpochViewId = switch (viewName) {
             case VIEW_MASTERS -> mastersPanel.currentRoute();
             case VIEW_REPORTS_EXPLORER -> reportsExplorerPanel.currentRoute();
@@ -1285,6 +2795,7 @@ public final class MoneyCraftDesktopFrame {
             case VIEW_GATEWAY -> "Gateway of MoneyCraft";
             case VIEW_COMPANY_SELECTOR -> "Select Company";
             case VIEW_COMPANY_CREATE -> "Create Company";
+            case VIEW_COMPANY_ALTER -> "Alter Company";
             case VIEW_MASTERS -> "Accounting & Inventory Masters";
             case VIEW_VOUCHER_ENTRY -> "Voucher Entry (" + activeVoucherType + ")";
             case VIEW_DAY_BOOK -> "Day Book";
@@ -1306,16 +2817,11 @@ public final class MoneyCraftDesktopFrame {
     }
 
     public void populateCompanies(List<CompanyDto> companies) {
-        companyTableModel.setRowCount(0);
-        for (CompanyDto dto : companies) {
-            companyTableModel.addRow(new Object[]{
-                dto.code(),
-                dto.legalName(),
-                dto.financialYearFrom() + "",
-                "Active",
-                dto.baseCurrencyCode() + " (" + dto.currencySymbol() + ")"
-            });
+        loadedCompanies.clear();
+        if (companies != null) {
+            loadedCompanies.addAll(companies);
         }
+        rebuildCompanyTableFromLoadedList();
     }
 
     public void populateTrialBalanceRows(List<TrialBalanceRowDto> rows) {
@@ -1347,6 +2853,13 @@ public final class MoneyCraftDesktopFrame {
     }
 
     public long openModal(String contextId, String title, List<ModalActionSpec> actions) {
+        return openModal(contextId, title, null, actions);
+    }
+
+    public long openModal(String contextId, String title, Component bodyOrNull, List<ModalActionSpec> actions) {
+        if (commandRegistry.activeModalContextId().isEmpty()) {
+            this.modalReturnFocusComponent = KeyboardFocusManager.getCurrentKeyboardFocusManager().getFocusOwner();
+        }
         long generation = commandRegistry.pushModalContext(contextId, "en-GB", actions);
         modalOverlayPanel.removeAll();
         currentModalButtons.clear();
@@ -1372,18 +2885,31 @@ public final class MoneyCraftDesktopFrame {
             currentModalButtons.add(btn);
             buttonRow.add(btn);
         }
-        modalOverlayPanel.add(buttonRow, BorderLayout.CENTER);
+        if (bodyOrNull != null) {
+            modalOverlayPanel.add(bodyOrNull, BorderLayout.CENTER);
+            modalOverlayPanel.add(buttonRow, BorderLayout.SOUTH);
+        } else {
+            modalOverlayPanel.add(buttonRow, BorderLayout.CENTER);
+        }
         modalOverlayPanel.setVisible(true);
         modalOverlayPanel.revalidate();
+        modalOverlayPanel.repaint();
         return generation;
     }
 
     public void closeModal(String contextId) {
         commandRegistry.popModalContext(contextId);
+        activeModalAcceptHandler = null;
         currentModalButtons.clear();
         modalOverlayPanel.removeAll();
         modalOverlayPanel.setVisible(false);
         modalOverlayPanel.revalidate();
+        modalOverlayPanel.repaint();
+        if (commandRegistry.activeModalContextId().isEmpty() && modalReturnFocusComponent != null) {
+            modalReturnFocusComponent.requestFocusInWindow();
+            lastRestoredFocusComponent = modalReturnFocusComponent;
+            modalReturnFocusComponent = null;
+        }
     }
 
     public boolean dispatchKeyToActiveModal(
@@ -1395,11 +2921,202 @@ public final class MoneyCraftDesktopFrame {
         if (event.getID() == KeyEvent.KEY_PRESSED && event.getKeyCode() == KeyEvent.VK_ESCAPE) {
             if (helpCatalog.dismissTopmostHelpOnEscape()) {
                 helpOverlayPanel.setVisible(false);
+                if (helpReturnFocusComponent != null) {
+                    helpReturnFocusComponent.requestFocusInWindow();
+                    lastRestoredFocusComponent = helpReturnFocusComponent;
+                    helpReturnFocusComponent = null;
+                }
+                event.consume();
+                return true;
+            }
+            handleEscapeKey();
+            event.consume();
+            return true;
+        }
+        return commandRegistry.processModalKeyEvent(event, focusOwner, imeComposing, generation);
+    }
+
+    /**
+     * Installs a window-scoped {@link KeyEventDispatcher} so live physical keyboard events reach
+     * active modals, 6-layer {@code Escape}, {@code F1} contextual help, Gateway cascading tree
+     * navigation, and shell chords cleanly without swallowing text-field typing (GAP-W1-SWG-001).
+     */
+    public void installPhysicalKeyboardDispatcher() {
+        if (activeKeyEventDispatcher != null) {
+            return;
+        }
+        activeKeyEventDispatcher = event -> {
+            if (nativeWindow != null && !nativeWindow.isActive()) {
+                return false;
+            }
+            return dispatchPhysicalKeyEvent(event);
+        };
+        KeyboardFocusManager.getCurrentKeyboardFocusManager().addKeyEventDispatcher(activeKeyEventDispatcher);
+    }
+
+    public void unregisterPhysicalKeyboardDispatcher() {
+        if (activeKeyEventDispatcher != null) {
+            KeyboardFocusManager.getCurrentKeyboardFocusManager().removeKeyEventDispatcher(activeKeyEventDispatcher);
+            activeKeyEventDispatcher = null;
+        }
+    }
+
+    public boolean dispatchPhysicalKeyEvent(KeyEvent event) {
+        if (event == null) {
+            return false;
+        }
+        Component focusOwner = event.getComponent() != null
+            ? event.getComponent()
+            : KeyboardFocusManager.getCurrentKeyboardFocusManager().getFocusOwner();
+        return dispatchPhysicalKeyEvent(event, focusOwner, false);
+    }
+
+    public boolean dispatchPhysicalKeyEvent(KeyEvent event, Component focusOwner, boolean imeComposing) {
+        if (event == null || event.isConsumed()) {
+            return false;
+        }
+        Optional<String> activeModalOpt = commandRegistry.activeModalContextId();
+        if (activeModalOpt.isPresent()) {
+            if (event.getID() == KeyEvent.KEY_RELEASED) {
+                return commandRegistry.processModalKeyEvent(
+                    event,
+                    focusOwner,
+                    imeComposing,
+                    commandRegistry.activeModalGeneration()
+                );
+            }
+            if (event.getID() != KeyEvent.KEY_PRESSED) {
+                return false;
+            }
+            if (event.getKeyCode() == KeyEvent.VK_ESCAPE && event.getModifiersEx() == 0) {
+                handleEscapeKey();
+                event.consume();
+                return true;
+            }
+            if (event.getKeyCode() == KeyEvent.VK_F1 && event.getModifiersEx() == 0) {
+                openContextualHelpForCurrentScreen();
+                event.consume();
+                return true;
+            }
+            if (event.getKeyCode() == KeyEvent.VK_A
+                && (event.isControlDown() || isPlatformMenuShortcutDown(event))
+                && !event.isAltDown()
+                && !event.isShiftDown()
+                && activeModalAcceptHandler != null) {
+                activeModalAcceptHandler.run();
+                event.consume();
+                return true;
+            }
+            if ("search.smartFind".equals(activeModalOpt.get())
+                && event.getKeyCode() == KeyEvent.VK_S
+                && event.isAltDown()
+                && !event.isControlDown()) {
+                toggleSmartFindScope();
+                event.consume();
+                return true;
+            }
+            return dispatchKeyToActiveModal(event, focusOwner, imeComposing, commandRegistry.activeModalGeneration());
+        }
+
+        if (event.getID() != KeyEvent.KEY_PRESSED) {
+            return false;
+        }
+        if (event.getKeyCode() == KeyEvent.VK_ESCAPE && event.getModifiersEx() == 0) {
+            handleEscapeKey();
+            event.consume();
+            return true;
+        }
+        if (event.getKeyCode() == KeyEvent.VK_F1 && event.getModifiersEx() == 0) {
+            openContextualHelpForCurrentScreen();
+            event.consume();
+            return true;
+        }
+
+        boolean inTextInput = isTextInputFocused(focusOwner);
+        if (VIEW_GATEWAY.equals(activeViewName)
+            && !inTextInput
+            && !imeComposing
+            && !topMenuDropdownOpen
+            && MenuSelectionManager.defaultManager().getSelectedPath().length == 0
+            && !event.isControlDown()
+            && !event.isAltDown()
+            && !event.isMetaDown()) {
+            if (event.getKeyCode() == KeyEvent.VK_DOWN) {
+                gatewayTree.moveSelection(1);
+                rebuildGatewayMenuButtons();
+                event.consume();
+                return true;
+            }
+            if (event.getKeyCode() == KeyEvent.VK_UP) {
+                gatewayTree.moveSelection(-1);
+                rebuildGatewayMenuButtons();
+                event.consume();
+                return true;
+            }
+            if (event.getKeyCode() == KeyEvent.VK_ENTER) {
+                triggerGatewayEnter();
+                event.consume();
+                return true;
+            }
+            char typed = event.getKeyChar();
+            if (Character.isLetter(typed) && hasGatewayMnemonic(typed)) {
+                triggerGatewayMnemonic(typed);
                 event.consume();
                 return true;
             }
         }
-        return commandRegistry.processModalKeyEvent(event, focusOwner, imeComposing, generation);
+
+        if (!inTextInput || hasShortcutModifierOrFunctionKey(event)) {
+            KeyStroke ks = KeyStroke.getKeyStrokeForEvent(event);
+            Object actionKey = shellContentPanel.getInputMap(JComponent.WHEN_ANCESTOR_OF_FOCUSED_COMPONENT).get(ks);
+            if (actionKey == null) {
+                actionKey = shellContentPanel.getInputMap(JComponent.WHEN_IN_FOCUSED_WINDOW).get(ks);
+            }
+            if (actionKey != null) {
+                javax.swing.Action action = shellContentPanel.getActionMap().get(actionKey);
+                if (action != null && action.isEnabled()) {
+                    action.actionPerformed(new ActionEvent(shellContentPanel, ActionEvent.ACTION_PERFORMED, String.valueOf(actionKey)));
+                    event.consume();
+                    return true;
+                }
+            }
+        }
+        return false;
+    }
+
+    private boolean hasGatewayMnemonic(char ch) {
+        char upper = Character.toUpperCase(ch);
+        for (GatewayCascadeTree.MenuNode node : gatewayTree.currentItems()) {
+            if (Character.toUpperCase(node.mnemonic()) == upper) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    private static boolean isTextInputFocused(Component focusOwner) {
+        if (focusOwner instanceof JTextComponent) {
+            return true;
+        }
+        if (focusOwner instanceof JTable table && table.isEditing()) {
+            return true;
+        }
+        return focusOwner instanceof JComboBox<?> cb && cb.isEditable();
+    }
+
+    private static boolean isPlatformMenuShortcutDown(KeyEvent event) {
+        int mask = DesktopCommandRegistry.resolvePlatformMenuShortcutMask();
+        return (event.getModifiersEx() & mask) != 0;
+    }
+
+    private static boolean hasShortcutModifierOrFunctionKey(KeyEvent event) {
+        if (event.isControlDown() || event.isAltDown() || event.isMetaDown()) {
+            return true;
+        }
+        int kc = event.getKeyCode();
+        return (kc >= KeyEvent.VK_F1 && kc <= KeyEvent.VK_F12)
+            || kc == KeyEvent.VK_PAGE_UP
+            || kc == KeyEvent.VK_PAGE_DOWN;
     }
 
     public BufferedImage renderSnapshotImage(int width, int height) {
@@ -1421,13 +3138,23 @@ public final class MoneyCraftDesktopFrame {
         }
         if (nativeWindow == null) {
             nativeWindow = new JFrame("MoneyCraft 1.0.0 — Personal Desktop Client");
-            nativeWindow.setDefaultCloseOperation(
-                platformAdapter.isMacOs() ? JFrame.HIDE_ON_CLOSE : JFrame.DISPOSE_ON_CLOSE
-            );
+            nativeWindow.setDefaultCloseOperation(JFrame.DO_NOTHING_ON_CLOSE);
+            nativeWindow.addWindowListener(new WindowAdapter() {
+                @Override
+                public void windowClosing(WindowEvent e) {
+                    handleWindowCloseRequest();
+                }
+
+                @Override
+                public void windowClosed(WindowEvent e) {
+                    unregisterPhysicalKeyboardDispatcher();
+                }
+            });
             nativeWindow.setJMenuBar(topMenuBar);
             nativeWindow.setContentPane(rootPane.getContentPane());
             nativeWindow.setSize(1366, 840);
             nativeWindow.setLocationRelativeTo(null);
+            installPhysicalKeyboardDispatcher();
         }
         nativeWindow.setVisible(true);
         return nativeWindow;
@@ -1443,11 +3170,16 @@ public final class MoneyCraftDesktopFrame {
         if (target == null) {
             return;
         }
-        if (target.startsWith("MASTER:") || target.startsWith("STATUTORY:")) {
+        if (target.startsWith("MASTER_CREATE:")
+            || target.startsWith("MASTER_ALTER:")
+            || target.startsWith("MASTER:")
+            || target.startsWith("STATUTORY_CREATE:")
+            || target.startsWith("STATUTORY_ALTER:")
+            || target.startsWith("STATUTORY:")) {
             this.activeMasterRoute = target;
             this.mastersPanel.activateRoute(target);
             showView(VIEW_MASTERS);
-            statusBannerLabel.setText("Opened " + target);
+            statusBannerLabel.setText("Opened " + target + " (" + mastersPanel.activeMode() + ")");
         } else if (target.startsWith("BOOK:") || target.startsWith("STATEMENT:")
             || target.startsWith("INV_") || target.startsWith("STAT_REPORT:")
             || target.startsWith("EXCEPTION:") || target.startsWith("REPORT:")
@@ -1470,50 +3202,162 @@ public final class MoneyCraftDesktopFrame {
         }
     }
 
+    public void openTopMenuDropdown(String menuKey) {
+        if (menuKey == null || menuKey.isBlank()) {
+            return;
+        }
+        String normalized = menuKey.trim().toUpperCase(Locale.ROOT);
+        this.lastOpenedTopMenu = normalized;
+        this.topMenuDropdownOpen = true;
+        JMenu menu = topMenusByKey.get(normalized);
+        if (menu != null && menu.isShowing()) {
+            menu.doClick();
+        }
+        statusBannerLabel.setText("Opened Top Menu: " + normalized);
+    }
+
+    public long openPrintConfigurationModal() {
+        JComboBox<String> paperBox = new JComboBox<>(new String[]{"A4", "A5", "THERMAL_80MM", "LETTER"});
+        paperBox.setSelectedItem(printPaperSize);
+        JComboBox<String> orientBox = new JComboBox<>(new String[]{"PORTRAIT", "LANDSCAPE"});
+        orientBox.setSelectedItem(printOrientation);
+        JTextField copiesField = new JTextField(String.valueOf(printCopies), 6);
+        JCheckBox qrBox = new JCheckBox("Include e-Invoice / UPI GST QR Code", printIncludeGstQr);
+        JCheckBox bankBox = new JCheckBox("Include Company Bank Details", printIncludeBankDetails);
+        qrBox.setBackground(BrandSwingTheme.WHITE);
+        bankBox.setBackground(BrandSwingTheme.WHITE);
+
+        JPanel body = new JPanel(new GridLayout(5, 2, 8, 6));
+        body.setBackground(BrandSwingTheme.WHITE);
+        body.setBorder(BorderFactory.createEmptyBorder(8, 12, 8, 12));
+        body.add(new JLabel("Paper Size:"));
+        body.add(paperBox);
+        body.add(new JLabel("Orientation:"));
+        body.add(orientBox);
+        body.add(new JLabel("Copies:"));
+        body.add(copiesField);
+        body.add(qrBox);
+        body.add(bankBox);
+        body.add(new JLabel("Print Ledger Policy:"));
+        body.add(new JLabel("Spool submission audited via PrintAttemptLedger"));
+
+        Runnable applyPrint = () -> {
+            this.printPaperSize = String.valueOf(paperBox.getSelectedItem());
+            this.printOrientation = String.valueOf(orientBox.getSelectedItem());
+            try {
+                int parsed = Integer.parseInt(copiesField.getText().trim());
+                this.printCopies = Math.max(1, Math.min(20, parsed));
+            } catch (NumberFormatException ignored) {
+                this.printCopies = 1;
+            }
+            this.printIncludeGstQr = qrBox.isSelected();
+            this.printIncludeBankDetails = bankBox.isSelected();
+            statusBannerLabel.setText(
+                "Print Configuration saved: " + printPaperSize + " " + printOrientation + " x" + printCopies
+            );
+            closeModal("print.configure");
+        };
+
+        List<ModalActionSpec> specs = List.of(
+            new ModalActionSpec(
+                "print.configure", "en-GB", "print.configure", "Apply", 'a', 'A',
+                KeyStroke.getKeyStroke("ctrl shift A"), StateTokenRole.ACTION_PRIMARY,
+                "mc.icon.print", "export", () -> true,
+                applyPrint
+            ),
+            new ModalActionSpec(
+                "print.configure", "en-GB", "editor.close", "Close", 'c', 'C',
+                KeyStroke.getKeyStroke("ctrl shift C"), StateTokenRole.ACTION_SECONDARY,
+                "mc.icon.close", "authenticated", () -> true,
+                () -> closeModal("print.configure")
+            )
+        );
+        this.activeModalAcceptHandler = applyPrint;
+        return openModal("print.configure", "Print Configuration (Alt+P -> Configuration)", body, specs);
+    }
+
     private JMenuBar buildTopMenuBar() {
         JMenuBar bar = new JMenuBar();
-        bar.add(createTopMenu("K: Company", KeyEvent.VK_K, List.of(
-            menuItem("Create Company", () -> showView(VIEW_COMPANY_CREATE)),
+        topMenusByKey.clear();
+
+        bar.add(registerTopMenu("COMPANY", "K: Company", KeyEvent.VK_K, List.of(
+            menuItem("Create Company", this::openCreateCompanyView),
+            menuItem("Alter Company", this::openAlterCompanyView),
+            menuItem("Change Company [F3]", () -> showView(VIEW_COMPANY_SELECTOR)),
             menuItem("Select Company [Alt+F3]", () -> showView(VIEW_COMPANY_SELECTOR)),
-            menuItem("Shut Company [Ctrl+F3]", () -> {
-                epochGuard.onCompanySwitched(null);
-                showView(VIEW_COMPANY_SELECTOR);
+            menuItem("Shut Company [Ctrl+F3]", this::triggerShutActiveCompany),
+            menuItem("Features [F11]", this::openF11CompanyFeaturesModal),
+            menuItem("Configure [F12]", this::openF12ConfigureModal),
+            menuItem("Security & Roles", () -> {
+                reportsExplorerPanel.activateRoute("AUDIT:SECURITY_ROLES", this::loadTrialBalanceFromServerIfConnected);
+                showView(VIEW_REPORTS_EXPLORER);
             }),
-            menuItem("F11: Company Features", this::openF11CompanyFeaturesModal),
-            menuItem("Backend API Server (IP & Port) [F12]", () -> showView(VIEW_PREFERENCES_AND_HELP)),
+            menuItem("Users & Passwords", () -> showView(VIEW_PREFERENCES_AND_HELP)),
+            menuItem("MCA Edit Log [Alt+Q]", () -> {
+                reportsExplorerPanel.activateRoute("AUDIT:EDIT_LOG", this::loadTrialBalanceFromServerIfConnected);
+                showView(VIEW_REPORTS_EXPLORER);
+            }),
+            menuItem("Backend API Server (IP & Port)", () -> showView(VIEW_PREFERENCES_AND_HELP)),
             menuItem("Sign In via External Browser (PKCE S256)", this::triggerExternalBrowserSignIn),
             menuItem("Sign Out", this::triggerSignOut)
         )));
-        bar.add(createTopMenu("Y: Data", KeyEvent.VK_Y, List.of(
-            menuItem("Backup & Restore Status", () -> {
+
+        bar.add(registerTopMenu("DATA", "Y: Data", KeyEvent.VK_Y, List.of(
+            menuItem("Backup Company Data", () -> {
                 reportsExplorerPanel.activateRoute("AUDIT:HASH_CHAIN", this::loadTrialBalanceFromServerIfConnected);
                 showView(VIEW_REPORTS_EXPLORER);
                 statusBannerLabel.setText("Server backup & MC-AUDIT-2 status verified");
+            }),
+            menuItem("Restore Backup", () -> {
+                reportsExplorerPanel.activateRoute("AUDIT:HASH_CHAIN", this::loadTrialBalanceFromServerIfConnected);
+                showView(VIEW_REPORTS_EXPLORER);
+                statusBannerLabel.setText("Restore verification status loaded");
             }),
             menuItem("Split / Verify Company Data", () -> {
                 reportsExplorerPanel.activateRoute("AUDIT:OPENING_DIFF", this::loadTrialBalanceFromServerIfConnected);
                 showView(VIEW_REPORTS_EXPLORER);
                 statusBannerLabel.setText("Data verification view");
-            })
+            }),
+            menuItem("Data Path & Integrity Status", () -> showView(VIEW_PREFERENCES_AND_HELP))
         )));
-        bar.add(createTopMenu("Z: Exchange", KeyEvent.VK_Z, List.of(
+
+        bar.add(registerTopMenu("EXCHANGE", "Z: Exchange", KeyEvent.VK_Z, List.of(
             menuItem("Data Synchronisation & Profiles", () -> {
                 reportsExplorerPanel.activateRoute("EXCHANGE:XML_JSONEX", this::loadTrialBalanceFromServerIfConnected);
                 showView(VIEW_REPORTS_EXPLORER);
                 statusBannerLabel.setText("Exchange profiles");
             }),
-            menuItem("Backend API Server (IP & Port) [F12]", () -> showView(VIEW_PREFERENCES_AND_HELP))
+            menuItem("Synchronisation Configuration", () -> showView(VIEW_PREFERENCES_AND_HELP)),
+            menuItem("Backend API Server (IP & Port)", () -> showView(VIEW_PREFERENCES_AND_HELP))
         )));
-        bar.add(createTopMenu("G: Go To", KeyEvent.VK_G, List.of(
-            menuItem("Go To Trial Balance [Alt+G]", () -> triggerGoToOverlay(VIEW_TRIAL_BALANCE)),
-            menuItem("Go To Balance Sheet", () -> {
-                reportsExplorerPanel.activateRoute("REPORT:BALANCE_SHEET", this::loadTrialBalanceFromServerIfConnected);
-                triggerGoToOverlay(VIEW_REPORTS_EXPLORER);
+
+        bar.add(registerTopMenu("GOTO", "G: Go To", KeyEvent.VK_G, List.of(
+            menuItem("Go To... [Alt+G]", () -> openGoToLauncherModal(false)),
+            menuItem("Switch To... [Ctrl+G]", () -> openGoToLauncherModal(true)),
+            menuItem("SmartFind Global Search [Alt+F / Ctrl+F]", this::openSmartFindModal),
+            menuItemWithAccel(
+                "Command Palette",
+                platformAdapter.platformMenuKeyStroke(KeyEvent.VK_K, 0),
+                this::openCommandsMenuModal
+            )
+        )));
+
+        bar.add(registerTopMenu("IMPORT", "O: Import", KeyEvent.VK_O, List.of(
+            menuItem("Import Masters (XML / JSON)", () -> {
+                reportsExplorerPanel.activateRoute("EXCHANGE:XML_JSONEX", this::loadTrialBalanceFromServerIfConnected);
+                showView(VIEW_REPORTS_EXPLORER);
+                statusBannerLabel.setText("Import Masters workspace");
             }),
-            menuItem("Go To Day Book", () -> triggerGoToOverlay(VIEW_DAY_BOOK)),
-            menuItem("SmartFind Global Search [Alt+F / Ctrl+F]", this::openCommandsMenuModal)
-        )));
-        bar.add(createTopMenu("O: Import", KeyEvent.VK_O, List.of(
+            menuItem("Import Transactions (XML / JSON)", () -> {
+                reportsExplorerPanel.activateRoute("EXCHANGE:XML_JSONEX", this::loadTrialBalanceFromServerIfConnected);
+                showView(VIEW_REPORTS_EXPLORER);
+                statusBannerLabel.setText("Import Transactions workspace");
+            }),
+            menuItem("Import Bank Statement (CSV / MT940)", () -> {
+                reportsExplorerPanel.activateRoute("BANKING:BRS", this::loadTrialBalanceFromServerIfConnected);
+                showView(VIEW_REPORTS_EXPLORER);
+                statusBannerLabel.setText("Bank Statement import ready");
+            }),
             menuItem("Guided Spreadsheet Import (.xlsx/.ods/.csv)", () -> {
                 reportsExplorerPanel.activateRoute("EXCHANGE:SPREADSHEET", this::loadTrialBalanceFromServerIfConnected);
                 showView(VIEW_REPORTS_EXPLORER);
@@ -1523,43 +3367,92 @@ public final class MoneyCraftDesktopFrame {
                 reportsExplorerPanel.activateRoute("EXCHANGE:LEGACY_1800", this::loadTrialBalanceFromServerIfConnected);
                 showView(VIEW_REPORTS_EXPLORER);
                 statusBannerLabel.setText("Legacy .1800 migration");
-            })
+            }),
+            menuItem("Import Configuration", this::openF12ConfigureModal)
         )));
-        bar.add(createTopMenu("E: Export", KeyEvent.VK_E, List.of(
+
+        bar.add(registerTopMenu("EXPORT", "E: Export", KeyEvent.VK_E, List.of(
             menuItem("Export Current Statement PDF", () -> openReportOutputModal(
                 this::executeDefaultPrintDispatch,
                 this::executeDefaultPdfExportDispatch
-            ))
+            )),
+            menuItem("Export Masters (JSON / XML)", () -> {
+                reportsExplorerPanel.activateRoute("EXCHANGE:XML_JSONEX", this::loadTrialBalanceFromServerIfConnected);
+                showView(VIEW_REPORTS_EXPLORER);
+            }),
+            menuItem("Export Transactions (JSON / XML)", () -> {
+                reportsExplorerPanel.activateRoute("EXCHANGE:XML_JSONEX", this::loadTrialBalanceFromServerIfConnected);
+                showView(VIEW_REPORTS_EXPLORER);
+            }),
+            menuItem("Export GST Returns (GSTR-1 / 3B / 9)", () -> {
+                reportsExplorerPanel.activateRoute("STAT_REPORT:GSTR_1", this::loadTrialBalanceFromServerIfConnected);
+                showView(VIEW_REPORTS_EXPLORER);
+            }),
+            menuItem("Export Configuration", this::openF12ConfigureModal)
         )));
-        bar.add(createTopMenu("M: Share", KeyEvent.VK_M, List.of(
-            menuItem("Print / Share Dispatch Status", () -> showView(VIEW_DEVICE_CONSOLE))
-        )));
-        bar.add(createTopMenu("P: Print", KeyEvent.VK_P, List.of(
-            menuItem("Print Current Document [Ctrl+P]", () -> openReportOutputModal(
+
+        bar.add(registerTopMenu("SHARE", "M: Share", KeyEvent.VK_M, List.of(
+            menuItem("Email / Share Current Document", () -> openReportOutputModal(
                 this::executeDefaultPrintDispatch,
                 this::executeDefaultPdfExportDispatch
             )),
+            menuItem("Print / Share Dispatch Status", () -> showView(VIEW_DEVICE_CONSOLE)),
+            menuItem("Outbound Connector Configuration", () -> showView(VIEW_PREFERENCES_AND_HELP))
+        )));
+
+        bar.add(registerTopMenu("PRINT", "P: Print", KeyEvent.VK_P, List.of(
+            menuItemWithAccel(
+                "Print Current Document",
+                platformAdapter.platformMenuKeyStroke(KeyEvent.VK_P, 0),
+                () -> openReportOutputModal(
+                    this::executeDefaultPrintDispatch,
+                    this::executeDefaultPdfExportDispatch
+                )
+            ),
+            menuItem("Print Others (Multi-Voucher / Ledger)", () -> openReportOutputModal(
+                this::executeDefaultPrintDispatch,
+                this::executeDefaultPdfExportDispatch
+            )),
+            menuItem("Print Configuration", this::openPrintConfigurationModal),
             menuItem("Local Printer & Peripheral Profiles", () -> showView(VIEW_DEVICE_CONSOLE))
         )));
-        bar.add(createTopMenu("F1: Help", KeyEvent.VK_H, List.of(
-            menuItem("Contextual Help [F1]", () -> openHelpForContext("HELP-110-001", "Application Header")),
-            menuItem("Appearance, Scaling & Keyboard Preferences", () -> showView(VIEW_PREFERENCES_AND_HELP)),
+
+        bar.add(registerTopMenu("HELP", "F1: Help", KeyEvent.VK_H, List.of(
+            menuItem("Contextual Help [F1]", this::openContextualHelpForCurrentScreen),
+            menuItem("Keyboard Shortcuts Reference", () -> openHelpForContext("HELP-110-026", "Help Menu")),
+            menuItemWithAccel(
+                "Appearance, Scaling & Keyboard Preferences",
+                platformAdapter.platformMenuKeyStroke(KeyEvent.VK_COMMA, 0),
+                () -> showView(VIEW_PREFERENCES_AND_HELP)
+            ),
+            menuItem("Local Printers & Devices Help", () -> openHelpForContext("HELP-110-027", "Help Menu")),
+            menuItem("Troubleshooting & Diagnostics", () -> openMessageDetailsModal(lastDiagnosticMessage)),
             menuItem("About MoneyCraft Desktop", platformAdapter::triggerAbout)
         )));
         return bar;
     }
 
-    private JMenu createTopMenu(String title, int mnemonicVk, List<JMenuItem> items) {
+    private JMenu registerTopMenu(String key, String title, int mnemonicVk, List<JMenuItem> items) {
         JMenu menu = new JMenu(title);
         menu.setMnemonic(mnemonicVk);
         for (JMenuItem item : items) {
             menu.add(item);
         }
+        topMenusByKey.put(key, menu);
         return menu;
     }
 
     private static JMenuItem menuItem(String label, Runnable action) {
         JMenuItem item = new JMenuItem(label);
+        item.addActionListener(e -> action.run());
+        return item;
+    }
+
+    private static JMenuItem menuItemWithAccel(String label, KeyStroke accelerator, Runnable action) {
+        JMenuItem item = new JMenuItem(label);
+        if (accelerator != null) {
+            item.setAccelerator(accelerator);
+        }
         item.addActionListener(e -> action.run());
         return item;
     }
@@ -1589,7 +3482,7 @@ public final class MoneyCraftDesktopFrame {
         JButton helpTrigger = theme.createStyledActionButton("Help [F1]", StateTokenRole.ACTION_SECONDARY);
         helpTrigger.setPreferredSize(new Dimension(100, 32));
         helpTrigger.getAccessibleContext().setAccessibleName("Help with current screen");
-        helpTrigger.addActionListener(e -> openHelpForContext("HELP-110-001", "Header Help Button"));
+        helpTrigger.addActionListener(e -> openContextualHelpForCurrentScreen());
         navButtons.add(helpTrigger);
 
         header.add(brandTitle, BorderLayout.WEST);
@@ -1613,7 +3506,7 @@ public final class MoneyCraftDesktopFrame {
         rail.add(createActionBtn("F9: Purchase", () -> selectVoucherType("Purchase")));
         rail.add(createActionBtn("F10: Other Vch", () -> selectVoucherType("Memorandum")));
         rail.add(createActionBtn("F11: Features", this::openF11CompanyFeaturesModal));
-        rail.add(createActionBtn("F12: Configure", () -> showView(VIEW_PREFERENCES_AND_HELP)));
+        rail.add(createActionBtn("F12: Configure", this::openF12ConfigureModal));
         return rail;
     }
 
@@ -1666,47 +3559,202 @@ public final class MoneyCraftDesktopFrame {
         panel.setBackground(BrandSwingTheme.WHITE);
         panel.setBorder(BorderFactory.createEmptyBorder(12, 12, 12, 12));
 
+        companySearchField.getDocument().addDocumentListener(new SimpleDocumentListener(this::applyCompanySearchFilter));
+        companySearchField.addKeyListener(new KeyAdapter() {
+            @Override
+            public void keyPressed(KeyEvent e) {
+                if (e.getKeyCode() == KeyEvent.VK_DOWN) {
+                    moveCompanyTableSelection(1);
+                    e.consume();
+                } else if (e.getKeyCode() == KeyEvent.VK_UP) {
+                    moveCompanyTableSelection(-1);
+                    e.consume();
+                } else if (e.getKeyCode() == KeyEvent.VK_ENTER) {
+                    openSelectedCompanyFromTable();
+                    e.consume();
+                }
+            }
+        });
+        companyTable.addKeyListener(new KeyAdapter() {
+            @Override
+            public void keyPressed(KeyEvent e) {
+                if (e.getKeyCode() == KeyEvent.VK_ENTER) {
+                    openSelectedCompanyFromTable();
+                    e.consume();
+                }
+            }
+        });
+
         JPanel topRow = new JPanel(new FlowLayout(FlowLayout.LEFT, 8, 0));
         topRow.setBackground(BrandSwingTheme.WHITE);
         topRow.add(new JLabel("Search Company:"));
         topRow.add(companySearchField);
         JButton createCompanyBtn = theme.createStyledActionButton("Create Company", StateTokenRole.ACTION_PRIMARY);
-        createCompanyBtn.addActionListener(e -> showView(VIEW_COMPANY_CREATE));
+        createCompanyBtn.addActionListener(e -> openCreateCompanyView());
         topRow.add(createCompanyBtn);
-        JButton serverConfigBtn = theme.createStyledActionButton("Server IP & Port [F12]", StateTokenRole.ACTION_SECONDARY);
+        JButton alterCompanyBtn = theme.createStyledActionButton("Alter Company", StateTokenRole.ACTION_SECONDARY);
+        alterCompanyBtn.addActionListener(e -> openAlterCompanyView());
+        topRow.add(alterCompanyBtn);
+        JButton migrateBtn = theme.createStyledActionButton("Migrate .1800", StateTokenRole.ACTION_SECONDARY);
+        migrateBtn.addActionListener(e -> {
+            reportsExplorerPanel.activateRoute("EXCHANGE:LEGACY_1800", this::loadTrialBalanceFromServerIfConnected);
+            showView(VIEW_REPORTS_EXPLORER);
+        });
+        topRow.add(migrateBtn);
+        JButton serverConfigBtn = theme.createStyledActionButton("Server IP & Port", StateTokenRole.ACTION_SECONDARY);
         serverConfigBtn.addActionListener(e -> showView(VIEW_PREFERENCES_AND_HELP));
         topRow.add(serverConfigBtn);
         topRow.add(backendApiEndpointBadge);
         panel.add(topRow, BorderLayout.NORTH);
 
-        panel.add(new JScrollPane(new JTable(companyTableModel)), BorderLayout.CENTER);
+        panel.add(new JScrollPane(companyTable), BorderLayout.CENTER);
 
         JPanel actions = new JPanel(new FlowLayout(FlowLayout.RIGHT, 8, 0));
         actions.setBackground(BrandSwingTheme.WHITE);
+        JButton shutBtn = theme.createStyledActionButton("Shut Company [Ctrl+F3]", StateTokenRole.ACTION_SECONDARY);
+        shutBtn.addActionListener(e -> triggerShutActiveCompany());
         JButton openBtn = theme.createStyledActionButton("Open [O/o]", StateTokenRole.ACTION_PRIMARY);
-        openBtn.addActionListener(e -> {
-            if (sessionCoordinator != null && sessionCoordinator.activeCompany().isPresent()) {
-                CompanyDto comp = sessionCoordinator.activeCompany().get();
-                sessionCoordinator.selectCompany(comp, sessionCoordinator.activeCompanyEtag().orElse("\"1\""));
-                ContextEpochGuard.EpochSnapshot snap = epochGuard.captureSnapshot();
-                DesktopApiClient.deliverOnEdtIfCurrent(
-                    epochGuard,
-                    snap,
-                    sessionCoordinator.apiClient().listPeriods(comp.id()),
-                    periods -> { },
-                    err -> { },
-                    null
-                );
-            }
-            statusBannerLabel.setText("Company selected");
-            showView(VIEW_GATEWAY);
-        });
+        openBtn.addActionListener(e -> openSelectedCompanyFromTable());
         JButton closeBtn = theme.createStyledActionButton("Close [C/c]", StateTokenRole.ACTION_SECONDARY);
         closeBtn.addActionListener(e -> showView(VIEW_GATEWAY));
+        actions.add(shutBtn);
         actions.add(openBtn);
         actions.add(closeBtn);
         panel.add(actions, BorderLayout.SOUTH);
         return panel;
+    }
+
+    private void applyCompanySearchFilter() {
+        String raw = companySearchField.getText();
+        String needle = raw == null ? "" : raw.trim().toLowerCase(Locale.ROOT);
+        if (needle.isEmpty()) {
+            companyTableSorter.setRowFilter(null);
+        } else {
+            companyTableSorter.setRowFilter(new RowFilter<DefaultTableModel, Integer>() {
+                @Override
+                public boolean include(Entry<? extends DefaultTableModel, ? extends Integer> entry) {
+                    for (int col = 0; col < entry.getValueCount(); col++) {
+                        String val = entry.getStringValue(col);
+                        if (val != null && val.toLowerCase(Locale.ROOT).contains(needle)) {
+                            return true;
+                        }
+                    }
+                    return false;
+                }
+            });
+        }
+        if (companyTable.getRowCount() > 0 && companyTable.getSelectedRow() < 0) {
+            companyTable.setRowSelectionInterval(0, 0);
+        }
+    }
+
+    private void moveCompanyTableSelection(int delta) {
+        int count = companyTable.getRowCount();
+        if (count <= 0) {
+            return;
+        }
+        int current = companyTable.getSelectedRow();
+        int next = current < 0 ? 0 : Math.max(0, Math.min(count - 1, current + delta));
+        companyTable.setRowSelectionInterval(next, next);
+    }
+
+    public void openSelectedCompanyFromTable() {
+        Optional<CompanyDto> chosenOpt = resolveSelectedCompanyFromTable();
+        if (chosenOpt.isPresent()) {
+            activateSelectedCompany(chosenOpt.get());
+            showView(VIEW_GATEWAY);
+            return;
+        }
+        if (sessionCoordinator != null && sessionCoordinator.activeCompany().isPresent()) {
+            activateSelectedCompany(sessionCoordinator.activeCompany().get());
+            showView(VIEW_GATEWAY);
+            return;
+        }
+        statusBannerLabel.setText("No company selected");
+    }
+
+    private Optional<CompanyDto> resolveSelectedCompanyFromTable() {
+        int viewRow = companyTable.getSelectedRow();
+        if (viewRow < 0 && companyTable.getRowCount() > 0) {
+            viewRow = 0;
+        }
+        if (viewRow >= 0 && viewRow < companyTable.getRowCount()) {
+            int modelRow = companyTable.convertRowIndexToModel(viewRow);
+            if (modelRow >= 0 && modelRow < loadedCompanies.size()) {
+                return Optional.of(loadedCompanies.get(modelRow));
+            }
+        }
+        return Optional.empty();
+    }
+
+    private Optional<CompanyDto> resolveSelectedOrActiveCompany() {
+        if (VIEW_COMPANY_SELECTOR.equals(activeViewName)) {
+            Optional<CompanyDto> fromTable = resolveSelectedCompanyFromTable();
+            if (fromTable.isPresent()) {
+                return fromTable;
+            }
+            return resolveActiveCompanyDto();
+        }
+        Optional<CompanyDto> active = resolveActiveCompanyDto();
+        if (active.isPresent()) {
+            return active;
+        }
+        return resolveSelectedCompanyFromTable();
+    }
+
+    private Optional<CompanyDto> resolveActiveCompanyDto() {
+        if (sessionCoordinator != null && sessionCoordinator.activeCompany().isPresent()) {
+            return sessionCoordinator.activeCompany();
+        }
+        UUID activeId = epochGuard.activeCompanyId();
+        if (activeId != null) {
+            return loadedCompanies.stream().filter(c -> activeId.equals(c.id())).findFirst();
+        }
+        return loadedCompanies.isEmpty() ? Optional.empty() : Optional.of(loadedCompanies.get(0));
+    }
+
+    public void activateSelectedCompany(CompanyDto company) {
+        Objects.requireNonNull(company, "company must not be null");
+        if (company.id() != null) {
+            openCompanyIds.add(company.id());
+        }
+        if (sessionCoordinator != null) {
+            String etag = company.versionNo() > 0L
+                ? "\"v" + company.versionNo() + "\""
+                : sessionCoordinator.activeCompanyEtag().orElse("\"1\"");
+            sessionCoordinator.selectCompany(company, etag);
+            ContextEpochGuard.EpochSnapshot snap = epochGuard.captureSnapshot();
+            if (company.id() != null) {
+                DesktopApiClient.deliverOnEdtIfCurrent(
+                    epochGuard,
+                    snap,
+                    sessionCoordinator.apiClient().listPeriods(company.id()),
+                    periods -> {
+                        if (periods != null && !periods.isEmpty()) {
+                            Map<String, Object> first = periods.get(0);
+                            LocalDate start = parseFlexibleLocalDate(
+                                first.get("startDate") == null ? null : String.valueOf(first.get("startDate"))
+                            );
+                            LocalDate end = parseFlexibleLocalDate(
+                                first.get("endDate") == null ? null : String.valueOf(first.get("endDate"))
+                            );
+                            if (start != null && end != null) {
+                                this.activeReportFromDate = start;
+                                this.activeReportToDate = end;
+                                sessionCoordinator.setActivePeriod(activeReportFromDate, activeReportToDate);
+                            }
+                        }
+                    },
+                    err -> statusBannerLabel.setText("Warning: failed loading periods: " + extractErrorMessage(err)),
+                    null
+                );
+                loadCompanyF12ConfigIfConnected(company.id());
+            }
+        } else if (company.id() != null) {
+            epochGuard.onCompanySwitched(company.id());
+        }
+        hydrateF11ControlsFromCompany(company);
+        statusBannerLabel.setText("Company selected: " + company.legalName() + " (" + company.code() + ")");
     }
 
     public void triggerSignOut() {
@@ -1737,23 +3785,59 @@ public final class MoneyCraftDesktopFrame {
         panel.setBackground(BrandSwingTheme.WHITE);
         panel.setBorder(BorderFactory.createEmptyBorder(12, 12, 12, 12));
 
-        JPanel form = new JPanel(new GridLayout(4, 2, 8, 8));
+        JPanel header = new JPanel(new BorderLayout(4, 4));
+        header.setBackground(BrandSwingTheme.WHITE);
+        header.add(companyFormHeadingLabel, BorderLayout.NORTH);
+        header.add(companyFormErrorLabel, BorderLayout.SOUTH);
+        panel.add(header, BorderLayout.NORTH);
+
+        JPanel form = new JPanel(new GridLayout(15, 2, 8, 6));
         form.setBackground(BrandSwingTheme.WHITE);
         form.add(new JLabel("Company Data Code:"));
         form.add(createCompanyCodeField);
         form.add(new JLabel("Company Legal Name:"));
         form.add(createCompanyNameField);
-        form.add(new JLabel("State / Statutory Jurisdiction:"));
-        form.add(createCompanyStateField);
+        form.add(new JLabel("Mailing Name:"));
+        form.add(createCompanyMailingNameField);
+        form.add(new JLabel("Address:"));
+        form.add(createCompanyAddressField);
+        form.add(new JLabel("Country Code:"));
+        form.add(createCompanyCountryField);
+        form.add(new JLabel("State / GST Jurisdiction (38 Codes):"));
+        form.add(createCompanyStateComboBox);
+        form.add(new JLabel("Pincode:"));
+        form.add(createCompanyPincodeField);
+        form.add(new JLabel("Telephone:"));
+        form.add(createCompanyTelephoneField);
+        form.add(new JLabel("Email:"));
+        form.add(createCompanyEmailField);
+        form.add(new JLabel("Website:"));
+        form.add(createCompanyWebsiteField);
+        form.add(new JLabel("PAN:"));
+        form.add(createCompanyPanField);
+        form.add(new JLabel("CIN:"));
+        form.add(createCompanyCinField);
+        form.add(new JLabel("Financial Year Begins From (YYYY-MM-DD):"));
+        form.add(createCompanyFyFromField);
+        form.add(new JLabel("Books Beginning From (YYYY-MM-DD):"));
+        form.add(createCompanyBooksFromField);
         form.add(new JLabel("Base Currency:"));
         form.add(new JLabel("\u20B9 (INR — Indian Rupee, exact BigDecimal scale 2)"));
-        panel.add(form, BorderLayout.CENTER);
+        panel.add(new JScrollPane(form), BorderLayout.CENTER);
 
         JPanel actions = new JPanel(new FlowLayout(FlowLayout.RIGHT, 8, 0));
         actions.setBackground(BrandSwingTheme.WHITE);
-        JButton acceptBtn = theme.createStyledActionButton("Accept [Ctrl+A]", StateTokenRole.ACTION_PRIMARY);
-        acceptBtn.addActionListener(e -> submitCreateCompanyAndOpenF11Features(null));
-        actions.add(acceptBtn);
+        JButton cancelBtn = theme.createStyledActionButton("Cancel [Esc]", StateTokenRole.ACTION_SECONDARY);
+        cancelBtn.addActionListener(e -> showView(VIEW_COMPANY_SELECTOR));
+        companyFormAcceptButton.addActionListener(e -> {
+            if (companyFormAlterMode) {
+                submitAlterCompany();
+            } else {
+                submitCreateCompanyAndOpenF11Features(null);
+            }
+        });
+        actions.add(cancelBtn);
+        actions.add(companyFormAcceptButton);
         panel.add(actions, BorderLayout.SOUTH);
         return panel;
     }
@@ -1888,31 +3972,49 @@ public final class MoneyCraftDesktopFrame {
         panel.setBackground(BrandSwingTheme.WHITE);
         panel.setBorder(BorderFactory.createEmptyBorder(12, 12, 12, 12));
 
-        JPanel grid = new JPanel(new GridLayout(8, 2, 8, 8));
+        JPanel grid = new JPanel(new GridLayout(9, 2, 8, 8));
         grid.setBackground(BrandSwingTheme.WHITE);
-        JComboBox<AppearanceMode> appearanceBox = new JComboBox<>(AppearanceMode.values());
-        appearanceBox.setSelectedItem(preferencesManager.effectiveAppearanceChoice());
-        appearanceBox.addActionListener(e -> {
-            AppearanceMode chosen = (AppearanceMode) appearanceBox.getSelectedItem();
-            preferencesManager.saveLocalDesktopOverride(chosen, preferencesManager.effectiveTextScalePercent(), null);
-            refreshThemeAndScale();
-        });
-
-        JComboBox<String> scaleBox = new JComboBox<>(
-            new String[]{"75", "87.5", "100", "112.5", "125", "150", "175", "200"}
-        );
-        scaleBox.setSelectedItem("100");
-        scaleBox.addActionListener(e -> {
-            String raw = (String) scaleBox.getSelectedItem();
-            if (raw != null) {
+        this.preferencesAppearanceBox = new JComboBox<>(AppearanceMode.values());
+        this.preferencesAppearanceBox.setSelectedItem(preferencesManager.effectiveAppearanceChoice());
+        this.preferencesAppearanceBox.addActionListener(e -> {
+            AppearanceMode chosen = (AppearanceMode) preferencesAppearanceBox.getSelectedItem();
+            if (chosen != null && chosen != preferencesManager.effectiveAppearanceChoice()) {
                 preferencesManager.saveLocalDesktopOverride(
-                    preferencesManager.effectiveAppearanceChoice(),
-                    new BigDecimal(raw),
+                    chosen,
+                    preferencesManager.effectiveTextScalePercent(),
                     null
                 );
                 refreshThemeAndScale();
             }
         });
+
+        this.preferencesScaleBox = new JComboBox<>(
+            new String[]{"75", "87.5", "100", "112.5", "125", "150", "175", "200"}
+        );
+        this.preferencesScaleBox.setSelectedItem(
+            preferencesManager.effectiveTextScalePercent().stripTrailingZeros().toPlainString()
+        );
+        this.preferencesScaleBox.addActionListener(e -> {
+            String raw = (String) preferencesScaleBox.getSelectedItem();
+            if (raw != null) {
+                BigDecimal chosenScale = new BigDecimal(raw);
+                if (chosenScale.compareTo(preferencesManager.effectiveTextScalePercent()) != 0) {
+                    preferencesManager.saveLocalDesktopOverride(
+                        preferencesManager.effectiveAppearanceChoice(),
+                        chosenScale,
+                        null
+                    );
+                    refreshThemeAndScale();
+                }
+            }
+        });
+
+        this.preferencesMaskingStatusLabel = new JLabel(
+            preferencesManager.isLocalAppearanceMaskingAccount()
+                ? "This desktop overrides My account"
+                : "Following My account defaults"
+        );
+        this.preferencesStatusLabel = new JLabel(preferencesManager.statusBanner());
 
         grid.add(new JLabel("Backend API Protocol (HTTPS / Loopback HTTP):"));
         grid.add(backendApiSchemeBox);
@@ -1923,17 +4025,15 @@ public final class MoneyCraftDesktopFrame {
         grid.add(new JLabel("Effective Backend API Endpoint:"));
         grid.add(backendApiEndpointBadge);
         grid.add(new JLabel("Appearance (System / Light / Dark):"));
-        grid.add(appearanceBox);
+        grid.add(preferencesAppearanceBox);
         grid.add(new JLabel("Interface Text Size (%):"));
-        grid.add(scaleBox);
+        grid.add(preferencesScaleBox);
         grid.add(new JLabel("Preference Scope Guidance:"));
         grid.add(new JLabel("My account follows you when you sign in. This desktop overrides locally."));
         grid.add(new JLabel("Local Override Masking Status:"));
-        grid.add(new JLabel(
-            preferencesManager.isLocalAppearanceMaskingAccount()
-                ? "This desktop overrides My account"
-                : "Following My account defaults"
-        ));
+        grid.add(preferencesMaskingStatusLabel);
+        grid.add(new JLabel("Preferences Sync Status:"));
+        grid.add(preferencesStatusLabel);
         panel.add(grid, BorderLayout.NORTH);
 
         JPanel actions = new JPanel(new FlowLayout(FlowLayout.RIGHT, 8, 0));
@@ -1962,20 +4062,7 @@ public final class MoneyCraftDesktopFrame {
             "Save to My Account",
             StateTokenRole.ACTION_PRIMARY
         );
-        saveAccountBtn.addActionListener(e -> {
-            if (sessionCoordinator != null) {
-                preferencesManager.patchAccountPreferences(
-                    sessionCoordinator.apiClient(),
-                    new UiPreferencesEnvelopeDto.PatchChanges(
-                        preferencesManager.effectiveAppearanceChoice(),
-                        preferencesManager.effectiveTextScalePercent(),
-                        null
-                    ),
-                    UUID.randomUUID()
-                );
-            }
-            statusBannerLabel.setText("Saved preferences to My account");
-        });
+        saveAccountBtn.addActionListener(e -> savePreferencesToAccountAsync());
         JButton keyboardBtn = theme.createStyledActionButton(
             "Keyboard Settings [Ctrl+,]",
             StateTokenRole.ACTION_SECONDARY
@@ -1987,6 +4074,85 @@ public final class MoneyCraftDesktopFrame {
         actions.add(keyboardBtn);
         panel.add(actions, BorderLayout.SOUTH);
         return panel;
+    }
+
+    public void savePreferencesToAccountAsync() {
+        if (sessionCoordinator == null) {
+            statusBannerLabel.setText("Saved preferences locally (offline mode)");
+            return;
+        }
+        UiPreferencesEnvelopeDto.PatchChanges changes = new UiPreferencesEnvelopeDto.PatchChanges(
+            preferencesManager.effectiveAppearanceChoice(),
+            preferencesManager.effectiveTextScalePercent(),
+            preferencesManager.effectiveKeyboardWireValue()
+        );
+        statusBannerLabel.setText("Saving preferences to My account...");
+        preferencesManager.patchAccountPreferencesAsync(
+            sessionCoordinator.apiClient(),
+            changes,
+            UUID.randomUUID(),
+            () -> {
+                Optional<DesktopPreferencesManager.ConflictDetails> conflict = preferencesManager.lastConflict();
+                if (conflict.isPresent()) {
+                    openPreferencesConflictModal(conflict.get());
+                } else {
+                    refreshThemeAndScale();
+                    statusBannerLabel.setText(preferencesManager.statusBanner());
+                }
+            }
+        );
+    }
+
+    public long openPreferencesConflictModal(DesktopPreferencesManager.ConflictDetails conflict) {
+        String fieldsText = conflict.conflictingFields().isEmpty()
+            ? "appearance / scale / keyboard"
+            : String.join(", ", conflict.conflictingFields());
+        JPanel body = new JPanel(new GridLayout(3, 1, 6, 4));
+        body.setBackground(BrandSwingTheme.WHITE);
+        body.setBorder(BorderFactory.createEmptyBorder(8, 12, 8, 12));
+        body.add(new JLabel("Another session updated your account preferences (HTTP 412)."));
+        body.add(new JLabel("Conflicting fields: " + fieldsText + " (Server revision: " + conflict.serverRevision() + ")"));
+        body.add(new JLabel("Choose Reload latest [R] to accept server values or Re-apply my changes [A]."));
+
+        List<ModalActionSpec> specs = List.of(
+            new ModalActionSpec(
+                "preferences.conflict", "en-GB", "preferences.reloadLatest", "Reload latest", 'r', 'R',
+                KeyStroke.getKeyStroke("ctrl shift R"), StateTokenRole.ACTION_PRIMARY,
+                "mc.icon.refresh", "authenticated", () -> true,
+                () -> {
+                    preferencesManager.reloadLatestFromConflict();
+                    refreshThemeAndScale();
+                    statusBannerLabel.setText("Reloaded latest account preferences");
+                    closeModal("preferences.conflict");
+                }
+            ),
+            new ModalActionSpec(
+                "preferences.conflict", "en-GB", "preferences.reapplyMine", "Re-apply mine", 'a', 'A',
+                KeyStroke.getKeyStroke("ctrl shift A"), StateTokenRole.ACTION_SECONDARY,
+                "mc.icon.save-document", "authenticated", () -> sessionCoordinator != null,
+                () -> {
+                    if (sessionCoordinator != null) {
+                        preferencesManager.reapplyProposedChangesAfterConflictAsync(
+                            sessionCoordinator.apiClient(),
+                            () -> {
+                                refreshThemeAndScale();
+                                statusBannerLabel.setText(preferencesManager.statusBanner());
+                                closeModal("preferences.conflict");
+                            }
+                        );
+                    } else {
+                        closeModal("preferences.conflict");
+                    }
+                }
+            ),
+            new ModalActionSpec(
+                "preferences.conflict", "en-GB", "editor.close", "Close", 'c', 'C',
+                KeyStroke.getKeyStroke("ctrl shift C"), StateTokenRole.ACTION_SECONDARY,
+                "mc.icon.close", "authenticated", () -> true,
+                () -> closeModal("preferences.conflict")
+            )
+        );
+        return openModal("preferences.conflict", "Account Preferences Conflict (412)", body, specs);
     }
 
     private JPanel buildDeviceConsolePanel() {
@@ -2331,20 +4497,54 @@ public final class MoneyCraftDesktopFrame {
     }
 
     public long openContextDateDialogModal(LocalDate dateToApply) {
-        LocalDate resolved = dateToApply == null ? activeContextDate : dateToApply;
+        LocalDate initial = dateToApply == null ? activeContextDate : dateToApply;
+        this.contextDateInputField = new JTextField(initial.toString(), 16);
+        this.contextDateErrorLabel = new JLabel(" ");
+        this.contextDateErrorLabel.setForeground(BrandSwingTheme.ERROR);
+
+        Runnable applyDate = () -> {
+            LocalDate parsed = parseFlexibleLocalDate(contextDateInputField.getText());
+            if (parsed == null) {
+                contextDateErrorLabel.setText("Invalid date. Use YYYY-MM-DD, DD-MM-YYYY, or DD-MMM-YYYY.");
+                statusBannerLabel.setText("Invalid date format: " + contextDateInputField.getText());
+                return;
+            }
+            this.activeContextDate = parsed;
+            if (sessionCoordinator != null) {
+                sessionCoordinator.setActiveVoucherDate(parsed);
+            }
+            contextDateErrorLabel.setText(" ");
+            statusBannerLabel.setText("Date applied: " + parsed);
+            closeModal("context.dateDialog");
+            refreshActiveViewAfterDateOrPeriodChange();
+        };
+
+        this.contextDateInputField.addKeyListener(new KeyAdapter() {
+            @Override
+            public void keyPressed(KeyEvent e) {
+                if (e.getKeyCode() == KeyEvent.VK_ENTER) {
+                    applyDate.run();
+                    e.consume();
+                }
+            }
+        });
+
+        JPanel body = new JPanel(new GridLayout(3, 2, 8, 6));
+        body.setBackground(BrandSwingTheme.WHITE);
+        body.setBorder(BorderFactory.createEmptyBorder(8, 12, 8, 12));
+        body.add(new JLabel("Current Working Date (F2):"));
+        body.add(contextDateInputField);
+        body.add(new JLabel("Accepted Formats:"));
+        body.add(new JLabel("YYYY-MM-DD, DD-MM-YYYY, DD/MM/YYYY, DD-MMM-YYYY"));
+        body.add(new JLabel("Validation:"));
+        body.add(contextDateErrorLabel);
+
         List<ModalActionSpec> specs = List.of(
             new ModalActionSpec(
                 "context.dateDialog", "en-GB", "context.applyDate", "Apply", 'a', 'A',
                 KeyStroke.getKeyStroke("ctrl shift A"), StateTokenRole.ACTION_PRIMARY,
                 "mc.icon.calendar", "company.read", () -> true,
-                () -> {
-                    this.activeContextDate = resolved;
-                    if (sessionCoordinator != null) {
-                        sessionCoordinator.setActiveVoucherDate(resolved);
-                    }
-                    statusBannerLabel.setText("Date applied: " + resolved);
-                    closeModal("context.dateDialog");
-                }
+                applyDate
             ),
             new ModalActionSpec(
                 "context.dateDialog", "en-GB", "editor.close", "Close", 'c', 'C',
@@ -2353,25 +4553,75 @@ public final class MoneyCraftDesktopFrame {
                 () -> closeModal("context.dateDialog")
             )
         );
-        return openModal("context.dateDialog", "Change Accounting Date / Period [F2 / Alt+F2]", specs);
+        this.activeModalAcceptHandler = applyDate;
+        long gen = openModal("context.dateDialog", "Change Accounting Date [F2]", body, specs);
+        contextDateInputField.requestFocusInWindow();
+        return gen;
     }
 
     public long openReportFiltersModal(LocalDate fromDate, LocalDate toDate, Runnable onApply) {
-        LocalDate resolvedFrom = fromDate == null ? activeReportFromDate : fromDate;
-        LocalDate resolvedTo = toDate == null ? activeReportToDate : toDate;
+        LocalDate initialFrom = fromDate == null ? activeReportFromDate : fromDate;
+        LocalDate initialTo = toDate == null ? activeReportToDate : toDate;
+        this.reportFromDateInputField = new JTextField(initialFrom.toString(), 14);
+        this.reportToDateInputField = new JTextField(initialTo.toString(), 14);
+        this.reportPeriodErrorLabel = new JLabel(" ");
+        this.reportPeriodErrorLabel.setForeground(BrandSwingTheme.ERROR);
+
+        Runnable applyPeriod = () -> {
+            LocalDate parsedFrom = parseFlexibleLocalDate(reportFromDateInputField.getText());
+            LocalDate parsedTo = parseFlexibleLocalDate(reportToDateInputField.getText());
+            if (parsedFrom == null || parsedTo == null) {
+                reportPeriodErrorLabel.setText("Invalid From or To date. Use YYYY-MM-DD or DD-MM-YYYY.");
+                statusBannerLabel.setText("Invalid period date input");
+                return;
+            }
+            if (parsedTo.isBefore(parsedFrom)) {
+                reportPeriodErrorLabel.setText("Period To date (" + parsedTo + ") cannot precede From date (" + parsedFrom + ").");
+                statusBannerLabel.setText("Invalid period: To date is before From date");
+                return;
+            }
+            this.activeReportFromDate = parsedFrom;
+            this.activeReportToDate = parsedTo;
+            if (sessionCoordinator != null) {
+                sessionCoordinator.setActivePeriod(parsedFrom, parsedTo);
+            }
+            reportPeriodErrorLabel.setText(" ");
+            if (onApply != null) {
+                onApply.run();
+            }
+            statusBannerLabel.setText("Period applied: " + parsedFrom + " .. " + parsedTo);
+            closeModal("report.filters");
+            refreshActiveViewAfterDateOrPeriodChange();
+        };
+
+        KeyAdapter enterApplies = new KeyAdapter() {
+            @Override
+            public void keyPressed(KeyEvent e) {
+                if (e.getKeyCode() == KeyEvent.VK_ENTER) {
+                    applyPeriod.run();
+                    e.consume();
+                }
+            }
+        };
+        this.reportFromDateInputField.addKeyListener(enterApplies);
+        this.reportToDateInputField.addKeyListener(enterApplies);
+
+        JPanel body = new JPanel(new GridLayout(3, 2, 8, 6));
+        body.setBackground(BrandSwingTheme.WHITE);
+        body.setBorder(BorderFactory.createEmptyBorder(8, 12, 8, 12));
+        body.add(new JLabel("Period From [Alt+F2]:"));
+        body.add(reportFromDateInputField);
+        body.add(new JLabel("Period To:"));
+        body.add(reportToDateInputField);
+        body.add(new JLabel("Validation:"));
+        body.add(reportPeriodErrorLabel);
+
         List<ModalActionSpec> specs = List.of(
             new ModalActionSpec(
                 "report.filters", "en-GB", "report.applyFilters", "Apply", 'a', 'A',
                 KeyStroke.getKeyStroke("ctrl shift F"), StateTokenRole.ACTION_PRIMARY,
                 "mc.icon.filter", "report.read", () -> true,
-                () -> {
-                    this.activeReportFromDate = resolvedFrom;
-                    this.activeReportToDate = resolvedTo;
-                    if (onApply != null) {
-                        onApply.run();
-                    }
-                    closeModal("report.filters");
-                }
+                applyPeriod
             ),
             new ModalActionSpec(
                 "report.filters", "en-GB", "report.clearFilters", "Clear", 'l', 'L',
@@ -2380,6 +4630,12 @@ public final class MoneyCraftDesktopFrame {
                 () -> {
                     this.activeReportFromDate = LocalDate.of(2026, 4, 1);
                     this.activeReportToDate = LocalDate.of(2027, 3, 31);
+                    this.reportFromDateInputField.setText("2026-04-01");
+                    this.reportToDateInputField.setText("2027-03-31");
+                    this.reportPeriodErrorLabel.setText(" ");
+                    if (sessionCoordinator != null) {
+                        sessionCoordinator.setActivePeriod(activeReportFromDate, activeReportToDate);
+                    }
                     statusBannerLabel.setText("Report filters reset to period bounds");
                 }
             ),
@@ -2390,7 +4646,23 @@ public final class MoneyCraftDesktopFrame {
                 () -> closeModal("report.filters")
             )
         );
-        return openModal("report.filters", "Report Period & Filter Bounds", specs);
+        this.activeModalAcceptHandler = applyPeriod;
+        long gen = openModal("report.filters", "Change Period & Report Filter Bounds [Alt+F2]", body, specs);
+        reportFromDateInputField.requestFocusInWindow();
+        return gen;
+    }
+
+    private void refreshActiveViewAfterDateOrPeriodChange() {
+        if (VIEW_TRIAL_BALANCE.equals(activeViewName)) {
+            loadTrialBalanceFromServerIfConnected();
+        } else if (VIEW_DAY_BOOK.equals(activeViewName)) {
+            loadDayBookFromServerIfConnected();
+        } else if (VIEW_REPORTS_EXPLORER.equals(activeViewName)) {
+            reportsExplorerPanel.loadRouteFromServerIfConnected(
+                reportsExplorerPanel.currentRoute(),
+                this::loadTrialBalanceFromServerIfConnected
+            );
+        }
     }
 
     public long openReportOutputModal(Runnable onPrint, Runnable onExportPdf) {
@@ -2519,24 +4791,152 @@ public final class MoneyCraftDesktopFrame {
     }
 
     public long openKeyboardSettingsModal() {
+        KeyboardPreferenceState current = commandRegistry.preferenceState();
+        this.keyboardModeComboBox = new JComboBox<>(ShortcutMode.values());
+        this.keyboardModeComboBox.setSelectedItem(current.mode());
+        this.keyboardProfileComboBox = new JComboBox<>(new String[]{
+            "mc-swing-default-en-gb"
+        });
+        this.keyboardProfileComboBox.setSelectedItem(
+            current.qualifiedProfileId() != null ? current.qualifiedProfileId() : "mc-swing-default-en-gb"
+        );
+        this.keyboardOverrideCommandBox = new JComboBox<>(new String[]{
+            "editor.dirty::journal.saveDraft",
+            "journal.approveConfirm::journal.approve",
+            "journal.postConfirm::journal.post",
+            "editor.dirty::editor.discard",
+            "company.pick::company.open",
+            "ledger.lookup::ledger.create",
+            "ledger.create::ledger.save",
+            "company.configure::company.configure",
+            "f11.companyFeatures::company.features",
+            "search.smartFind::smartFind.toggleScope"
+        });
+        this.keyboardOverrideChordField = new JTextField(16);
+        this.keyboardModalWedgeCheckBox = new JCheckBox(
+            "Suppress character-only modal shortcuts during unframed barcode wedge workflow",
+            commandRegistry.isUnframedWedgeScannerActive()
+        );
+        this.keyboardModalWedgeCheckBox.setBackground(BrandSwingTheme.WHITE);
+        this.keyboardSettingsErrorLabel = new JLabel(" ");
+        this.keyboardSettingsErrorLabel.setForeground(BrandSwingTheme.ERROR);
+
+        Runnable applyKeyboardSettings = () -> {
+            ShortcutMode chosenMode = (ShortcutMode) keyboardModeComboBox.getSelectedItem();
+            if (chosenMode == null) {
+                chosenMode = ShortcutMode.CHARACTER;
+            }
+            String chosenProfile = String.valueOf(keyboardProfileComboBox.getSelectedItem());
+            boolean wedgeActive = keyboardModalWedgeCheckBox.isSelected();
+            Map<String, KeyStroke> overrides = new LinkedHashMap<>(commandRegistry.preferenceState().modifierOverrides());
+            String customChord = keyboardOverrideChordField.getText() == null
+                ? ""
+                : keyboardOverrideChordField.getText().trim();
+            if (!customChord.isEmpty()) {
+                KeyStroke parsedStroke = KeyStroke.getKeyStroke(customChord);
+                if (parsedStroke == null) {
+                    keyboardSettingsErrorLabel.setText("Invalid Swing KeyStroke syntax: " + customChord);
+                    return;
+                }
+                try {
+                    DesktopPreferencesManager.formatCanonicalSwingChord(parsedStroke);
+                } catch (IllegalArgumentException ex) {
+                    keyboardSettingsErrorLabel.setText(ex.getMessage());
+                    return;
+                }
+                String selectedTarget = String.valueOf(keyboardOverrideCommandBox.getSelectedItem());
+                String[] targetParts = selectedTarget.split("::", 2);
+                String targetContext = targetParts.length == 2
+                    ? targetParts[0]
+                    : canonicalContextForOverrideCommand(selectedTarget);
+                String targetCommand = targetParts.length == 2 ? targetParts[1] : selectedTarget;
+                overrides.put(KeyboardPreferenceState.overrideKey(targetContext, targetCommand), parsedStroke);
+            }
+            String effectiveProfileId = chosenMode == ShortcutMode.MODIFIER ? chosenProfile : null;
+            KeyboardPreferenceState updated = new KeyboardPreferenceState(
+                1,
+                commandRegistry.preferenceState().ownerPrincipalId(),
+                chosenMode,
+                "en-GB",
+                effectiveProfileId,
+                Map.copyOf(overrides)
+            );
+            try {
+                commandRegistry.applyPreferences(updated);
+            } catch (RuntimeException ex) {
+                keyboardSettingsErrorLabel.setText(extractErrorMessage(ex));
+                return;
+            }
+            commandRegistry.setUnframedWedgeScannerActive(wedgeActive);
+            wedgeScannerToggle.setSelected(wedgeActive);
+            List<UiPreferencesV2Dto.KeyboardOverrideEntry> wireOverrides = new ArrayList<>();
+            for (Map.Entry<String, KeyStroke> entry : overrides.entrySet()) {
+                String[] parts = entry.getKey().split("::", 2);
+                String cmd = parts.length == 2 ? parts[1] : entry.getKey();
+                String ctx = parts.length == 2 && !"modal".equals(parts[0])
+                    ? parts[0]
+                    : canonicalContextForOverrideCommand(cmd);
+                String canonicalChord = DesktopPreferencesManager.formatCanonicalSwingChord(entry.getValue());
+                wireOverrides.add(new UiPreferencesV2Dto.KeyboardOverrideEntry(ctx, cmd, canonicalChord));
+            }
+            UiPreferencesV2Dto.KeyboardWireValue wireKeyboard = new UiPreferencesV2Dto.KeyboardWireValue(
+                1,
+                chosenMode,
+                "en-GB",
+                effectiveProfileId,
+                wireOverrides
+            );
+            preferencesManager.saveLocalDesktopOverride(
+                preferencesManager.effectiveAppearanceChoice(),
+                preferencesManager.effectiveTextScalePercent(),
+                wireKeyboard
+            );
+            keyboardSettingsErrorLabel.setText(" ");
+            statusBannerLabel.setText(
+                "Keyboard settings applied (" + chosenMode + ", profile=" + effectiveProfileId + ", wedge=" + wedgeActive + ")"
+            );
+            closeModal("keyboard.settings");
+        };
+
+        JPanel body = new JPanel(new GridLayout(6, 2, 8, 6));
+        body.setBackground(BrandSwingTheme.WHITE);
+        body.setBorder(BorderFactory.createEmptyBorder(8, 12, 8, 12));
+        body.add(new JLabel("Modal Shortcut Mode (CHARACTER / MODIFIER / OFF):"));
+        body.add(keyboardModeComboBox);
+        body.add(new JLabel("Shortcut Profile:"));
+        body.add(keyboardProfileComboBox);
+        body.add(new JLabel("Override Command:"));
+        body.add(keyboardOverrideCommandBox);
+        body.add(new JLabel("Custom KeyStroke (optional, e.g. 'ctrl shift S'):"));
+        body.add(keyboardOverrideChordField);
+        body.add(new JLabel("Barcode Wedge Safety:"));
+        body.add(keyboardModalWedgeCheckBox);
+        body.add(new JLabel("Validation:"));
+        body.add(keyboardSettingsErrorLabel);
+
         List<ModalActionSpec> specs = List.of(
             new ModalActionSpec(
                 "keyboard.settings", "en-GB", "keyboard.apply", "Apply", 'a', 'A',
                 KeyStroke.getKeyStroke("ctrl shift A"), StateTokenRole.ACTION_PRIMARY,
                 null, "public", () -> true,
-                () -> {
-                    statusBannerLabel.setText("Keyboard settings applied");
-                    closeModal("keyboard.settings");
-                }
+                applyKeyboardSettings
             ),
             new ModalActionSpec(
                 "keyboard.settings", "en-GB", "keyboard.defaults", "Reset defaults", 'd', 'D',
                 KeyStroke.getKeyStroke("ctrl shift D"), StateTokenRole.ACTION_SECONDARY,
                 null, "public", () -> true,
                 () -> {
-                    commandRegistry.applyPreferences(
-                        KeyboardPreferenceState.defaults(commandRegistry.preferenceState().ownerPrincipalId())
+                    KeyboardPreferenceState defaults = KeyboardPreferenceState.defaults(
+                        commandRegistry.preferenceState().ownerPrincipalId()
                     );
+                    commandRegistry.applyPreferences(defaults);
+                    commandRegistry.setUnframedWedgeScannerActive(false);
+                    keyboardModeComboBox.setSelectedItem(defaults.mode());
+                    keyboardProfileComboBox.setSelectedItem("mc-swing-default-en-gb");
+                    keyboardOverrideChordField.setText("");
+                    keyboardModalWedgeCheckBox.setSelected(false);
+                    wedgeScannerToggle.setSelected(false);
+                    keyboardSettingsErrorLabel.setText(" ");
                     statusBannerLabel.setText("Keyboard preferences reset to defaults");
                 }
             ),
@@ -2547,23 +4947,306 @@ public final class MoneyCraftDesktopFrame {
                 () -> closeModal("keyboard.settings")
             )
         );
-        return openModal("keyboard.settings", "Keyboard Mode & Shortcut Remapping", specs);
+        this.activeModalAcceptHandler = applyKeyboardSettings;
+        return openModal("keyboard.settings", "Keyboard Mode & Shortcut Remapping", body, specs);
     }
 
-    public long openCommandsMenuModal() {
+    public long openSmartFindModal() {
+        this.smartFindSearchField = new JTextField(28);
+        this.smartFindResultsModel = new DefaultListModel<>();
+        this.smartFindResultsList = new JList<>(smartFindResultsModel);
+        this.smartFindResultsList.setSelectionMode(ListSelectionModel.SINGLE_SELECTION);
+        this.smartFindResultsList.setVisibleRowCount(9);
+        this.smartFindScopeLabel = new JLabel(formatSmartFindScopeLabel());
+        this.smartFindScopeLabel.setForeground(BrandSwingTheme.FOLD);
+
+        this.smartFindSearchField.getDocument().addDocumentListener(new SimpleDocumentListener(
+            () -> executeSmartFindQuery(smartFindSearchField.getText())
+        ));
+        this.smartFindSearchField.addKeyListener(new KeyAdapter() {
+            @Override
+            public void keyPressed(KeyEvent e) {
+                if (e.getKeyCode() == KeyEvent.VK_DOWN) {
+                    moveListSelection(smartFindResultsList, 1);
+                    e.consume();
+                } else if (e.getKeyCode() == KeyEvent.VK_UP) {
+                    moveListSelection(smartFindResultsList, -1);
+                    e.consume();
+                } else if (e.getKeyCode() == KeyEvent.VK_ENTER) {
+                    activateSelectedSmartFindHit();
+                    e.consume();
+                } else if (e.getKeyCode() == KeyEvent.VK_S && e.isAltDown()) {
+                    toggleSmartFindScope();
+                    e.consume();
+                }
+            }
+        });
+        this.smartFindResultsList.addKeyListener(new KeyAdapter() {
+            @Override
+            public void keyPressed(KeyEvent e) {
+                if (e.getKeyCode() == KeyEvent.VK_ENTER) {
+                    activateSelectedSmartFindHit();
+                    e.consume();
+                }
+            }
+        });
+
+        JPanel body = new JPanel(new BorderLayout(6, 6));
+        body.setBackground(BrandSwingTheme.WHITE);
+        body.setBorder(BorderFactory.createEmptyBorder(6, 10, 6, 10));
+        JPanel top = new JPanel(new BorderLayout(6, 4));
+        top.setBackground(BrandSwingTheme.WHITE);
+        top.add(new JLabel("SmartFind:"), BorderLayout.WEST);
+        top.add(smartFindSearchField, BorderLayout.CENTER);
+        top.add(smartFindScopeLabel, BorderLayout.SOUTH);
+        body.add(top, BorderLayout.NORTH);
+        body.add(new JScrollPane(smartFindResultsList), BorderLayout.CENTER);
+
+        List<ModalActionSpec> specs = List.of(
+            new ModalActionSpec(
+                "search.smartFind", "en-GB", "screen.accept", "Open", 'o', 'O',
+                KeyStroke.getKeyStroke("ctrl shift O"), StateTokenRole.ACTION_PRIMARY,
+                "mc.icon.search", "authenticated", () -> !smartFindHits.isEmpty(),
+                this::activateSelectedSmartFindHit
+            ),
+            new ModalActionSpec(
+                "search.smartFind", "en-GB", "smartFind.toggleScope", "Toggle Scope [Alt+S]", 's', 'S',
+                KeyStroke.getKeyStroke("alt shift S"), StateTokenRole.ACTION_SECONDARY,
+                "mc.icon.filter", "authenticated", () -> true,
+                this::toggleSmartFindScope
+            ),
+            new ModalActionSpec(
+                "search.smartFind", "en-GB", "editor.close", "Close", 'c', 'C',
+                KeyStroke.getKeyStroke("ctrl shift C"), StateTokenRole.ACTION_SECONDARY,
+                "mc.icon.close", "authenticated", () -> true,
+                () -> closeModal("search.smartFind")
+            )
+        );
+        this.activeModalAcceptHandler = this::activateSelectedSmartFindHit;
+        long gen = openModal("search.smartFind", "SmartFind Global Search [Alt+F / Ctrl+F]", body, specs);
+        executeSmartFindQuery("");
+        smartFindSearchField.requestFocusInWindow();
+        return gen;
+    }
+
+    public void toggleSmartFindScope() {
+        this.smartFindScope = "ACTIVE".equals(smartFindScope) ? "ALL_OPEN_COMPANIES" : "ACTIVE";
+        if (smartFindScopeLabel != null) {
+            smartFindScopeLabel.setText(formatSmartFindScopeLabel());
+        }
+        String query = smartFindSearchField != null ? smartFindSearchField.getText() : "";
+        executeSmartFindQuery(query);
+        statusBannerLabel.setText("SmartFind scope: " + smartFindScope);
+    }
+
+    private String formatSmartFindScopeLabel() {
+        return "ACTIVE".equals(smartFindScope)
+            ? "Scope: Active Company [Press Alt+S for All Open Companies]"
+            : "Scope: All Open Companies [Press Alt+S for Active Company]";
+    }
+
+    public void executeSmartFindQuery(String rawQuery) {
+        String query = rawQuery == null ? "" : rawQuery.trim();
         if (sessionCoordinator != null && epochGuard.activeCompanyId() != null) {
             UUID cid = epochGuard.activeCompanyId();
             ContextEpochGuard.EpochSnapshot snap = epochGuard.captureSnapshot();
             DesktopApiClient.deliverOnEdtIfCurrent(
                 epochGuard,
                 snap,
-                sessionCoordinator.apiClient().smartFind(cid, "", 20),
-                node -> statusBannerLabel.setText("SmartFind indexed results ready"),
-                err -> { },
+                sessionCoordinator.apiClient().smartFind(cid, query, smartFindScope, 20),
+                node -> {
+                    List<SmartFindHit> parsed = parseSmartFindHits(node);
+                    populateSmartFindResults(parsed);
+                    statusBannerLabel.setText("SmartFind returned " + parsed.size() + " results (" + smartFindScope + ")");
+                },
+                err -> {
+                    populateSmartFindResults(buildOfflineSmartFindHits(query));
+                    statusBannerLabel.setText("SmartFind fallback (" + extractErrorMessage(err) + ")");
+                },
                 null
             );
+            return;
         }
+        populateSmartFindResults(buildOfflineSmartFindHits(query));
+    }
+
+    private List<SmartFindHit> parseSmartFindHits(JsonNode root) {
+        List<SmartFindHit> hits = new ArrayList<>();
+        if (root == null || root.isMissingNode() || root.isNull()) {
+            return hits;
+        }
+        JsonNode array = root.isArray() ? root : root.path("items");
+        if (!array.isArray()) {
+            array = root.path("results");
+        }
+        if (array.isArray()) {
+            for (JsonNode item : array) {
+                String entityType = item.path("entityType").asText(item.path("type").asText("RESULT"));
+                String title = item.path("name").asText(item.path("title").asText(item.path("label").asText("")));
+                String subtitle = item.path("subtitle").asText(item.path("code").asText(""));
+                String route = item.path("route").asText(item.path("deepLink").asText(""));
+                UUID companyId = null;
+                String companyIdRaw = item.path("companyId").asText("");
+                if (!companyIdRaw.isBlank()) {
+                    try {
+                        companyId = UUID.fromString(companyIdRaw);
+                    } catch (IllegalArgumentException ignored) {
+                        companyId = null;
+                    }
+                }
+                if (!title.isBlank()) {
+                    hits.add(new SmartFindHit(entityType, title, subtitle, route, companyId));
+                }
+            }
+        }
+        return hits;
+    }
+
+    private List<SmartFindHit> buildOfflineSmartFindHits(String query) {
+        String needle = query == null ? "" : query.trim().toLowerCase(Locale.ROOT);
+        List<SmartFindHit> all = new ArrayList<>();
+        all.add(new SmartFindHit("REPORT", "Trial Balance", "Accounting Report", "/app/reports/trial-balance", epochGuard.activeCompanyId()));
+        all.add(new SmartFindHit("REPORT", "Balance Sheet", "Financial Statement", "/app/reports/balance-sheet", epochGuard.activeCompanyId()));
+        all.add(new SmartFindHit("REPORT", "Day Book", "Voucher Register", "/app/daybook", epochGuard.activeCompanyId()));
+        all.add(new SmartFindHit("LEDGER", "Sales Account", "Direct Incomes", "/app/masters/ledgers", epochGuard.activeCompanyId()));
+        all.add(new SmartFindHit("LEDGER", "Cash", "Cash-in-Hand", "/app/masters/ledgers", epochGuard.activeCompanyId()));
+        all.add(new SmartFindHit("STATUTORY", "GSTR-1 Outward Supplies", "GST Return", "/app/gst/gstr-1", epochGuard.activeCompanyId()));
+        for (CompanyDto comp : loadedCompanies) {
+            all.add(new SmartFindHit("COMPANY", comp.legalName(), comp.code(), "/app/companies", comp.id()));
+        }
+        List<SmartFindHit> filtered = new ArrayList<>();
+        for (SmartFindHit hit : all) {
+            if (needle.isEmpty() || fuzzyMatches(hit.entityType() + " " + hit.title() + " " + hit.subtitle() + " " + hit.route(), needle)) {
+                filtered.add(hit);
+            }
+        }
+        return filtered;
+    }
+
+    private void populateSmartFindResults(List<SmartFindHit> hits) {
+        this.smartFindHits = List.copyOf(hits);
+        if (smartFindResultsModel != null) {
+            smartFindResultsModel.clear();
+            for (SmartFindHit hit : smartFindHits) {
+                String line = "[" + hit.entityType() + "] " + hit.title()
+                    + (hit.subtitle() != null && !hit.subtitle().isBlank() ? " — " + hit.subtitle() : "");
+                smartFindResultsModel.addElement(line);
+            }
+            if (!smartFindHits.isEmpty() && smartFindResultsList != null) {
+                smartFindResultsList.setSelectedIndex(0);
+            }
+        }
+    }
+
+    public boolean activateSelectedSmartFindHit() {
+        if (smartFindHits.isEmpty()) {
+            return false;
+        }
+        int idx = smartFindResultsList != null && smartFindResultsList.getSelectedIndex() >= 0
+            ? smartFindResultsList.getSelectedIndex()
+            : 0;
+        if (idx >= smartFindHits.size()) {
+            idx = 0;
+        }
+        SmartFindHit hit = smartFindHits.get(idx);
+        closeModal("search.smartFind");
+        navigateToSmartFindHit(hit);
+        return true;
+    }
+
+    private void navigateToSmartFindHit(SmartFindHit hit) {
+        if (hit.companyId() != null && !hit.companyId().equals(epochGuard.activeCompanyId())) {
+            loadedCompanies.stream()
+                .filter(c -> hit.companyId().equals(c.id()))
+                .findFirst()
+                .ifPresent(this::activateSelectedCompany);
+        }
+        String route = hit.route() == null ? "" : hit.route().toLowerCase(Locale.ROOT);
+        String type = hit.entityType() == null ? "" : hit.entityType().toUpperCase(Locale.ROOT);
+        if (route.contains("trial-balance")) {
+            showView(VIEW_TRIAL_BALANCE);
+            loadTrialBalanceFromServerIfConnected();
+        } else if (route.contains("balance-sheet")) {
+            reportsExplorerPanel.activateRoute("REPORT:BALANCE_SHEET", this::loadTrialBalanceFromServerIfConnected);
+            showView(VIEW_REPORTS_EXPLORER);
+        } else if (route.contains("daybook") || route.contains("day-book")) {
+            showView(VIEW_DAY_BOOK);
+            loadDayBookFromServerIfConnected();
+        } else if (route.contains("voucher") || "VOUCHER".equals(type)) {
+            showView(VIEW_VOUCHER_ENTRY);
+        } else if (route.contains("gst") || "STATUTORY".equals(type)) {
+            reportsExplorerPanel.activateRoute("STAT_REPORT:GSTR_1", this::loadTrialBalanceFromServerIfConnected);
+            showView(VIEW_REPORTS_EXPLORER);
+        } else if (route.contains("stock") || "STOCK_ITEM".equals(type)) {
+            mastersPanel.activateRoute("MASTER_ALTER:STOCK_ITEM");
+            showView(VIEW_MASTERS);
+        } else if (route.contains("group") || "GROUP".equals(type)) {
+            mastersPanel.activateRoute("MASTER_ALTER:GROUP");
+            showView(VIEW_MASTERS);
+        } else if (route.contains("ledger") || "LEDGER".equals(type)) {
+            mastersPanel.activateRoute("MASTER_ALTER:LEDGER");
+            showView(VIEW_MASTERS);
+        } else if (route.contains("compan") || "COMPANY".equals(type)) {
+            showView(VIEW_COMPANY_SELECTOR);
+        } else {
+            showView(VIEW_GATEWAY);
+        }
+        statusBannerLabel.setText("SmartFind navigated to " + hit.title() + " (" + hit.route() + ")");
+    }
+
+    public long openCommandsMenuModal() {
+        this.commandsMenuSearchField = new JTextField(28);
+        this.commandsMenuResultsModel = new DefaultListModel<>();
+        this.commandsMenuResultsList = new JList<>(commandsMenuResultsModel);
+        this.commandsMenuResultsList.setSelectionMode(ListSelectionModel.SINGLE_SELECTION);
+        this.commandsMenuResultsList.setVisibleRowCount(10);
+        refreshCommandsMenuList("");
+
+        this.commandsMenuSearchField.getDocument().addDocumentListener(new SimpleDocumentListener(
+            () -> refreshCommandsMenuList(commandsMenuSearchField.getText())
+        ));
+        this.commandsMenuSearchField.addKeyListener(new KeyAdapter() {
+            @Override
+            public void keyPressed(KeyEvent e) {
+                if (e.getKeyCode() == KeyEvent.VK_DOWN) {
+                    moveListSelection(commandsMenuResultsList, 1);
+                    e.consume();
+                } else if (e.getKeyCode() == KeyEvent.VK_UP) {
+                    moveListSelection(commandsMenuResultsList, -1);
+                    e.consume();
+                } else if (e.getKeyCode() == KeyEvent.VK_ENTER) {
+                    executeSelectedCommandPaletteEntry();
+                    e.consume();
+                }
+            }
+        });
+        this.commandsMenuResultsList.addKeyListener(new KeyAdapter() {
+            @Override
+            public void keyPressed(KeyEvent e) {
+                if (e.getKeyCode() == KeyEvent.VK_ENTER) {
+                    executeSelectedCommandPaletteEntry();
+                    e.consume();
+                }
+            }
+        });
+
+        JPanel body = new JPanel(new BorderLayout(6, 6));
+        body.setBackground(BrandSwingTheme.WHITE);
+        body.setBorder(BorderFactory.createEmptyBorder(6, 10, 6, 10));
+        JPanel top = new JPanel(new BorderLayout(6, 0));
+        top.setBackground(BrandSwingTheme.WHITE);
+        top.add(new JLabel("Command:"), BorderLayout.WEST);
+        top.add(commandsMenuSearchField, BorderLayout.CENTER);
+        body.add(top, BorderLayout.NORTH);
+        body.add(new JScrollPane(commandsMenuResultsList), BorderLayout.CENTER);
+
         List<ModalActionSpec> specs = List.of(
+            new ModalActionSpec(
+                "commands.menu", "en-GB", "screen.accept", "Run", 'r', 'R',
+                KeyStroke.getKeyStroke("ctrl shift R"), StateTokenRole.ACTION_PRIMARY,
+                "mc.icon.search", "authenticated", () -> !commandsMenuFiltered.isEmpty(),
+                this::executeSelectedCommandPaletteEntry
+            ),
             new ModalActionSpec(
                 "commands.menu", "en-GB", "editor.close", "Close", 'c', 'C',
                 KeyStroke.getKeyStroke("ctrl shift C"), StateTokenRole.ACTION_SECONDARY,
@@ -2571,7 +5254,71 @@ public final class MoneyCraftDesktopFrame {
                 () -> closeModal("commands.menu")
             )
         );
-        return openModal("commands.menu", "Searchable Command Palette & SmartFind", specs);
+        this.activeModalAcceptHandler = this::executeSelectedCommandPaletteEntry;
+        long gen = openModal("commands.menu", "Commands Menu — 13 Canonical Actions [Ctrl+K]", body, specs);
+        commandsMenuSearchField.requestFocusInWindow();
+        return gen;
+    }
+
+    private List<CommandPaletteEntry> buildCanonicalCommandsMenuEntries() {
+        boolean hasCompany = epochGuard.activeCompanyId() != null;
+        boolean inVoucher = VIEW_VOUCHER_ENTRY.equals(activeViewName);
+        return List.of(
+            new CommandPaletteEntry("nav.goTo", "Go To... [Alt+G]", () -> true, () -> openGoToLauncherModal(false)),
+            new CommandPaletteEntry("nav.switchTo", "Switch To... [Ctrl+G]", () -> true, () -> openGoToLauncherModal(true)),
+            new CommandPaletteEntry("search.smartFind", "SmartFind Global Search [Alt+F / Ctrl+F]", () -> true, this::openSmartFindModal),
+            new CommandPaletteEntry("context.date", "Change Working Date [F2]", () -> true, () -> openContextDateDialogModal(activeContextDate)),
+            new CommandPaletteEntry("context.period", "Change Accounting Period [Alt+F2]", () -> true, () -> openReportFiltersModal(activeReportFromDate, activeReportToDate, null)),
+            new CommandPaletteEntry("company.features", "F11: Company Features", () -> hasCompany || !loadedCompanies.isEmpty(), this::openF11CompanyFeaturesModal),
+            new CommandPaletteEntry("company.configure", "F12: Screen Configuration", () -> hasCompany || !loadedCompanies.isEmpty(), this::openF12ConfigureModal),
+            new CommandPaletteEntry("journal.saveDraft", "Save Voucher Draft [Ctrl+S]", () -> inVoucher, () -> submitVoucherSaveOrAccept(null, null, "journal.saveDraft")),
+            new CommandPaletteEntry("journal.approve", "Approve Voucher (Four-Eyes)", () -> inVoucher, () -> openApproveConfirmationModal(() -> statusBannerLabel.setText("Approved"))),
+            new CommandPaletteEntry("journal.post", "Post Voucher to Ledger", () -> inVoucher, () -> openPostConfirmationModal(() -> statusBannerLabel.setText("Posted"))),
+            new CommandPaletteEntry("report.output", "Print / Export Statement [Ctrl+P]", () -> true, () -> openReportOutputModal(this::executeDefaultPrintDispatch, this::executeDefaultPdfExportDispatch)),
+            new CommandPaletteEntry("keyboard.open", "Keyboard Settings & Remapping [Ctrl+,]", () -> true, this::openKeyboardSettingsModal),
+            new CommandPaletteEntry("company.shut", "Shut Active Company [Ctrl+F3]", () -> hasCompany, this::triggerShutActiveCompany)
+        );
+    }
+
+    private void refreshCommandsMenuList(String rawQuery) {
+        String needle = rawQuery == null ? "" : rawQuery.trim().toLowerCase(Locale.ROOT);
+        List<CommandPaletteEntry> matched = new ArrayList<>();
+        for (CommandPaletteEntry entry : buildCanonicalCommandsMenuEntries()) {
+            if (needle.isEmpty() || fuzzyMatches(entry.commandId() + " " + entry.label(), needle)) {
+                matched.add(entry);
+            }
+        }
+        this.commandsMenuFiltered = List.copyOf(matched);
+        if (commandsMenuResultsModel != null) {
+            commandsMenuResultsModel.clear();
+            for (CommandPaletteEntry entry : matched) {
+                String suffix = entry.enabledPredicate().getAsBoolean() ? "" : " (unavailable)";
+                commandsMenuResultsModel.addElement(entry.label() + suffix);
+            }
+            if (!matched.isEmpty() && commandsMenuResultsList != null) {
+                commandsMenuResultsList.setSelectedIndex(0);
+            }
+        }
+    }
+
+    public boolean executeSelectedCommandPaletteEntry() {
+        if (commandsMenuFiltered.isEmpty()) {
+            return false;
+        }
+        int idx = commandsMenuResultsList != null && commandsMenuResultsList.getSelectedIndex() >= 0
+            ? commandsMenuResultsList.getSelectedIndex()
+            : 0;
+        if (idx >= commandsMenuFiltered.size()) {
+            idx = 0;
+        }
+        CommandPaletteEntry entry = commandsMenuFiltered.get(idx);
+        if (!entry.enabledPredicate().getAsBoolean()) {
+            statusBannerLabel.setText("Command unavailable in current context: " + entry.label());
+            return false;
+        }
+        closeModal("commands.menu");
+        entry.handler().run();
+        return true;
     }
 
     private JButton createNavButton(String text, String targetView, StateTokenRole role) {
@@ -2582,7 +5329,7 @@ public final class MoneyCraftDesktopFrame {
 
     private void bindAllShellAndWorkflowShortcuts(JPanel shellContent) {
         Map<String, Runnable> h = new LinkedHashMap<>();
-        h.put("help.open", () -> openHelpForContext("HELP-110-001", activeViewName));
+        h.put("help.open", this::openContextualHelpForCurrentScreen);
         h.put("report.toggleDetailed", () -> {
             reportDetailedMode = !reportDetailedMode;
             reportDetailModeBadge.setText(reportDetailedMode ? "Detailed" : "Condensed");
@@ -2597,26 +5344,27 @@ public final class MoneyCraftDesktopFrame {
         });
         h.put("company.open", () -> showView(VIEW_COMPANY_SELECTOR));
         h.put("company.select", () -> showView(VIEW_COMPANY_SELECTOR));
-        h.put("company.shut", () -> {
-            epochGuard.onCompanySwitched(null);
-            showView(VIEW_COMPANY_SELECTOR);
-        });
+        h.put("company.shut", this::triggerShutActiveCompany);
         h.put("company.features", this::openF11CompanyFeaturesModal);
-        h.put("company.configure", () -> showView(VIEW_PREFERENCES_AND_HELP));
-        h.put("report.open", () -> triggerGoToOverlay(VIEW_TRIAL_BALANCE));
-        h.put("nav.switchTo", () -> triggerSwitchTo(VIEW_TRIAL_BALANCE));
-        h.put("search.smartFind", this::openCommandsMenuModal);
+        h.put("company.configure", this::openF12ConfigureModal);
+        h.put("nav.goTo", () -> openGoToLauncherModal(false));
+        h.put("nav.switchTo", () -> openGoToLauncherModal(true));
+        h.put("search.smartFind", this::openSmartFindModal);
+        h.put("commands.menu", this::openCommandsMenuModal);
+        h.put("shell.calculator", () -> statusBannerLabel.setText(
+            "Calculator [Ctrl+N / Alt+N] ready — last result: \u20B9 " + lastCalculatorResult
+        ));
         h.put("editor.close", this::handleEscapeKey);
         h.put("app.quitOrBack", this::handleEscapeKey);
 
         // Top Bar Alt+K/Y/Z/O/E/M/P dropdown triggers
-        h.put("menu.company", () -> lastOpenedTopMenu = "COMPANY");
-        h.put("menu.data", () -> lastOpenedTopMenu = "DATA");
-        h.put("menu.exchange", () -> lastOpenedTopMenu = "EXCHANGE");
-        h.put("menu.import", () -> lastOpenedTopMenu = "IMPORT");
-        h.put("menu.export", () -> lastOpenedTopMenu = "EXPORT");
-        h.put("menu.share", () -> lastOpenedTopMenu = "SHARE");
-        h.put("menu.print", () -> lastOpenedTopMenu = "PRINT");
+        h.put("menu.company", () -> openTopMenuDropdown("COMPANY"));
+        h.put("menu.data", () -> openTopMenuDropdown("DATA"));
+        h.put("menu.exchange", () -> openTopMenuDropdown("EXCHANGE"));
+        h.put("menu.import", () -> openTopMenuDropdown("IMPORT"));
+        h.put("menu.export", () -> openTopMenuDropdown("EXPORT"));
+        h.put("menu.share", () -> openTopMenuDropdown("SHARE"));
+        h.put("menu.print", () -> openTopMenuDropdown("PRINT"));
 
         // All voucher type & entry shortcuts (F4..F10, Alt+F5..F9, Ctrl+F5..F9, Ctrl+H/L/T/I/R/A/D, PageUp/Down)
         h.put("voucher.contra", () -> selectVoucherType("Contra"));
@@ -2769,7 +5517,6 @@ public final class MoneyCraftDesktopFrame {
         });
         h.put("journal.saveDraft", () -> submitVoucherSaveOrAccept(null, null, "journal.saveDraft"));
         h.put("voucher.accept", this::handleCtrlAAcceptActiveScreen);
-        h.put("ledger.save", this::handleCtrlAAcceptActiveScreen);
         h.put("device.captureScale", this::captureScaleReadingIntoVoucherLine);
         h.put("report.output", () -> openReportOutputModal(
             this::executeDefaultPrintDispatch,
@@ -2958,22 +5705,28 @@ public final class MoneyCraftDesktopFrame {
     }
 
     private void handleCtrlAAcceptActiveScreen() {
+        if (commandRegistry.activeModalContextId().isPresent()) {
+            if (activeModalAcceptHandler != null) {
+                activeModalAcceptHandler.run();
+            }
+            commandRegistry.markMutationCompleted("voucher.accept");
+            return;
+        }
         if (VIEW_COMPANY_CREATE.equals(activeViewName)) {
             submitCreateCompanyAndOpenF11Features(null);
             commandRegistry.markMutationCompleted("voucher.accept");
-            commandRegistry.markMutationCompleted("ledger.save");
+        } else if (VIEW_COMPANY_ALTER.equals(activeViewName)) {
+            submitAlterCompany();
+            commandRegistry.markMutationCompleted("voucher.accept");
         } else if (VIEW_MASTERS.equals(activeViewName)) {
             mastersPanel.submitActiveMasterCreateOrAlter();
             commandRegistry.markMutationCompleted("voucher.accept");
-            commandRegistry.markMutationCompleted("ledger.save");
         } else if (VIEW_REPORTS_EXPLORER.equals(activeViewName)
             && "EXCEPTION:APPROVAL_QUEUE".equals(reportsExplorerPanel.currentRoute())) {
             reportsExplorerPanel.executePrimaryDomainAction();
             commandRegistry.markMutationCompleted("voucher.accept");
-            commandRegistry.markMutationCompleted("ledger.save");
         } else {
             submitVoucherSaveOrAccept(null, null, "voucher.accept");
-            commandRegistry.markMutationCompleted("ledger.save");
         }
     }
 
@@ -3226,6 +5979,332 @@ public final class MoneyCraftDesktopFrame {
         reportsExplorerPanel.populateStatistics(stats);
     }
 
+    public JTable companyTable() {
+        return companyTable;
+    }
+
+    public JTextField createCompanyCodeField() {
+        return createCompanyCodeField;
+    }
+
+    public JTextField createCompanyNameField() {
+        return createCompanyNameField;
+    }
+
+    public JTextField createCompanyAddressField() {
+        return createCompanyAddressField;
+    }
+
+    public JComboBox<String> createCompanyStateComboBox() {
+        return createCompanyStateComboBox;
+    }
+
+    public JTextField createCompanyPincodeField() {
+        return createCompanyPincodeField;
+    }
+
+    public JTextField createCompanyTelephoneField() {
+        return createCompanyTelephoneField;
+    }
+
+    public JTextField createCompanyEmailField() {
+        return createCompanyEmailField;
+    }
+
+    public JTextField createCompanyPanField() {
+        return createCompanyPanField;
+    }
+
+    public JTextField createCompanyCinField() {
+        return createCompanyCinField;
+    }
+
+    public JTextField createCompanyFyFromField() {
+        return createCompanyFyFromField;
+    }
+
+    public JTextField createCompanyBooksFromField() {
+        return createCompanyBooksFromField;
+    }
+
+    public JLabel companyFormErrorLabel() {
+        return companyFormErrorLabel;
+    }
+
+    public JCheckBox f11MaintainAccountsCheckBox() {
+        return f11MaintainAccountsCheckBox;
+    }
+
+    public JCheckBox f11BillWiseCheckBox() {
+        return f11BillWiseCheckBox;
+    }
+
+    public JCheckBox f11CostCentresCheckBox() {
+        return f11CostCentresCheckBox;
+    }
+
+    public JCheckBox f11MaintainInventoryCheckBox() {
+        return f11MaintainInventoryCheckBox;
+    }
+
+    public JCheckBox f11InventoryIntegratedCheckBox() {
+        return f11InventoryIntegratedCheckBox;
+    }
+
+    public JCheckBox f11MultiplePriceLevelsCheckBox() {
+        return f11MultiplePriceLevelsCheckBox;
+    }
+
+    public JCheckBox f11BatchesCheckBox() {
+        return f11BatchesCheckBox;
+    }
+
+    public JCheckBox f11GstEnabledCheckBox() {
+        return f11GstEnabledCheckBox;
+    }
+
+    public JTextField f11GstinField() {
+        return f11GstinField;
+    }
+
+    public JTextField f11EWayBillThresholdField() {
+        return f11EWayBillThresholdField;
+    }
+
+    public JCheckBox f11TdsEnabledCheckBox() {
+        return f11TdsEnabledCheckBox;
+    }
+
+    public JCheckBox f11TcsEnabledCheckBox() {
+        return f11TcsEnabledCheckBox;
+    }
+
+    public JCheckBox f11PayrollEnabledCheckBox() {
+        return f11PayrollEnabledCheckBox;
+    }
+
+    public JCheckBox f11McaEditLogCheckBox() {
+        return f11McaEditLogCheckBox;
+    }
+
+    public JLabel f11ErrorLabel() {
+        return f11ErrorLabel;
+    }
+
+    public CompanyF12ConfigDto activeF12Config() {
+        return activeF12Config;
+    }
+
+    public Map<String, JCheckBox> f12CheckBoxes() {
+        return Collections.unmodifiableMap(f12CheckBoxes);
+    }
+
+    public JComboBox<String> f12ReportFormatBox() {
+        return f12ReportFormatBox;
+    }
+
+    public JComboBox<String> f12ScaleFactorBox() {
+        return f12ScaleFactorBox;
+    }
+
+    public JLabel f12ErrorLabel() {
+        return f12ErrorLabel;
+    }
+
+    public JTextField contextDateInputField() {
+        return contextDateInputField;
+    }
+
+    public JLabel contextDateErrorLabel() {
+        return contextDateErrorLabel;
+    }
+
+    public JTextField reportFromDateInputField() {
+        return reportFromDateInputField;
+    }
+
+    public JTextField reportToDateInputField() {
+        return reportToDateInputField;
+    }
+
+    public JLabel reportPeriodErrorLabel() {
+        return reportPeriodErrorLabel;
+    }
+
+    public int goToStackDepth() {
+        return goToStack.size();
+    }
+
+    public Component lastRestoredFocusComponent() {
+        return lastRestoredFocusComponent;
+    }
+
+    public JTextField goToSearchField() {
+        return goToSearchField;
+    }
+
+    public JList<String> goToResultsList() {
+        return goToResultsList;
+    }
+
+    public JTextField smartFindSearchField() {
+        return smartFindSearchField;
+    }
+
+    public JList<String> smartFindResultsList() {
+        return smartFindResultsList;
+    }
+
+    public String smartFindScope() {
+        return smartFindScope;
+    }
+
+    public JTextField commandsMenuSearchField() {
+        return commandsMenuSearchField;
+    }
+
+    public JList<String> commandsMenuResultsList() {
+        return commandsMenuResultsList;
+    }
+
+    public List<String> commandsMenuEntries() {
+        return commandsMenuFiltered.stream().map(CommandPaletteEntry::commandId).toList();
+    }
+
+    public JComboBox<ShortcutMode> keyboardModeComboBox() {
+        return keyboardModeComboBox;
+    }
+
+    public JComboBox<String> keyboardProfileComboBox() {
+        return keyboardProfileComboBox;
+    }
+
+    public JComboBox<String> keyboardOverrideCommandBox() {
+        return keyboardOverrideCommandBox;
+    }
+
+    public JTextField keyboardOverrideChordField() {
+        return keyboardOverrideChordField;
+    }
+
+    public JLabel keyboardSettingsErrorLabel() {
+        return keyboardSettingsErrorLabel;
+    }
+
+    public JCheckBox keyboardModalWedgeCheckBox() {
+        return keyboardModalWedgeCheckBox;
+    }
+
+    public boolean isGoToLauncherSwitchMode() {
+        return goToLauncherSwitchMode;
+    }
+
+    private static String canonicalContextForOverrideCommand(String commandId) {
+        if (commandId == null) {
+            return "keyboard.settings";
+        }
+        return switch (commandId) {
+            case "journal.saveDraft", "editor.discard", "editor.stay" -> "editor.dirty";
+            case "journal.approve" -> "journal.approveConfirm";
+            case "journal.post" -> "journal.postConfirm";
+            case "company.open" -> "company.pick";
+            case "company.features" -> "f11.companyFeatures";
+            case "company.configure" -> "company.configure";
+            case "ledger.create", "ledger.select" -> "ledger.lookup";
+            case "ledger.save" -> "ledger.create";
+            case "smartFind.toggleScope" -> "search.smartFind";
+            case "preferences.reloadLatest", "preferences.reapplyMine" -> "preferences.conflict";
+            case "print.configure" -> "print.configure";
+            default -> "keyboard.settings";
+        };
+    }
+
+    public JMenu topMenuByKey(String key) {
+        return key == null ? null : topMenusByKey.get(key.toUpperCase(Locale.ROOT));
+    }
+
+    public boolean isTopMenuDropdownOpen() {
+        return topMenuDropdownOpen;
+    }
+
+    public JPanel shellContentPanel() {
+        return shellContentPanel;
+    }
+
+    public MastersWorkbenchPanel mastersPanel() {
+        return mastersPanel;
+    }
+
+    private static LocalDate parseFlexibleLocalDate(String raw) {
+        if (raw == null || raw.isBlank()) {
+            return null;
+        }
+        String trimmed = raw.trim();
+        for (DateTimeFormatter fmt : FLEXIBLE_DATE_FORMATS) {
+            try {
+                return LocalDate.parse(trimmed, fmt);
+            } catch (DateTimeParseException ignored) {
+                // Try next accepted Tally/ISO date pattern
+            }
+        }
+        return null;
+    }
+
+    private static String nonNull(String value) {
+        return value == null ? "" : value;
+    }
+
+    private static String blankToNull(String value) {
+        if (value == null || value.isBlank()) {
+            return null;
+        }
+        return value.trim();
+    }
+
+    private static String extractErrorMessage(Throwable err) {
+        if (err == null) {
+            return "Unexpected error";
+        }
+        Throwable cause = err instanceof java.util.concurrent.CompletionException && err.getCause() != null
+            ? err.getCause()
+            : err;
+        if (cause instanceof ApiProblemException prob) {
+            return prob.errorCode() + " (" + prob.statusCode() + "): " + prob.title();
+        }
+        return cause.getMessage() != null ? cause.getMessage() : cause.getClass().getSimpleName();
+    }
+
+    private static boolean fuzzyMatches(String haystack, String needle) {
+        if (needle == null || needle.isEmpty()) {
+            return true;
+        }
+        String lowerHaystack = haystack == null ? "" : haystack.toLowerCase(Locale.ROOT);
+        if (lowerHaystack.contains(needle)) {
+            return true;
+        }
+        String[] tokens = needle.split("\\s+");
+        for (String token : tokens) {
+            if (!token.isEmpty() && !lowerHaystack.contains(token)) {
+                return false;
+            }
+        }
+        return true;
+    }
+
+    private static void moveListSelection(JList<?> list, int delta) {
+        if (list == null) {
+            return;
+        }
+        int size = list.getModel().getSize();
+        if (size <= 0) {
+            return;
+        }
+        int current = list.getSelectedIndex();
+        int next = current < 0 ? 0 : Math.max(0, Math.min(size - 1, current + delta));
+        list.setSelectedIndex(next);
+        list.ensureIndexIsVisible(next);
+    }
+
     private static String safeAmountText(BigDecimal val) {
         return val == null ? "0.00" : val.toPlainString();
     }
@@ -3241,13 +6320,68 @@ public final class MoneyCraftDesktopFrame {
 
     private record SavedGoToFrameState(
         String viewName,
+        String masterRoute,
+        String reportRoute,
         String ledgerText,
         String debitText,
         String creditText,
         String narrationText,
         boolean dirty,
-        String voucherType
+        String voucherType,
+        Component focusedComponent
     ) {
+    }
+
+    private record GoToDestination(
+        String id,
+        String category,
+        String label,
+        String keywords,
+        Runnable activator
+    ) {
+        String searchText() {
+            return category + " " + label + " " + keywords;
+        }
+    }
+
+    private record SmartFindHit(
+        String entityType,
+        String title,
+        String subtitle,
+        String route,
+        UUID companyId
+    ) {
+    }
+
+    private record CommandPaletteEntry(
+        String commandId,
+        String label,
+        BooleanSupplier enabledPredicate,
+        Runnable handler
+    ) {
+    }
+
+    private static final class SimpleDocumentListener implements DocumentListener {
+        private final Runnable onChange;
+
+        private SimpleDocumentListener(Runnable onChange) {
+            this.onChange = onChange;
+        }
+
+        @Override
+        public void insertUpdate(DocumentEvent e) {
+            onChange.run();
+        }
+
+        @Override
+        public void removeUpdate(DocumentEvent e) {
+            onChange.run();
+        }
+
+        @Override
+        public void changedUpdate(DocumentEvent e) {
+            onChange.run();
+        }
     }
 
     /**

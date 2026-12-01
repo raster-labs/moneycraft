@@ -35,6 +35,44 @@ describe('Phase 1 ERP Shell, Gateway & Company Hub Screens', () => {
       providers: [provideRouter(APP_ROUTES), provideHttpClient(), provideHttpClientTesting()],
     }).compileComponents();
 
+    const companyContext = TestBed.inject(CompanyContextStore);
+    companyContext.setCompanies(
+      [
+        {
+          id: 'cmp-gateway-mnemonic',
+          code: 'GW-01',
+          legalName: 'Gateway Test Co',
+          mailingName: 'Gateway Test Co',
+          countryCode: 'IN',
+          stateCode: '33',
+          pinCode: '600001',
+          baseCurrencyCode: 'INR',
+          currencySymbol: '₹',
+          currencyScale: 2,
+          financialYearFrom: '2025-04-01',
+          booksBeginningFrom: '2025-04-01',
+          lastEntryDate: null,
+          versionNo: 1,
+          features: {
+            maintainAccounts: true,
+            billWiseEnabled: true,
+            costCentresEnabled: false,
+            maintainInventory: true,
+            inventoryIntegrated: true,
+            gstEnabled: true,
+            multiGstinEnabled: false,
+            gstRegistrationType: 'REGULAR',
+            gstin: '33AABCM1234F1Z4',
+            gstr1Periodicity: 'MONTHLY',
+            gstEffectiveFrom: '2025-04-01',
+            tdsEnabled: false,
+            mcaEditLogEnforced: false,
+          },
+        },
+      ],
+      'cmp-gateway-mnemonic',
+    );
+
     const fixture = TestBed.createComponent(GatewayComponent);
     fixture.detectChanges();
 

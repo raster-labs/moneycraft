@@ -1243,31 +1243,38 @@ public class NativeOAuthPkceService {
         if (request == null) {
             return configuredBase;
         }
+        String ctx = normalizeContextPath(request);
         String scheme = request.getScheme();
         String host = request.getServerName();
         int port = request.getServerPort();
         if (scheme == null || host == null || host.isBlank()) {
-            return configuredBase;
+            return appendContextPathIfMissing(configuredBase, ctx);
         }
         boolean defaultPort = ("https".equalsIgnoreCase(scheme) && port == 443)
             || ("http".equalsIgnoreCase(scheme) && port == 80)
             || port <= 0;
         String candidateOrigin = scheme.toLowerCase(Locale.ROOT) + "://" + host
             + (defaultPort ? "" : ":" + port);
+        String candidateWithCtx = appendContextPathIfMissing(candidateOrigin, ctx);
 
-        if (candidateOrigin.equalsIgnoreCase(configuredBase)) {
-            return candidateOrigin;
+        if (candidateOrigin.equalsIgnoreCase(configuredBase)
+            || candidateWithCtx.equalsIgnoreCase(configuredBase)) {
+            return candidateWithCtx;
         }
         for (String allowed : properties.getWebauthn().getAllowedOrigins()) {
-            if (allowed != null && candidateOrigin.equalsIgnoreCase(stripTrailingSlash(allowed))) {
-                return candidateOrigin;
+            if (allowed != null) {
+                String trimmedAllowed = stripTrailingSlash(allowed);
+                if (candidateOrigin.equalsIgnoreCase(trimmedAllowed)
+                    || candidateWithCtx.equalsIgnoreCase(trimmedAllowed)) {
+                    return candidateWithCtx;
+                }
             }
         }
         if (("127.0.0.1".equals(host) || "localhost".equalsIgnoreCase(host))
             && ("http".equalsIgnoreCase(scheme) || "https".equalsIgnoreCase(scheme))) {
-            return candidateOrigin;
+            return candidateWithCtx;
         }
-        return configuredBase;
+        return appendContextPathIfMissing(configuredBase, ctx);
     }
 
     private NativeClientRow loadEnabledClient(String clientId) {
@@ -1370,12 +1377,47 @@ public class NativeOAuthPkceService {
         return URI.create(redirectUri.toString() + "?code=" + encodedCode + "&state=" + encodedState);
     }
 
-    private static String prefixContextPath(HttpServletRequest request, String relativePath) {
-        String ctx = request.getContextPath();
-        if (ctx == null || ctx.isBlank() || "/".equals(ctx)) {
-            return relativePath;
+    public static String prefixContextPath(HttpServletRequest request, String relativePath) {
+        String normalizedPath = (relativePath == null || relativePath.isBlank()) ? "/" : relativePath;
+        String ctx = normalizeContextPath(request);
+        if (ctx.isEmpty()) {
+            return normalizedPath;
         }
-        return ctx + relativePath;
+        if (normalizedPath.equals(ctx)
+            || normalizedPath.startsWith(ctx + "/")
+            || normalizedPath.startsWith(ctx + "?")) {
+            return normalizedPath;
+        }
+        if (!normalizedPath.startsWith("/")) {
+            return ctx + "/" + normalizedPath;
+        }
+        return ctx + normalizedPath;
+    }
+
+    private static String normalizeContextPath(HttpServletRequest request) {
+        if (request == null) {
+            return "";
+        }
+        String raw = request.getContextPath();
+        if (raw == null) {
+            return "";
+        }
+        String trimmed = stripTrailingSlash(raw);
+        if (trimmed.isEmpty()) {
+            return "";
+        }
+        return trimmed.startsWith("/") ? trimmed : "/" + trimmed;
+    }
+
+    private static String appendContextPathIfMissing(String baseOrigin, String normalizedCtx) {
+        if (normalizedCtx == null || normalizedCtx.isEmpty()) {
+            return baseOrigin;
+        }
+        String cleanBase = stripTrailingSlash(baseOrigin);
+        if (cleanBase.toLowerCase(Locale.ROOT).endsWith(normalizedCtx.toLowerCase(Locale.ROOT))) {
+            return cleanBase;
+        }
+        return cleanBase + normalizedCtx;
     }
 
     private static String stripTrailingSlash(String url) {

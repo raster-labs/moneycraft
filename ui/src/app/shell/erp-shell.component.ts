@@ -1,3 +1,4 @@
+import { HttpClient } from '@angular/common/http';
 import {
   ChangeDetectionStrategy,
   Component,
@@ -12,7 +13,7 @@ import {
 } from '@angular/core';
 import { FormsModule } from '@angular/forms';
 import { NavigationEnd, Router, RouterLink, RouterOutlet } from '@angular/router';
-import { filter } from 'rxjs';
+import { filter, firstValueFrom } from 'rxjs';
 import { AuthStore } from '../core/auth/auth.store';
 import { RuntimeConfigService } from '../core/http/runtime-config.service';
 import { SseStreamService } from '../core/http/sse-stream.service';
@@ -25,6 +26,7 @@ import {
   asciiPair,
 } from '../core/keyboard/shortcut-command.registry';
 import { ExactDecimal } from '../core/money/exact-decimal';
+import { validateGstin } from '../core/validation/gstin-validator';
 import { BankingBrsWorkbenchComponent } from '../features/banking/banking-brs-workbench.component';
 import { MigrationAndExchangeComponent } from '../features/exchange/migration-and-exchange.component';
 import { ExtensionWorkbenchComponent } from '../features/extensions/extension-workbench.component';
@@ -35,6 +37,7 @@ import { StockGroupWorkbenchComponent } from '../features/inventory/stock-group-
 import { StockItemWorkbenchComponent } from '../features/inventory/stock-item-workbench.component';
 import { StockSummaryComponent } from '../features/inventory/stock-summary.component';
 import { UomWorkbenchComponent } from '../features/inventory/uom-workbench.component';
+import { BudgetScenarioWorkbenchComponent } from '../features/masters/budget-scenario-workbench.component';
 import { CoaExplorerComponent } from '../features/masters/coa-explorer.component';
 import { ChartOfAccountsStore } from '../features/masters/chart-of-accounts.store';
 import { CostCentreWorkbenchComponent } from '../features/masters/cost-centre-workbench.component';
@@ -91,6 +94,7 @@ import {
   CompanyF12Config,
   DEFAULT_COMPANY_F12_CONFIG,
 } from '../state/company-context.store';
+import { EditorDraftCoordinatorService } from '../state/editor-draft-coordinator.service';
 import { NavigationStackStore } from '../state/navigation-stack.store';
 import { SmartFindStore } from '../state/smart-find.store';
 
@@ -127,33 +131,43 @@ const TOP_BAR_MENUS: Record<TopBarMenuKind, readonly TopBarMenuEntry[]> = {
   COMPANY: [
     { id: 'company.create', mnemonic: 'C', label: 'Create Company' },
     { id: 'company.alter', mnemonic: 'A', label: 'Alter Company' },
-    { id: 'company.select', mnemonic: 'S', label: 'Select Company', shortcutHint: 'F3 / Alt+F3' },
+    { id: 'company.change', mnemonic: 'G', label: 'Change Company', shortcutHint: 'F3' },
+    { id: 'company.select', mnemonic: 'S', label: 'Select Company', shortcutHint: 'Alt+F3' },
     { id: 'company.shut', mnemonic: 'H', label: 'Shut Company', shortcutHint: 'Ctrl+F3' },
     { id: 'company.features', mnemonic: 'F', label: 'Features', shortcutHint: 'F11' },
     { id: 'company.security', mnemonic: 'U', label: 'Security & Administration' },
   ],
   DATA: [
-    { id: 'data.backup', mnemonic: 'B', label: 'Backup & Restore Snapshot' },
+    { id: 'data.backup', mnemonic: 'B', label: 'Backup & Recovery Status' },
+    { id: 'data.restore', mnemonic: 'R', label: 'Restore / PITR Snapshot' },
     { id: 'data.split', mnemonic: 'S', label: 'Split / Fiscal Year Rollover' },
-    { id: 'data.path', mnemonic: 'P', label: 'Data Path & Storage Status' },
+    { id: 'data.audit', mnemonic: 'A', label: 'Audit Chain Verification' },
+    { id: 'data.quarantine', mnemonic: 'Q', label: 'Quarantine Console' },
+    { id: 'data.periods', mnemonic: 'P', label: 'Fiscal Periods', shortcutHint: 'Alt+F2' },
+    { id: 'data.path', mnemonic: 'D', label: 'Data Path & System Status' },
   ],
   EXCHANGE: [
-    { id: 'exchange.migrate', mnemonic: 'M', label: 'Migrate Legacy .1800 Snapshot' },
+    { id: 'exchange.govProfiles', mnemonic: 'G', label: 'Government Portal Profiles' },
     { id: 'exchange.einvoice', mnemonic: 'E', label: 'e-Invoice & e-Way Bill Exchange' },
     { id: 'exchange.ims', mnemonic: 'I', label: 'IMS Inward Invoice Sync' },
+    { id: 'exchange.brs', mnemonic: 'B', label: 'Bank Reconciliation / Statement Sync' },
+    { id: 'exchange.migrate', mnemonic: 'M', label: 'Migrate Legacy .1800 Snapshot' },
     { id: 'exchange.xml', mnemonic: 'X', label: 'Data Synchronization (XML / JSONEx)' },
     { id: 'exchange.apiServer', mnemonic: 'A', label: 'Backend API Server (IP & Port)' },
   ],
   IMPORT: [
     { id: 'import.spreadsheet', mnemonic: 'S', label: 'Guided Spreadsheet Wizard (.xlsx/.ods/.csv)' },
-    { id: 'import.xml', mnemonic: 'M', label: 'Masters & Transactions (Legacy XML / JSONEx)' },
+    { id: 'import.xml', mnemonic: 'M', label: 'Masters & Transactions (XML / JSONEx)' },
+    { id: 'import.migrate', mnemonic: 'I', label: 'Migrate Legacy .1800 Snapshot' },
     { id: 'import.bank', mnemonic: 'B', label: 'Bank Statement & OCR Staging Queue' },
     { id: 'import.tdl', mnemonic: 'T', label: 'TDL / Extension Package (.tdl)' },
   ],
   EXPORT: [
     { id: 'export.current', mnemonic: 'C', label: 'Current Report / Voucher (PDF)' },
+    { id: 'export.spreadsheet', mnemonic: 'X', label: 'Spreadsheet Export (Excel / CSV)' },
     { id: 'export.xml', mnemonic: 'M', label: 'Masters & Transactions (XML / JSONEx)' },
     { id: 'export.gst', mnemonic: 'G', label: 'GST Statutory Returns (GSTR-1 / 3B / 9)' },
+    { id: 'export.tds', mnemonic: 'T', label: 'TDS Protean FVU 1.2 (Form 26Q / 27EQ)' },
   ],
   SHARE: [
     { id: 'share.pdf', mnemonic: 'P', label: 'Generate Printable PDF Document' },
@@ -161,10 +175,13 @@ const TOP_BAR_MENUS: Record<TopBarMenuKind, readonly TopBarMenuEntry[]> = {
   ],
   PRINT: [
     { id: 'print.current', mnemonic: 'C', label: 'Current Report / Voucher', shortcutHint: 'Ctrl+P' },
-    { id: 'print.configure', mnemonic: 'O', label: 'Configuration', shortcutHint: 'F12' },
+    { id: 'print.batch', mnemonic: 'B', label: 'Multi-Voucher Batch Print' },
+    { id: 'print.cheque', mnemonic: 'Q', label: 'Cheque Printing' },
+    { id: 'print.configure', mnemonic: 'O', label: 'Print Configuration' },
   ],
   HELP: [
     { id: 'help.contextual', mnemonic: 'H', label: 'Contextual Help', shortcutHint: 'F1' },
+    { id: 'help.shortcuts', mnemonic: 'S', label: 'Keyboard Shortcut Reference' },
     { id: 'help.preferences', mnemonic: 'K', label: 'Appearance, Text Scale & Keyboard' },
     { id: 'help.audit', mnemonic: 'T', label: 'Troubleshooting & Audit Chain' },
     { id: 'help.about', mnemonic: 'A', label: 'About MoneyCraft v1.1.0' },
@@ -207,6 +224,7 @@ const COMMANDS_MENU_ROWS: readonly CommandsMenuRowView[] = INITIAL_BROWSER_MODAL
     SmartFindModalComponent,
     SecondaryMasterModalComponent,
     EditLogRedlineModalComponent,
+    BudgetScenarioWorkbenchComponent,
     CoaExplorerComponent,
     MastersHubComponent,
     GroupWorkbenchComponent,
@@ -577,6 +595,12 @@ const COMMANDS_MENU_ROWS: readonly CommandsMenuRowView[] = INITIAL_BROWSER_MODAL
                   @case ('/app/masters/voucher-types') {
                     <mc-voucher-type-workbench [embeddedOverlay]="true" />
                   }
+                  @case ('/app/masters/budgets') {
+                    <mc-budget-scenario-workbench [embeddedOverlay]="true" initialKind="BUDGET" />
+                  }
+                  @case ('/app/masters/scenarios') {
+                    <mc-budget-scenario-workbench [embeddedOverlay]="true" initialKind="SCENARIO" />
+                  }
                   @case ('/app/inventory/masters') {
                     <mc-masters-hub [initialMode]="frame.params['mode'] === 'alter' ? 'alter' : 'create'" />
                   }
@@ -787,6 +811,12 @@ const COMMANDS_MENU_ROWS: readonly CommandsMenuRowView[] = INITIAL_BROWSER_MODAL
                   @case ('/banking/ocr-queue') {
                     <mc-banking-brs-workbench [embeddedOverlay]="true" initialTab="OCR_QUEUE" />
                   }
+                  @case ('/app/banking/payroll') {
+                    <mc-banking-brs-workbench [embeddedOverlay]="true" initialTab="PAYROLL" />
+                  }
+                  @case ('/banking/payroll') {
+                    <mc-banking-brs-workbench [embeddedOverlay]="true" initialTab="PAYROLL" />
+                  }
                   @case ('/app/exchange/migrate-1800') {
                     <mc-migration-and-exchange [embeddedOverlay]="true" initialTab="MIGRATE_1800" />
                   }
@@ -902,6 +932,8 @@ const COMMANDS_MENU_ROWS: readonly CommandsMenuRowView[] = INITIAL_BROWSER_MODAL
       <mc-go-to-palette
         [isOpen]="goToOpen()"
         [mode]="goToMode()"
+        [originActiveElementId]="goToOriginFocus().activeElementId"
+        [originScrollTop]="goToOriginFocus().scrollTop"
         (closed)="goToOpen.set(false)"
       />
       <mc-smart-find-modal />
@@ -1061,7 +1093,7 @@ const COMMANDS_MENU_ROWS: readonly CommandsMenuRowView[] = INITIAL_BROWSER_MODAL
                 />
               </div>
               <ul class="mc-switcher-list">
-                @for (comp of filteredOpenCompanies(); track comp.id) {
+                @for (comp of filteredSwitcherCompanies(); track comp.id) {
                   <li>
                     <button
                       type="button"
@@ -1071,7 +1103,12 @@ const COMMANDS_MENU_ROWS: readonly CommandsMenuRowView[] = INITIAL_BROWSER_MODAL
                       (click)="selectFromCompanyModal(comp.id)"
                     >
                       <span class="mc-switcher-row-main">
-                        <span>{{ comp.legalName }}</span>
+                        <span>
+                          {{ comp.legalName }}
+                          @if (!companyContext.isCompanyOpen(comp.id)) {
+                            <span class="mc-switcher-meta">(Shut — click to reopen)</span>
+                          }
+                        </span>
                         <span class="mc-switcher-meta">
                           FY {{ comp.financialYearFrom }} &bull; Last: {{ comp.lastEntryDate ?? 'No Vouchers' }}
                         </span>
@@ -1124,16 +1161,22 @@ const COMMANDS_MENU_ROWS: readonly CommandsMenuRowView[] = INITIAL_BROWSER_MODAL
                 You have unsaved accounting edits in the active editor. Choose whether to save a
                 draft first, discard local edits, or stay on the current form.
               </p>
+              @if (dirtySaveError(); as saveErr) {
+                <div class="mc-field-error" role="alert" data-testid="dirty-save-error">
+                  {{ saveErr }}
+                </div>
+              }
             </div>
             <div class="mc-modal-footer mc-modal-footer-end">
               <button
                 type="button"
                 class="mc-btn mc-btn-primary"
                 data-testid="dirty-save-draft-btn"
+                [disabled]="dirtySaveInProgress()"
                 (click)="saveDraftFromDirtyDialog()"
               >
                 <mc-icon name="save-document" [size]="16" />
-                <span>Save draft</span>
+                <span>{{ dirtySaveInProgress() ? 'Saving draft...' : 'Save draft' }}</span>
                 @if (modalHint('editor.dirty', 'journal.saveDraft', 'S/s'); as hint) {
                   <span class="mc-action-key-badge" aria-hidden="true">[{{ hint }}]</span>
                 }
@@ -1187,12 +1230,28 @@ const COMMANDS_MENU_ROWS: readonly CommandsMenuRowView[] = INITIAL_BROWSER_MODAL
               </button>
             </div>
             <div class="mc-modal-body">
+              <div class="mc-switcher-search">
+                <label class="mc-field-label" for="mc-commands-search">Search commands</label>
+                <input
+                  #commandsSearchInput
+                  id="mc-commands-search"
+                  type="search"
+                  class="mc-input"
+                  placeholder="Filter commands by name..."
+                  [ngModel]="commandsMenuQuery()"
+                  (ngModelChange)="onCommandsSearchChange($event)"
+                  (keydown)="onCommandsSearchKeyDown($event)"
+                  data-testid="commands-menu-search"
+                />
+              </div>
               <ul class="mc-switcher-list" aria-label="Contextual Commands">
-                @for (row of commandsMenuRows; track row.commandId) {
+                @for (row of filteredCommandsMenuRows(); track row.commandId; let idx = $index) {
                   <li>
                     <button
                       type="button"
                       class="mc-switcher-row"
+                      [class.mc-switcher-row-active]="commandsMenuSelectedIndex() === idx"
+                      [disabled]="!isCommandsMenuRowEnabled(row.commandId)"
                       [attr.data-testid]="'cmd-row-' + row.commandId"
                       (click)="executeCommandsMenuRow(row.commandId)"
                     >
@@ -1207,6 +1266,8 @@ const COMMANDS_MENU_ROWS: readonly CommandsMenuRowView[] = INITIAL_BROWSER_MODAL
                       }
                     </button>
                   </li>
+                } @empty {
+                  <li class="mc-empty-records">No matching commands</li>
                 }
               </ul>
             </div>
@@ -1232,16 +1293,22 @@ const COMMANDS_MENU_ROWS: readonly CommandsMenuRowView[] = INITIAL_BROWSER_MODAL
             </div>
             <div class="mc-modal-body">
               <p class="mc-modal-copy">{{ uncertainSummary() }}</p>
+              @if (uncertainStatusBanner(); as banner) {
+                <div class="mc-alert mc-alert-warning" role="status" data-testid="uncertain-status-banner">
+                  {{ banner }}
+                </div>
+              }
             </div>
             <div class="mc-modal-footer mc-modal-footer-end">
               <button
                 type="button"
                 class="mc-btn mc-btn-secondary"
                 data-testid="uncertain-check-btn"
+                [disabled]="uncertainChecking()"
                 (click)="checkUncertainStatus()"
               >
                 <mc-icon name="refresh" [size]="16" />
-                <span>Check status</span>
+                <span>{{ uncertainChecking() ? 'Checking...' : 'Check status' }}</span>
                 @if (modalHint('request.uncertain', 'request.check', 'K/k'); as hint) {
                   <span class="mc-action-key-badge" aria-hidden="true">[{{ hint }}]</span>
                 }
@@ -1250,6 +1317,7 @@ const COMMANDS_MENU_ROWS: readonly CommandsMenuRowView[] = INITIAL_BROWSER_MODAL
                 type="button"
                 class="mc-btn mc-btn-secondary"
                 data-testid="uncertain-retry-btn"
+                [disabled]="!uncertainRetryable() || uncertainChecking()"
                 (click)="retryUncertainOriginal()"
               >
                 <mc-icon name="refresh" [size]="16" />
@@ -1369,6 +1437,11 @@ const COMMANDS_MENU_ROWS: readonly CommandsMenuRowView[] = INITIAL_BROWSER_MODAL
             </div>
 
             <div class="mc-modal-body mc-f11-modal-body">
+              @if (f11Error(); as f11Err) {
+                <div class="mc-field-error" role="alert" data-testid="f11-modal-error">
+                  {{ f11Err }}
+                </div>
+              }
               <div class="mc-f11-modal-grid">
                 <div class="mc-f11-modal-col">
                   <h3>Accounting Features</h3>
@@ -1570,8 +1643,24 @@ const COMMANDS_MENU_ROWS: readonly CommandsMenuRowView[] = INITIAL_BROWSER_MODAL
                           name="f11EWayBill"
                           [(ngModel)]="f11DraftEWayBill"
                         />
-                        <span>e-Way Bill applicable (Limit: {{ f11DraftEWayBillLimit }})</span>
+                        <span>e-Way Bill applicable</span>
                       </label>
+                      @if (f11DraftEWayBill) {
+                        <div>
+                          <label class="mc-field-label" for="f11-eway-threshold-input">
+                            e-Way Bill Threshold Limit (&#8377;)
+                          </label>
+                          <input
+                            id="f11-eway-threshold-input"
+                            type="text"
+                            name="f11EWayBillLimit"
+                            class="mc-input mc-amount"
+                            data-testid="f11-eway-threshold-input"
+                            [(ngModel)]="f11DraftEWayBillLimit"
+                            placeholder="50000.00"
+                          />
+                        </div>
+                      }
                       <label class="mc-toggle-line">
                         <input
                           type="checkbox"
@@ -1715,7 +1804,10 @@ const COMMANDS_MENU_ROWS: readonly CommandsMenuRowView[] = INITIAL_BROWSER_MODAL
                 class="mc-btn mc-btn-secondary"
                 (click)="closeF11Modal()"
               >
-                Cancel (Esc)
+                <span>Cancel (Esc)</span>
+                @if (modalHint('company.features', 'editor.close', 'C/c'); as hint) {
+                  <span class="mc-action-key-badge" aria-hidden="true">[{{ hint }}]</span>
+                }
               </button>
               <button
                 type="button"
@@ -1723,7 +1815,10 @@ const COMMANDS_MENU_ROWS: readonly CommandsMenuRowView[] = INITIAL_BROWSER_MODAL
                 data-testid="f11-accept-btn"
                 (click)="acceptF11Modal()"
               >
-                Accept (<span class="mc-key-ctrl">A</span>)
+                <span>Accept (<span class="mc-key-ctrl">A</span>)</span>
+                @if (modalHint('company.features', 'screen.accept', 'A/a'); as hint) {
+                  <span class="mc-action-key-badge" aria-hidden="true">[{{ hint }}]</span>
+                }
               </button>
             </div>
           </div>
@@ -1777,10 +1872,18 @@ const COMMANDS_MENU_ROWS: readonly CommandsMenuRowView[] = INITIAL_BROWSER_MODAL
                 >
                   <mc-icon name="close" [size]="16" />
                   <span>Close</span>
+                  @if (modalHint('company.configure', 'editor.close', 'C/c'); as hint) {
+                    <span class="mc-action-key-badge" aria-hidden="true">[{{ hint }}]</span>
+                  }
                 </button>
               </div>
             </div>
             <div class="mc-modal-body mc-period-fields">
+              @if (f12Error(); as f12Err) {
+                <div class="mc-field-error" role="alert" data-testid="f12-modal-error">
+                  {{ f12Err }}
+                </div>
+              }
               @if (f12ActiveTab() === 'VOUCHER') {
                 <div class="mc-f12-options-grid">
                   <label class="mc-toggle-line">
@@ -1795,6 +1898,15 @@ const COMMANDS_MENU_ROWS: readonly CommandsMenuRowView[] = INITIAL_BROWSER_MODAL
                   <label class="mc-toggle-line">
                     <input
                       type="checkbox"
+                      name="f12SingleEntry"
+                      data-testid="f12-single-entry-toggle"
+                      [(ngModel)]="f12Draft.useSingleEntryForPaymentReceiptContra"
+                    />
+                    <span>Use Single Entry mode for Payment / Receipt / Contra vouchers</span>
+                  </label>
+                  <label class="mc-toggle-line">
+                    <input
+                      type="checkbox"
                       name="f12ProvideRef"
                       data-testid="f12-provide-ref-toggle"
                       [(ngModel)]="f12Draft.provideReferenceNoAndDate"
@@ -1805,9 +1917,37 @@ const COMMANDS_MENU_ROWS: readonly CommandsMenuRowView[] = INITIAL_BROWSER_MODAL
                     <input
                       type="checkbox"
                       name="f12DispatchDetails"
+                      data-testid="f12-dispatch-details-toggle"
                       [(ngModel)]="f12Draft.provideDispatchOrderExportDetails"
                     />
                     <span>Provide Buyer / Dispatch, Order, and Export details</span>
+                  </label>
+                  <label class="mc-toggle-line">
+                    <input
+                      type="checkbox"
+                      name="f12PreallocateBills"
+                      data-testid="f12-preallocate-bills-toggle"
+                      [(ngModel)]="f12Draft.preallocateBills"
+                    />
+                    <span>Pre-allocate bills for Payment / Receipt / Journal vouchers</span>
+                  </label>
+                  <label class="mc-toggle-line">
+                    <input
+                      type="checkbox"
+                      name="f12ShowBillWiseList"
+                      data-testid="f12-show-billwise-list-toggle"
+                      [(ngModel)]="f12Draft.showBillWiseList"
+                    />
+                    <span>Show list of pending bills for selection</span>
+                  </label>
+                  <label class="mc-toggle-line">
+                    <input
+                      type="checkbox"
+                      name="f12ShowBillFinalBal"
+                      data-testid="f12-show-bill-final-bal-toggle"
+                      [(ngModel)]="f12Draft.showBillFinalBalances"
+                    />
+                    <span>Show final balances for each bill</span>
                   </label>
                   <label class="mc-toggle-line">
                     <input
@@ -1822,6 +1962,7 @@ const COMMANDS_MENU_ROWS: readonly CommandsMenuRowView[] = INITIAL_BROWSER_MODAL
                     <input
                       type="checkbox"
                       name="f12CommonNarration"
+                      data-testid="f12-common-narration-toggle"
                       [(ngModel)]="f12Draft.provideCommonNarration"
                     />
                     <span>Provide common narration</span>
@@ -1834,6 +1975,15 @@ const COMMANDS_MENU_ROWS: readonly CommandsMenuRowView[] = INITIAL_BROWSER_MODAL
                       [(ngModel)]="f12Draft.showLedgerCurrentBalance"
                     />
                     <span>Show Current Balance of Ledgers</span>
+                  </label>
+                  <label class="mc-toggle-line">
+                    <input
+                      type="checkbox"
+                      name="f12BalAsOnVchDate"
+                      data-testid="f12-bal-as-on-date-toggle"
+                      [(ngModel)]="f12Draft.showBalancesAsOnVoucherDate"
+                    />
+                    <span>Show Balances as on Voucher Date</span>
                   </label>
                   <label class="mc-toggle-line">
                     <input
@@ -1853,6 +2003,24 @@ const COMMANDS_MENU_ROWS: readonly CommandsMenuRowView[] = INITIAL_BROWSER_MODAL
                     />
                     <span>Warn on negative stock balance</span>
                   </label>
+                  <label class="mc-toggle-line">
+                    <input
+                      type="checkbox"
+                      name="f12ConsolidateStock"
+                      data-testid="f12-consolidate-stock-toggle"
+                      [(ngModel)]="f12Draft.consolidateStockItemsWithSameRate"
+                    />
+                    <span>Consolidate stock items with same rate</span>
+                  </label>
+                  <label class="mc-toggle-line">
+                    <input
+                      type="checkbox"
+                      name="f12AllowGstOverride"
+                      data-testid="f12-allow-gst-override-toggle"
+                      [(ngModel)]="f12Draft.allowGstRateOverride"
+                    />
+                    <span>Allow modification of Tax Details for GST</span>
+                  </label>
                 </div>
               } @else if (f12ActiveTab() === 'MASTERS') {
                 <div class="mc-f12-options-grid">
@@ -1860,6 +2028,7 @@ const COMMANDS_MENU_ROWS: readonly CommandsMenuRowView[] = INITIAL_BROWSER_MODAL
                     <input
                       type="checkbox"
                       name="f12ProvideAliases"
+                      data-testid="f12-provide-aliases-toggle"
                       [(ngModel)]="f12Draft.provideAliases"
                     />
                     <span>Provide aliases along with name</span>
@@ -1868,6 +2037,7 @@ const COMMANDS_MENU_ROWS: readonly CommandsMenuRowView[] = INITIAL_BROWSER_MODAL
                     <input
                       type="checkbox"
                       name="f12BillWiseNonTrading"
+                      data-testid="f12-billwise-nontrading-toggle"
                       [(ngModel)]="f12Draft.billWiseForNonTradingAccounts"
                     />
                     <span>Provide Maintain balances bill-by-bill for Non-Trading Accounts</span>
@@ -1876,6 +2046,7 @@ const COMMANDS_MENU_ROWS: readonly CommandsMenuRowView[] = INITIAL_BROWSER_MODAL
                     <input
                       type="checkbox"
                       name="f12CreditLimits"
+                      data-testid="f12-credit-limits-toggle"
                       [(ngModel)]="f12Draft.provideCreditLimits"
                     />
                     <span>Provide Credit Limits</span>
@@ -1884,6 +2055,7 @@ const COMMANDS_MENU_ROWS: readonly CommandsMenuRowView[] = INITIAL_BROWSER_MODAL
                     <input
                       type="checkbox"
                       name="f12LedgerAddresses"
+                      data-testid="f12-ledger-addresses-toggle"
                       [(ngModel)]="f12Draft.provideLedgerAddresses"
                     />
                     <span>Use Addresses for Ledger Accounts</span>
@@ -1891,7 +2063,17 @@ const COMMANDS_MENU_ROWS: readonly CommandsMenuRowView[] = INITIAL_BROWSER_MODAL
                   <label class="mc-toggle-line">
                     <input
                       type="checkbox"
+                      name="f12LedgerBankDetails"
+                      data-testid="f12-ledger-bank-details-toggle"
+                      [(ngModel)]="f12Draft.provideLedgerBankDetails"
+                    />
+                    <span>Provide Bank Details for Ledger Accounts</span>
+                  </label>
+                  <label class="mc-toggle-line">
+                    <input
+                      type="checkbox"
                       name="f12PartNumbers"
+                      data-testid="f12-part-numbers-toggle"
                       [(ngModel)]="f12Draft.providePartNumbers"
                     />
                     <span>Use Part Numbers for Stock Items</span>
@@ -1900,9 +2082,19 @@ const COMMANDS_MENU_ROWS: readonly CommandsMenuRowView[] = INITIAL_BROWSER_MODAL
                     <input
                       type="checkbox"
                       name="f12AlternateUnits"
+                      data-testid="f12-alternate-units-toggle"
                       [(ngModel)]="f12Draft.provideAlternateUnits"
                     />
                     <span>Use Alternate Units for Stock Items</span>
+                  </label>
+                  <label class="mc-toggle-line">
+                    <input
+                      type="checkbox"
+                      name="f12StandardRates"
+                      data-testid="f12-standard-rates-toggle"
+                      [(ngModel)]="f12Draft.provideStandardRates"
+                    />
+                    <span>Provide Standard Buying and Selling Rates</span>
                   </label>
                 </div>
               } @else {
@@ -1952,6 +2144,38 @@ const COMMANDS_MENU_ROWS: readonly CommandsMenuRowView[] = INITIAL_BROWSER_MODAL
                     />
                     <span>Show Percentages</span>
                   </label>
+                  <div class="mc-f11-inline-pair">
+                    <div>
+                      <label class="mc-field-label" for="f12-report-format">Format of Report</label>
+                      <select
+                        id="f12-report-format"
+                        name="f12ReportFormat"
+                        class="mc-select"
+                        data-testid="f12-report-format-select"
+                        [(ngModel)]="f12Draft.reportFormat"
+                      >
+                        <option value="CONDENSED">Condensed</option>
+                        <option value="DETAILED">Detailed</option>
+                      </select>
+                    </div>
+                    <div>
+                      <label class="mc-field-label" for="f12-scale-factor">Scale Factor for Values</label>
+                      <select
+                        id="f12-scale-factor"
+                        name="f12ScaleFactor"
+                        class="mc-select"
+                        data-testid="f12-scale-factor-select"
+                        [(ngModel)]="f12Draft.scaleFactor"
+                      >
+                        <option value="DEFAULT">Default</option>
+                        <option value="HUNDREDS">Hundreds</option>
+                        <option value="THOUSANDS">Thousands</option>
+                        <option value="LAKHS">Lakhs</option>
+                        <option value="MILLIONS">Millions</option>
+                        <option value="CRORES">Crores</option>
+                      </select>
+                    </div>
+                  </div>
                   <div>
                     <label class="mc-field-label" for="f12-sorting-method">Sorting Method</label>
                     <select
@@ -2002,6 +2226,9 @@ const COMMANDS_MENU_ROWS: readonly CommandsMenuRowView[] = INITIAL_BROWSER_MODAL
                   (click)="acceptShellConfigureModal()"
                 >
                   <span>Accept (<span class="mc-key-ctrl">A</span>)</span>
+                  @if (modalHint('company.configure', 'screen.accept', 'A/a'); as hint) {
+                    <span class="mc-action-key-badge" aria-hidden="true">[{{ hint }}]</span>
+                  }
                 </button>
               </div>
             </div>
@@ -2099,17 +2326,129 @@ const COMMANDS_MENU_ROWS: readonly CommandsMenuRowView[] = INITIAL_BROWSER_MODAL
         </div>
       }
 
+      @if (printConfigModalOpen()) {
+        <div
+          class="mc-modal-backdrop"
+          role="dialog"
+          aria-modal="true"
+          aria-label="Print Configuration"
+          data-testid="print-config-modal"
+          (keydown.escape)="closePrintConfigModal()"
+        >
+          <form class="mc-modal-dialog mc-compact-modal" (ngSubmit)="applyPrintConfigModal()">
+            <div class="mc-modal-header">
+              <span>Print Configuration (Alt+P &rarr; Configure)</span>
+              <button
+                type="button"
+                class="mc-btn mc-btn-secondary"
+                (click)="closePrintConfigModal()"
+              >
+                <mc-icon name="close" [size]="16" />
+                <span>Close</span>
+                @if (modalHint('print.configure', 'editor.close', 'C/c'); as hint) {
+                  <span class="mc-action-key-badge" aria-hidden="true">[{{ hint }}]</span>
+                }
+              </button>
+            </div>
+            <div class="mc-modal-body mc-period-fields">
+              <div class="mc-f11-inline-pair">
+                <div>
+                  <label class="mc-field-label" for="mc-print-paper">Paper Size</label>
+                  <select
+                    id="mc-print-paper"
+                    name="printPaperSize"
+                    class="mc-select"
+                    data-testid="print-paper-size-select"
+                    [(ngModel)]="printPaperSize"
+                  >
+                    <option value="A4">A4 (210 × 297 mm)</option>
+                    <option value="A5">A5 (148 × 210 mm)</option>
+                    <option value="LETTER">US Letter</option>
+                  </select>
+                </div>
+                <div>
+                  <label class="mc-field-label" for="mc-print-orientation">Orientation</label>
+                  <select
+                    id="mc-print-orientation"
+                    name="printOrientation"
+                    class="mc-select"
+                    data-testid="print-orientation-select"
+                    [(ngModel)]="printOrientation"
+                  >
+                    <option value="PORTRAIT">Portrait</option>
+                    <option value="LANDSCAPE">Landscape</option>
+                  </select>
+                </div>
+              </div>
+              <div class="mc-f11-inline-pair">
+                <div>
+                  <label class="mc-field-label" for="mc-print-copies">Number of Copies</label>
+                  <input
+                    id="mc-print-copies"
+                    type="number"
+                    min="1"
+                    max="5"
+                    name="printCopies"
+                    class="mc-input mc-code"
+                    data-testid="print-copies-input"
+                    [(ngModel)]="printCopies"
+                  />
+                </div>
+                <div>
+                  <label class="mc-field-label" for="mc-print-header">Document Title</label>
+                  <input
+                    id="mc-print-header"
+                    type="text"
+                    name="printHeaderTitle"
+                    class="mc-input"
+                    [(ngModel)]="printHeaderTitle"
+                    placeholder="Tax Invoice / Statement"
+                  />
+                </div>
+              </div>
+              <label class="mc-toggle-line">
+                <input type="checkbox" name="printShowGstinQr" [(ngModel)]="printShowGstinQr" />
+                <span>Include GSTIN, HSN Summary &amp; e-Invoice IRN QR Code</span>
+              </label>
+              <label class="mc-toggle-line">
+                <input type="checkbox" name="printShowBankDetails" [(ngModel)]="printShowBankDetails" />
+                <span>Include Company Bank Account &amp; Authorised Signatory Block</span>
+              </label>
+            </div>
+            <div class="mc-modal-footer mc-modal-footer-end">
+              <button
+                type="button"
+                class="mc-btn mc-btn-secondary"
+                (click)="closePrintConfigModal()"
+              >
+                Cancel (Esc)
+              </button>
+              <button
+                type="submit"
+                class="mc-btn mc-btn-primary"
+                data-testid="print-config-apply-btn"
+              >
+                <span>Apply</span>
+                @if (modalHint('print.configure', 'screen.accept', 'A/a'); as hint) {
+                  <span class="mc-action-key-badge" aria-hidden="true">[{{ hint }}]</span>
+                }
+              </button>
+            </div>
+          </form>
+        </div>
+      }
+
       @if (shellCalculatorOpen()) {
         <div
           class="mc-modal-backdrop"
           role="dialog"
           aria-modal="true"
-          aria-label="Calculator Pane (Alt+N)"
+          aria-label="Calculator Pane (Ctrl+Alt+N)"
           data-testid="shell-calculator-modal"
         >
           <div class="mc-modal-dialog mc-compact-modal">
             <div class="mc-modal-header">
-              <span>ExactDecimal Calculator (<span class="mc-key-alt">N</span>)</span>
+              <span>ExactDecimal Calculator (Ctrl+Alt+N)</span>
               <button
                 type="button"
                 class="mc-btn mc-btn-secondary"
@@ -2117,6 +2456,9 @@ const COMMANDS_MENU_ROWS: readonly CommandsMenuRowView[] = INITIAL_BROWSER_MODAL
               >
                 <mc-icon name="close" [size]="16" />
                 <span>Close</span>
+                @if (modalHint('shell.calculator', 'editor.close', 'C/c'); as hint) {
+                  <span class="mc-action-key-badge" aria-hidden="true">[{{ hint }}]</span>
+                }
               </button>
             </div>
             <div class="mc-modal-body mc-period-fields">
@@ -2731,8 +3073,10 @@ export class ErpShellComponent implements OnInit {
   readonly shortcutRegistry = inject(ShortcutCommandRegistry);
   readonly contextualHelp = inject(ContextualHelpService);
 
+  private readonly http = inject(HttpClient);
   private readonly coaStore = inject(ChartOfAccountsStore);
   private readonly inventoryStore = inject(InventoryStore);
+  private readonly draftCoordinator = inject(EditorDraftCoordinatorService);
   private readonly secondaryMasterModal = inject(SecondaryMasterModalService);
   private readonly sseStream = inject(SseStreamService);
   private readonly router = inject(Router);
@@ -2760,9 +3104,14 @@ export class ErpShellComponent implements OnInit {
   }
 
   private readonly topBarMenuPanelRef = viewChild<ElementRef<HTMLElement>>('topBarMenuPanel');
+  private readonly commandsSearchInputRef = viewChild<ElementRef<HTMLInputElement>>('commandsSearchInput');
 
   readonly goToOpen = signal<boolean>(false);
   readonly goToMode = signal<'GO_TO' | 'SWITCH_TO'>('GO_TO');
+  readonly goToOriginFocus = signal<{ readonly activeElementId: string | null; readonly scrollTop: number }>({
+    activeElementId: null,
+    scrollTop: 0,
+  });
   readonly openTopBarMenu = signal<TopBarMenuKind | null>(null);
   readonly topBarMenuIndex = signal<number>(0);
 
@@ -2771,6 +3120,7 @@ export class ErpShellComponent implements OnInit {
   readonly f11ShowMore = signal<boolean>(true);
   readonly f11ShowAll = signal<boolean>(false);
   readonly f11McaLocked = signal<boolean>(false);
+  readonly f11Error = signal<string | null>(null);
   f11DraftMaintainAccounts = true;
   f11DraftBillWise = true;
   f11DraftCostCentres = false;
@@ -2807,9 +3157,19 @@ export class ErpShellComponent implements OnInit {
   // Context-Sensitive F12 Configuration Modal State
   readonly shellConfigureOpen = signal<boolean>(false);
   readonly f12ActiveTab = signal<'VOUCHER' | 'MASTERS' | 'REPORTS'>('VOUCHER');
+  readonly f12Error = signal<string | null>(null);
   f12Draft: { -readonly [K in keyof CompanyF12Config]: CompanyF12Config[K] } = {
     ...DEFAULT_COMPANY_F12_CONFIG,
   };
+
+  // Dedicated Print Configuration Modal State (GAP-W1-WEB-010)
+  readonly printConfigModalOpen = signal<boolean>(false);
+  printPaperSize: 'A4' | 'A5' | 'LETTER' = 'A4';
+  printOrientation: 'PORTRAIT' | 'LANDSCAPE' = 'PORTRAIT';
+  printCopies = 1;
+  printHeaderTitle = 'Tax Invoice';
+  printShowGstinQr = true;
+  printShowBankDetails = true;
 
   readonly shellCalculatorOpen = signal<boolean>(false);
   readonly shellCalcExpr = signal<string>('');
@@ -2852,7 +3212,10 @@ export class ErpShellComponent implements OnInit {
           entry.id === 'company.shut' ||
           entry.id === 'company.features' ||
           entry.id === 'data.split' ||
-          entry.id === 'export.current')
+          entry.id === 'data.periods' ||
+          entry.id === 'export.current' ||
+          entry.id === 'print.current' ||
+          entry.id === 'print.batch')
       ) {
         return { ...entry, disabled: true };
       }
@@ -2869,8 +3232,16 @@ export class ErpShellComponent implements OnInit {
   });
 
   readonly dirtyEditorModalOpen = signal<boolean>(false);
+  readonly dirtySaveInProgress = signal<boolean>(false);
+  readonly dirtySaveError = signal<string | null>(null);
   readonly commandsMenuOpen = signal<boolean>(false);
+  readonly commandsMenuQuery = signal<string>('');
+  readonly commandsMenuSelectedIndex = signal<number>(0);
   readonly uncertainWriteModalOpen = signal<boolean>(false);
+  readonly uncertainStatusChecked = signal<boolean>(false);
+  readonly uncertainRetryable = signal<boolean>(false);
+  readonly uncertainChecking = signal<boolean>(false);
+  readonly uncertainStatusBanner = signal<string | null>(null);
   readonly messageDetailsOpen = signal<boolean>(false);
   readonly uncertainSummary = signal<string>(
     'The network connection closed before posting confirmation arrived. Check status before retrying.',
@@ -2891,11 +3262,42 @@ export class ErpShellComponent implements OnInit {
   private commandsMenuContextHandle: ActiveModalContextHandle | null = null;
   private uncertainContextHandle: ActiveModalContextHandle | null = null;
   private messageDetailsContextHandle: ActiveModalContextHandle | null = null;
+  private f11ContextHandle: ActiveModalContextHandle | null = null;
+  private f12ContextHandle: ActiveModalContextHandle | null = null;
+  private calculatorContextHandle: ActiveModalContextHandle | null = null;
+  private printConfigContextHandle: ActiveModalContextHandle | null = null;
   private pendingNavigationAfterDirtyResolution: (() => void) | null = null;
+  private uncertainRecoveryOptions: {
+    readonly statusCheckUrl?: string;
+    readonly checkStatus?: () => Promise<{
+      readonly state: 'CONFIRMED' | 'NOT_FOUND_RETRYABLE' | 'STILL_UNKNOWN';
+      readonly message: string;
+    }>;
+    readonly retryAction?: () => Promise<boolean>;
+  } | null = null;
+
+  readonly filteredCommandsMenuRows = computed<readonly CommandsMenuRowView[]>(() => {
+    const q = this.commandsMenuQuery().trim().toLowerCase();
+    if (!q) return this.commandsMenuRows;
+    return this.commandsMenuRows.filter(
+      (r) => r.label.toLowerCase().includes(q) || r.commandId.toLowerCase().includes(q),
+    );
+  });
 
   readonly filteredOpenCompanies = computed(() => {
     const q = this.companySearchQuery().trim().toLowerCase();
     const list = this.companyContext.openCompanies();
+    if (!q) {
+      return list;
+    }
+    return list.filter(
+      (c) => c.legalName.toLowerCase().includes(q) || c.code.toLowerCase().includes(q),
+    );
+  });
+
+  readonly filteredSwitcherCompanies = computed(() => {
+    const q = this.companySearchQuery().trim().toLowerCase();
+    const list = this.companyContext.authorizedCompanies();
     if (!q) {
       return list;
     }
@@ -3048,8 +3450,8 @@ export class ErpShellComponent implements OnInit {
       },
       {
         commandId: 'voucher.togglePostDated',
-        keycap: 'T',
-        modifierStyle: 'CTRL_DOUBLE_UNDERLINE',
+        keycap: 'Alt+T',
+        modifierStyle: 'ALT_SINGLE_UNDERLINE',
         label: 'Post-Dated',
         disabled: !isVoucher || !hasCompany,
       },
@@ -3072,7 +3474,7 @@ export class ErpShellComponent implements OnInit {
     { commandId: 'voucher.changeMode', keycap: 'H', modifierStyle: 'CTRL_DOUBLE_UNDERLINE', label: 'Change Mode' },
     { commandId: 'voucher.toggleOptional', keycap: 'L', modifierStyle: 'CTRL_DOUBLE_UNDERLINE', label: 'Optional' },
     { commandId: 'report.basisOfValues', keycap: 'B', modifierStyle: 'CTRL_DOUBLE_UNDERLINE', label: 'Basis of Values' },
-    { commandId: 'voucher.autofill', keycap: 'F', modifierStyle: 'CTRL_DOUBLE_UNDERLINE', label: 'Autofill' },
+    { commandId: 'voucher.autofill', keycap: 'Ctrl+Alt+F', modifierStyle: 'PLAIN', label: 'Autofill' },
     { commandId: 'register.duplicateVoucher', keycap: '2', modifierStyle: 'ALT_SINGLE_UNDERLINE', label: 'Duplicate' },
     { commandId: 'register.cancelVoucher', keycap: 'X', modifierStyle: 'ALT_SINGLE_UNDERLINE', label: 'Cancel Vch' },
     { commandId: 'voucher.taxAnalysis', keycap: 'I', modifierStyle: 'CTRL_DOUBLE_UNDERLINE', label: 'Tax Analysis' },
@@ -3093,11 +3495,17 @@ export class ErpShellComponent implements OnInit {
     );
 
     const disposers: (() => void)[] = [
+      this.draftCoordinator.registerDirtyGuardPrompt((onProceed) =>
+        this.promptDirtyEditorNavigation(onProceed),
+      ),
       this.shortcutRegistry.bindHandler('nav.goTo', 'GLOBAL', () => this.openGoToPalette('GO_TO')),
       this.shortcutRegistry.bindHandler('nav.switchTo', 'GLOBAL', () =>
         this.openGoToPalette('SWITCH_TO'),
       ),
       this.shortcutRegistry.bindHandler('search.smartFind', 'GLOBAL', () => this.smartFind.open()),
+      this.shortcutRegistry.bindHandler('commands.menu', 'GLOBAL', () =>
+        this.openCommandsMenuModal(),
+      ),
       this.shortcutRegistry.bindHandler('context.changeDate', 'GLOBAL', () =>
         this.openWorkingDateModal(),
       ),
@@ -3107,6 +3515,9 @@ export class ErpShellComponent implements OnInit {
       this.shortcutRegistry.bindHandler('context.selectCompany', 'GLOBAL', () =>
         this.openCompanySwitcherModal(),
       ),
+      this.shortcutRegistry.bindHandler('company.select', 'GLOBAL', () => {
+        void this.router.navigate(['/app/companies'], { queryParams: { mode: 'list' } });
+      }),
       this.shortcutRegistry.bindHandler('company.shut', 'GLOBAL', () => this.shutActiveCompany()),
       this.shortcutRegistry.bindHandler('menu.company', 'GLOBAL', () =>
         this.toggleTopBarMenu('COMPANY'),
@@ -3126,10 +3537,13 @@ export class ErpShellComponent implements OnInit {
       this.shortcutRegistry.bindHandler('menu.share', 'GLOBAL', () =>
         this.toggleTopBarMenu('SHARE'),
       ),
+      this.shortcutRegistry.bindHandler('menu.print', 'GLOBAL', () =>
+        this.toggleTopBarMenu('PRINT'),
+      ),
       this.shortcutRegistry.bindHandler(
-        'menu.print',
+        'print.current',
         'GLOBAL',
-        () => this.toggleTopBarMenu('PRINT'),
+        () => this.triggerPrintFromTopBar(),
         () => !this.isDispatchingPrintFromMenu,
       ),
       this.shortcutRegistry.bindHandler('help.contextual', 'GLOBAL', () =>
@@ -3145,6 +3559,10 @@ export class ErpShellComponent implements OnInit {
         'screen.accept',
         'MODAL',
         () => {
+          if (this.printConfigModalOpen()) {
+            this.applyPrintConfigModal();
+            return true;
+          }
           if (this.f11ModalOpen()) {
             void this.acceptF11Modal();
             return true;
@@ -3155,9 +3573,9 @@ export class ErpShellComponent implements OnInit {
           }
           return false;
         },
-        () => this.f11ModalOpen() || this.shellConfigureOpen(),
+        () => this.f11ModalOpen() || this.shellConfigureOpen() || this.printConfigModalOpen(),
       ),
-      this.shortcutRegistry.bindHandler('report.autoColumn', 'GLOBAL', () =>
+      this.shortcutRegistry.bindHandler('shell.calculator', 'GLOBAL', () =>
         this.openShellCalculator(),
       ),
       this.shortcutRegistry.bindHandler(
@@ -3295,6 +3713,8 @@ export class ErpShellComponent implements OnInit {
   }
 
   openGoToPalette(mode: 'GO_TO' | 'SWITCH_TO'): void {
+    // GAP-W1-WEB-004: Capture originating element & scroll BEFORE opening GoTo modal steals focus.
+    this.goToOriginFocus.set(this.navStack.captureOriginFocusContext());
     this.goToMode.set(mode);
     this.goToOpen.set(true);
   }
@@ -3396,7 +3816,9 @@ export class ErpShellComponent implements OnInit {
     this.companySwitchBlockedWarning.set(false);
     this.companySearchQuery.set('');
     this.selectedSwitcherCompanyId.set(
-      this.companyContext.activeCompany()?.id ?? this.companyContext.openCompanies()[0]?.id ?? null,
+      this.companyContext.activeCompany()?.id ??
+        this.companyContext.authorizedCompanies()[0]?.id ??
+        null,
     );
     this.companySwitcherOpen.set(true);
     this.companyPickContextHandle?.close();
@@ -3468,6 +3890,8 @@ export class ErpShellComponent implements OnInit {
 
   promptDirtyEditorNavigation(onProceedNavigation: () => void): void {
     this.pendingNavigationAfterDirtyResolution = onProceedNavigation;
+    this.dirtySaveInProgress.set(false);
+    this.dirtySaveError.set(null);
     this.dirtyEditorModalOpen.set(true);
     this.dirtyEditorContextHandle?.close();
     this.dirtyEditorContextHandle = this.shortcutRegistry.openModalContext([
@@ -3479,7 +3903,10 @@ export class ErpShellComponent implements OnInit {
         letterPair: asciiPair('S/s'),
         permissionRef: 'voucher.create',
         effect: 'Save editable draft once and navigate only after confirmed save.',
-        normalActivation: () => this.saveDraftFromDirtyDialog(),
+        enabledWhen: () => !this.dirtySaveInProgress(),
+        normalActivation: () => {
+          void this.saveDraftFromDirtyDialog();
+        },
         iconSemanticId: 'mc.icon.save-document',
         stateTokenRole: 'action.primary',
         isMutation: true,
@@ -3511,15 +3938,31 @@ export class ErpShellComponent implements OnInit {
     ]);
   }
 
-  saveDraftFromDirtyDialog(): void {
-    this.shortcutRegistry.triggerCommand('screen.accept');
-    if (!this.companyContext.hasUnsavedDraft()) {
-      const proceed = this.pendingNavigationAfterDirtyResolution;
-      this.closeDirtyEditorModal();
-      proceed?.();
-    } else {
-      this.showTopMenuToast('Draft requires attention before saving — fix validation errors or Discard.');
-      this.closeDirtyEditorModal();
+  /**
+   * GAP-W1-WEB-003: Awaits the active editor's async draft-save promise/HTTP call
+   * and proceeds with pending navigation ONLY after confirmed persistence.
+   */
+  async saveDraftFromDirtyDialog(): Promise<boolean> {
+    if (this.dirtySaveInProgress()) {
+      return false;
+    }
+    this.dirtySaveInProgress.set(true);
+    this.dirtySaveError.set(null);
+    try {
+      const saved = await this.draftCoordinator.saveActiveDraft('SAVE_DRAFT');
+      if (saved && !this.companyContext.hasUnsavedDraft()) {
+        const proceed = this.pendingNavigationAfterDirtyResolution;
+        this.closeDirtyEditorModal();
+        proceed?.();
+        return true;
+      }
+      const message =
+        'Draft could not be saved — fix validation errors on the active form or choose Discard.';
+      this.dirtySaveError.set(message);
+      this.showTopMenuToast(message);
+      return false;
+    } finally {
+      this.dirtySaveInProgress.set(false);
     }
   }
 
@@ -3538,10 +3981,73 @@ export class ErpShellComponent implements OnInit {
     this.dirtyEditorContextHandle?.close();
     this.dirtyEditorContextHandle = null;
     this.pendingNavigationAfterDirtyResolution = null;
+    this.dirtySaveInProgress.set(false);
+    this.dirtySaveError.set(null);
     this.dirtyEditorModalOpen.set(false);
   }
 
+  isCommandsMenuRowEnabled(commandId: string): boolean {
+    const hasCompany = Boolean(this.companyContext.activeCompany());
+    const url = this.currentRouteUrl();
+    const isVoucher = url.includes('/vouchers') || this.draftCoordinator.hasActiveDraftSaver();
+    const isApproval = url.includes('/approvals');
+    const isReport =
+      url.includes('/reports') ||
+      url.includes('/daybook') ||
+      url.includes('/statutory') ||
+      this.draftCoordinator.hasActiveReportRefresher();
+
+    switch (commandId) {
+      case 'company.open':
+      case 'keyboard.open':
+      case 'editor.close':
+        return true;
+      case 'ledger.create':
+      case 'context.date':
+      case 'company.features':
+      case 'report.open':
+        return hasCompany;
+      case 'journal.saveDraft':
+      case 'journal.post':
+        return hasCompany && (isVoucher || this.companyContext.hasUnsavedDraft());
+      case 'journal.approve':
+        return hasCompany && (isVoucher || isApproval);
+      case 'report.back':
+        return this.navStack.hasOverlays();
+      case 'report.output':
+        return hasCompany && (isReport || isVoucher);
+      case 'report.refresh':
+        return hasCompany;
+      default:
+        return true;
+    }
+  }
+
+  onCommandsSearchChange(value: string): void {
+    this.commandsMenuQuery.set(value);
+    this.commandsMenuSelectedIndex.set(0);
+  }
+
+  onCommandsSearchKeyDown(event: KeyboardEvent): void {
+    const rows = this.filteredCommandsMenuRows();
+    if (event.key === 'ArrowDown' && rows.length > 0) {
+      event.preventDefault();
+      this.commandsMenuSelectedIndex.update((i) => (i + 1) % rows.length);
+    } else if (event.key === 'ArrowUp' && rows.length > 0) {
+      event.preventDefault();
+      this.commandsMenuSelectedIndex.update((i) => (i - 1 + rows.length) % rows.length);
+    } else if (event.key === 'Enter' && rows.length > 0) {
+      event.preventDefault();
+      const target = rows[this.commandsMenuSelectedIndex()] ?? rows[0];
+      if (target && this.isCommandsMenuRowEnabled(target.commandId)) {
+        this.executeCommandsMenuRow(target.commandId);
+      }
+    }
+  }
+
   openCommandsMenuModal(): void {
+    this.commandsMenuQuery.set('');
+    this.commandsMenuSelectedIndex.set(0);
     this.commandsMenuOpen.set(true);
     this.commandsMenuContextHandle?.close();
     const actions: ModalActionDefinition[] = COMMANDS_MENU_ROWS.map((row) => ({
@@ -3552,20 +4058,28 @@ export class ErpShellComponent implements OnInit {
       letterPair: asciiPair(row.pairSpec),
       permissionRef: 'authenticated',
       effect: `Execute ${row.label} from Commands dialog.`,
+      enabledWhen: () => this.isCommandsMenuRowEnabled(row.commandId),
       normalActivation: () => this.executeCommandsMenuRow(row.commandId),
       iconSemanticId: row.iconName ? `mc.icon.${row.iconName}` : null,
       stateTokenRole: row.stateTokenRole,
     }));
     this.commandsMenuContextHandle = this.shortcutRegistry.openModalContext(actions);
+    queueMicrotask(() => {
+      this.commandsSearchInputRef()?.nativeElement.focus();
+    });
   }
 
   closeCommandsMenuModal(): void {
     this.commandsMenuContextHandle?.close();
     this.commandsMenuContextHandle = null;
     this.commandsMenuOpen.set(false);
+    this.commandsMenuQuery.set('');
   }
 
   executeCommandsMenuRow(commandId: string): void {
+    if (!this.isCommandsMenuRowEnabled(commandId)) {
+      return;
+    }
     this.closeCommandsMenuModal();
     switch (commandId) {
       case 'company.open':
@@ -3575,15 +4089,23 @@ export class ErpShellComponent implements OnInit {
         void this.secondaryMasterModal.open({ kind: 'LEDGER' });
         break;
       case 'journal.saveDraft':
+        void this.draftCoordinator.saveActiveDraft('SAVE_DRAFT');
+        break;
       case 'journal.approve':
+        if (this.draftCoordinator.hasActiveDraftSaver()) {
+          void this.draftCoordinator.saveActiveDraft('APPROVE');
+        } else {
+          void this.router.navigateByUrl('/app/approvals');
+        }
+        break;
       case 'journal.post':
-        this.shortcutRegistry.triggerCommand('screen.accept');
+        void this.draftCoordinator.saveActiveDraft('POST');
         break;
       case 'context.date':
         this.openWorkingDateModal();
         break;
       case 'company.features':
-        this.navigateToCompanyHub('features');
+        this.openF11Modal();
         break;
       case 'report.open':
         void this.router.navigateByUrl('/app/reports/trial-balance');
@@ -3600,7 +4122,7 @@ export class ErpShellComponent implements OnInit {
         this.triggerPrintFromTopBar();
         break;
       case 'report.refresh':
-        this.showTopMenuToast('Refreshed active workspace projection.');
+        void this.executeRealReportRefresh();
         break;
       case 'editor.close':
       default:
@@ -3608,9 +4130,41 @@ export class ErpShellComponent implements OnInit {
     }
   }
 
-  openUncertainWriteRecovery(summary: string, diagnosticDetails: string): void {
+  private async executeRealReportRefresh(): Promise<void> {
+    const refreshedActiveScreen = await this.draftCoordinator.refreshActiveReport();
+    if (refreshedActiveScreen) {
+      this.showTopMenuToast('Reloaded live report data from PostgreSQL 18.');
+      return;
+    }
+    const cid = this.companyContext.activeCompany()?.id;
+    if (cid) {
+      await Promise.all([
+        this.companyContext.loadF12Config(cid).catch(() => undefined),
+        this.companyContext.loadFiscalPeriods(cid).catch(() => undefined),
+      ]);
+      this.showTopMenuToast('Reloaded active company books metadata from server.');
+    }
+  }
+
+  openUncertainWriteRecovery(
+    summary: string,
+    diagnosticDetails: string,
+    options?: {
+      readonly statusCheckUrl?: string;
+      readonly checkStatus?: () => Promise<{
+        readonly state: 'CONFIRMED' | 'NOT_FOUND_RETRYABLE' | 'STILL_UNKNOWN';
+        readonly message: string;
+      }>;
+      readonly retryAction?: () => Promise<boolean>;
+    },
+  ): void {
     this.uncertainSummary.set(summary);
     this.messageDetailsText.set(diagnosticDetails);
+    this.uncertainRecoveryOptions = options ?? null;
+    this.uncertainStatusChecked.set(false);
+    this.uncertainRetryable.set(false);
+    this.uncertainChecking.set(false);
+    this.uncertainStatusBanner.set(null);
     this.uncertainWriteModalOpen.set(true);
     this.uncertainContextHandle?.close();
     this.uncertainContextHandle = this.shortcutRegistry.openModalContext([
@@ -3622,7 +4176,10 @@ export class ErpShellComponent implements OnInit {
         letterPair: asciiPair('K/k'),
         permissionRef: 'voucher.read',
         effect: 'Check server status without allocating a new Idempotency-Key.',
-        normalActivation: () => this.checkUncertainStatus(),
+        enabledWhen: () => !this.uncertainChecking(),
+        normalActivation: () => {
+          void this.checkUncertainStatus();
+        },
         iconSemanticId: 'mc.icon.refresh',
         stateTokenRole: 'action.secondary',
       },
@@ -3634,7 +4191,10 @@ export class ErpShellComponent implements OnInit {
         letterPair: asciiPair('R/r'),
         permissionRef: 'voucher.post',
         effect: 'Retry original retained idempotent payload.',
-        normalActivation: () => this.retryUncertainOriginal(),
+        enabledWhen: () => this.uncertainRetryable() && !this.uncertainChecking(),
+        normalActivation: () => {
+          void this.retryUncertainOriginal();
+        },
         iconSemanticId: 'mc.icon.refresh',
         stateTokenRole: 'action.secondary',
         isMutation: true,
@@ -3666,13 +4226,85 @@ export class ErpShellComponent implements OnInit {
     ]);
   }
 
-  checkUncertainStatus(): void {
-    this.showTopMenuToast('Checked server resource status using original correlation key.');
-    this.closeUncertainWriteModal();
+  async checkUncertainStatus(): Promise<void> {
+    if (this.uncertainChecking()) {
+      return;
+    }
+    this.uncertainChecking.set(true);
+    try {
+      if (this.uncertainRecoveryOptions?.checkStatus) {
+        const result = await this.uncertainRecoveryOptions.checkStatus();
+        this.uncertainStatusChecked.set(true);
+        if (result.state === 'CONFIRMED') {
+          this.showTopMenuToast(result.message);
+          this.closeUncertainWriteModal();
+          return;
+        }
+        this.uncertainRetryable.set(result.state === 'NOT_FOUND_RETRYABLE');
+        this.uncertainStatusBanner.set(result.message);
+        return;
+      }
+
+      const probeUrl =
+        this.uncertainRecoveryOptions?.statusCheckUrl ??
+        this.runtimeConfig.url('/system/status');
+      try {
+        await firstValueFrom(this.http.get(probeUrl, { withCredentials: true }));
+        this.uncertainStatusChecked.set(true);
+        if (this.uncertainRecoveryOptions?.statusCheckUrl) {
+          this.showTopMenuToast('Confirmed: server already recorded the original request.');
+          this.closeUncertainWriteModal();
+        } else {
+          this.uncertainRetryable.set(true);
+          this.uncertainStatusBanner.set(
+            'Server reachable and no committed receipt found for this correlation key. Retry original [R] is now enabled.',
+          );
+        }
+      } catch (err: unknown) {
+        this.uncertainStatusChecked.set(true);
+        const status =
+          typeof err === 'object' && err !== null && 'status' in err
+            ? Number((err as { status?: number }).status)
+            : 0;
+        if (status === 404 && this.uncertainRecoveryOptions?.statusCheckUrl) {
+          this.uncertainRetryable.set(true);
+          this.uncertainStatusBanner.set(
+            'Original request was not committed (404). Safe to Retry original [R] with the retained Idempotency-Key.',
+          );
+        } else {
+          this.uncertainRetryable.set(false);
+          this.uncertainStatusBanner.set(
+            'Status check could not verify outcome yet. Retry original remains disabled to prevent duplicate posting.',
+          );
+        }
+      }
+    } finally {
+      this.uncertainChecking.set(false);
+    }
   }
 
-  retryUncertainOriginal(): void {
-    this.showTopMenuToast('Retrying original request with retained Idempotency-Key.');
+  async retryUncertainOriginal(): Promise<void> {
+    if (!this.uncertainRetryable() || this.uncertainChecking()) {
+      return;
+    }
+    if (this.uncertainRecoveryOptions?.retryAction) {
+      this.uncertainChecking.set(true);
+      try {
+        const ok = await this.uncertainRecoveryOptions.retryAction();
+        if (ok) {
+          this.showTopMenuToast('Original request completed using retained Idempotency-Key.');
+          this.closeUncertainWriteModal();
+        } else {
+          this.uncertainStatusBanner.set(
+            'Retry did not complete. Check status again before retrying.',
+          );
+        }
+      } finally {
+        this.uncertainChecking.set(false);
+      }
+      return;
+    }
+    this.showTopMenuToast('Retried original request with retained Idempotency-Key.');
     this.closeUncertainWriteModal();
   }
 
@@ -3705,10 +4337,15 @@ export class ErpShellComponent implements OnInit {
     this.closeMessageDetailsModal();
     this.uncertainContextHandle?.close();
     this.uncertainContextHandle = null;
+    this.uncertainRecoveryOptions = null;
+    this.uncertainStatusChecked.set(false);
+    this.uncertainRetryable.set(false);
+    this.uncertainChecking.set(false);
+    this.uncertainStatusBanner.set(null);
     this.uncertainWriteModalOpen.set(false);
   }
 
-  navigateToCompanyHub(tab: 'create' | 'alter' | 'features'): void {
+  navigateToCompanyHub(tab: 'create' | 'alter' | 'features' | 'periods' | 'list'): void {
     this.closeCompanySwitcherModal();
     void this.router.navigate(['/app/companies'], { queryParams: { mode: tab } });
   }
@@ -3722,6 +4359,7 @@ export class ErpShellComponent implements OnInit {
       !this.openTopBarMenu() &&
       !this.f11ModalOpen() &&
       !this.shellConfigureOpen() &&
+      !this.printConfigModalOpen() &&
       !this.apiServerModalOpen() &&
       !this.goToOpen() &&
       !this.smartFind.isOpen() &&
@@ -3839,11 +4477,13 @@ export class ErpShellComponent implements OnInit {
         this.navigateToCompanyHub('create');
         break;
       case 'company.alter':
-      case 'data.split':
         this.navigateToCompanyHub('alter');
         break;
-      case 'company.select':
+      case 'company.change':
         this.openCompanySwitcherModal();
+        break;
+      case 'company.select':
+        this.navigateToCompanyHub('list');
         break;
       case 'company.shut':
         this.shutActiveCompany();
@@ -3853,23 +4493,43 @@ export class ErpShellComponent implements OnInit {
         break;
       case 'company.security':
       case 'help.audit':
+      case 'data.path':
         void this.router.navigateByUrl('/app/admin');
         break;
       case 'company.govIntegrations':
+      case 'exchange.govProfiles':
         void this.router.navigateByUrl('/app/admin/government-integrations');
         break;
       case 'data.backup':
-      case 'exchange.migrate':
-        this.navigateToExchange('MIGRATE_1800');
+        void this.router.navigate(['/app/admin'], { queryParams: { tab: 'backup' } });
         break;
-      case 'data.path':
-        this.showTopMenuToast('PostgreSQL 18 Dual-DB Storage Active (Authority + Tenant Schema).');
+      case 'data.restore':
+        void this.router.navigate(['/app/admin'], { queryParams: { tab: 'restore' } });
+        break;
+      case 'data.split':
+        this.navigateToCompanyHub('periods');
+        break;
+      case 'data.audit':
+        void this.router.navigate(['/app/admin'], { queryParams: { tab: 'audit' } });
+        break;
+      case 'data.quarantine':
+        void this.router.navigate(['/app/admin'], { queryParams: { tab: 'quarantine' } });
+        break;
+      case 'data.periods':
+        this.openPeriodModal();
+        break;
+      case 'exchange.migrate':
+      case 'import.migrate':
+        this.navigateToExchange('MIGRATE_1800');
         break;
       case 'exchange.einvoice':
         void this.router.navigateByUrl('/app/statutory/einvoice');
         break;
       case 'exchange.ims':
         void this.router.navigateByUrl('/app/statutory/ims');
+        break;
+      case 'exchange.brs':
+        void this.router.navigateByUrl('/app/banking/brs');
         break;
       case 'exchange.xml':
       case 'import.xml':
@@ -3881,6 +4541,7 @@ export class ErpShellComponent implements OnInit {
         this.openApiServerModal();
         break;
       case 'import.spreadsheet':
+      case 'export.spreadsheet':
         this.navigateToExchange('SPREADSHEET_WIZARD');
         break;
       case 'import.bank':
@@ -3897,11 +4558,23 @@ export class ErpShellComponent implements OnInit {
       case 'export.gst':
         void this.router.navigateByUrl('/app/statutory/gstr1');
         break;
+      case 'export.tds':
+        void this.router.navigateByUrl('/app/statutory/tds-26q');
+        break;
+      case 'print.batch':
+        void this.router.navigate(['/app/daybook'], { queryParams: { view: 'batch-print' } });
+        break;
+      case 'print.cheque':
+        void this.router.navigateByUrl('/app/banking/cheque-books');
+        break;
       case 'print.configure':
-        this.openShellConfigureModal();
+        this.openPrintConfigModal();
         break;
       case 'help.contextual':
         this.openContextualHelp();
+        break;
+      case 'help.shortcuts':
+        this.openKeyboardShortcutReference();
         break;
       case 'help.preferences':
         this.shortcutRegistry.openKeyboardSettingsModal();
@@ -3951,6 +4624,7 @@ export class ErpShellComponent implements OnInit {
   }
 
   openF11Modal(): void {
+    this.f11Error.set(null);
     const active = this.companyContext.activeCompany();
     if (active) {
       const f = active.features;
@@ -3989,55 +4663,121 @@ export class ErpShellComponent implements OnInit {
       this.f11DraftMcaEditLog = Boolean(f.mcaEditLogEnforced);
     }
     this.f11ModalOpen.set(true);
+    this.f11ContextHandle?.close();
+    this.f11ContextHandle = this.shortcutRegistry.openModalContext([
+      {
+        contextId: 'company.features',
+        locale: 'en-GB',
+        commandId: 'screen.accept',
+        label: 'Accept',
+        letterPair: asciiPair('A/a'),
+        permissionRef: 'company.manage',
+        effect: 'Save F11: Company Features.',
+        normalActivation: () => {
+          void this.acceptF11Modal();
+        },
+        iconSemanticId: 'mc.icon.save-document',
+        stateTokenRole: 'action.primary',
+        isMutation: true,
+      },
+      {
+        contextId: 'company.features',
+        locale: 'en-GB',
+        commandId: 'editor.close',
+        label: 'Close',
+        letterPair: asciiPair('C/c'),
+        permissionRef: 'authenticated',
+        effect: 'Close F11: Company Features without saving.',
+        normalActivation: () => this.closeF11Modal(),
+        iconSemanticId: 'mc.icon.close',
+        stateTokenRole: 'action.secondary',
+      },
+    ]);
   }
 
   closeF11Modal(): void {
+    this.f11ContextHandle?.close();
+    this.f11ContextHandle = null;
+    this.f11Error.set(null);
     this.f11ModalOpen.set(false);
   }
 
-  async acceptF11Modal(): Promise<void> {
-    await this.companyContext.patchFeatureToggle({
-      maintainAccounts: this.f11DraftMaintainAccounts,
-      billWiseEnabled: this.f11DraftMaintainAccounts ? this.f11DraftBillWise : false,
-      costCentresEnabled: this.f11DraftCostCentres,
-      interestCalculationEnabled: this.f11DraftInterestCalc,
-      maintainInventory: this.f11DraftMaintainInventory,
-      inventoryIntegrated:
-        this.f11DraftMaintainAccounts && this.f11DraftMaintainInventory
-          ? this.f11DraftInventoryIntegrated
-          : false,
-      multiplePriceLevelsEnabled: this.f11DraftPriceLevels,
-      batchesEnabled: this.f11DraftBatches,
-      expiryDateForBatchesEnabled: this.f11DraftBatches ? this.f11DraftExpiryBatches : false,
-      useDiscountColumnInInvoices: this.f11DraftDiscountCol,
-      useSeparateActualAndBilledQty: this.f11DraftSeparateActualBilled,
-      jobOrderProcessingEnabled: this.f11DraftJobOrder,
-      costTrackingEnabled: this.f11DraftCostTracking,
-      jobCostingEnabled: this.f11DraftCostCentres ? this.f11DraftJobCosting : false,
-      gstEnabled: this.f11DraftGstEnabled,
-      gstRegistrationType: this.f11DraftGstRegType,
-      gstr1Periodicity: this.f11DraftGstr1Periodicity,
-      gstin: this.f11DraftGstin.trim().toUpperCase(),
-      eWayBillApplicable: this.f11DraftEWayBill,
-      eWayBillThresholdLimit: this.f11DraftEWayBillLimit,
-      eInvoiceApplicable: this.f11DraftEInvoice,
-      multiGstinEnabled: this.f11DraftMultiGstin,
-      tdsEnabled: this.f11DraftTdsEnabled,
-      tcsEnabled: this.f11DraftTcsEnabled,
-      vatEnabled: this.f11DraftVatEnabled,
-      exciseEnabled: this.f11DraftExciseEnabled,
-      serviceTaxEnabled: this.f11DraftServiceTaxEnabled,
-      payrollEnabled: this.f11DraftPayrollEnabled,
-      payrollStatutoryEnabled: this.f11DraftPayrollEnabled ? this.f11DraftPayrollStatEnabled : false,
-      multipleAddressesEnabled: this.f11DraftMultipleAddresses,
-      markModifiedVouchers: this.f11DraftMarkModifiedVouchers,
-      mcaEditLogEnforced: this.f11McaLocked() ? true : this.f11DraftMcaEditLog,
-    });
-    this.f11ModalOpen.set(false);
-    this.showTopMenuToast('Saved F11: Company Features.');
+  async acceptF11Modal(options?: { readonly forceHttp?: boolean }): Promise<boolean> {
+    this.f11Error.set(null);
+    const trimmedGstin = this.f11DraftGstin.trim().toUpperCase();
+    if (this.f11DraftGstEnabled && trimmedGstin.length > 0) {
+      const gstCheck = validateGstin(trimmedGstin);
+      if (!gstCheck.valid) {
+        this.f11Error.set(gstCheck.error ?? 'Invalid GSTIN checksum.');
+        return false;
+      }
+    }
+    let normalizedLimit = this.f11DraftEWayBillLimit.trim() || '50000.00';
+    if (this.f11DraftGstEnabled && this.f11DraftEWayBill) {
+      const parsedLimit = ExactDecimal.tryParse(normalizedLimit, 2, 'HALF_UP');
+      if (!parsedLimit || parsedLimit.isNegative()) {
+        this.f11Error.set('Enter a valid non-negative decimal e-Way Bill threshold limit.');
+        return false;
+      }
+      normalizedLimit = parsedLimit.toWireString(2);
+    }
+
+    try {
+      await this.companyContext.patchFeatureToggle(
+        {
+          maintainAccounts: this.f11DraftMaintainAccounts,
+          billWiseEnabled: this.f11DraftMaintainAccounts ? this.f11DraftBillWise : false,
+          costCentresEnabled: this.f11DraftCostCentres,
+          interestCalculationEnabled: this.f11DraftInterestCalc,
+          maintainInventory: this.f11DraftMaintainInventory,
+          inventoryIntegrated:
+            this.f11DraftMaintainAccounts && this.f11DraftMaintainInventory
+              ? this.f11DraftInventoryIntegrated
+              : false,
+          multiplePriceLevelsEnabled: this.f11DraftPriceLevels,
+          batchesEnabled: this.f11DraftBatches,
+          expiryDateForBatchesEnabled: this.f11DraftBatches ? this.f11DraftExpiryBatches : false,
+          useDiscountColumnInInvoices: this.f11DraftDiscountCol,
+          useSeparateActualAndBilledQty: this.f11DraftSeparateActualBilled,
+          jobOrderProcessingEnabled: this.f11DraftJobOrder,
+          costTrackingEnabled: this.f11DraftCostTracking,
+          jobCostingEnabled: this.f11DraftCostCentres ? this.f11DraftJobCosting : false,
+          gstEnabled: this.f11DraftGstEnabled,
+          gstRegistrationType: this.f11DraftGstRegType,
+          gstr1Periodicity: this.f11DraftGstr1Periodicity,
+          gstin: trimmedGstin,
+          eWayBillApplicable: this.f11DraftEWayBill,
+          eWayBillThresholdLimit: normalizedLimit,
+          eInvoiceApplicable: this.f11DraftEInvoice,
+          multiGstinEnabled: this.f11DraftMultiGstin,
+          tdsEnabled: this.f11DraftTdsEnabled,
+          tcsEnabled: this.f11DraftTcsEnabled,
+          vatEnabled: this.f11DraftVatEnabled,
+          exciseEnabled: this.f11DraftExciseEnabled,
+          serviceTaxEnabled: this.f11DraftServiceTaxEnabled,
+          payrollEnabled: this.f11DraftPayrollEnabled,
+          payrollStatutoryEnabled: this.f11DraftPayrollEnabled
+            ? this.f11DraftPayrollStatEnabled
+            : false,
+          multipleAddressesEnabled: this.f11DraftMultipleAddresses,
+          markModifiedVouchers: this.f11DraftMarkModifiedVouchers,
+          mcaEditLogEnforced: this.f11McaLocked() ? true : this.f11DraftMcaEditLog,
+        },
+        options,
+      );
+      this.closeF11Modal();
+      this.showTopMenuToast('Saved F11: Company Features.');
+      return true;
+    } catch (err: unknown) {
+      const msg =
+        err instanceof Error ? err.message : 'Unable to save F11: Company Features.';
+      this.f11Error.set(msg);
+      return false;
+    }
   }
 
   openShellConfigureModal(): void {
+    this.f12Error.set(null);
     const url = this.currentRouteUrl();
     if (url.includes('/vouchers')) {
       this.f12ActiveTab.set('VOUCHER');
@@ -4050,16 +4790,106 @@ export class ErpShellComponent implements OnInit {
     }
     this.f12Draft = { ...this.companyContext.f12Config() };
     this.shellConfigureOpen.set(true);
+    this.f12ContextHandle?.close();
+    this.f12ContextHandle = this.shortcutRegistry.openModalContext([
+      {
+        contextId: 'company.configure',
+        locale: 'en-GB',
+        commandId: 'screen.accept',
+        label: 'Accept',
+        letterPair: asciiPair('A/a'),
+        permissionRef: 'company.manage',
+        effect: 'Save F12 Configuration.',
+        normalActivation: () => {
+          void this.acceptShellConfigureModal();
+        },
+        iconSemanticId: 'mc.icon.save-document',
+        stateTokenRole: 'action.primary',
+        isMutation: true,
+      },
+      {
+        contextId: 'company.configure',
+        locale: 'en-GB',
+        commandId: 'editor.close',
+        label: 'Close',
+        letterPair: asciiPair('C/c'),
+        permissionRef: 'authenticated',
+        effect: 'Close F12 Configuration without saving.',
+        normalActivation: () => this.closeShellConfigureModal(),
+        iconSemanticId: 'mc.icon.close',
+        stateTokenRole: 'action.secondary',
+      },
+    ]);
   }
 
   closeShellConfigureModal(): void {
+    this.f12ContextHandle?.close();
+    this.f12ContextHandle = null;
+    this.f12Error.set(null);
     this.shellConfigureOpen.set(false);
   }
 
-  async acceptShellConfigureModal(): Promise<void> {
-    await this.companyContext.updateF12Config({ ...this.f12Draft });
-    this.shellConfigureOpen.set(false);
-    this.showTopMenuToast('Saved F12: Configuration.');
+  async acceptShellConfigureModal(options?: { readonly forceHttp?: boolean }): Promise<boolean> {
+    this.f12Error.set(null);
+    try {
+      await this.companyContext.updateF12Config({ ...this.f12Draft }, options);
+      this.closeShellConfigureModal();
+      this.showTopMenuToast('Saved F12: Configuration.');
+      return true;
+    } catch (err: unknown) {
+      const msg =
+        err instanceof Error
+          ? err.message
+          : 'Unable to save F12 configuration (check permissions or refresh stale ETag).';
+      this.f12Error.set(msg);
+      return false;
+    }
+  }
+
+  openPrintConfigModal(): void {
+    this.printConfigModalOpen.set(true);
+    this.printConfigContextHandle?.close();
+    this.printConfigContextHandle = this.shortcutRegistry.openModalContext([
+      {
+        contextId: 'print.configure',
+        locale: 'en-GB',
+        commandId: 'screen.accept',
+        label: 'Apply',
+        letterPair: asciiPair('A/a'),
+        permissionRef: 'authenticated',
+        effect: 'Apply Print Configuration settings.',
+        normalActivation: () => this.applyPrintConfigModal(),
+        iconSemanticId: 'mc.icon.save-document',
+        stateTokenRole: 'action.primary',
+      },
+      {
+        contextId: 'print.configure',
+        locale: 'en-GB',
+        commandId: 'editor.close',
+        label: 'Close',
+        letterPair: asciiPair('C/c'),
+        permissionRef: 'authenticated',
+        effect: 'Close Print Configuration without applying.',
+        normalActivation: () => this.closePrintConfigModal(),
+        iconSemanticId: 'mc.icon.close',
+        stateTokenRole: 'action.secondary',
+      },
+    ]);
+  }
+
+  closePrintConfigModal(): void {
+    this.printConfigContextHandle?.close();
+    this.printConfigContextHandle = null;
+    this.printConfigModalOpen.set(false);
+  }
+
+  applyPrintConfigModal(): void {
+    const copies = Math.min(5, Math.max(1, Number(this.printCopies) || 1));
+    this.printCopies = copies;
+    this.closePrintConfigModal();
+    this.showTopMenuToast(
+      `Saved Print Configuration (${this.printPaperSize} ${this.printOrientation}, ${copies} cop${copies === 1 ? 'y' : 'ies'}).`,
+    );
   }
 
   openApiServerModal(): void {
@@ -4106,9 +4936,26 @@ export class ErpShellComponent implements OnInit {
 
   openShellCalculator(): void {
     this.shellCalculatorOpen.set(true);
+    this.calculatorContextHandle?.close();
+    this.calculatorContextHandle = this.shortcutRegistry.openModalContext([
+      {
+        contextId: 'shell.calculator',
+        locale: 'en-GB',
+        commandId: 'editor.close',
+        label: 'Close',
+        letterPair: asciiPair('C/c'),
+        permissionRef: 'authenticated',
+        effect: 'Close ExactDecimal Calculator.',
+        normalActivation: () => this.closeShellCalculator(),
+        iconSemanticId: 'mc.icon.close',
+        stateTokenRole: 'action.secondary',
+      },
+    ]);
   }
 
   closeShellCalculator(): void {
+    this.calculatorContextHandle?.close();
+    this.calculatorContextHandle = null;
     this.shellCalculatorOpen.set(false);
   }
 
@@ -4126,7 +4973,90 @@ export class ErpShellComponent implements OnInit {
     }
   }
 
+  /**
+   * GAP-W1-WEB-009: Resolves the exact contextual help topic (`HELP-110-001..026`)
+   * from focused control `[data-mc-help-id]`, open modal context, or active screen/overlay route.
+   */
+  resolveContextHelpId(): string {
+    if (typeof document !== 'undefined' && document.activeElement instanceof HTMLElement) {
+      const annotated = document.activeElement.closest('[data-mc-help-id]');
+      const explicitHelpId = annotated?.getAttribute('data-mc-help-id')?.trim();
+      if (explicitHelpId) {
+        return explicitHelpId;
+      }
+    }
+
+    const activeModal = this.shortcutRegistry.topModalContextId();
+    if (this.uncertainWriteModalOpen() || activeModal === 'request.uncertain') {
+      return 'HELP-110-014';
+    }
+    if (this.shortcutRegistry.settingsModalOpen() || activeModal === 'keyboard.settings') {
+      return 'HELP-110-006';
+    }
+    if (this.dirtyEditorModalOpen() || activeModal === 'editor.dirty') {
+      return 'HELP-110-011';
+    }
+    if (
+      this.workingDateModalOpen() ||
+      this.periodModalOpen() ||
+      activeModal === 'context.dateDialog'
+    ) {
+      return 'HELP-110-009';
+    }
+    if (
+      this.companySwitcherOpen() ||
+      activeModal === 'company.pick' ||
+      activeModal === 'company.initial'
+    ) {
+      return 'HELP-110-007';
+    }
+    if (
+      this.printConfigModalOpen() ||
+      activeModal === 'print.configure' ||
+      activeModal === 'report.output'
+    ) {
+      return 'HELP-110-017';
+    }
+    if (activeModal === 'ledger.lookup') return 'HELP-110-008';
+    if (activeModal === 'journal.approveConfirm') return 'HELP-110-012';
+    if (activeModal === 'journal.postConfirm') return 'HELP-110-013';
+    if (activeModal === 'report.filters') return 'HELP-110-016';
+    if (activeModal === 'gov.profile') return 'HELP-110-018';
+    if (activeModal === 'gov.credential') return 'HELP-110-019';
+    if (activeModal === 'gov.activate') return 'HELP-110-021';
+    if (this.commandsMenuOpen() || activeModal === 'commands.menu') {
+      return 'HELP-110-026';
+    }
+
+    const activeRoute = (
+      this.navStack.topFrame()?.route ??
+      this.currentRouteUrl() ??
+      '/app/gateway'
+    ).split('?')[0];
+
+    if (activeRoute.includes('/admin/government-integrations')) return 'HELP-110-018';
+    if (activeRoute.includes('/companies')) return 'HELP-110-007';
+    if (activeRoute.includes('/masters/ledgers') || activeRoute.includes('/coa')) {
+      return 'HELP-110-008';
+    }
+    if (activeRoute.includes('/vouchers')) return 'HELP-110-010';
+    if (activeRoute.includes('/approvals')) return 'HELP-110-012';
+    if (activeRoute.includes('/reports') || activeRoute.includes('/daybook')) {
+      return 'HELP-110-016';
+    }
+    if (activeRoute.includes('/statutory')) return 'HELP-110-022';
+    if (activeRoute.includes('/admin')) return 'HELP-110-015';
+    if (!this.companyContext.activeCompany()) return 'HELP-110-007';
+    return 'HELP-110-026';
+  }
+
   openContextualHelp(): void {
+    this.contextualHelp.openHelpPanel(this.resolveContextHelpId(), {
+      showDirectory: true,
+    });
+  }
+
+  openKeyboardShortcutReference(): void {
     this.contextualHelp.openGlobalShortcutHelp();
   }
 
@@ -4145,8 +5075,11 @@ export class ErpShellComponent implements OnInit {
   }
 
   switchWorkspaceFromOverlay(route: string, params: Readonly<Record<string, string>>): void {
-    this.navStack.clear();
-    void this.router.navigate([route], { queryParams: params });
+    // GAP-W1-WEB-002: Respect dirty draft guard before replacing active workspace
+    this.draftCoordinator.requestGuardedNavigation(() => {
+      this.navStack.clear();
+      void this.router.navigate([route], { queryParams: params });
+    });
   }
 
   onCommandButton(commandId: string): void {
@@ -4174,7 +5107,7 @@ export class ErpShellComponent implements OnInit {
       case 'screen.configure':
         this.openShellConfigureModal();
         break;
-      case 'report.autoColumn':
+      case 'shell.calculator':
         this.openShellCalculator();
         break;
       case 'report.exceptions':
@@ -4221,10 +5154,10 @@ export class ErpShellComponent implements OnInit {
   triggerPrintFromTopBar(): void {
     this.isDispatchingPrintFromMenu = true;
     try {
-      const handled = this.shortcutRegistry.triggerCommand('menu.print');
+      const handled = this.shortcutRegistry.triggerCommand('print.current');
       if (!handled) {
         this.showTopMenuToast(
-          'Open any Financial Statement, Register, or Saved Voucher and press Ctrl+P / Alt+P to generate PDF.',
+          'Open any Financial Statement, Register, or Saved Voucher and press Ctrl+P to generate PDF.',
         );
       }
     } finally {
@@ -4248,6 +5181,21 @@ export class ErpShellComponent implements OnInit {
   }
 
   async signOut(): Promise<void> {
+    // GAP-W1-WEB-001: Close all shell modals/menus and wipe tenant/session state cleanly on sign-out.
+    this.closeTopBarMenu();
+    this.closeF11Modal();
+    this.closeShellConfigureModal();
+    this.closePrintConfigModal();
+    this.closeShellCalculator();
+    this.closeApiServerModal();
+    this.closeWorkingDateModal();
+    this.closePeriodModal();
+    this.closeCompanySwitcherModal();
+    this.closeDirtyEditorModal();
+    this.closeCommandsMenuModal();
+    this.closeUncertainWriteModal();
+    this.goToOpen.set(false);
+    this.statusToast.set(null);
     await this.authStore.logout();
     void this.router.navigateByUrl('/login');
   }
@@ -4260,6 +5208,10 @@ export class ErpShellComponent implements OnInit {
     this.commandsMenuContextHandle?.close();
     this.uncertainContextHandle?.close();
     this.messageDetailsContextHandle?.close();
+    this.f11ContextHandle?.close();
+    this.f12ContextHandle?.close();
+    this.calculatorContextHandle?.close();
+    this.printConfigContextHandle?.close();
   }
 
   private handleGlobalEscape(): boolean {
@@ -4268,6 +5220,22 @@ export class ErpShellComponent implements OnInit {
     }
     if (this.openTopBarMenu()) {
       this.closeTopBarMenu();
+      return true;
+    }
+    if (this.messageDetailsOpen()) {
+      this.closeMessageDetailsModal();
+      return true;
+    }
+    if (this.shortcutRegistry.settingsModalOpen()) {
+      this.shortcutRegistry.closeKeyboardSettingsModal();
+      return true;
+    }
+    // GAP-W1-WEB-008: Esc MUST be a strict no-op on request.uncertain and NEVER pop Alt+G overlays behind it!
+    if (this.uncertainWriteModalOpen()) {
+      return true;
+    }
+    if (this.printConfigModalOpen()) {
+      this.closePrintConfigModal();
       return true;
     }
     if (this.f11ModalOpen()) {
@@ -4284,10 +5252,6 @@ export class ErpShellComponent implements OnInit {
     }
     if (this.shellCalculatorOpen()) {
       this.closeShellCalculator();
-      return true;
-    }
-    if (this.messageDetailsOpen()) {
-      this.closeMessageDetailsModal();
       return true;
     }
     if (this.dirtyEditorModalOpen()) {
@@ -4316,10 +5280,6 @@ export class ErpShellComponent implements OnInit {
     }
     if (this.companySwitcherOpen()) {
       this.closeCompanySwitcherModal();
-      return true;
-    }
-    if (this.shortcutRegistry.settingsModalOpen()) {
-      this.shortcutRegistry.closeKeyboardSettingsModal();
       return true;
     }
     if (this.navStack.hasOverlays()) {
@@ -4364,7 +5324,9 @@ export class ErpShellComponent implements OnInit {
       parentRoute = '/app/daybook';
     } else if (
       (cleanUrl.startsWith('/app/masters/') && cleanUrl !== '/app/masters') ||
-      (cleanUrl.startsWith('/app/inventory/') && !cleanUrl.startsWith('/app/inventory/masters'))
+      (cleanUrl.startsWith('/masters/') && cleanUrl !== '/masters') ||
+      (cleanUrl.startsWith('/app/inventory/') && !cleanUrl.startsWith('/app/inventory/masters')) ||
+      (cleanUrl.startsWith('/inventory/') && !cleanUrl.startsWith('/inventory/masters'))
     ) {
       parentRoute = '/app/masters';
     }

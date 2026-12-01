@@ -16,6 +16,7 @@ import { ShortcutCommandRegistry } from '../../core/keyboard/shortcut-command.re
 import { IndianCurrencyPipe } from '../../core/money/indian-currency.pipe';
 import { CodeBadgeComponent } from '../../shared/components/code-badge/code-badge.component';
 import { CompanyContextStore } from '../../state/company-context.store';
+import { EditorDraftCoordinatorService } from '../../state/editor-draft-coordinator.service';
 import { NavigationStackStore } from '../../state/navigation-stack.store';
 import { AgeingBillRowDto, BillsAgeingReportDto, BillsAgeingType } from './reports.models';
 import { ReportsService } from './reports.service';
@@ -334,6 +335,7 @@ export class BillsAgeingComponent implements OnInit {
   private readonly companyContext = inject(CompanyContextStore);
   private readonly reportsService = inject(ReportsService);
   private readonly shortcutRegistry = inject(ShortcutCommandRegistry);
+  private readonly draftCoordinator = inject(EditorDraftCoordinatorService);
   private readonly navStack = inject(NavigationStackStore);
   private readonly route = inject(ActivatedRoute, { optional: true });
   private readonly router = inject(Router);
@@ -373,9 +375,10 @@ export class BillsAgeingComponent implements OnInit {
       this.shortcutRegistry.bindHandler('voucher.contra', 'SCREEN', () => {
         this.setAgeingType(this.ageingType() === 'RECEIVABLES' ? 'PAYABLES' : 'RECEIVABLES');
       }),
-      this.shortcutRegistry.bindHandler('menu.print', 'SCREEN', () => {
+      this.shortcutRegistry.bindHandler('print.current', 'SCREEN', () => {
         void this.exportPdf();
       }),
+      this.draftCoordinator.registerReportRefresher(() => this.reload()),
     ];
     this.destroyRef.onDestroy(() => {
       for (const d of disposers) d();

@@ -31,6 +31,8 @@ import java.util.concurrent.TimeUnit;
  */
 public final class PlatformSecretStoreCredentialVault implements CredentialVault {
 
+    public static final String REFRESH_REQUIRED_SENTINEL = "REFRESH_REQUIRED_NO_MEMORY_ACCESS_TOKEN";
+
     public enum PlatformKind {
         MACOS_KEYCHAIN,
         WINDOWS_DPAPI,
@@ -117,15 +119,21 @@ public final class PlatformSecretStoreCredentialVault implements CredentialVault
         this.lastScopedIssuerUri = effectiveIssuer;
 
         // Always hold short-lived access_token in process memory only!
-        memoryAccessTokenHolder.storeInMemory(
-            hostOrigin,
-            effectiveIssuer,
-            clientId,
-            credentials.subject(),
-            credentials.accessToken(),
-            null,
-            credentials.expiresAt()
-        );
+        if (credentials.accessToken() != null
+            && !credentials.accessToken().isBlank()
+            && !REFRESH_REQUIRED_SENTINEL.equals(credentials.accessToken())) {
+            memoryAccessTokenHolder.storeInMemory(
+                hostOrigin,
+                effectiveIssuer,
+                clientId,
+                credentials.subject(),
+                credentials.accessToken(),
+                null,
+                credentials.expiresAt()
+            );
+        } else {
+            memoryAccessTokenHolder.clear();
+        }
 
         if (!secretBackend.isUnlockedAndAvailable()) {
             if (interactiveFallbackWhenVaultUnavailable) {
@@ -200,10 +208,10 @@ public final class PlatformSecretStoreCredentialVault implements CredentialVault
             }
             String effectiveAccess = memSnapshot
                 .map(InMemoryAccessTokenHolder.ScopedMemoryToken::accessToken)
-                .orElse("REFRESH_REQUIRED_NO_MEMORY_ACCESS_TOKEN");
+                .orElse(null);
             Instant effectiveExpiry = memSnapshot
                 .map(InMemoryAccessTokenHolder.ScopedMemoryToken::expiresAt)
-                .orElse(env.expiresAt());
+                .orElse(Instant.EPOCH);
             return Optional.of(new StoredNativeCredentials(
                 env.issuerUri(),
                 env.subject(),
@@ -325,12 +333,23 @@ public final class PlatformSecretStoreCredentialVault implements CredentialVault
 
         @Override
         public void putSecret(String scopedKey, String secretPayload) {
-            String hexEncoded = Base64.getUrlEncoder().withoutPadding()
+            String encoded = Base64.getUrlEncoder().withoutPadding()
                 .encodeToString(secretPayload.getBytes(StandardCharsets.UTF_8));
-            runSecurityCommand(List.of(
-                SECURITY_BIN.toString(), "add-generic-password", "-U",
-                "-a", scopedKey, "-s", SERVICE_NAME, "-w", hexEncoded
-            ));
+            String stdinCommand = formatInteractiveAddCommand(scopedKey, encoded);
+            runSecurityInteractiveStdin(stdinCommand);
+        }
+
+        public static List<String> interactiveWriteCommandArgs() {
+            return List.of(SECURITY_BIN.toString(), "-i");
+        }
+
+        public static String formatInteractiveAddCommand(String scopedKey, String encodedSecret) {
+            Objects.requireNonNull(scopedKey, "scopedKey must not be null");
+            Objects.requireNonNull(encodedSecret, "encodedSecret must not be null");
+            if (!scopedKey.matches("^[A-Za-z0-9._-]+$") || !encodedSecret.matches("^[A-Za-z0-9_=-]+$")) {
+                throw new VaultUnavailableException("Invalid characters in macOS Keychain secret command.");
+            }
+            return "add-generic-password -U -a " + scopedKey + " -s " + SERVICE_NAME + " -w " + encodedSecret + "\n";
         }
 
         @Override
@@ -365,9 +384,13 @@ public final class PlatformSecretStoreCredentialVault implements CredentialVault
             }
         }
 
-        private static void runSecurityCommand(List<String> command) {
+        private static void runSecurityInteractiveStdin(String stdinCommand) {
             try {
-                Process p = new ProcessBuilder(command).start();
+                Process p = new ProcessBuilder(interactiveWriteCommandArgs()).start();
+                try (OutputStream stdin = p.getOutputStream()) {
+                    stdin.write(stdinCommand.getBytes(StandardCharsets.UTF_8));
+                    stdin.flush();
+                }
                 if (!p.waitFor(3, TimeUnit.SECONDS) || p.exitValue() != 0) {
                     throw new VaultUnavailableException("macOS Keychain rejected secret write.");
                 }
@@ -375,7 +398,7 @@ public final class PlatformSecretStoreCredentialVault implements CredentialVault
                 Thread.currentThread().interrupt();
                 throw new VaultUnavailableException("Interrupted writing to macOS Keychain.", ex);
             } catch (IOException ex) {
-                throw new VaultUnavailableException("Failed executing /usr/bin/security.", ex);
+                throw new VaultUnavailableException("Failed executing /usr/bin/security -i.", ex);
             }
         }
     }

@@ -71,7 +71,7 @@ public final class MoneyCraftDesktopMain {
             appDir.resolve("preferences"),
             "mc-swing-default-en-gb",
             registry,
-            () -> false
+            DesktopPreferencesManager::detectOsDarkMode
         );
         ContextualHelpCatalog helpCatalog = new ContextualHelpCatalog();
         ContextEpochGuard epochGuard = new ContextEpochGuard();
@@ -113,6 +113,8 @@ public final class MoneyCraftDesktopMain {
         }
 
         SwingUtilities.invokeLater(() -> {
+            // Install System Look-and-Feel BEFORE constructing any Swing frame/components (GAP-W1-SWG-012)
+            NativeDesktopPlatformAdapter.installSystemLookAndFeelEarly();
             MoneyCraftDesktopFrame frame = new MoneyCraftDesktopFrame(
                 theme, registry, ledger, captureManager, preferencesManager, helpCatalog, epochGuard, null
             );
@@ -128,7 +130,6 @@ public final class MoneyCraftDesktopMain {
                 )
             );
             frame.attachSessionCoordinator(coordinator);
-            frame.platformAdapter().installSystemLookAndFeel();
             frame.platformAdapter().installNativeDesktopHandlers();
             frame.refreshThemeAndScale();
             frame.enterWindowsStartupFlow();
@@ -143,6 +144,9 @@ public final class MoneyCraftDesktopMain {
         DesktopCommandRegistry registry,
         ContextEpochGuard epochGuard
     ) {
+        if (preferencesManager != null) {
+            preferencesManager.rebindHostOrigin(hostOrigin);
+        }
         EnrolledHostTrustManager trustManager = enrollConfiguredWorkstationTrust(hostOrigin, workstationProps);
         return buildSessionCoordinator(hostOrigin, trustManager, preferencesManager, registry, epochGuard);
     }
@@ -183,7 +187,10 @@ public final class MoneyCraftDesktopMain {
                 false,
                 true
             );
-        DesktopApiClient apiClient = new DesktopApiClient(clientConfig, authClient::currentAccessToken);
+        DesktopApiClient apiClient = new DesktopApiClient(
+            clientConfig,
+            () -> authClient.currentAccessTokenOrRefresh(issuerProfile)
+        );
         return new DesktopSessionCoordinator(
             apiClient,
             authClient,

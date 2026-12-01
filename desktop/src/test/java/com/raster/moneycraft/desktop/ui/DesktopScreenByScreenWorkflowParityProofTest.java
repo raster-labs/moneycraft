@@ -736,12 +736,17 @@ class DesktopScreenByScreenWorkflowParityProofTest {
             JComponent shell = (JComponent) frame.rootPane().getContentPane().getComponent(0);
             InputMap inputMap = shell.getInputMap(JComponent.WHEN_ANCESTOR_OF_FOCUSED_COMPONENT);
 
-            // Verify SmartFind [Alt+F] & [Ctrl+F] opens commands.menu and queries /search/smartfind
+            // Verify SmartFind [Alt+F] opens search.smartFind and queries /search/smartfind, and Ctrl+K opens commands.menu
             recordedApiPaths.clear();
             fireKeyStroke(shell, KeyStroke.getKeyStroke(KeyEvent.VK_F, InputEvent.ALT_DOWN_MASK));
             waitForEdtTasks();
-            assertEquals("commands.menu", frame.commandRegistry().activeModalContextId().orElseThrow());
+            assertEquals("search.smartFind", frame.commandRegistry().activeModalContextId().orElseThrow());
             assertTrue(recordedApiPaths.stream().anyMatch(p -> p.contains("/search/smartfind")));
+            frame.closeModal("search.smartFind");
+
+            fireKeyStroke(shell, KeyStroke.getKeyStroke(KeyEvent.VK_K, InputEvent.CTRL_DOWN_MASK));
+            assertEquals("commands.menu", frame.commandRegistry().activeModalContextId().orElseThrow());
+            assertEquals(13, frame.commandsMenuEntries().size());
             frame.closeModal("commands.menu");
 
             // Verify F2 opens context.dateDialog and Alt+F2 opens report.filters

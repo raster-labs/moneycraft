@@ -101,8 +101,35 @@ public final class NativePkceAuthClient implements AutoCloseable {
             return Optional.empty();
         }
         return credentialVault.load()
-            .filter(creds -> !creds.isExpired(clock.instant()))
+            .filter(creds -> creds.hasUsableAccessToken(clock.instant()))
             .map(StoredNativeCredentials::accessToken);
+    }
+
+    /**
+     * Returns a usable in-memory access token if present and unexpired, or rotates the OS-vaulted
+     * refresh token automatically off-EDT after JVM relaunch / Dock reopen (GAP-W1-SWG-010).
+     */
+    public Optional<String> currentAccessTokenOrRefresh(AdmittedNativeIssuerProfile profile) {
+        Optional<String> active = currentAccessToken();
+        if (active.isPresent()) {
+            return active;
+        }
+        if (profile == null || !credentialVault.isAvailable()) {
+            return Optional.empty();
+        }
+        Optional<StoredNativeCredentials> stored = credentialVault.load();
+        if (stored.isPresent()
+            && stored.get().refreshToken() != null
+            && !stored.get().refreshToken().isBlank()) {
+            try {
+                StoredNativeCredentials rotated = rotateRefreshToken(profile);
+                return Optional.ofNullable(rotated.accessToken())
+                    .filter(tok -> !tok.isBlank());
+            } catch (Exception ignored) {
+                return Optional.empty();
+            }
+        }
+        return Optional.empty();
     }
 
     /**
@@ -214,6 +241,9 @@ public final class NativePkceAuthClient implements AutoCloseable {
             String tokenToRevoke = creds.refreshToken() != null && !creds.refreshToken().isBlank()
                 ? creds.refreshToken()
                 : creds.accessToken();
+            if (tokenToRevoke == null || tokenToRevoke.isBlank()) {
+                return;
+            }
             Map<String, String> form = new LinkedHashMap<>();
             form.put("client_id", profile.clientId());
             form.put("token", tokenToRevoke);
@@ -512,16 +542,20 @@ public final class NativePkceAuthClient implements AutoCloseable {
                 profile.allowLoopbackHttpForTesting()
             ).jwtVerificationKey();
         }
-        if (verificationKey != null) {
-            byte[] signingInput = (parts[0] + "." + parts[1]).getBytes(StandardCharsets.US_ASCII);
-            byte[] signatureBytes;
-            try {
-                signatureBytes = urlDecoder.decode(parts[2]);
-            } catch (IllegalArgumentException ex) {
-                throw new NativeAuthSecurityException("MC-IDTOKEN-SIG-INVALID", "Malformed JWS signature encoding.", ex);
-            }
-            verifyJwsSignature(alg, verificationKey, signingInput, signatureBytes);
+        if (verificationKey == null) {
+            throw new NativeAuthSecurityException(
+                "MC-IDTOKEN-KEY-UNAVAILABLE",
+                "Refusing to accept id_token without a verified JWS signing public key (GAP-W1-SWG-013)."
+            );
         }
+        byte[] signingInput = (parts[0] + "." + parts[1]).getBytes(StandardCharsets.US_ASCII);
+        byte[] signatureBytes;
+        try {
+            signatureBytes = urlDecoder.decode(parts[2]);
+        } catch (IllegalArgumentException ex) {
+            throw new NativeAuthSecurityException("MC-IDTOKEN-SIG-INVALID", "Malformed JWS signature encoding.", ex);
+        }
+        verifyJwsSignature(alg, verificationKey, signingInput, signatureBytes);
 
         String iss = requiredText(payload, "iss");
         if (!issuerMatchesProfile(profile, iss)) {

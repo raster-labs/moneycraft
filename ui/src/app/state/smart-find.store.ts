@@ -55,13 +55,30 @@ function normalizeCategory(raw: unknown): SmartFindCategory {
   return 'MASTER';
 }
 
+function normalizeCanonicalAppRoute(rawRoute: string): string {
+  const trimmed = rawRoute.trim();
+  if (!trimmed) {
+    return '/app/gateway';
+  }
+  const withLeadingSlash = trimmed.startsWith('/') ? trimmed : `/app/${trimmed}`;
+  if (
+    withLeadingSlash.startsWith('/app/') ||
+    withLeadingSlash === '/app' ||
+    withLeadingSlash.startsWith('/login') ||
+    withLeadingSlash.startsWith('/setup')
+  ) {
+    return withLeadingSlash;
+  }
+  return `/app${withLeadingSlash}`;
+}
+
 function normalizeResultItem(
   raw: RawRecord,
   fallbackCompanyId: string,
   fallbackCompanyName: string,
 ): SmartFindResultItem {
   const rawRoute = String(raw['route'] ?? raw['targetRoute'] ?? '/app/gateway').trim();
-  const normalizedRoute = rawRoute.startsWith('/') ? rawRoute : `/app/${rawRoute}`;
+  const normalizedRoute = normalizeCanonicalAppRoute(rawRoute);
   const rawAmount = raw['amount'] ?? raw['amountWire'];
   const amount =
     typeof rawAmount === 'string' && rawAmount.trim().length > 0
@@ -148,6 +165,20 @@ export class SmartFindStore {
 
   close(): void {
     this.isOpenSignal.set(false);
+  }
+
+  /**
+   * GAP-W1-WEB-001: Clears search state and closes modal on logout / principal change.
+   */
+  reset(): void {
+    this.isOpenSignal.set(false);
+    this.querySignal.set('');
+    this.scopeSignal.set('ACTIVE');
+    this.resultsSignal.set([]);
+    this.selectedIndexSignal.set(0);
+    this.loadingSignal.set(false);
+    this.tookMsSignal.set(0);
+    this.totalMatchesSignal.set(0);
   }
 
   toggleScope(): void {

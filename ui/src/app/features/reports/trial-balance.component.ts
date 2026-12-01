@@ -24,6 +24,7 @@ import { CodeBadgeComponent } from '../../shared/components/code-badge/code-badg
 import { ReportOutputModalComponent } from '../../shared/components/report-output-modal/report-output-modal.component';
 import { SemanticIconComponent } from '../../shared/components/semantic-icon/semantic-icon.component';
 import { CompanyContextStore } from '../../state/company-context.store';
+import { EditorDraftCoordinatorService } from '../../state/editor-draft-coordinator.service';
 import { NavigationStackStore } from '../../state/navigation-stack.store';
 import { TrialBalanceReportDto, TrialBalanceRowDto } from './reports.models';
 import { ReportsService } from './reports.service';
@@ -574,6 +575,7 @@ export class TrialBalanceComponent implements OnInit {
   private readonly companyContext = inject(CompanyContextStore);
   private readonly reportsService = inject(ReportsService);
   private readonly shortcutRegistry = inject(ShortcutCommandRegistry);
+  private readonly draftCoordinator = inject(EditorDraftCoordinatorService);
   private readonly navStack = inject(NavigationStackStore);
   private readonly destroyRef = inject(DestroyRef);
 
@@ -784,9 +786,10 @@ export class TrialBalanceComponent implements OnInit {
       this.shortcutRegistry.bindHandler('context.changeDate', 'SCREEN', () => {
         this.openPeriodModal();
       }),
-      this.shortcutRegistry.bindHandler('menu.print', 'SCREEN', () => {
+      this.shortcutRegistry.bindHandler('print.current', 'SCREEN', () => {
         void this.exportPdf();
       }),
+      this.draftCoordinator.registerReportRefresher(() => this.reload()),
       this.shortcutRegistry.bindHandler('register.removeLine', 'SCREEN', () => {
         this.removeSelectedRow();
       }),

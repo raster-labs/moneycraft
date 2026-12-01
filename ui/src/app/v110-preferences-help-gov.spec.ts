@@ -889,6 +889,8 @@ describe('MoneyCraft v1.1.0 — Preferences (PREF-A..F), Dark/Scale (THEME-A..B,
       superAdmin: true,
     } as AuthenticatedPrincipal & { readonly superAdmin: boolean };
     authStore.setAuthenticatedPrincipal(superAdminPrincipal);
+    // Re-seed company context for the newly signed-in principal (GAP-W1-WEB-001 wipes prior user's tenant state).
+    companyContext.setCompanies([MOCK_COMPANY], MOCK_COMPANY.id);
 
     const fixture = TestBed.createComponent(GovernmentIntegrationsComponent);
     fixture.detectChanges();

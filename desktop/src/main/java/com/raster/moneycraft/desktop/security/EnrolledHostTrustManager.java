@@ -302,6 +302,33 @@ public final class EnrolledHostTrustManager {
         return URI.create(scheme + "://" + authority);
     }
 
+    /**
+     * Normalizes scheme/host/port while preserving a non-root Servlet context path
+     * (e.g. {@code https://erp.internal:8443/moneycraft}) for WAR deployments (GAP-W1-SWG-013).
+     */
+    public static URI normalizeBaseUriPreservingContextPath(URI uri) {
+        URI origin = normalizeOrigin(uri);
+        String rawPath = uri.getPath();
+        if (rawPath == null || rawPath.isBlank() || "/".equals(rawPath)) {
+            return origin;
+        }
+        String trimmed = rawPath.trim();
+        int apiIdx = trimmed.indexOf("/api/v1");
+        if (apiIdx >= 0) {
+            trimmed = trimmed.substring(0, apiIdx);
+        }
+        while (trimmed.endsWith("/")) {
+            trimmed = trimmed.substring(0, trimmed.length() - 1);
+        }
+        if (trimmed.isEmpty()) {
+            return origin;
+        }
+        if (!trimmed.startsWith("/")) {
+            trimmed = "/" + trimmed;
+        }
+        return URI.create(origin.toString() + trimmed);
+    }
+
     public record TrustAuditEvent(
         String action,
         String trustProfileId,

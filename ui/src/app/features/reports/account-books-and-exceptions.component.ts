@@ -23,6 +23,7 @@ import { CodeBadgeComponent } from '../../shared/components/code-badge/code-badg
 import { ReportOutputModalComponent } from '../../shared/components/report-output-modal/report-output-modal.component';
 import { SemanticIconComponent } from '../../shared/components/semantic-icon/semantic-icon.component';
 import { CompanyContextStore } from '../../state/company-context.store';
+import { EditorDraftCoordinatorService } from '../../state/editor-draft-coordinator.service';
 import { InventoryStore } from '../inventory/inventory.store';
 import { ChartOfAccountsStore } from '../masters/chart-of-accounts.store';
 import {
@@ -732,6 +733,7 @@ export class AccountBooksAndExceptionsComponent implements OnInit {
   readonly inventoryStore = inject(InventoryStore);
   private readonly reportsService = inject(ReportsService);
   private readonly shortcutRegistry = inject(ShortcutCommandRegistry);
+  private readonly draftCoordinator = inject(EditorDraftCoordinatorService);
   private readonly route = inject(ActivatedRoute, { optional: true });
   private readonly router = inject(Router);
   private readonly destroyRef = inject(DestroyRef);
@@ -875,9 +877,10 @@ export class AccountBooksAndExceptionsComponent implements OnInit {
       this.shortcutRegistry.bindHandler('register.restoreAllLines', 'SCREEN', () => {
         this.removedRowIds.set([]);
       }),
-      this.shortcutRegistry.bindHandler('menu.print', 'SCREEN', () => {
+      this.shortcutRegistry.bindHandler('print.current', 'SCREEN', () => {
         this.outputModalOpen.set(true);
       }),
+      this.draftCoordinator.registerReportRefresher(() => this.reload()),
       this.shortcutRegistry.bindHandler(
         'nav.escape',
         'MODAL',

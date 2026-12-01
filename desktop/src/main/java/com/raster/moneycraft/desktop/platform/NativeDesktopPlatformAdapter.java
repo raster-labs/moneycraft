@@ -83,6 +83,19 @@ public final class NativeDesktopPlatformAdapter {
     }
 
     /**
+     * Installs the OS System Look-and-Feel prior to constructing Swing windows/components so all
+     * newly instantiated widgets inherit native platform UI delegates immediately (GAP-W1-SWG-012).
+     */
+    public static void installSystemLookAndFeelEarly() {
+        configurePreUiSystemProperties();
+        try {
+            UIManager.setLookAndFeel(UIManager.getSystemLookAndFeelClassName());
+        } catch (Exception ignored) {
+            // Headless or unsupported OS L&F falls back gracefully to default Metal L&F.
+        }
+    }
+
+    /**
      * Applies the OS system look-and-feel and returns honest runtime qualification metadata.
      */
     public PlatformLookAndFeelReport installSystemLookAndFeel() {

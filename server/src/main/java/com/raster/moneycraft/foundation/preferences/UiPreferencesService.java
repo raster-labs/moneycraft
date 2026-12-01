@@ -18,6 +18,7 @@ import java.util.Base64;
 import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.List;
+import java.util.Locale;
 import java.util.Map;
 import java.util.Objects;
 import java.util.Set;
@@ -71,6 +72,203 @@ public class UiPreferencesService {
         "overrides"
     );
     private static final Set<String> ALLOWED_OVERRIDE_KEYS = Set.of("contextId", "commandId", "chordId");
+
+    /**
+     * Closed baseline registry of admitted qualified keyboard modifier profiles (Doc 45 §5, Doc 52 §2).
+     */
+    private static final Set<String> ADMITTED_KEYBOARD_PROFILES = Set.of(
+        "mc-en-gb-qualified-mod-v1",
+        "mc-swing-default-en-gb"
+    );
+
+    /**
+     * Closed baseline registry of admitted KEY-001 / KEY-002 modal and overlay contexts (Doc 45 §2, Doc 52 §2).
+     */
+    private static final Set<String> ADMITTED_KEYBOARD_CONTEXTS = Set.of(
+        "company.initial",
+        "company.pick",
+        "company.create",
+        "company.alter",
+        "company.features",
+        "company.configure",
+        "f11.companyFeatures",
+        "ledger.lookup",
+        "ledger.create",
+        "ledger.inlineCreate",
+        "journal.approveConfirm",
+        "journal.postConfirm",
+        "editor.dirty",
+        "context.dateDialog",
+        "voucher.date",
+        "report.filters",
+        "report.output",
+        "request.uncertain",
+        "error.recoverable",
+        "message.details",
+        "keyboard.settings",
+        "preferences.conflict",
+        "commands.menu",
+        "nav.goTo",
+        "search.smartFind",
+        "shell.calculator",
+        "print.configure",
+        "government.disableConfirm",
+        "government.stepUp",
+        "government.profileEditor"
+    );
+
+    /**
+     * Closed baseline registry of admitted semantic command IDs across Web & Swing (Doc 45 §§2-3, Doc 52 §2, Doc 59).
+     */
+    private static final Set<String> ADMITTED_KEYBOARD_COMMANDS = Set.of(
+        "company.open",
+        "company.create",
+        "company.alter",
+        "company.select",
+        "company.shut",
+        "company.features",
+        "company.configure",
+        "ledger.select",
+        "ledger.create",
+        "ledger.save",
+        "journal.create",
+        "journal.saveDraft",
+        "journal.approve",
+        "journal.post",
+        "editor.close",
+        "editor.discard",
+        "editor.stay",
+        "context.date",
+        "context.changeDate",
+        "context.period",
+        "context.changePeriod",
+        "context.applyDate",
+        "context.selectCompany",
+        "report.open",
+        "report.back",
+        "report.refresh",
+        "report.filters",
+        "report.applyFilters",
+        "report.clearFilters",
+        "report.output",
+        "report.print",
+        "report.export",
+        "report.toggleDetailed",
+        "report.explodeRow",
+        "report.addColumn",
+        "report.autoColumn",
+        "report.basisOfValues",
+        "report.exceptions",
+        "request.check",
+        "request.retryOriginal",
+        "request.details",
+        "keyboard.open",
+        "keyboard.apply",
+        "keyboard.defaults",
+        "preferences.open",
+        "preferences.reloadLatest",
+        "preferences.reapplyMine",
+        "help.open",
+        "help.contextual",
+        "commands.menu",
+        "session.logout",
+        "screen.accept",
+        "screen.configure",
+        "app.quitOrBack",
+        "shell.calculator",
+        "nav.goTo",
+        "nav.switchTo",
+        "nav.escape",
+        "search.smartFind",
+        "smartFind.toggleScope",
+        "menu.company",
+        "menu.data",
+        "menu.exchange",
+        "menu.import",
+        "menu.export",
+        "menu.share",
+        "menu.print",
+        "print.current",
+        "print.configure",
+        "voucher.contra",
+        "voucher.payment",
+        "voucher.receipt",
+        "voucher.journal",
+        "voucher.sales",
+        "voucher.purchase",
+        "voucher.other",
+        "voucher.otherVouchers",
+        "voucher.debitNote",
+        "voucher.creditNote",
+        "voucher.stockJournal",
+        "voucher.deliveryNote",
+        "voucher.receiptNote",
+        "voucher.rejectionsOut",
+        "voucher.rejectionsIn",
+        "voucher.physicalStock",
+        "voucher.salesOrder",
+        "voucher.purchaseOrder",
+        "voucher.changeMode",
+        "voucher.toggleOptional",
+        "voucher.togglePostDated",
+        "voucher.moreDetails",
+        "voucher.taxAnalysis",
+        "voucher.inlineAlter",
+        "voucher.repeatNarration",
+        "voucher.prev",
+        "voucher.prevVoucher",
+        "voucher.next",
+        "voucher.nextVoucher",
+        "voucher.deleteLine",
+        "voucher.deleteRow",
+        "voucher.accept",
+        "voucher.autofill",
+        "voucher.unusedNumbers",
+        "voucher.stockQuery",
+        "voucher.statAdjustment",
+        "inline.alterMaster",
+        "inline.createOrCalc",
+        "register.addVoucher",
+        "register.duplicateVoucher",
+        "register.insertVoucher",
+        "register.cancelVoucher",
+        "register.deleteVoucher",
+        "register.removeLine",
+        "register.restoreLine",
+        "register.restoreAllLines",
+        "register.toggleSelectRow",
+        "register.selectAllRows",
+        "register.invertSelection",
+        "daybook.add",
+        "daybook.duplicate",
+        "daybook.insert",
+        "daybook.cancel",
+        "daybook.delete",
+        "grid.selectRow",
+        "grid.selectAll",
+        "grid.removeLine",
+        "grid.restoreLine",
+        "grid.restoreAllLines",
+        "audit.editLog",
+        "banking.autoMatch",
+        "government.disable",
+        "government.saveDraft",
+        "stepUp.verify",
+        "device.captureScale",
+        "device.reconcilePrint",
+        "device.reprintDuplicate"
+    );
+
+    /**
+     * Closed qualified modifier chord patterns matching Web ("Ctrl+Shift+A", "Alt+Shift+F1") and
+     * Swing KeyStroke ("ctrl shift A", "alt shift F1") formats (Doc 45 §5, KEY-001/KEY-002).
+     */
+    private static final Pattern ADMITTED_WEB_CHORD_PATTERN = Pattern.compile(
+        "^(?:Ctrl\\+Shift|Alt\\+Shift|Ctrl\\+Alt\\+Shift|Ctrl\\+Alt)\\+(?:[A-Z]|F(?:[1-9]|1[0-2]))$"
+    );
+    private static final Pattern ADMITTED_SWING_CHORD_PATTERN = Pattern.compile(
+        "^(?:ctrl shift|alt shift|ctrl alt shift|ctrl alt) (?:[A-Z]|F(?:[1-9]|1[0-2]))$"
+    );
 
     private final AuthorityGuard authorityGuard;
     private final AdminReceiptService adminReceiptService;
@@ -249,7 +447,14 @@ public class UiPreferencesService {
                 String currentRevStr = String.valueOf(currentRev);
                 String serverEtag = formatEtag(activeScope, currentRevStr);
                 List<String> conflicting = computeConflictingFields(validatedPatch, currentPrefs);
+                Map<String, Object> currentEnvelope = new LinkedHashMap<>();
+                currentEnvelope.put("preferences", currentPrefs);
+                currentEnvelope.put("revision", currentRevStr);
+                currentEnvelope.put("subjectScope", activeScope);
+                currentEnvelope.put("etag", serverEtag);
+
                 Map<String, Object> extra = new LinkedHashMap<>();
+                extra.put("current", currentEnvelope);
                 extra.put("serverCurrent", currentPrefs);
                 extra.put("serverRevision", currentRevStr);
                 extra.put("serverEtag", serverEtag);
@@ -545,7 +750,7 @@ public class UiPreferencesService {
         return new ValidatedPatch(hasAppearance, appearance, hasTextScale, textScale, hasKeyboard, keyboard);
     }
 
-    private static UiPreferencesDtos.KeyboardPreferenceV1Dto validateClosedKeyboardNode(JsonNode kbdNode) {
+    public static UiPreferencesDtos.KeyboardPreferenceV1Dto validateClosedKeyboardNode(JsonNode kbdNode) {
         if (kbdNode == null || !kbdNode.isObject()) {
             throw new MoneyCraftException(
                 HttpStatus.BAD_REQUEST,
@@ -604,7 +809,8 @@ public class UiPreferencesService {
                     HttpStatus.BAD_REQUEST,
                     "MC-PREFERENCES-KEYBOARD-INVALID",
                     "Invalid Keyboard Profile Identifier",
-                    "keyboard.profileId must be null or a 1..128 character string."
+                    "keyboard.profileId must be null or an admitted qualified profile identifier.",
+                    Map.of("keyboard.profileId", "Must be null or an admitted qualified profile ID")
                 );
             }
             String rawProfile = profileNode.asString();
@@ -613,7 +819,17 @@ public class UiPreferencesService {
                     HttpStatus.BAD_REQUEST,
                     "MC-PREFERENCES-KEYBOARD-INVALID",
                     "Invalid Keyboard Profile Identifier",
-                    "keyboard.profileId must be between 1 and 128 non-blank characters."
+                    "keyboard.profileId must be between 1 and 128 non-blank characters.",
+                    Map.of("keyboard.profileId", "Must be 1..128 non-blank characters")
+                );
+            }
+            if (!ADMITTED_KEYBOARD_PROFILES.contains(rawProfile)) {
+                throw new MoneyCraftException(
+                    HttpStatus.BAD_REQUEST,
+                    "MC-PREFERENCES-KEYBOARD-INVALID",
+                    "Unknown Keyboard Profile Identifier",
+                    "keyboard.profileId '" + rawProfile + "' is not in the admitted baseline keyboard profile registry.",
+                    Map.of("keyboard.profileId", "Unknown keyboard profile identifier")
                 );
             }
             profileId = rawProfile;
@@ -641,6 +857,7 @@ public class UiPreferencesService {
         Set<String> seenCommandBindings = new HashSet<>();
         Set<String> seenChordBindings = new HashSet<>();
 
+        int idx = 0;
         for (JsonNode item : overridesNode) {
             if (item == null || !item.isObject()) {
                 throw new MoneyCraftException(
@@ -655,8 +872,39 @@ public class UiPreferencesService {
             String commandId = requireBoundedIdentifier(item, "commandId");
             String chordId = requireBoundedIdentifier(item, "chordId");
 
+            if (!ADMITTED_KEYBOARD_CONTEXTS.contains(contextId)) {
+                throw new MoneyCraftException(
+                    HttpStatus.BAD_REQUEST,
+                    "MC-PREFERENCES-KEYBOARD-INVALID",
+                    "Unknown Keyboard Context Identifier",
+                    "keyboard.overrides[" + idx + "].contextId '" + contextId
+                        + "' is not in the admitted baseline keyboard context registry.",
+                    Map.of("keyboard.overrides[" + idx + "].contextId", "Unknown keyboard contextId")
+                );
+            }
+            if (!ADMITTED_KEYBOARD_COMMANDS.contains(commandId)) {
+                throw new MoneyCraftException(
+                    HttpStatus.BAD_REQUEST,
+                    "MC-PREFERENCES-KEYBOARD-INVALID",
+                    "Unknown Keyboard Command Identifier",
+                    "keyboard.overrides[" + idx + "].commandId '" + commandId
+                        + "' is not in the admitted baseline keyboard command registry.",
+                    Map.of("keyboard.overrides[" + idx + "].commandId", "Unknown keyboard commandId")
+                );
+            }
+            if (!isAdmittedKeyboardChord(chordId)) {
+                throw new MoneyCraftException(
+                    HttpStatus.BAD_REQUEST,
+                    "MC-PREFERENCES-KEYBOARD-INVALID",
+                    "Invalid or Unqualified Keyboard Chord",
+                    "keyboard.overrides[" + idx + "].chordId '" + chordId
+                        + "' is not an admitted qualified modifier chord.",
+                    Map.of("keyboard.overrides[" + idx + "].chordId", "Unqualified or disallowed chordId")
+                );
+            }
+
             String cmdPair = contextId + "::" + commandId;
-            String chordPair = contextId + "::" + chordId.toLowerCase();
+            String chordPair = contextId + "::" + normalizeChordForCollision(chordId);
             if (!seenCommandBindings.add(cmdPair) || !seenChordBindings.add(chordPair)) {
                 throw new MoneyCraftException(
                     HttpStatus.BAD_REQUEST,
@@ -666,6 +914,7 @@ public class UiPreferencesService {
                 );
             }
             overrides.add(new UiPreferencesDtos.KeyboardOverrideDto(contextId, commandId, chordId));
+            idx++;
         }
 
         return new UiPreferencesDtos.KeyboardPreferenceV1Dto(
@@ -675,6 +924,30 @@ public class UiPreferencesService {
             profileId,
             List.copyOf(overrides)
         );
+    }
+
+    public static boolean isAdmittedKeyboardChord(String chordId) {
+        if (chordId == null || chordId.isBlank()) {
+            return false;
+        }
+        return ADMITTED_WEB_CHORD_PATTERN.matcher(chordId).matches()
+            || ADMITTED_SWING_CHORD_PATTERN.matcher(chordId).matches();
+    }
+
+    public static Set<String> admittedKeyboardProfiles() {
+        return ADMITTED_KEYBOARD_PROFILES;
+    }
+
+    public static Set<String> admittedKeyboardContexts() {
+        return ADMITTED_KEYBOARD_CONTEXTS;
+    }
+
+    public static Set<String> admittedKeyboardCommands() {
+        return ADMITTED_KEYBOARD_COMMANDS;
+    }
+
+    private static String normalizeChordForCollision(String chordId) {
+        return chordId.trim().replace(' ', '+').toLowerCase(Locale.ROOT);
     }
 
     private static String requireBoundedIdentifier(JsonNode obj, String field) {

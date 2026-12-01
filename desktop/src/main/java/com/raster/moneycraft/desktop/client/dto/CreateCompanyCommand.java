@@ -1,11 +1,14 @@
 package com.raster.moneycraft.desktop.client.dto;
 
+import com.fasterxml.jackson.annotation.JsonAlias;
+import com.fasterxml.jackson.annotation.JsonIgnoreProperties;
 import java.time.LocalDate;
 import java.util.Objects;
 
 /**
- * Request DTO for creating or altering a company and its F11 Company Features (UM-110-03).
+ * Request DTO for creating or altering a company and its F11 Company Features (UM-110-03, GAP-W1-SWG-002/003/017).
  */
+@JsonIgnoreProperties(ignoreUnknown = true)
 public record CreateCompanyCommand(
     String code,
     String legalName,
@@ -14,13 +17,20 @@ public record CreateCompanyCommand(
     String countryCode,
     String stateCode,
     String stateName,
-    String pinCode,
+    @JsonAlias("pincode") String pinCode,
+    String telephone,
+    String email,
+    String website,
+    String pan,
+    String cin,
     String baseCurrencyCode,
     String currencySymbol,
     int currencyScale,
     LocalDate financialYearFrom,
     LocalDate booksBeginningFrom,
     Long versionNo,
+    Boolean tcsEnabled,
+    Boolean payrollEnabled,
     Features features
 ) {
 
@@ -32,25 +42,126 @@ public record CreateCompanyCommand(
         }
     }
 
+    /**
+     * Backward-compatible 15-argument constructor.
+     */
+    public CreateCompanyCommand(
+        String code,
+        String legalName,
+        String mailingName,
+        String addressLines,
+        String countryCode,
+        String stateCode,
+        String stateName,
+        String pinCode,
+        String baseCurrencyCode,
+        String currencySymbol,
+        int currencyScale,
+        LocalDate financialYearFrom,
+        LocalDate booksBeginningFrom,
+        Long versionNo,
+        Features features
+    ) {
+        this(
+            code,
+            legalName,
+            mailingName,
+            addressLines,
+            countryCode,
+            stateCode,
+            stateName,
+            pinCode,
+            null,
+            null,
+            null,
+            null,
+            null,
+            baseCurrencyCode,
+            currencySymbol,
+            currencyScale,
+            financialYearFrom,
+            booksBeginningFrom,
+            versionNo,
+            features != null ? features.tcsEnabled() : Boolean.FALSE,
+            features != null ? features.payrollEnabled() : Boolean.FALSE,
+            features
+        );
+    }
+
+    @JsonIgnoreProperties(ignoreUnknown = true)
     public record Features(
         boolean maintainAccounts,
         boolean billWiseEnabled,
         boolean costCentresEnabled,
+        boolean interestCalculationEnabled,
         boolean maintainInventory,
         boolean inventoryIntegrated,
+        boolean multiplePriceLevelsEnabled,
+        boolean batchesEnabled,
+        boolean expiryDateForBatchesEnabled,
         boolean gstEnabled,
         boolean multiGstinEnabled,
         String gstRegistrationType,
         String gstin,
         String gstr1Periodicity,
         LocalDate gstEffectiveFrom,
+        boolean eInvoiceApplicable,
+        boolean eWayBillApplicable,
+        String eWayBillThresholdLimit,
         boolean tdsEnabled,
+        boolean tcsEnabled,
+        boolean payrollEnabled,
         boolean mcaEditLogEnforced
     ) {
+        /**
+         * Backward-compatible 13-argument constructor.
+         */
+        public Features(
+            boolean maintainAccounts,
+            boolean billWiseEnabled,
+            boolean costCentresEnabled,
+            boolean maintainInventory,
+            boolean inventoryIntegrated,
+            boolean gstEnabled,
+            boolean multiGstinEnabled,
+            String gstRegistrationType,
+            String gstin,
+            String gstr1Periodicity,
+            LocalDate gstEffectiveFrom,
+            boolean tdsEnabled,
+            boolean mcaEditLogEnforced
+        ) {
+            this(
+                maintainAccounts,
+                billWiseEnabled,
+                costCentresEnabled,
+                false,
+                maintainInventory,
+                inventoryIntegrated,
+                false,
+                true,
+                true,
+                gstEnabled,
+                multiGstinEnabled,
+                gstRegistrationType,
+                gstin,
+                gstr1Periodicity,
+                gstEffectiveFrom,
+                false,
+                true,
+                "50000.00",
+                tdsEnabled,
+                false,
+                false,
+                mcaEditLogEnforced
+            );
+        }
+
         public static Features defaults() {
             return new Features(
-                true, true, true, true, true, true, false,
-                "REGULAR", null, "MONTHLY", LocalDate.of(2026, 4, 1), true, true
+                true, true, true, false, true, true, false, true, true,
+                true, false, "REGULAR", null, "MONTHLY", LocalDate.of(2026, 4, 1),
+                false, true, "50000.00", true, false, false, true
             );
         }
     }

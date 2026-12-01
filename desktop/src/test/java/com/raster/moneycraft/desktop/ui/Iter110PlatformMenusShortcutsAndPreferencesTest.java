@@ -136,7 +136,8 @@ class Iter110PlatformMenusShortcutsAndPreferencesTest {
         frame.gatewayTree().moveSelection(1); // Ledger
         GatewayCascadeTree.DrillOutcome ledgerLeaf = frame.triggerGatewayEnter();
         assertFalse(ledgerLeaf.drilledIntoSubmenu());
-        assertEquals("MASTER:LEDGER", ledgerLeaf.leafTargetActionId());
+        assertEquals("MASTER_CREATE:LEDGER", ledgerLeaf.leafTargetActionId());
+        assertEquals(MastersWorkbenchPanel.WorkbenchMode.CREATE, frame.mastersPanel().activeMode());
         assertEquals(MoneyCraftDesktopFrame.VIEW_MASTERS, frame.activeViewName());
 
         // Esc from Masters returns to Gateway, then Esc steps back Level 3 -> Level 2 -> Level 1
@@ -220,8 +221,10 @@ class Iter110PlatformMenusShortcutsAndPreferencesTest {
         frame.voucherNarrationField().setText("Invoice #INV-2026-09");
         frame.setVoucherDraftDirty(true);
 
-        // Alt+G (Go To) mid-dirty-voucher -> Trial Balance -> Alt+F1 Detailed, Alt+C, Alt+N -> Esc restores draft!
+        // Alt+G (Go To) mid-dirty-voucher -> fuzzy Go To launcher -> Trial Balance -> Alt+F1 Detailed, Alt+C, Alt+N -> Esc restores draft!
         fireKeyStroke(shell, KeyStroke.getKeyStroke(KeyEvent.VK_G, InputEvent.ALT_DOWN_MASK));
+        assertEquals("nav.goTo", frame.commandRegistry().activeModalContextId().orElseThrow());
+        assertTrue(frame.activateGoToDestinationByQuery("Trial Balance"));
         assertEquals(MoneyCraftDesktopFrame.VIEW_TRIAL_BALANCE, frame.activeViewName());
         fireKeyStroke(shell, KeyStroke.getKeyStroke(KeyEvent.VK_F1, InputEvent.ALT_DOWN_MASK));
         assertTrue(frame.isReportDetailedMode());
@@ -234,8 +237,12 @@ class Iter110PlatformMenusShortcutsAndPreferencesTest {
         assertEquals("1,25,500.50", frame.voucherDebitField().getText());
         assertTrue(frame.isVoucherDraftDirty());
 
-        // Ctrl+G (Switch To) while dirty opens 3-way editor.dirty modal -> Stay ('t') keeps editor open
+        // Ctrl+G (Switch To) while dirty -> fuzzy Switch To launcher -> choosing Trial Balance opens 3-way editor.dirty modal -> Stay ('t') keeps editor open
         fireKeyStroke(shell, KeyStroke.getKeyStroke(KeyEvent.VK_G, InputEvent.CTRL_DOWN_MASK));
+        assertEquals("nav.goTo", frame.commandRegistry().activeModalContextId().orElseThrow());
+        assertTrue(frame.isGoToLauncherSwitchMode());
+        assertTrue(frame.activateGoToDestinationByQuery("Trial Balance"));
+        assertEquals("editor.dirty", frame.commandRegistry().activeModalContextId().orElseThrow());
         assertEquals(3, frame.currentModalButtons().size());
         frame.closeModal("editor.dirty");
         long dirtyGen = frame.openEditorDirtyModal(MoneyCraftDesktopFrame.VIEW_TRIAL_BALANCE);
@@ -414,11 +421,13 @@ class Iter110PlatformMenusShortcutsAndPreferencesTest {
             assertEquals("signed_out_anonymous_desktop", prefs.activeSubjectScope());
             assertEquals(AppearanceMode.SYSTEM, prefs.effectiveAppearanceChoice());
 
-            // 6. Contextual Help Catalogue (26 items) & Escape-first dismissal without closing modal or losing draft!
+            // 6. Contextual Help Catalogue (27 items: HELP-110-001..026 unified w/ Web + HELP-110-027 Local Devices) & Escape-first dismissal
             byte[] ledgerKey = new byte[32];
             new SecureRandom().nextBytes(ledgerKey);
             ContextualHelpCatalog helpCatalog = new ContextualHelpCatalog();
-            assertEquals(26, helpCatalog.entriesById().size());
+            assertEquals(27, helpCatalog.entriesById().size());
+            assertTrue(helpCatalog.findByHelpId("HELP-110-026").orElseThrow().title().contains("Keyboard shortcuts"));
+            assertTrue(helpCatalog.findByHelpId("HELP-110-027").orElseThrow().title().contains("Local printers"));
             MoneyCraftDesktopFrame frame = new MoneyCraftDesktopFrame(
                 theme,
                 registry,

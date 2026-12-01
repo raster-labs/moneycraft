@@ -16,6 +16,7 @@ import {
 } from '../../../core/keyboard/shortcut-command.registry';
 import { IndianCurrencyPipe } from '../../../core/money/indian-currency.pipe';
 import { CompanyContextStore } from '../../../state/company-context.store';
+import { EditorDraftCoordinatorService } from '../../../state/editor-draft-coordinator.service';
 import { NavigationStackStore } from '../../../state/navigation-stack.store';
 import { SmartFindResultItem, SmartFindStore } from '../../../state/smart-find.store';
 import { CodeBadgeComponent } from '../code-badge/code-badge.component';
@@ -312,31 +313,38 @@ export class SmartFindModalComponent {
   private readonly shortcutRegistry = inject(ShortcutCommandRegistry);
   private readonly navStack = inject(NavigationStackStore);
   private readonly companyContext = inject(CompanyContextStore);
+  private readonly draftCoordinator = inject(EditorDraftCoordinatorService);
   private readonly router = inject(Router);
   private readonly destroyRef = inject(DestroyRef);
 
   private readonly queryInputRef = viewChild<ElementRef<HTMLInputElement>>('queryInput');
   private modalHandle: ActiveModalContextHandle | null = null;
+  private capturedOriginFocus: {
+    readonly activeElementId: string | null;
+    readonly scrollTop: number;
+  } | null = null;
 
   readonly closeHint = computed(() =>
-    this.shortcutRegistry.effectiveActionHint('message.details', 'editor.close', asciiPair('C/c')),
+    this.shortcutRegistry.effectiveActionHint('search.smartFind', 'editor.close', asciiPair('C/c')),
   );
 
   constructor() {
     effect(() => {
       if (this.smartFind.isOpen()) {
+        // GAP-W1-WEB-004: Capture originating element BEFORE focusing SmartFind query input
+        this.capturedOriginFocus = this.navStack.captureOriginFocusContext();
         this.releaseModal();
         this.modalHandle = this.shortcutRegistry.openModalContext(
           [
             {
-              contextId: 'message.details',
+              contextId: 'search.smartFind',
               locale: 'en-GB',
               commandId: 'editor.close',
               label: 'Close',
               letterPair: asciiPair('C/c'),
               permissionRef: 'authenticated',
               effect: 'Close SmartFind modal.',
-              normalActivation: () => this.smartFind.close(),
+              normalActivation: () => this.dismissModal(),
               iconSemanticId: 'mc.icon.close',
               stateTokenRole: 'action.secondary',
             },
@@ -373,7 +381,7 @@ export class SmartFindModalComponent {
     if (event.key === 'Escape') {
       event.preventDefault();
       event.stopPropagation();
-      this.smartFind.close();
+      this.dismissModal();
       return;
     }
 
@@ -409,31 +417,62 @@ export class SmartFindModalComponent {
   }
 
   openResult(item: SmartFindResultItem): void {
+    const originFocus = this.capturedOriginFocus;
+    this.capturedOriginFocus = null;
     this.smartFind.close();
 
     const activeCompanyId = this.companyContext.activeCompany()?.id;
     const isDirty = this.companyContext.hasUnsavedDraft();
+    const isCrossCompany = Boolean(
+      item.companyId && activeCompanyId && item.companyId !== activeCompanyId,
+    );
+    const targetRoute = item.route.startsWith('/app/')
+      ? item.route
+      : item.route.startsWith('/')
+        ? `/app${item.route}`
+        : `/app/${item.route}`;
 
-    if (item.companyId && item.companyId !== activeCompanyId && !isDirty) {
-      this.companyContext.selectActiveCompany(item.companyId);
+    // GAP-W1-WEB-004: Clean screens navigate directly WITHOUT pushing phantom frames onto NavigationStackStore.
+    if (!isDirty) {
+      if (isCrossCompany) {
+        this.companyContext.selectActiveCompany(item.companyId);
+      }
+      void this.router.navigateByUrl(targetRoute);
+      return;
     }
 
+    // Dirty screen + cross-company match: MUST resolve editor.dirty guard before switching company & opening target UUID.
+    if (isCrossCompany) {
+      this.draftCoordinator.requestGuardedNavigation(() => {
+        this.companyContext.selectActiveCompany(item.companyId, true);
+        this.navStack.clear();
+        void this.router.navigateByUrl(targetRoute);
+      });
+      return;
+    }
+
+    // Dirty screen + same company: Push a non-destructive Alt+G overlay restoring exact originating cell on Esc.
     this.navStack.push({
       title: `${item.category}: ${item.title}`,
-      route: item.route,
-      params: isDirty
-        ? { highlightId: item.id }
-        : { highlightId: item.id, viaSmartFind: '1' },
+      route: targetRoute,
+      params: { highlightId: item.id },
+      activeElementId: originFocus?.activeElementId ?? null,
+      scrollTop: originFocus?.scrollTop ?? 0,
     });
-
-    if (!isDirty) {
-      void this.router.navigateByUrl(item.route);
-    }
   }
 
   onBackdropClick(event: MouseEvent): void {
     if (event.target === event.currentTarget) {
-      this.smartFind.close();
+      this.dismissModal();
+    }
+  }
+
+  private dismissModal(): void {
+    const originId = this.capturedOriginFocus?.activeElementId ?? null;
+    this.capturedOriginFocus = null;
+    this.smartFind.close();
+    if (originId) {
+      this.navStack.restoreFocusById(originId);
     }
   }
 

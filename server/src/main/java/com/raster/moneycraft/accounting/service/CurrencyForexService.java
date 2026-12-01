@@ -2,6 +2,7 @@ package com.raster.moneycraft.accounting.service;
 
 import com.raster.moneycraft.accounting.dto.CurrencyForexDtos;
 import com.raster.moneycraft.foundation.audit.AuditChainService;
+import com.raster.moneycraft.foundation.audit.EditLogSnapshotService;
 import com.raster.moneycraft.foundation.authority.AuthorityGuard;
 import com.raster.moneycraft.foundation.crypto.ExactMoneyValidator;
 import com.raster.moneycraft.foundation.error.MoneyCraftException;
@@ -31,6 +32,7 @@ public class CurrencyForexService {
     private final AuthorityGuard authorityGuard;
     private final RbacAuthorizationService rbacGuard;
     private final CompanyMasterSequenceHelper sequenceHelper;
+    private final EditLogSnapshotService editLogSnapshotService;
     private final AuditChainService auditChainService;
     private final JdbcTemplate businessJdbcTemplate;
     private final TransactionTemplate businessTxTemplate;
@@ -39,6 +41,7 @@ public class CurrencyForexService {
         AuthorityGuard authorityGuard,
         RbacAuthorizationService rbacGuard,
         CompanyMasterSequenceHelper sequenceHelper,
+        EditLogSnapshotService editLogSnapshotService,
         AuditChainService auditChainService,
         @Qualifier("businessJdbcTemplate") JdbcTemplate businessJdbcTemplate,
         @Qualifier("transactionManager") PlatformTransactionManager businessTransactionManager
@@ -46,6 +49,7 @@ public class CurrencyForexService {
         this.authorityGuard = authorityGuard;
         this.rbacGuard = rbacGuard;
         this.sequenceHelper = sequenceHelper;
+        this.editLogSnapshotService = editLogSnapshotService;
         this.auditChainService = auditChainService;
         this.businessJdbcTemplate = businessJdbcTemplate;
         this.businessTxTemplate = new TransactionTemplate(businessTransactionManager);
@@ -55,9 +59,18 @@ public class CurrencyForexService {
         MoneyCraftPrincipal principal,
         UUID companyId
     ) {
+        return listCurrencies(principal, companyId, false);
+    }
+
+    public List<CurrencyForexDtos.CurrencyResponse> listCurrencies(
+        MoneyCraftPrincipal principal,
+        UUID companyId,
+        boolean includeInactive
+    ) {
         rbacGuard.requireCompanyAccess(principal, companyId);
+        String where = includeInactive ? "c.company_id = ?" : "c.company_id = ? AND c.active = true";
         return businessJdbcTemplate.query(
-            currencySelectSql("c.company_id = ?") + " ORDER BY c.is_base_currency DESC, c.iso_code ASC",
+            currencySelectSql(where) + " ORDER BY c.is_base_currency DESC, c.iso_code ASC",
             this::mapCurrencyRow,
             companyId
         );
@@ -126,6 +139,21 @@ public class CurrencyForexService {
             );
 
             CurrencyForexDtos.CurrencyResponse created = requireCurrencyById(companyId, currencyId);
+            editLogSnapshotService.recordVersion(
+                companyId,
+                "CURRENCY",
+                currencyId,
+                created.masterSeqId(),
+                created.alterId(),
+                created.versionNo(),
+                "CREATE",
+                actor.principalId(),
+                actor.username(),
+                created.isoCode(),
+                null,
+                null,
+                created
+            );
             auditChainService.appendCompanyEvent(
                 companyId,
                 actor.principalId(),
@@ -226,6 +254,21 @@ public class CurrencyForexService {
             );
 
             CurrencyForexDtos.CurrencyResponse after = requireCurrencyById(companyId, currencyId);
+            editLogSnapshotService.recordVersion(
+                companyId,
+                "CURRENCY",
+                currencyId,
+                after.masterSeqId(),
+                after.alterId(),
+                after.versionNo(),
+                "ALTER",
+                actor.principalId(),
+                actor.username(),
+                after.isoCode(),
+                null,
+                before,
+                after
+            );
             auditChainService.appendCompanyEvent(
                 companyId,
                 actor.principalId(),
@@ -241,6 +284,98 @@ public class CurrencyForexService {
                 )
             );
             return after;
+        });
+    }
+
+    public void deleteCurrency(
+        MoneyCraftPrincipal actor,
+        UUID companyId,
+        UUID currencyId
+    ) {
+        authorityGuard.assertWritable();
+        CompanyMasterSequenceHelper.requireMasterWriteRole(rbacGuard, actor, companyId);
+
+        businessTxTemplate.executeWithoutResult(tx -> {
+            CompanyMasterSequenceHelper.AllocatedMasterSeq seq =
+                sequenceHelper.allocateForAlterOrDelete(companyId, false);
+
+            CurrencyForexDtos.CurrencyResponse before = lockCurrencyById(companyId, currencyId);
+            if (before.isBaseCurrency()) {
+                throw new MoneyCraftException(
+                    HttpStatus.CONFLICT,
+                    "MC-ACC-BASE-CURRENCY-IMMUTABLE",
+                    "Base Currency Protected",
+                    "Base currency '" + before.isoCode() + "' cannot be deleted."
+                );
+            }
+
+            Long refs = businessJdbcTemplate.queryForObject(
+                """
+                SELECT (
+                    (SELECT COUNT(*) FROM mc_ledger WHERE company_id = ? AND trim(currency_code) = ?)
+                    + (SELECT COUNT(*) FROM mc_journal WHERE company_id = ? AND trim(currency_code) = ?)
+                    + (SELECT COUNT(*) FROM mc_journal_line WHERE company_id = ? AND trim(forex_currency_code) = ?)
+                    + (SELECT COUNT(*) FROM mc_entry WHERE company_id = ? AND trim(forex_currency_code) = ?)
+                    + (SELECT COUNT(*) FROM mc_bill_allocation WHERE company_id = ? AND trim(forex_currency_code) = ?)
+                    + (SELECT COUNT(*) FROM mc_price_list WHERE company_id = ? AND trim(currency_code) = ?)
+                )
+                """,
+                Long.class,
+                companyId, before.isoCode(),
+                companyId, before.isoCode(),
+                companyId, before.isoCode(),
+                companyId, before.isoCode(),
+                companyId, before.isoCode(),
+                companyId, before.isoCode()
+            );
+            if (refs != null && refs > 0L) {
+                throw new MoneyCraftException(
+                    HttpStatus.CONFLICT,
+                    "MC-ACC-CURRENCY-IN-USE",
+                    "Currency Referenced by Masters or Transactions",
+                    "Currency '" + before.isoCode()
+                        + "' cannot be deleted because ledgers, vouchers, or price lists reference it."
+                );
+            }
+
+            businessJdbcTemplate.update(
+                "DELETE FROM mc_forex_rate WHERE company_id = ? AND currency_id = ?",
+                companyId,
+                currencyId
+            );
+            businessJdbcTemplate.update(
+                "DELETE FROM mc_currency WHERE company_id = ? AND id = ?",
+                companyId,
+                currencyId
+            );
+
+            long deleteVersion = before.versionNo() + 1L;
+            editLogSnapshotService.recordVersion(
+                companyId,
+                "CURRENCY",
+                currencyId,
+                before.masterSeqId(),
+                seq.alterId(),
+                deleteVersion,
+                "DELETE",
+                actor.principalId(),
+                actor.username(),
+                before.isoCode(),
+                null,
+                before,
+                before
+            );
+            auditChainService.appendCompanyEvent(
+                companyId,
+                actor.principalId(),
+                actor.kind(),
+                "CURRENCY_DELETE",
+                "CURRENCY",
+                currencyId.toString(),
+                "SUCCESS",
+                null,
+                Map.of("isoCode", before.isoCode(), "deletedVersionNo", deleteVersion)
+            );
         });
     }
 
@@ -386,6 +521,63 @@ public class CurrencyForexService {
                 )
             );
             return saved;
+        });
+    }
+
+    public void deleteForexRate(
+        MoneyCraftPrincipal actor,
+        UUID companyId,
+        UUID currencyId,
+        UUID rateId
+    ) {
+        authorityGuard.assertWritable();
+        CompanyMasterSequenceHelper.requireMasterWriteRole(rbacGuard, actor, companyId);
+
+        businessTxTemplate.executeWithoutResult(tx -> {
+            sequenceHelper.allocateForAlterOrDelete(companyId, false);
+            CurrencyForexDtos.CurrencyResponse currency = requireCurrencyById(companyId, currencyId);
+
+            List<LocalDate> existingDates = businessJdbcTemplate.query(
+                """
+                SELECT effective_date FROM mc_forex_rate
+                 WHERE company_id = ? AND currency_id = ? AND id = ?
+                   FOR UPDATE
+                """,
+                (rs, rowNum) -> rs.getObject("effective_date", LocalDate.class),
+                companyId,
+                currencyId,
+                rateId
+            );
+            if (existingDates.isEmpty()) {
+                throw new MoneyCraftException(
+                    HttpStatus.NOT_FOUND,
+                    "MC-ACC-FOREX-RATE-NOT-FOUND",
+                    "Forex Rate Not Found",
+                    "Forex rate " + rateId + " does not exist for currency " + currency.isoCode() + "."
+                );
+            }
+
+            businessJdbcTemplate.update(
+                "DELETE FROM mc_forex_rate WHERE company_id = ? AND currency_id = ? AND id = ?",
+                companyId,
+                currencyId,
+                rateId
+            );
+
+            auditChainService.appendCompanyEvent(
+                companyId,
+                actor.principalId(),
+                actor.kind(),
+                "FOREX_RATE_DELETE",
+                "FOREX_RATE",
+                rateId.toString(),
+                "SUCCESS",
+                null,
+                Map.of(
+                    "isoCode", currency.isoCode(),
+                    "effectiveDate", existingDates.getFirst().toString()
+                )
+            );
         });
     }
 

@@ -4,6 +4,7 @@ import {
   DestroyRef,
   ElementRef,
   OnInit,
+  computed,
   effect,
   inject,
   input,
@@ -11,12 +12,15 @@ import {
   viewChild,
 } from '@angular/core';
 import { FormsModule } from '@angular/forms';
-import { RouterLink } from '@angular/router';
+import { ActivatedRoute, RouterLink } from '@angular/router';
+import { extractApiErrorMessage } from '../../core/http/problem-details.interceptor';
 import { ShortcutCommandRegistry } from '../../core/keyboard/shortcut-command.registry';
 import { CodeBadgeComponent } from '../../shared/components/code-badge/code-badge.component';
 import { GridCellNavDirective } from '../../shared/directives/grid-cell-nav.directive';
 import { CompanyContextStore } from '../../state/company-context.store';
+import { EditorDraftCoordinatorService } from '../../state/editor-draft-coordinator.service';
 import { NavigationStackStore } from '../../state/navigation-stack.store';
+import { EditLogModalService } from '../statutory/edit-log-modal.service';
 import { GST_UQC_OPTIONS, UomMaster, UomType } from './inventory.models';
 import { InventoryStore } from './inventory.store';
 
@@ -65,17 +69,47 @@ import { InventoryStore } from './inventory.store';
       <!-- Right Creation / Alteration Form -->
       <section class="mc-card mc-inv-form-card" aria-label="Unit Creation / Alteration">
         <header class="mc-inv-card-head">
-          <span>{{ editingId() ? 'Unit Alteration' : 'Unit Creation' }}</span>
-          @if (!embeddedOverlay()) {
-            <a routerLink="/app/masters" class="mc-btn">Masters Hub</a>
-          }
+          <span data-testid="uom-form-heading">{{ editingId() ? 'Unit Alteration' : 'Unit Creation' }}</span>
+          <div class="mc-inv-btns">
+            @if (editingId()) {
+              <button
+                type="button"
+                class="mc-btn"
+                data-testid="uom-edit-log-btn"
+                (click)="openEditLog()"
+              >
+                Edit Log (<span class="mc-key-alt">Q</span>)
+              </button>
+            }
+            @if (!embeddedOverlay()) {
+              <a routerLink="/app/masters" class="mc-btn">Masters Hub</a>
+            }
+          </div>
         </header>
 
         @if (errorMsg(); as err) {
-          <div class="mc-inv-banner mc-inv-banner-err" role="alert">{{ err }}</div>
+          <div class="mc-inv-banner mc-inv-banner-err" data-testid="uom-error" role="alert">{{ err }}</div>
         }
         @if (savedMsg(); as ok) {
-          <div class="mc-inv-banner mc-inv-banner-ok" role="status">{{ ok }}</div>
+          <div class="mc-inv-banner mc-inv-banner-ok" data-testid="uom-status" role="status">{{ ok }}</div>
+        }
+        @if (confirmDeleteOpen() && editingId()) {
+          <div class="mc-inv-confirm-bar" data-testid="uom-delete-confirm" role="alertdialog">
+            <span>Delete Unit <strong>{{ symbol }}</strong>?</span>
+            <div class="mc-inv-btns">
+              <button
+                type="button"
+                class="mc-btn mc-btn-danger"
+                data-testid="uom-confirm-delete-yes"
+                (click)="confirmDelete()"
+              >
+                Confirm Delete
+              </button>
+              <button type="button" class="mc-btn" (click)="confirmDeleteOpen.set(false)">
+                Cancel
+              </button>
+            </div>
+          </div>
         }
 
         <form class="mc-inv-form" data-mc-nav-container (ngSubmit)="saveUom()">
@@ -88,7 +122,7 @@ import { InventoryStore } from './inventory.store';
                 class="mc-select"
                 mcGridCellNav
                 [ngModel]="uomType()"
-                (ngModelChange)="uomType.set($event)"
+                (ngModelChange)="onUomTypeChange($event)"
               >
                 <option value="SIMPLE">Simple</option>
                 <option value="COMPOUND">Compound</option>
@@ -105,6 +139,7 @@ import { InventoryStore } from './inventory.store';
                 class="mc-input mc-code"
                 mcGridCellNav
                 [(ngModel)]="symbol"
+                (ngModelChange)="markDirty()"
                 placeholder="NOS / BOX-10"
                 required
               />
@@ -121,6 +156,7 @@ import { InventoryStore } from './inventory.store';
                 class="mc-input"
                 mcGridCellNav
                 [(ngModel)]="decimalPlaces"
+                (ngModelChange)="markDirty()"
               />
             </div>
           </div>
@@ -136,6 +172,7 @@ import { InventoryStore } from './inventory.store';
                   class="mc-input"
                   mcGridCellNav
                   [(ngModel)]="formalName"
+                  (ngModelChange)="markDirty()"
                   placeholder="Numbers / Kilograms"
                 />
               </div>
@@ -148,6 +185,7 @@ import { InventoryStore } from './inventory.store';
                   class="mc-select mc-code"
                   mcGridCellNav
                   [(ngModel)]="gstUqcCode"
+                  (ngModelChange)="markDirty()"
                 >
                   @for (uqc of uqcOptions; track uqc.code) {
                     <option [value]="uqc.code">{{ uqc.description }}</option>
@@ -165,8 +203,9 @@ import { InventoryStore } from './inventory.store';
                   class="mc-select"
                   mcGridCellNav
                   [(ngModel)]="firstUomId"
+                  (ngModelChange)="markDirty()"
                 >
-                  @for (su of inventoryStore.uoms(); track su.id) {
+                  @for (su of simpleUoms(); track su.id) {
                     <option [value]="su.id">{{ su.symbol }}</option>
                   }
                 </select>
@@ -180,6 +219,7 @@ import { InventoryStore } from './inventory.store';
                   class="mc-input mc-amount"
                   mcGridCellNav
                   [(ngModel)]="conversionFactor"
+                  (ngModelChange)="markDirty()"
                   placeholder="10"
                 />
               </div>
@@ -191,9 +231,10 @@ import { InventoryStore } from './inventory.store';
                   class="mc-select"
                   mcGridCellNav
                   [(ngModel)]="secondUomId"
+                  (ngModelChange)="markDirty()"
                 >
-                  @for (su of inventoryStore.uoms(); track su.id) {
-                    <option [value]="su.id">{{ su.symbol }}</option>
+                  @for (su of simpleUoms(); track su.id) {
+                    <option [value]="su.id" [disabled]="su.id === firstUomId">{{ su.symbol }}</option>
                   }
                 </select>
               </div>
@@ -206,11 +247,12 @@ import { InventoryStore } from './inventory.store';
               @if (editingId()) {
                 <button
                   type="button"
-                  class="mc-btn"
+                  class="mc-btn mc-btn-danger"
+                  data-testid="delete-uom-btn"
                   [disabled]="saving() || companyContext.quarantined()"
-                  (click)="deleteCurrent()"
+                  (click)="requestDelete()"
                 >
-                  Delete
+                  <span class="mc-key-alt">D</span>: Delete
                 </button>
               }
               <button
@@ -312,6 +354,20 @@ import { InventoryStore } from './inventory.store';
       border: 1px solid var(--mc-color-teal-100);
     }
 
+    .mc-inv-confirm-bar {
+      margin: var(--mc-space-3) var(--mc-space-4) 0;
+      padding: var(--mc-space-2) var(--mc-space-3);
+      background: #fff5f5;
+      border: 1px solid var(--mc-color-danger-600);
+      border-radius: var(--mc-radius-xs);
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      font-size: var(--mc-font-size-xs);
+      font-weight: 600;
+      color: #8f1d1d;
+    }
+
     .mc-inv-form {
       padding: var(--mc-space-4);
       display: flex;
@@ -356,7 +412,10 @@ export class UomWorkbenchComponent implements OnInit {
 
   readonly inventoryStore = inject(InventoryStore);
   readonly companyContext = inject(CompanyContextStore);
+  private readonly route = inject(ActivatedRoute);
   private readonly shortcutRegistry = inject(ShortcutCommandRegistry);
+  private readonly editLogModal = inject(EditLogModalService);
+  private readonly draftCoordinator = inject(EditorDraftCoordinatorService);
   private readonly navStack = inject(NavigationStackStore);
   private readonly destroyRef = inject(DestroyRef);
 
@@ -365,6 +424,7 @@ export class UomWorkbenchComponent implements OnInit {
   readonly uqcOptions = GST_UQC_OPTIONS;
   readonly editingId = signal<string | null>(null);
   readonly editingVersionNo = signal<number>(1);
+  readonly confirmDeleteOpen = signal<boolean>(false);
   readonly uomType = signal<UomType>('SIMPLE');
   readonly saving = signal<boolean>(false);
   readonly errorMsg = signal<string | null>(null);
@@ -378,6 +438,10 @@ export class UomWorkbenchComponent implements OnInit {
   conversionFactor = '10';
   secondUomId = '';
 
+  readonly simpleUoms = computed(() =>
+    this.inventoryStore.uoms().filter((u) => u.uomType === 'SIMPLE'),
+  );
+
   constructor() {
     effect(() => {
       const cid = this.companyContext.activeCompany()?.id;
@@ -387,37 +451,125 @@ export class UomWorkbenchComponent implements OnInit {
     });
   }
 
-  ngOnInit(): void {
-    void this.inventoryStore.ensureLoaded();
-    const dispose = this.shortcutRegistry.bindHandler(
-      'screen.accept',
-      'SCREEN',
-      () => {
-        void this.saveUom();
-      },
-      () => !this.navStack.hasOverlays() || this.embeddedOverlay(),
-    );
-    this.destroyRef.onDestroy(dispose);
+  async ngOnInit(): Promise<void> {
+    const scope = this.embeddedOverlay() ? 'MODAL' : 'SCREEN';
+    const isTop = (): boolean =>
+      !this.editLogModal.isOpen() && (!this.navStack.hasOverlays() || this.embeddedOverlay());
+    const disposers = [
+      this.shortcutRegistry.bindHandler(
+        'screen.accept',
+        scope,
+        () => {
+          void this.saveUom();
+        },
+        isTop,
+      ),
+      this.shortcutRegistry.bindHandler(
+        'register.deleteVoucher',
+        scope,
+        () => {
+          this.requestDelete();
+        },
+        () => isTop() && Boolean(this.editingId()),
+      ),
+      this.shortcutRegistry.bindHandler(
+        'audit.editLog',
+        scope,
+        () => {
+          this.openEditLog();
+        },
+        () => isTop() && Boolean(this.editingId()),
+      ),
+      this.draftCoordinator.registerAsyncDraftSaver(async () => {
+        await this.saveUom();
+        return !this.errorMsg();
+      }),
+    ];
+
+    let initialized = false;
+    const qpSub = this.route.queryParamMap.subscribe((qpm) => {
+      if (!initialized) return;
+      this.applyRouteParams(qpm.get('mode'), qpm.get('id'));
+    });
+
+    this.destroyRef.onDestroy(() => {
+      qpSub.unsubscribe();
+      for (const d of disposers) d();
+      this.companyContext.setHasUnsavedDraft(false);
+    });
+
+    await this.inventoryStore.ensureLoaded();
+    initialized = true;
+    const qpm = this.route.snapshot.queryParamMap;
+    this.applyRouteParams(qpm.get('mode'), qpm.get('id'));
+  }
+
+  private applyRouteParams(mode: string | null, id: string | null): void {
+    const uoms = this.inventoryStore.uoms();
+    if (id) {
+      const found = uoms.find((u) => u.id === id);
+      if (found) {
+        this.selectForAlter(found);
+        return;
+      }
+    }
+    if (mode === 'alter' && uoms.length > 0) {
+      this.selectForAlter(uoms[0]);
+      return;
+    }
+    this.resetToCreate();
+  }
+
+  markDirty(): void {
+    this.companyContext.setHasUnsavedDraft(true);
+  }
+
+  onUomTypeChange(nextType: UomType): void {
+    this.uomType.set(nextType);
+    if (nextType === 'COMPOUND') {
+      const simples = this.simpleUoms();
+      if (!this.firstUomId && simples[0]) {
+        this.firstUomId = simples[0].id;
+      }
+      if (!this.secondUomId || this.secondUomId === this.firstUomId) {
+        this.secondUomId = simples.find((u) => u.id !== this.firstUomId)?.id ?? '';
+      }
+    }
+    this.markDirty();
+  }
+
+  openEditLog(): void {
+    const id = this.editingId();
+    if (!id) return;
+    this.editLogModal.open({
+      entityType: 'UOM',
+      entityId: id,
+      entityLabel: this.symbol,
+    });
   }
 
   resetToCreate(): void {
+    const simples = this.simpleUoms();
     this.editingId.set(null);
     this.editingVersionNo.set(1);
+    this.confirmDeleteOpen.set(false);
     this.uomType.set('SIMPLE');
     this.symbol = '';
     this.formalName = '';
     this.gstUqcCode = 'NOS';
     this.decimalPlaces = 0;
-    this.firstUomId = this.inventoryStore.uoms()[0]?.id ?? '';
+    this.firstUomId = simples[0]?.id ?? '';
     this.conversionFactor = '10';
-    this.secondUomId = this.inventoryStore.uoms()[0]?.id ?? '';
+    this.secondUomId = simples[1]?.id ?? '';
     this.errorMsg.set(null);
+    this.companyContext.setHasUnsavedDraft(false);
     queueMicrotask(() => this.symbolInputRef()?.nativeElement.focus());
   }
 
   selectForAlter(u: UomMaster): void {
     this.editingId.set(u.id);
     this.editingVersionNo.set(u.versionNo);
+    this.confirmDeleteOpen.set(false);
     this.uomType.set(u.uomType);
     this.symbol = u.symbol;
     this.formalName = u.formalName ?? '';
@@ -428,6 +580,7 @@ export class UomWorkbenchComponent implements OnInit {
     this.secondUomId = u.secondUomId ?? '';
     this.errorMsg.set(null);
     this.savedMsg.set(null);
+    this.companyContext.setHasUnsavedDraft(false);
   }
 
   async saveUom(): Promise<void> {
@@ -437,9 +590,15 @@ export class UomWorkbenchComponent implements OnInit {
       this.errorMsg.set('Unit Symbol is required.');
       return;
     }
-    if (this.uomType() === 'COMPOUND' && (!this.firstUomId || !this.secondUomId)) {
-      this.errorMsg.set('Compound Unit requires both First Unit and Second Unit.');
-      return;
+    if (this.uomType() === 'COMPOUND') {
+      if (!this.firstUomId || !this.secondUomId) {
+        this.errorMsg.set('Compound Unit requires both First Unit and Second Unit.');
+        return;
+      }
+      if (this.firstUomId === this.secondUomId) {
+        this.errorMsg.set('First Unit and Second Unit must be different.');
+        return;
+      }
     }
 
     this.saving.set(true);
@@ -467,11 +626,22 @@ export class UomWorkbenchComponent implements OnInit {
         this.resetToCreate();
         this.savedMsg.set(`Created Unit "${created.symbol}".`);
       }
+      this.companyContext.setHasUnsavedDraft(false);
     } catch (err: unknown) {
-      this.errorMsg.set(err instanceof Error ? err.message : 'Unable to save Unit.');
+      this.errorMsg.set(extractApiErrorMessage(err, 'Unable to save Unit.'));
     } finally {
       this.saving.set(false);
     }
+  }
+
+  requestDelete(): void {
+    if (!this.editingId() || this.saving()) return;
+    this.confirmDeleteOpen.set(true);
+  }
+
+  async confirmDelete(): Promise<void> {
+    this.confirmDeleteOpen.set(false);
+    await this.deleteCurrent();
   }
 
   async deleteCurrent(): Promise<void> {
@@ -483,7 +653,7 @@ export class UomWorkbenchComponent implements OnInit {
       this.resetToCreate();
       this.savedMsg.set('Deleted Unit.');
     } catch (err: unknown) {
-      this.errorMsg.set(err instanceof Error ? err.message : 'Unable to delete Unit.');
+      this.errorMsg.set(extractApiErrorMessage(err, 'Unable to delete Unit.'));
     } finally {
       this.saving.set(false);
     }

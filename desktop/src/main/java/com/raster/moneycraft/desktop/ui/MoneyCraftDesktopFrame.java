@@ -15,7 +15,6 @@ import com.raster.moneycraft.desktop.client.dto.CoaTreeDto;
 import com.raster.moneycraft.desktop.client.dto.CompanyDto;
 import com.raster.moneycraft.desktop.client.dto.CompanyF12ConfigDto;
 import com.raster.moneycraft.desktop.client.dto.CreateCompanyCommand;
-import com.raster.moneycraft.desktop.client.dto.CreateLedgerCommand;
 import com.raster.moneycraft.desktop.client.dto.LedgerDto;
 import com.raster.moneycraft.desktop.client.dto.ProfitAndLossReportDto;
 import com.raster.moneycraft.desktop.client.dto.TrialBalanceRowDto;
@@ -322,6 +321,7 @@ public final class MoneyCraftDesktopFrame {
     private final JLabel activeVoucherTypeLabel;
     private final JLabel activeVoucherModeLabel;
     private final JTextField voucherNumberField;
+    private final StrictMasterComboBox voucherLedgerCombo;
     private final JTextField voucherLedgerField;
     private final JTextField voucherDebitField;
     private final JTextField voucherCreditField;
@@ -349,7 +349,11 @@ public final class MoneyCraftDesktopFrame {
     private final JLabel backendApiEndpointBadge;
 
     private final Deque<SavedGoToFrameState> goToStack = new ArrayDeque<>();
+    private final Deque<ModalUiSnapshot> modalUiStack = new ArrayDeque<>();
     private final List<JButton> currentModalButtons = new ArrayList<>();
+    private SecondaryMasterModalPanel activeSecondaryMasterPanel;
+    private EditLogRedlinePanel activeEditLogRedlinePanel;
+    private StrictMasterComboBox.SpellingErrorEvent activeSpellingErrorEvent;
 
     private DesktopSessionCoordinator sessionCoordinator;
     private URI configuredBackendHostOrigin = URI.create("https://localhost:8443");
@@ -425,7 +429,7 @@ public final class MoneyCraftDesktopFrame {
                 () -> openHelpForContext("nativeSignIn", "About MoneyCraft"),
                 () -> showView(VIEW_PREFERENCES_AND_HELP),
                 this::handleWindowReopen,
-                () -> !voucherDraftDirty
+                () -> !isCurrentEditorDirty()
                     && commandRegistry.inFlightMutationCommandId().isEmpty()
                     && !"request.uncertain".equals(commandRegistry.activeModalContextId().orElse(null))
             );
@@ -510,7 +514,24 @@ public final class MoneyCraftDesktopFrame {
 
         this.voucherNumberField = new JTextField("VCH-0001", 14);
         this.voucherNumberField.setFont(theme.identifierMonoFont(13));
-        this.voucherLedgerField = new JTextField(20);
+        this.voucherLedgerCombo = new StrictMasterComboBox(theme, "Ledger Accounts", true);
+        this.voucherLedgerCombo.setAllowBlankWhenUnpopulated(true);
+        this.voucherLedgerCombo.setOnInlineCreateRequested(seed -> openInlineMasterModal(
+            SecondaryMasterModalPanel.MasterKind.LEDGER,
+            false,
+            null,
+            seed == null || seed.isBlank() ? "Inline Secondary Ledger" : seed,
+            saved -> voucherLedgerCombo.addOrUpdateAndSelect(saved.toOption())
+        ));
+        this.voucherLedgerCombo.setOnInlineAlterRequested(opt -> openInlineMasterModal(
+            SecondaryMasterModalPanel.MasterKind.LEDGER,
+            true,
+            opt.id(),
+            opt.name(),
+            saved -> voucherLedgerCombo.updateOptionInPlace(saved.id(), saved.name(), saved.aliasOrCode(), saved.badge())
+        ));
+        this.voucherLedgerCombo.setOnSpellingError(this::openSpellingErrorModal);
+        this.voucherLedgerField = this.voucherLedgerCombo.editorField();
         this.voucherDebitField = new JTextField("0.00", 12);
         this.voucherDebitField.setFont(theme.amountFont(14));
         this.voucherCreditField = new JTextField("0.00", 12);
@@ -713,6 +734,23 @@ public final class MoneyCraftDesktopFrame {
 
     public JTextField voucherLedgerField() {
         return voucherLedgerField;
+    }
+
+    public StrictMasterComboBox voucherLedgerComboBox() {
+        return voucherLedgerCombo;
+    }
+
+    public SecondaryMasterModalPanel activeSecondaryMasterPanel() {
+        return activeSecondaryMasterPanel;
+    }
+
+    public EditLogRedlinePanel activeEditLogRedlinePanel() {
+        return activeEditLogRedlinePanel;
+    }
+
+    public boolean isCurrentEditorDirty() {
+        return (voucherDraftDirty && VIEW_VOUCHER_ENTRY.equals(activeViewName))
+            || (VIEW_MASTERS.equals(activeViewName) && mastersPanel != null && mastersPanel.isFormDirty());
     }
 
     public JTextField voucherDebitField() {
@@ -1013,7 +1051,7 @@ public final class MoneyCraftDesktopFrame {
      * (S-02, S-06, AT-ITER110-023/025).
      */
     public boolean handleWindowCloseRequest() {
-        if (voucherDraftDirty && VIEW_VOUCHER_ENTRY.equals(activeViewName)) {
+        if (isCurrentEditorDirty()) {
             openEditorDirtyModalWithAction(() -> {
                 if (platformAdapter.requestWindowClose()) {
                     finalizePermittedWindowClose();
@@ -1186,7 +1224,7 @@ public final class MoneyCraftDesktopFrame {
     }
 
     public void triggerShutActiveCompany() {
-        if (voucherDraftDirty && VIEW_VOUCHER_ENTRY.equals(activeViewName)) {
+        if (isCurrentEditorDirty()) {
             openEditorDirtyModalWithAction(this::performShutActiveCompany);
             return;
         }
@@ -2149,7 +2187,7 @@ public final class MoneyCraftDesktopFrame {
         GoToDestination chosen = goToFilteredDestinations.get(idx);
         closeModal("nav.goTo");
         if (goToLauncherSwitchMode) {
-            if (voucherDraftDirty && VIEW_VOUCHER_ENTRY.equals(activeViewName)) {
+            if (isCurrentEditorDirty()) {
                 openEditorDirtyModalWithAction(() -> {
                     goToStack.clear();
                     chosen.activator().run();
@@ -2358,7 +2396,7 @@ public final class MoneyCraftDesktopFrame {
      * ({@code Save draft S/s}, {@code Discard D/d}, {@code Stay T/t}) when leaving a dirty editor!
      */
     public void triggerSwitchTo(String targetViewName) {
-        if (voucherDraftDirty && VIEW_VOUCHER_ENTRY.equals(activeViewName)) {
+        if (isCurrentEditorDirty()) {
             openEditorDirtyModal(targetViewName);
             return;
         }
@@ -2372,21 +2410,42 @@ public final class MoneyCraftDesktopFrame {
 
     public long openEditorDirtyModalWithAction(Runnable proceedAfterSaveOrDiscard) {
         this.pendingDirtyProceedAction = proceedAfterSaveOrDiscard;
+        boolean masterFormDirty = VIEW_MASTERS.equals(activeViewName) && mastersPanel.isFormDirty();
         List<ModalActionSpec> specs = List.of(
             new ModalActionSpec(
                 "editor.dirty", "en-GB", "journal.saveDraft", "Save draft", 's', 'S',
                 KeyStroke.getKeyStroke("ctrl shift S"), StateTokenRole.ACTION_PRIMARY,
                 "mc.icon.save-document", "voucher.create", () -> true,
-                () -> submitVoucherSaveOrAccept(null, "editor.dirty", "journal.saveDraft")
+                () -> {
+                    if (masterFormDirty) {
+                        mastersPanel.submitActiveMasterCreateOrAlter(() -> {
+                            Runnable next = pendingDirtyProceedAction;
+                            pendingDirtyProceedAction = null;
+                            commandRegistry.markMutationCompleted("journal.saveDraft");
+                            if ("editor.dirty".equals(commandRegistry.activeModalContextId().orElse(null))) {
+                                closeModal("editor.dirty");
+                            }
+                            if (next != null) {
+                                next.run();
+                            }
+                        });
+                    } else {
+                        submitVoucherSaveOrAccept(null, "editor.dirty", "journal.saveDraft");
+                    }
+                }
             ),
             new ModalActionSpec(
                 "editor.dirty", "en-GB", "editor.discard", "Discard", 'd', 'D',
                 KeyStroke.getKeyStroke("ctrl shift D"), StateTokenRole.ACTION_DANGER,
                 "mc.icon.discard-draft", "authenticated", () -> true,
                 () -> {
-                    voucherDraftDirty = false;
-                    voucherDebitField.setText("0.00");
-                    voucherCreditField.setText("0.00");
+                    if (masterFormDirty) {
+                        mastersPanel.clearDirtyAndReset();
+                    } else {
+                        voucherDraftDirty = false;
+                        voucherDebitField.setText("0.00");
+                        voucherCreditField.setText("0.00");
+                    }
                     Runnable next = pendingDirtyProceedAction;
                     pendingDirtyProceedAction = null;
                     closeModal("editor.dirty");
@@ -2405,7 +2464,11 @@ public final class MoneyCraftDesktopFrame {
                 }
             )
         );
-        return openModal("editor.dirty", "Unsaved Voucher Changes", specs);
+        return openModal(
+            "editor.dirty",
+            masterFormDirty ? "Unsaved Master Changes" : "Unsaved Voucher Changes",
+            specs
+        );
     }
 
     public void submitVoucherSaveOrAccept(
@@ -2413,6 +2476,13 @@ public final class MoneyCraftDesktopFrame {
         String modalToCloseOnSuccessOrNull,
         String mutationCommandId
     ) {
+        if (!voucherLedgerCombo.options().isEmpty()
+            && !voucherLedgerField.getText().isBlank()
+            && !voucherLedgerCombo.validateStrictBeforeSubmit()) {
+            statusBannerLabel.setText(voucherLedgerCombo.lastSpellingErrorMessage());
+            commandRegistry.markMutationCompleted(mutationCommandId);
+            return;
+        }
         BigDecimal amount = flushAndValidateVoucherAmounts();
         if (sessionCoordinator != null
             && epochGuard.activeCompanyId() != null
@@ -2421,6 +2491,9 @@ public final class MoneyCraftDesktopFrame {
             UUID voucherId = sessionCoordinator.activeVoucherId().get();
             String ifMatch = sessionCoordinator.activeVoucherEtag().orElse("\"1\"");
             ContextEpochGuard.EpochSnapshot snap = epochGuard.captureSnapshot();
+            UUID debitLedgerId = voucherLedgerCombo.selectedId() != null
+                ? voucherLedgerCombo.selectedId()
+                : UUID.fromString("00000000-0000-0000-0000-000000000001");
             UpsertVoucherCommand cmd = new UpsertVoucherCommand(
                 UUID.nameUUIDFromBytes(activeVoucherType.getBytes(java.nio.charset.StandardCharsets.UTF_8)),
                 activeVoucherType,
@@ -2435,7 +2508,7 @@ public final class MoneyCraftDesktopFrame {
                 1L,
                 List.of(
                     new VoucherLineCommand(
-                        UUID.fromString("00000000-0000-0000-0000-000000000001"),
+                        debitLedgerId,
                         "DR",
                         amount,
                         voucherNarrationField.getText().trim()
@@ -2735,7 +2808,7 @@ public final class MoneyCraftDesktopFrame {
         }
 
         // Layer 6: Dirty Form Guard or return to Gateway
-        if (voucherDraftDirty && VIEW_VOUCHER_ENTRY.equals(activeViewName)) {
+        if (isCurrentEditorDirty()) {
             openEditorDirtyModal(VIEW_GATEWAY);
             return;
         }
@@ -2755,6 +2828,15 @@ public final class MoneyCraftDesktopFrame {
             dismissed = true;
         }
         Component focusOwner = KeyboardFocusManager.getCurrentKeyboardFocusManager().getFocusOwner();
+        StrictMasterComboBox strictOwner = StrictMasterComboBox.findOwner(focusOwner);
+        if (strictOwner != null && strictOwner.isDropdownPopupVisible()) {
+            strictOwner.hideDropdownPopup();
+            dismissed = true;
+        }
+        if (voucherLedgerCombo.isDropdownPopupVisible()) {
+            voucherLedgerCombo.hideDropdownPopup();
+            dismissed = true;
+        }
         JComboBox<?> combo = findAncestorComboBox(focusOwner);
         if (combo != null && combo.isPopupVisible()) {
             combo.hidePopup();
@@ -2790,6 +2872,8 @@ public final class MoneyCraftDesktopFrame {
         }
         if (VIEW_COMPANY_SELECTOR.equals(viewName)) {
             loadCompaniesFromServerIfConnected();
+        } else if (VIEW_VOUCHER_ENTRY.equals(viewName)) {
+            loadVoucherLedgersIfConnected();
         }
         this.activeViewBadge.setText(switch (viewName) {
             case VIEW_GATEWAY -> "Gateway of MoneyCraft";
@@ -2861,10 +2945,41 @@ public final class MoneyCraftDesktopFrame {
             this.modalReturnFocusComponent = KeyboardFocusManager.getCurrentKeyboardFocusManager().getFocusOwner();
         }
         long generation = commandRegistry.pushModalContext(contextId, "en-GB", actions);
+        Runnable acceptForThisModal = this.activeModalAcceptHandler;
+        if (!modalUiStack.isEmpty() && modalUiStack.peek().acceptHandler() == acceptForThisModal) {
+            acceptForThisModal = null;
+        }
+        SecondaryMasterModalPanel secPanel = bodyOrNull instanceof SecondaryMasterModalPanel sm ? sm : null;
+        EditLogRedlinePanel editPanel = bodyOrNull instanceof EditLogRedlinePanel el ? el : null;
+        StrictMasterComboBox.SpellingErrorEvent spellEvt = this.activeSpellingErrorEvent;
+        if (!modalUiStack.isEmpty() && modalUiStack.peek().spellingErrorEvent() == spellEvt) {
+            spellEvt = null;
+        }
+        ModalUiSnapshot snapshot = new ModalUiSnapshot(
+            contextId,
+            title,
+            bodyOrNull,
+            List.copyOf(actions),
+            acceptForThisModal,
+            secPanel,
+            editPanel,
+            spellEvt
+        );
+        modalUiStack.push(snapshot);
+        renderModalSnapshot(snapshot);
+        return generation;
+    }
+
+    private void renderModalSnapshot(ModalUiSnapshot snapshot) {
+        this.activeModalAcceptHandler = snapshot.acceptHandler();
+        this.activeSecondaryMasterPanel = snapshot.secondaryPanel();
+        this.activeEditLogRedlinePanel = snapshot.editLogPanel();
+        this.activeSpellingErrorEvent = snapshot.spellingErrorEvent();
+
         modalOverlayPanel.removeAll();
         currentModalButtons.clear();
 
-        JLabel heading = new JLabel(title);
+        JLabel heading = new JLabel(snapshot.title());
         heading.setFont(theme.headingFont(15));
         heading.setForeground(BrandSwingTheme.INK);
         heading.setBorder(BorderFactory.createEmptyBorder(8, 10, 8, 10));
@@ -2872,7 +2987,7 @@ public final class MoneyCraftDesktopFrame {
 
         JPanel buttonRow = new JPanel(new FlowLayout(FlowLayout.LEFT, 8, 8));
         buttonRow.setBackground(BrandSwingTheme.WHITE);
-        for (ModalActionSpec spec : actions) {
+        for (ModalActionSpec spec : snapshot.actions()) {
             String fullText = spec.label() + " " + commandRegistry.formatActionHint(spec);
             JButton btn = theme.createStyledActionButton(fullText, spec.stateTokenRole());
             btn.setEnabled(spec.enabledPredicate().getAsBoolean());
@@ -2885,8 +3000,8 @@ public final class MoneyCraftDesktopFrame {
             currentModalButtons.add(btn);
             buttonRow.add(btn);
         }
-        if (bodyOrNull != null) {
-            modalOverlayPanel.add(bodyOrNull, BorderLayout.CENTER);
+        if (snapshot.bodyOrNull() != null) {
+            modalOverlayPanel.add(snapshot.bodyOrNull(), BorderLayout.CENTER);
             modalOverlayPanel.add(buttonRow, BorderLayout.SOUTH);
         } else {
             modalOverlayPanel.add(buttonRow, BorderLayout.CENTER);
@@ -2894,12 +3009,23 @@ public final class MoneyCraftDesktopFrame {
         modalOverlayPanel.setVisible(true);
         modalOverlayPanel.revalidate();
         modalOverlayPanel.repaint();
-        return generation;
     }
 
     public void closeModal(String contextId) {
         commandRegistry.popModalContext(contextId);
+        if (!modalUiStack.isEmpty() && modalUiStack.peek().contextId().equals(contextId)) {
+            modalUiStack.pop();
+        } else {
+            modalUiStack.removeIf(s -> s.contextId().equals(contextId));
+        }
+        if (!modalUiStack.isEmpty() && commandRegistry.activeModalContextId().isPresent()) {
+            renderModalSnapshot(modalUiStack.peek());
+            return;
+        }
         activeModalAcceptHandler = null;
+        activeSecondaryMasterPanel = null;
+        activeEditLogRedlinePanel = null;
+        activeSpellingErrorEvent = null;
         currentModalButtons.clear();
         modalOverlayPanel.removeAll();
         modalOverlayPanel.setVisible(false);
@@ -3014,6 +3140,45 @@ public final class MoneyCraftDesktopFrame {
                 toggleSmartFindScope();
                 event.consume();
                 return true;
+            }
+            if (activeEditLogRedlinePanel != null
+                && event.getKeyCode() == KeyEvent.VK_F12
+                && event.getModifiersEx() == 0) {
+                activeEditLogRedlinePanel.toggleShowAlteredOnly();
+                statusBannerLabel.setText(
+                    activeEditLogRedlinePanel.isShowAlteredOnly()
+                        ? "MCA Edit Log [F12]: Show Altered Values Only"
+                        : "MCA Edit Log [F12]: Showing All Snapshot Fields"
+                );
+                event.consume();
+                return true;
+            }
+            if (activeSpellingErrorEvent != null
+                && event.getKeyCode() == KeyEvent.VK_C
+                && event.isAltDown()
+                && !event.isControlDown()) {
+                StrictMasterComboBox src = activeSpellingErrorEvent.source();
+                closeModal("error.recoverable");
+                if (src != null) {
+                    src.triggerInlineCreate();
+                }
+                event.consume();
+                return true;
+            }
+            if (activeSecondaryMasterPanel != null) {
+                StrictMasterComboBox nestedCombo = StrictMasterComboBox.findOwner(focusOwner);
+                if (nestedCombo != null) {
+                    if (event.getKeyCode() == KeyEvent.VK_C && event.isAltDown() && !event.isControlDown()) {
+                        nestedCombo.triggerInlineCreate();
+                        event.consume();
+                        return true;
+                    }
+                    if (event.getKeyCode() == KeyEvent.VK_ENTER && event.isControlDown() && !event.isAltDown()) {
+                        nestedCombo.triggerInlineAlter();
+                        event.consume();
+                        return true;
+                    }
+                }
             }
             return dispatchKeyToActiveModal(event, focusOwner, imeComposing, commandRegistry.activeModalGeneration());
         }
@@ -3168,6 +3333,19 @@ public final class MoneyCraftDesktopFrame {
         }
         String target = outcome.leafTargetActionId();
         if (target == null) {
+            return;
+        }
+        if ("GATEWAY_TOGGLE:SHOW_MORE".equals(target)) {
+            boolean enabled = gatewayTree.toggleShowMoreMasters();
+            rebuildGatewayMenuButtons();
+            statusBannerLabel.setText(enabled ? "Gateway Masters: Show More ON" : "Gateway Masters: Show More OFF");
+            return;
+        }
+        if ("GATEWAY_TOGGLE:SHOW_INACTIVE".equals(target)) {
+            boolean enabled = gatewayTree.toggleShowInactiveMasters();
+            mastersPanel.showInactiveCheckBox().setSelected(enabled);
+            rebuildGatewayMenuButtons();
+            statusBannerLabel.setText(enabled ? "Gateway Masters: Show Inactive ON" : "Gateway Masters: Show Inactive OFF");
             return;
         }
         if (target.startsWith("MASTER_CREATE:")
@@ -3749,6 +3927,7 @@ public final class MoneyCraftDesktopFrame {
                     null
                 );
                 loadCompanyF12ConfigIfConnected(company.id());
+                loadVoucherLedgersIfConnected();
             }
         } else if (company.id() != null) {
             epochGuard.onCompanySwitched(company.id());
@@ -3843,7 +4022,7 @@ public final class MoneyCraftDesktopFrame {
     }
 
     private MastersWorkbenchPanel buildMastersPanel() {
-        return new MastersWorkbenchPanel(
+        MastersWorkbenchPanel panel = new MastersWorkbenchPanel(
             theme,
             mastersTableModel,
             activeMasterRouteLabel,
@@ -3852,6 +4031,13 @@ public final class MoneyCraftDesktopFrame {
             () -> sessionCoordinator,
             callback -> openInlineLedgerCreateModal("New Master Account", callback)
         );
+        panel.setInlineMasterModalOpener(this::openInlineMasterModal);
+        panel.setDeleteConfirmationHandler(this::openMasterDeleteConfirmModal);
+        panel.setEditLogModalOpener(target ->
+            openEditLogRedlineModal(target.entityType(), target.entityId(), target.displayName())
+        );
+        panel.setSpellingErrorHandler(this::openSpellingErrorModal);
+        return panel;
     }
 
     private JPanel buildVoucherEntryPanel() {
@@ -3873,7 +4059,7 @@ public final class MoneyCraftDesktopFrame {
         form.add(new JLabel("Voucher Number:"));
         form.add(voucherNumberField);
         form.add(new JLabel("Ledger Account:"));
-        form.add(voucherLedgerField);
+        form.add(voucherLedgerCombo);
         form.add(new JLabel("Debit (\u20B9):"));
         form.add(voucherDebitField);
         form.add(new JLabel("Credit (\u20B9):"));
@@ -4453,38 +4639,71 @@ public final class MoneyCraftDesktopFrame {
         String resolvedName = (candidateName == null || candidateName.isBlank())
             ? "Inline Secondary Ledger"
             : candidateName.trim();
+        return openInlineMasterModal(
+            SecondaryMasterModalPanel.MasterKind.LEDGER,
+            false,
+            null,
+            resolvedName,
+            saved -> onSavedLedger.accept(saved.name())
+        );
+    }
+
+    /**
+     * Opens the real interactive Secondary Master Create ({@code Alt+C}) or Alter ({@code Ctrl+Enter})
+     * modal backed by live server API persistence and real parent UUID resolution (GAP-W2-SWG-004).
+     */
+    public long openInlineMasterModal(
+        SecondaryMasterModalPanel.MasterKind kind,
+        boolean alterMode,
+        UUID targetId,
+        String seedName,
+        Consumer<SecondaryMasterModalPanel.SavedMasterResult> onSaved
+    ) {
+        Objects.requireNonNull(kind, "kind must not be null");
+        SecondaryMasterModalPanel panel = new SecondaryMasterModalPanel(
+            theme,
+            kind,
+            alterMode,
+            targetId,
+            seedName,
+            (nestedKind, nestedCallback) -> openInlineMasterModal(
+                nestedKind,
+                false,
+                null,
+                "",
+                nestedCallback
+            )
+        );
+        panel.primaryParentCombo().setOnSpellingError(this::openSpellingErrorModal);
+        panel.secondaryCombo().setOnSpellingError(this::openSpellingErrorModal);
+        panel.tertiaryCombo().setOnSpellingError(this::openSpellingErrorModal);
+        panel.hydrateFromServerAsync(sessionCoordinator, epochGuard);
+
+        Runnable submitAction = () -> panel.submitAsync(
+            sessionCoordinator,
+            epochGuard,
+            saved -> {
+                if (onSaved != null) {
+                    onSaved.accept(saved);
+                }
+                commandRegistry.markMutationCompleted("ledger.save");
+                statusBannerLabel.setText(
+                    (alterMode ? "Altered " : "Secondary ")
+                        + kind.displayName()
+                        + (alterMode ? ": " : " created: ")
+                        + saved.name()
+                );
+            },
+            () -> closeModal("ledger.create"),
+            () -> commandRegistry.markMutationCompleted("ledger.save")
+        );
+
         List<ModalActionSpec> specs = List.of(
             new ModalActionSpec(
-                "ledger.create", "en-GB", "ledger.save", "Save", 's', 'S',
+                "ledger.create", "en-GB", "ledger.save", alterMode ? "Save Alteration" : "Save", 's', 'S',
                 KeyStroke.getKeyStroke("ctrl shift S"), StateTokenRole.ACTION_PRIMARY,
                 "mc.icon.save-document", "master.create", () -> true,
-                () -> {
-                    if (sessionCoordinator != null && epochGuard.activeCompanyId() != null) {
-                        UUID cid = epochGuard.activeCompanyId();
-                        ContextEpochGuard.EpochSnapshot snap = epochGuard.captureSnapshot();
-                        CreateLedgerCommand cmd = new CreateLedgerCommand(
-                            resolvedName,
-                            "LED-INLINE",
-                            UUID.nameUUIDFromBytes("Sundry Debtors".getBytes(java.nio.charset.StandardCharsets.UTF_8)),
-                            BigDecimal.ZERO,
-                            "DR",
-                            "INR",
-                            null
-                        );
-                        DesktopApiClient.deliverOnEdtIfCurrent(
-                            epochGuard,
-                            snap,
-                            sessionCoordinator.apiClient().createLedger(cid, cmd, UUID.randomUUID()),
-                            resp -> statusBannerLabel.setText("Secondary ledger persisted: " + resp.body().name()),
-                            err -> { },
-                            null
-                        );
-                    }
-                    onSavedLedger.accept(resolvedName);
-                    commandRegistry.markMutationCompleted("ledger.save");
-                    statusBannerLabel.setText("Secondary ledger created: " + resolvedName);
-                    closeModal("ledger.create");
-                }
+                submitAction
             ),
             new ModalActionSpec(
                 "ledger.create", "en-GB", "editor.close", "Cancel", 'c', 'C',
@@ -4493,7 +4712,156 @@ public final class MoneyCraftDesktopFrame {
                 () -> closeModal("ledger.create")
             )
         );
-        return openModal("ledger.create", "Secondary Ledger Creation (Alt+C)", specs);
+        this.activeModalAcceptHandler = submitAction;
+        String title = alterMode
+            ? "Alter " + kind.displayName() + " (Ctrl+Enter)"
+            : "Secondary " + kind.displayName() + " Creation (Alt+C)";
+        return openModal("ledger.create", title, panel, specs);
+    }
+
+    public long openMasterDeleteConfirmModal(
+        String masterLabel,
+        String displayName,
+        Runnable onConfirmed
+    ) {
+        JLabel body = new JLabel(
+            "Delete " + masterLabel + " '" + displayName
+                + "'? System-protected or referenced masters will be rejected by the server."
+        );
+        body.setFont(theme.bodyFont(13));
+        body.setBorder(BorderFactory.createEmptyBorder(8, 12, 8, 12));
+        List<ModalActionSpec> specs = List.of(
+            new ModalActionSpec(
+                "error.recoverable", "en-GB", "daybook.delete", "Delete", 'y', 'Y',
+                KeyStroke.getKeyStroke("ctrl shift Y"), StateTokenRole.ACTION_DANGER,
+                "mc.icon.discard-draft", "master.delete", () -> true,
+                () -> {
+                    closeModal("error.recoverable");
+                    if (onConfirmed != null) {
+                        onConfirmed.run();
+                    }
+                    commandRegistry.markMutationCompleted("daybook.delete");
+                }
+            ),
+            new ModalActionSpec(
+                "error.recoverable", "en-GB", "editor.close", "Cancel", 'n', 'N',
+                KeyStroke.getKeyStroke("ctrl shift N"), StateTokenRole.ACTION_SECONDARY,
+                "mc.icon.close", "authenticated", () -> true,
+                () -> closeModal("error.recoverable")
+            )
+        );
+        return openModal("error.recoverable", "Confirm Delete — " + masterLabel, body, specs);
+    }
+
+    public long openEditLogRedlineModal(String entityType, UUID entityId, String displayName) {
+        Objects.requireNonNull(entityType, "entityType must not be null");
+        Objects.requireNonNull(entityId, "entityId must not be null");
+        EditLogRedlinePanel panel = new EditLogRedlinePanel(theme, entityType, entityId, displayName);
+        List<ModalActionSpec> specs = List.of(
+            new ModalActionSpec(
+                "message.details", "en-GB", "company.configure", "Show Altered Only [F12]", 'f', 'F',
+                KeyStroke.getKeyStroke("ctrl shift F"), StateTokenRole.ACTION_SECONDARY,
+                "mc.icon.details", "authenticated", () -> true,
+                () -> {
+                    panel.toggleShowAlteredOnly();
+                    statusBannerLabel.setText(
+                        panel.isShowAlteredOnly()
+                            ? "MCA Edit Log [F12]: Show Altered Values Only"
+                            : "MCA Edit Log [F12]: Showing All Snapshot Fields"
+                    );
+                }
+            ),
+            new ModalActionSpec(
+                "message.details", "en-GB", "editor.close", "Close", 'c', 'C',
+                KeyStroke.getKeyStroke("ctrl shift C"), StateTokenRole.ACTION_SECONDARY,
+                "mc.icon.close", "authenticated", () -> true,
+                () -> closeModal("message.details")
+            )
+        );
+        long gen = openModal("message.details", "MCA Edit Log [Alt+Q] — " + entityType, panel, specs);
+        statusBannerLabel.setText("MCA Edit Log [Alt+Q]: " + entityType + " " + entityId);
+        if (sessionCoordinator != null && epochGuard.activeCompanyId() != null) {
+            UUID cid = epochGuard.activeCompanyId();
+            ContextEpochGuard.EpochSnapshot snap = epochGuard.captureSnapshot();
+            DesktopApiClient.deliverOnEdtIfCurrent(
+                epochGuard,
+                snap,
+                sessionCoordinator.apiClient().getEditLogVersionsTyped(cid, entityType, entityId),
+                panel::populateVersions,
+                err -> panel.setErrorText("Failed loading MCA Edit Log: " + extractErrorMessage(err)),
+                null
+            );
+        } else {
+            panel.populateVersions(List.of());
+        }
+        return gen;
+    }
+
+    public long openSpellingErrorModal(StrictMasterComboBox.SpellingErrorEvent event) {
+        Objects.requireNonNull(event, "event must not be null");
+        this.activeSpellingErrorEvent = event;
+        JLabel body = new JLabel(
+            "Spelling Error! '" + event.invalidText() + "' does not exist in List of "
+                + event.masterLabel() + ". Press Alt+C to create or Esc / [R] to re-enter."
+        );
+        body.setFont(theme.bodyFont(13));
+        body.setForeground(BrandSwingTheme.ERROR);
+        body.setBorder(BorderFactory.createEmptyBorder(8, 12, 8, 12));
+        List<ModalActionSpec> specs = List.of(
+            new ModalActionSpec(
+                "error.recoverable", "en-GB", "ledger.create", "Create [Alt+C]", 'c', 'C',
+                KeyStroke.getKeyStroke("ctrl shift C"), StateTokenRole.ACTION_PRIMARY,
+                "mc.icon.ledger", "master.create", () -> true,
+                () -> {
+                    closeModal("error.recoverable");
+                    event.source().triggerInlineCreate();
+                }
+            ),
+            new ModalActionSpec(
+                "error.recoverable", "en-GB", "editor.close", "Re-enter", 'r', 'R',
+                KeyStroke.getKeyStroke("ctrl shift R"), StateTokenRole.ACTION_SECONDARY,
+                "mc.icon.back", "authenticated", () -> true,
+                () -> {
+                    closeModal("error.recoverable");
+                    event.source().editorField().requestFocusInWindow();
+                }
+            )
+        );
+        statusBannerLabel.setText(
+            "Spelling Error: '" + event.invalidText() + "' not found in " + event.masterLabel()
+        );
+        return openModal("error.recoverable", "Spelling Error! — " + event.masterLabel(), body, specs);
+    }
+
+    private void loadVoucherLedgersIfConnected() {
+        if (sessionCoordinator == null || epochGuard.activeCompanyId() == null) {
+            return;
+        }
+        UUID cid = epochGuard.activeCompanyId();
+        ContextEpochGuard.EpochSnapshot snap = epochGuard.captureSnapshot();
+        DesktopApiClient.deliverOnEdtIfCurrent(
+            epochGuard,
+            snap,
+            sessionCoordinator.apiClient().listLedgers(cid, null, null, 200, false),
+            page -> {
+                List<StrictMasterComboBox.MasterOption> opts = new ArrayList<>();
+                if (page != null && page.items() != null) {
+                    for (LedgerDto l : page.items()) {
+                        if (l != null && l.id() != null && l.name() != null) {
+                            opts.add(new StrictMasterComboBox.MasterOption(
+                                l.id(),
+                                l.name(),
+                                l.aliasCode(),
+                                l.groupName()
+                            ));
+                        }
+                    }
+                }
+                voucherLedgerCombo.setOptions(opts);
+            },
+            err -> { },
+            null
+        );
     }
 
     public long openContextDateDialogModal(LocalDate dateToApply) {
@@ -5333,6 +5701,9 @@ public final class MoneyCraftDesktopFrame {
         h.put("report.toggleDetailed", () -> {
             reportDetailedMode = !reportDetailedMode;
             reportDetailModeBadge.setText(reportDetailedMode ? "Detailed" : "Condensed");
+            if (VIEW_MASTERS.equals(activeViewName)) {
+                mastersPanel.toggleCoaDetailedExpanded();
+            }
         });
         h.put("context.date", () -> {
             statusBannerLabel.setText("Change Date [F2]");
@@ -5374,7 +5745,13 @@ public final class MoneyCraftDesktopFrame {
         h.put("voucher.journal", () -> selectVoucherType("Journal"));
         h.put("voucher.sales", () -> selectVoucherType("Sales"));
         h.put("voucher.purchase", () -> selectVoucherType("Purchase"));
-        h.put("voucher.other", () -> selectVoucherType("Memorandum"));
+        h.put("voucher.other", () -> {
+            if (VIEW_MASTERS.equals(activeViewName) && "MASTER:COA_TREE".equals(mastersPanel.currentRoute())) {
+                mastersPanel.cycleCoaMasterViewOnF10();
+            } else {
+                selectVoucherType("Memorandum");
+            }
+        });
         h.put("voucher.debitNote", () -> selectVoucherType("Debit Note"));
         h.put("voucher.creditNote", () -> selectVoucherType("Credit Note"));
         h.put("voucher.stockJournal", () -> selectVoucherType("Stock Journal"));
@@ -5418,10 +5795,24 @@ public final class MoneyCraftDesktopFrame {
         });
         h.put("voucher.autofill", () -> statusBannerLabel.setText("Voucher Autofill [Ctrl+Alt+F] applied"));
         h.put("ledger.create", () -> {
-            if (VIEW_VOUCHER_ENTRY.equals(activeViewName) || VIEW_MASTERS.equals(activeViewName)) {
-                openInlineLedgerCreateModal(
-                    voucherLedgerField.getText().isBlank() ? "Inline Secondary Ledger" : voucherLedgerField.getText().trim(),
-                    created -> voucherLedgerField.setText(created)
+            Component focusOwner = KeyboardFocusManager.getCurrentKeyboardFocusManager().getFocusOwner();
+            StrictMasterComboBox focusedCombo = StrictMasterComboBox.findOwner(focusOwner);
+            if (focusedCombo != null) {
+                focusedCombo.triggerInlineCreate();
+                return;
+            }
+            if (VIEW_MASTERS.equals(activeViewName)) {
+                mastersPanel.handleInlineCreateShortcut();
+            } else if (VIEW_VOUCHER_ENTRY.equals(activeViewName)) {
+                String seed = voucherLedgerField.getText().isBlank()
+                    ? "Inline Secondary Ledger"
+                    : voucherLedgerField.getText().trim();
+                openInlineMasterModal(
+                    SecondaryMasterModalPanel.MasterKind.LEDGER,
+                    false,
+                    null,
+                    seed,
+                    saved -> voucherLedgerCombo.addOrUpdateAndSelect(saved.toOption())
                 );
             } else {
                 comparativeColumnCount++;
@@ -5436,10 +5827,27 @@ public final class MoneyCraftDesktopFrame {
             selected -> voucherLedgerField.setText(selected),
             () -> openInlineLedgerCreateModal("Inline Ledger", selected -> voucherLedgerField.setText(selected))
         ));
-        h.put("voucher.inlineAlter", () -> openLedgerLookupModal(
-            selected -> voucherLedgerField.setText(selected),
-            () -> openInlineLedgerCreateModal("Inline Ledger", selected -> voucherLedgerField.setText(selected))
-        ));
+        h.put("voucher.inlineAlter", () -> {
+            Component focusOwner = KeyboardFocusManager.getCurrentKeyboardFocusManager().getFocusOwner();
+            StrictMasterComboBox focusedCombo = StrictMasterComboBox.findOwner(focusOwner);
+            if (focusedCombo != null && focusedCombo.resolveCurrentTargetForAlter().isPresent()) {
+                focusedCombo.triggerInlineAlter();
+                return;
+            }
+            if (VIEW_MASTERS.equals(activeViewName)) {
+                mastersPanel.handleInlineAlterShortcut();
+                return;
+            }
+            if (VIEW_VOUCHER_ENTRY.equals(activeViewName)
+                && voucherLedgerCombo.resolveCurrentTargetForAlter().isPresent()) {
+                voucherLedgerCombo.triggerInlineAlter();
+                return;
+            }
+            openLedgerLookupModal(
+                selected -> voucherLedgerField.setText(selected),
+                () -> openInlineLedgerCreateModal("Inline Ledger", selected -> voucherLedgerField.setText(selected))
+            );
+        });
         h.put("voucher.repeatNarration", () -> {
             voucherNarrationField.setText(lastCommittedNarration);
             if (sessionCoordinator != null && epochGuard.activeCompanyId() != null) {
@@ -5583,6 +5991,11 @@ public final class MoneyCraftDesktopFrame {
         });
         h.put("daybook.insert", () -> showView(VIEW_VOUCHER_ENTRY));
         h.put("daybook.delete", () -> {
+            if (VIEW_MASTERS.equals(activeViewName)) {
+                mastersPanel.requestDeleteSelectedMaster();
+                commandRegistry.markMutationCompleted("daybook.delete");
+                return;
+            }
             if (dayBookTableModel.getRowCount() > 0) {
                 dayBookTableModel.removeRow(dayBookTableModel.getRowCount() - 1);
             }
@@ -5642,7 +6055,14 @@ public final class MoneyCraftDesktopFrame {
                 dayBookTableModel.addRow(hiddenReportOrDayBookRows.pop());
             }
         });
-        h.put("report.explodeRow", () -> statusBannerLabel.setText("Row exploded [Shift+Enter]"));
+        h.put("report.explodeRow", () -> {
+            if (VIEW_MASTERS.equals(activeViewName) && "MASTER:COA_TREE".equals(mastersPanel.currentRoute())) {
+                mastersPanel.coaTreeExplorerPanel().toggleSelectedNodeExpanded();
+                statusBannerLabel.setText("Toggled CoA branch [Shift+Enter]");
+            } else {
+                statusBannerLabel.setText("Row exploded [Shift+Enter]");
+            }
+        });
         h.put("report.autoColumn", () -> {
             comparativeColumnCount += 4;
             statusBannerLabel.setText("Auto-Column quarterly comparison added");
@@ -5660,6 +6080,25 @@ public final class MoneyCraftDesktopFrame {
             commandRegistry.markMutationCompleted("banking.autoMatch");
         });
         h.put("audit.editLog", () -> {
+            if (VIEW_MASTERS.equals(activeViewName)) {
+                mastersPanel.openEditLogForSelectedMaster();
+                return;
+            }
+            if (VIEW_VOUCHER_ENTRY.equals(activeViewName) || VIEW_DAY_BOOK.equals(activeViewName)) {
+                UUID activeVoucherId = sessionCoordinator != null
+                    ? sessionCoordinator.activeVoucherId().orElse(null)
+                    : null;
+                if (activeVoucherId != null) {
+                    openEditLogRedlineModal("VOUCHER", activeVoucherId, voucherNumberField.getText().trim());
+                } else {
+                    statusBannerLabel.setText("MCA Edit Log [Alt+Q]: select or save a voucher to inspect versions");
+                }
+                return;
+            }
+            UUID activeVoucherId = sessionCoordinator != null
+                ? sessionCoordinator.activeVoucherId().orElse(null)
+                : null;
+            reportsExplorerPanel.setEditLogTarget("VOUCHER", activeVoucherId);
             reportsExplorerPanel.activateRoute("AUDIT:EDIT_LOG", this::loadTrialBalanceFromServerIfConnected);
             showView(VIEW_REPORTS_EXPLORER);
             statusBannerLabel.setText("MCA Edit Log Redline Viewer [Alt+Q]");
@@ -5674,12 +6113,6 @@ public final class MoneyCraftDesktopFrame {
     }
 
     private void seedDefaultMastersAndVoucherLines() {
-        mastersTableModel.addRow(new Object[]{"GRP-01", "Capital Account", "Primary", "0.00", "28 Predefined Groups"});
-        mastersTableModel.addRow(new Object[]{"GRP-02", "Current Assets", "Primary", "0.00", "28 Predefined Groups"});
-        mastersTableModel.addRow(new Object[]{"GRP-03", "Current Liabilities", "Primary", "0.00", "28 Predefined Groups"});
-        mastersTableModel.addRow(new Object[]{"LED-01", "Cash", "Cash-in-Hand", "0.00", "System Default"});
-        mastersTableModel.addRow(new Object[]{"LED-02", "Profit & Loss A/c", "Primary", "0.00", "System Default"});
-
         voucherLinesTableModel.addRow(new Object[]{"DR", "Sundry Debtors", "Main Location", "1.000", "0.00", "0.00", "0.00"});
         voucherLinesTableModel.addRow(new Object[]{"CR", "Sales Account", "Main Location", "1.000", "0.00", "0.00", "0.00"});
 
@@ -6481,5 +6914,17 @@ public final class MoneyCraftDesktopFrame {
                 pos++;
             }
         }
+    }
+
+    private record ModalUiSnapshot(
+        String contextId,
+        String title,
+        Component bodyOrNull,
+        List<ModalActionSpec> actions,
+        Runnable acceptHandler,
+        SecondaryMasterModalPanel secondaryPanel,
+        EditLogRedlinePanel editLogPanel,
+        StrictMasterComboBox.SpellingErrorEvent spellingErrorEvent
+    ) {
     }
 }

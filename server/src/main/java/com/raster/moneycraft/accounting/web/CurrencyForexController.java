@@ -10,6 +10,7 @@ import java.util.UUID;
 import org.springframework.boot.autoconfigure.condition.ConditionalOnWebApplication;
 import org.springframework.http.HttpStatus;
 import org.springframework.http.ResponseEntity;
+import org.springframework.web.bind.annotation.DeleteMapping;
 import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.PathVariable;
 import org.springframework.web.bind.annotation.PostMapping;
@@ -17,6 +18,7 @@ import org.springframework.web.bind.annotation.PutMapping;
 import org.springframework.web.bind.annotation.RequestBody;
 import org.springframework.web.bind.annotation.RequestHeader;
 import org.springframework.web.bind.annotation.RequestMapping;
+import org.springframework.web.bind.annotation.RequestParam;
 import org.springframework.web.bind.annotation.RestController;
 
 /**
@@ -40,10 +42,11 @@ public class CurrencyForexController {
 
     @GetMapping
     public List<CurrencyForexDtos.CurrencyResponse> listCurrencies(
-        @PathVariable("companyId") UUID companyId
+        @PathVariable("companyId") UUID companyId,
+        @RequestParam(value = "includeInactive", required = false, defaultValue = "false") boolean includeInactive
     ) {
         MoneyCraftPrincipal principal = rbacGuard.requireAuthenticatedPrincipal();
-        return currencyForexService.listCurrencies(principal, companyId);
+        return currencyForexService.listCurrencies(principal, companyId, includeInactive);
     }
 
     @PostMapping
@@ -88,6 +91,16 @@ public class CurrencyForexController {
             .body(updated);
     }
 
+    @DeleteMapping("/{currencyId}")
+    public ResponseEntity<Void> deleteCurrency(
+        @PathVariable("companyId") UUID companyId,
+        @PathVariable("currencyId") UUID currencyId
+    ) {
+        MoneyCraftPrincipal actor = rbacGuard.requireAuthenticatedPrincipal();
+        currencyForexService.deleteCurrency(actor, companyId, currencyId);
+        return ResponseEntity.noContent().build();
+    }
+
     @GetMapping("/{currencyId}/rates")
     public List<CurrencyForexDtos.ForexRateResponse> listForexRates(
         @PathVariable("companyId") UUID companyId,
@@ -110,5 +123,16 @@ public class CurrencyForexController {
         return ResponseEntity.status(status)
             .eTag("\"v" + saved.versionNo() + "\"")
             .body(saved);
+    }
+
+    @DeleteMapping("/{currencyId}/rates/{rateId}")
+    public ResponseEntity<Void> deleteForexRate(
+        @PathVariable("companyId") UUID companyId,
+        @PathVariable("currencyId") UUID currencyId,
+        @PathVariable("rateId") UUID rateId
+    ) {
+        MoneyCraftPrincipal actor = rbacGuard.requireAuthenticatedPrincipal();
+        currencyForexService.deleteForexRate(actor, companyId, currencyId, rateId);
+        return ResponseEntity.noContent().build();
     }
 }

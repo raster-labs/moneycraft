@@ -537,7 +537,29 @@ public final class StatutoryDtos {
         String noPanHigherRatePct,
         boolean isTcs,
         LocalDate effectiveFrom,
-        boolean active
+        boolean active,
+        long masterSeqId,
+        long alterId,
+        long versionNo
+    ) {
+    }
+
+    public record UpsertTdsNatureRequest(
+        String sectionCode,
+        String paymentCode,
+        String name,
+        String description,
+        String rateIndividualHufPct,
+        @JsonAlias("rateOtherPct")
+        String rateOtherDeducteePct,
+        @JsonAlias("noPanRatePct")
+        String noPanHigherRatePct,
+        String singleBillThreshold,
+        String annualAggregateThreshold,
+        Boolean isTcs,
+        LocalDate effectiveFrom,
+        Boolean active,
+        Long versionNo
     ) {
     }
 

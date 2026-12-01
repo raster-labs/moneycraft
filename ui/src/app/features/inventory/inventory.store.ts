@@ -378,6 +378,11 @@ export class InventoryStore {
     return updated;
   }
 
+  async deletePriceList(priceListId: string): Promise<void> {
+    await this.api.deletePriceList(this.requireCompanyId(), priceListId);
+    this.priceListsSignal.set(this.priceListsSignal().filter((pl) => pl.id !== priceListId));
+  }
+
   async createBom(payload: UpsertBomRequest): Promise<BomMaster> {
     const created = await this.api.createBom(this.requireCompanyId(), payload);
     this.bomsSignal.set([...this.bomsSignal(), created]);
@@ -388,5 +393,10 @@ export class InventoryStore {
     const updated = await this.api.updateBom(this.requireCompanyId(), bomId, payload, versionNo);
     this.bomsSignal.set(this.bomsSignal().map((b) => (b.id === bomId ? updated : b)));
     return updated;
+  }
+
+  async deleteBom(bomId: string): Promise<void> {
+    await this.api.deleteBom(this.requireCompanyId(), bomId);
+    this.bomsSignal.set(this.bomsSignal().filter((b) => b.id !== bomId));
   }
 }

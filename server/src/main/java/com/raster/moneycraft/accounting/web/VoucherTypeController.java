@@ -9,6 +9,7 @@ import java.util.List;
 import java.util.UUID;
 import org.springframework.boot.autoconfigure.condition.ConditionalOnWebApplication;
 import org.springframework.http.ResponseEntity;
+import org.springframework.web.bind.annotation.DeleteMapping;
 import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.PathVariable;
 import org.springframework.web.bind.annotation.PostMapping;
@@ -16,10 +17,11 @@ import org.springframework.web.bind.annotation.PutMapping;
 import org.springframework.web.bind.annotation.RequestBody;
 import org.springframework.web.bind.annotation.RequestHeader;
 import org.springframework.web.bind.annotation.RequestMapping;
+import org.springframework.web.bind.annotation.RequestParam;
 import org.springframework.web.bind.annotation.RestController;
 
 /**
- * TallyPrime 7.2 24 predefined + custom Voucher Type REST endpoints.
+ * TallyPrime 7.2 24 predefined + custom Voucher Type & Number Series REST endpoints.
  */
 @RestController
 @RequestMapping("/api/v1/companies/{companyId}/voucher-types")
@@ -39,10 +41,11 @@ public class VoucherTypeController {
 
     @GetMapping
     public List<VoucherTypeDtos.VoucherTypeResponse> listVoucherTypes(
-        @PathVariable("companyId") UUID companyId
+        @PathVariable("companyId") UUID companyId,
+        @RequestParam(value = "includeInactive", required = false, defaultValue = "false") boolean includeInactive
     ) {
         MoneyCraftPrincipal principal = rbacGuard.requireAuthenticatedPrincipal();
-        return voucherTypeService.listVoucherTypes(principal, companyId);
+        return voucherTypeService.listVoucherTypes(principal, companyId, includeInactive);
     }
 
     @PostMapping
@@ -85,5 +88,44 @@ public class VoucherTypeController {
         return ResponseEntity.ok()
             .eTag("\"v" + updated.versionNo() + "\"")
             .body(updated);
+    }
+
+    @DeleteMapping("/{voucherTypeId}")
+    public ResponseEntity<Void> deleteVoucherType(
+        @PathVariable("companyId") UUID companyId,
+        @PathVariable("voucherTypeId") UUID voucherTypeId
+    ) {
+        MoneyCraftPrincipal actor = rbacGuard.requireAuthenticatedPrincipal();
+        voucherTypeService.deleteVoucherType(actor, companyId, voucherTypeId);
+        return ResponseEntity.noContent().build();
+    }
+
+    @GetMapping("/{voucherTypeId}/number-series")
+    public List<VoucherTypeDtos.NumberSeriesResponse> listNumberSeries(
+        @PathVariable("companyId") UUID companyId,
+        @PathVariable("voucherTypeId") UUID voucherTypeId,
+        @RequestParam(value = "fiscalYearId", required = false) UUID fiscalYearId,
+        @RequestParam(value = "gstRegistrationId", required = false) UUID gstRegistrationId
+    ) {
+        MoneyCraftPrincipal principal = rbacGuard.requireAuthenticatedPrincipal();
+        return voucherTypeService.listNumberSeries(
+            principal, companyId, voucherTypeId, fiscalYearId, gstRegistrationId
+        );
+    }
+
+    @PutMapping("/{voucherTypeId}/number-series")
+    public ResponseEntity<VoucherTypeDtos.NumberSeriesResponse> upsertNumberSeries(
+        @PathVariable("companyId") UUID companyId,
+        @PathVariable("voucherTypeId") UUID voucherTypeId,
+        @RequestHeader(value = "If-Match", required = false) String ifMatchHeader,
+        @RequestBody VoucherTypeDtos.UpsertNumberSeriesRequest payload
+    ) {
+        MoneyCraftPrincipal actor = rbacGuard.requireAuthenticatedPrincipal();
+        VoucherTypeDtos.NumberSeriesResponse saved = voucherTypeService.upsertNumberSeries(
+            actor, companyId, voucherTypeId, ifMatchHeader, payload
+        );
+        return ResponseEntity.ok()
+            .eTag("\"v" + saved.versionNo() + "\"")
+            .body(saved);
     }
 }

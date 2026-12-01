@@ -499,6 +499,7 @@ function invoicePartyAndRevenueSides(category: VoucherBaseCategory): {
                   [allowInlineCreate]="true"
                   (optionSelected)="onSingleEntryAccountSelected($event)"
                   (createRequested)="openInlineLedgerCreate('HEADER_ACCOUNT', -1, $event)"
+                  (alterRequested)="openInlineLedgerAlter('HEADER_ACCOUNT', -1, $event)"
                 />
               </div>
 
@@ -535,6 +536,7 @@ function invoicePartyAndRevenueSides(category: VoucherBaseCategory): {
                   [allowInlineCreate]="true"
                   (optionSelected)="onPartyLedgerSelected($event)"
                   (createRequested)="openInlineLedgerCreate('HEADER_PARTY', -1, $event)"
+                  (alterRequested)="openInlineLedgerAlter('HEADER_PARTY', -1, $event)"
                 />
               </div>
 
@@ -551,6 +553,7 @@ function invoicePartyAndRevenueSides(category: VoucherBaseCategory): {
                     [allowInlineCreate]="true"
                     (optionSelected)="onAccountingLedgerSelected($event)"
                     (createRequested)="openInlineLedgerCreate('HEADER_ACCOUNT', -1, $event)"
+                    (alterRequested)="openInlineLedgerAlter('HEADER_ACCOUNT', -1, $event)"
                   />
                 </div>
               }
@@ -660,6 +663,7 @@ function invoicePartyAndRevenueSides(category: VoucherBaseCategory): {
                       [allowInlineCreate]="true"
                       (optionSelected)="onManufacturingProductSelected($event)"
                       (createRequested)="openInlineStockItemCreate(-1, $event)"
+                      (alterRequested)="openInlineStockItemAlter(-1, $event)"
                     />
                   </div>
 
@@ -777,6 +781,7 @@ function invoicePartyAndRevenueSides(category: VoucherBaseCategory): {
                             [allowInlineCreate]="true"
                             (optionSelected)="onStockItemSelected(sIdx, $event)"
                             (createRequested)="openInlineStockItemCreate(sIdx, $event)"
+                            (alterRequested)="openInlineStockItemAlter(sIdx, $event)"
                           />
                           <button
                             type="button"
@@ -840,6 +845,7 @@ function invoicePartyAndRevenueSides(category: VoucherBaseCategory): {
                             [allowInlineCreate]="true"
                             (optionSelected)="onDestStockItemSelected(dIdx, $event)"
                             (createRequested)="openInlineDestStockItemCreate(dIdx, $event)"
+                            (alterRequested)="openInlineDestStockItemAlter(dIdx, $event)"
                           />
                           <button
                             type="button"
@@ -941,6 +947,7 @@ function invoicePartyAndRevenueSides(category: VoucherBaseCategory): {
                         [allowInlineCreate]="true"
                         (optionSelected)="onStockItemSelected(iIdx, $event)"
                         (createRequested)="openInlineStockItemCreate(iIdx, $event)"
+                        (alterRequested)="openInlineStockItemAlter(iIdx, $event)"
                       />
                       <div class="mc-vch-alloc-chips">
                         <button
@@ -1125,6 +1132,7 @@ function invoicePartyAndRevenueSides(category: VoucherBaseCategory): {
                           (optionSelected)="onLineLedgerSelected(idx, $event)"
                           (emptyConfirmed)="onEmptyLineEnterJumpToNarration(idx)"
                           (createRequested)="openInlineLedgerCreate('LINE', idx, $event)"
+                          (alterRequested)="openInlineLedgerAlter('LINE', idx, $event)"
                         />
                         @if (showLineNarration()) {
                           <input
@@ -1250,6 +1258,7 @@ function invoicePartyAndRevenueSides(category: VoucherBaseCategory): {
                         (optionSelected)="onLineLedgerSelected(idx, $event)"
                         (emptyConfirmed)="onEmptyLineEnterJumpToNarration(idx)"
                         (createRequested)="openInlineLedgerCreate('LINE', idx, $event)"
+                        (alterRequested)="openInlineLedgerAlter('LINE', idx, $event)"
                       />
                       @if (showLineNarration()) {
                         <input
@@ -1351,6 +1360,7 @@ function invoicePartyAndRevenueSides(category: VoucherBaseCategory): {
                         (optionSelected)="onLineLedgerSelected(idx, $event)"
                         (emptyConfirmed)="onEmptyInvoiceLineFinish(idx)"
                         (createRequested)="openInlineLedgerCreate('LINE', idx, $event)"
+                        (alterRequested)="openInlineLedgerAlter('LINE', idx, $event)"
                       />
                       @if (row.isGstOverridden) {
                         <span class="mc-badge mc-badge-slate">GST Overridden</span>
@@ -5130,6 +5140,80 @@ export class VoucherGridComponent implements OnInit {
         }
         this.onLineLedgerSelected(lineIdx, { id: created.id, label: created.name });
       },
+    });
+  }
+
+  // ---------------------------------------------------------------------------
+  // Inline Secondary Master Alteration (`Ctrl+Enter`)
+  // ---------------------------------------------------------------------------
+
+  openInlineLedgerAlter(
+    target: 'LINE' | 'HEADER_ACCOUNT' | 'HEADER_PARTY',
+    lineIdx: number,
+    opt: TypeaheadOption,
+  ): void {
+    void this.secondaryMasterModal.openAlter('LEDGER', opt.id, (saved) => {
+      const updated = this.coaStore.ledgers().find((l) => l.id === saved.id);
+      if (target === 'HEADER_PARTY' && this.partyLedgerId() === saved.id) {
+        if (updated) {
+          this.partyGstin.set(updated.gstin);
+          this.partyMailingName.set(updated.mailingName ?? updated.name);
+          this.partyStateCode.set(updated.stateCode);
+          if (updated.stateCode) {
+            this.placeOfSupplyState.set(updated.stateCode);
+          }
+        }
+        if (this.taxAnalysisResult()) {
+          this.taxAnalysisResult.set(this.computeClientSideGstFallback());
+        }
+        return;
+      }
+      if (target === 'LINE') {
+        this.gridLines.update((rows) =>
+          rows.map((r, i) =>
+            i === lineIdx || r.ledgerId === saved.id
+              ? { ...r, ledgerName: saved.name }
+              : r,
+          ),
+        );
+      }
+    });
+  }
+
+  openInlineStockItemAlter(rowIndex: number, opt: TypeaheadOption): void {
+    void this.secondaryMasterModal.openAlter('STOCK_ITEM', opt.id, (saved) => {
+      const updated = this.inventoryStore.stockItems().find((i) => i.id === saved.id);
+      this.itemHookRows.update((rows) =>
+        rows.map((r, i) =>
+          (rowIndex >= 0 && i === rowIndex) || r.stockItemId === saved.id
+            ? {
+                ...r,
+                stockItemName: saved.name,
+                gstRatePct: updated?.gstRatePct ?? r.gstRatePct,
+              }
+            : r,
+        ),
+      );
+      if (this.taxAnalysisResult()) {
+        this.taxAnalysisResult.set(this.computeClientSideGstFallback());
+      }
+    });
+  }
+
+  openInlineDestStockItemAlter(rowIndex: number, opt: TypeaheadOption): void {
+    void this.secondaryMasterModal.openAlter('STOCK_ITEM', opt.id, (saved) => {
+      const updated = this.inventoryStore.stockItems().find((i) => i.id === saved.id);
+      this.stockJournalDestRows.update((rows) =>
+        rows.map((r, i) =>
+          i === rowIndex || r.stockItemId === saved.id
+            ? {
+                ...r,
+                stockItemName: saved.name,
+                gstRatePct: updated?.gstRatePct ?? r.gstRatePct,
+              }
+            : r,
+        ),
+      );
     });
   }
 

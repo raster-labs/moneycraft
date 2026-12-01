@@ -1,4 +1,4 @@
-import { GstApplicability, GstSupplyType } from '../masters/masters.models';
+import { GstSupplyType } from '../masters/masters.models';
 
 /**
  * MoneyCraft 1.0.0 — Phase 4 Inventory, Warehouse, Batch, Price List, BOM
@@ -9,6 +9,42 @@ import { GstApplicability, GstSupplyType } from '../masters/masters.models';
  */
 
 export type UomType = 'SIMPLE' | 'COMPOUND';
+
+/**
+ * Canonical Stock Item GST Applicability values enforced by
+ * `InventoryMasterService.VALID_GST_APPLICABILITY` (server rejects `UNDEFINED` with HTTP 422).
+ */
+export type StockItemGstApplicability =
+  | 'APPLICABLE'
+  | 'NOT_APPLICABLE'
+  | 'EXEMPT'
+  | 'NIL_RATED'
+  | 'NON_GST';
+
+export const STOCK_ITEM_GST_APPLICABILITY_OPTIONS: readonly {
+  readonly value: StockItemGstApplicability;
+  readonly label: string;
+}[] = [
+  { value: 'APPLICABLE', label: 'Applicable' },
+  { value: 'NOT_APPLICABLE', label: 'Not Applicable' },
+  { value: 'EXEMPT', label: 'Exempt' },
+  { value: 'NIL_RATED', label: 'Nil Rated' },
+  { value: 'NON_GST', label: 'Non-GST' },
+];
+
+const VALID_STOCK_ITEM_GST_APPLICABILITY = new Set<string>(
+  STOCK_ITEM_GST_APPLICABILITY_OPTIONS.map((o) => o.value),
+);
+
+export function normalizeStockItemGstApplicability(
+  raw: string | null | undefined,
+): StockItemGstApplicability {
+  const upper = (raw ?? '').trim().toUpperCase();
+  if (VALID_STOCK_ITEM_GST_APPLICABILITY.has(upper)) {
+    return upper as StockItemGstApplicability;
+  }
+  return 'APPLICABLE';
+}
 
 export type StockCostingMethod =
   | 'AVG_COST'
@@ -235,7 +271,7 @@ export interface StockItemMaster {
   readonly openingBatchName: string | null;
   readonly openingMfgDate: string | null;
   readonly openingExpiryDate: string | null;
-  readonly gstApplicability: GstApplicability;
+  readonly gstApplicability: StockItemGstApplicability;
   readonly gstSupplyType: GstSupplyType | null;
   readonly hsnSacCode: string | null;
   readonly gstRatePct: string | null;
@@ -274,7 +310,7 @@ export interface UpsertStockItemRequest {
   readonly openingBatchName?: string | null;
   readonly openingMfgDate?: string | null;
   readonly openingExpiryDate?: string | null;
-  readonly gstApplicability: GstApplicability;
+  readonly gstApplicability: StockItemGstApplicability;
   readonly gstSupplyType?: GstSupplyType | null;
   readonly hsnSacCode?: string | null;
   readonly gstRatePct?: string | null;
@@ -346,8 +382,19 @@ export interface PriceLookupResponseDto {
 // 6. Bills of Materials (BOM) & Manufacturing Preview
 // ---------------------------------------------------------------------------
 
-export type BomComponentRole = 'COMPONENT' | 'CO_PRODUCT' | 'BY_PRODUCT' | 'SCRAP';
+export type CanonicalBomComponentRole = 'RAW_MATERIAL' | 'CO_PRODUCT' | 'BY_PRODUCT' | 'SCRAP';
+export type BomComponentRole = CanonicalBomComponentRole | 'COMPONENT';
 export type BomCostRuleBasis = 'PERCENTAGE' | 'FIXED_AMOUNT';
+
+export function normalizeBomComponentRole(
+  raw: string | null | undefined,
+): CanonicalBomComponentRole {
+  const upper = (raw ?? '').trim().toUpperCase();
+  if (upper === 'CO_PRODUCT' || upper === 'BY_PRODUCT' || upper === 'SCRAP') {
+    return upper;
+  }
+  return 'RAW_MATERIAL';
+}
 
 export interface BomComponentDto {
   readonly stockItemId: string;

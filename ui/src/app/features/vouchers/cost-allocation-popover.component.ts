@@ -104,6 +104,7 @@ export interface EditableCostAllocationRow {
                           (optionSelected)="onCentreSelected(idx, $event)"
                           (emptyConfirmed)="commitAllocations()"
                           (createRequested)="openInlineCostCentreCreate(idx, $event)"
+                          (alterRequested)="openInlineCostCentreAlter(idx, $event)"
                         />
                       </td>
                       <td>
@@ -493,6 +494,12 @@ export class CostAllocationPopoverComponent {
       onCreated: (created) => {
         this.onCentreSelected(idx, { id: created.id, label: created.name });
       },
+    });
+  }
+
+  openInlineCostCentreAlter(idx: number, opt: TypeaheadOption): void {
+    void this.secondaryModal.openAlter('COST_CENTRE', opt.id, (saved) => {
+      this.onCentreSelected(idx, { id: saved.id, label: saved.name });
     });
   }
 

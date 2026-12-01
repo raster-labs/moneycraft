@@ -23,6 +23,7 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
+import java.util.Objects;
 import java.util.Set;
 import java.util.UUID;
 import org.springframework.beans.factory.annotation.Qualifier;
@@ -95,7 +96,16 @@ public class InventoryMasterService {
     // =========================================================================
 
     public List<InventoryMasterDtos.UomDto> listUoms(MoneyCraftPrincipal principal, UUID companyId) {
+        return listUoms(principal, companyId, false);
+    }
+
+    public List<InventoryMasterDtos.UomDto> listUoms(
+        MoneyCraftPrincipal principal,
+        UUID companyId,
+        boolean includeInactive
+    ) {
         rbacGuard.requireCompanyAccess(principal, companyId);
+        String activeClause = includeInactive ? "" : " AND u.active = true";
         return businessJdbcTemplate.query(
             """
             SELECT u.id, u.company_id, u.uom_type, u.symbol, u.formal_name, u.gst_uqc_code,
@@ -105,9 +115,9 @@ public class InventoryMasterService {
               FROM mc_uom u
               LEFT JOIN mc_uom fu ON fu.company_id = u.company_id AND fu.id = u.first_uom_id
               LEFT JOIN mc_uom su ON su.company_id = u.company_id AND su.id = u.second_uom_id
-             WHERE u.company_id = ? AND u.active = true
+             WHERE u.company_id = ?%s
              ORDER BY lower(u.symbol) ASC, u.id ASC
-            """,
+            """.formatted(activeClause),
             (rs, rowNum) -> mapUomRow(rs),
             companyId
         );
@@ -210,6 +220,36 @@ public class InventoryMasterService {
                 sequenceHelper.allocateForAlterOrDelete(companyId, false);
             InventoryMasterDtos.UomDto before = lockUomById(companyId, uomId);
             CompanyMasterSequenceHelper.assertExpectedVersion(expectedVersion, before.versionNo(), "uom");
+
+            boolean structuralUomChange = !before.uomType().equals(spec.uomType())
+                || !Objects.equals(before.firstUomId(), spec.firstUomId())
+                || !Objects.equals(before.secondUomId(), spec.secondUomId())
+                || decimalsDiffer(before.conversionFactor(), spec.conversionFactor());
+            if (structuralUomChange) {
+                Long uomRefs = businessJdbcTemplate.queryForObject(
+                    """
+                    SELECT (
+                        (SELECT COUNT(*) FROM mc_stock_item WHERE company_id = ? AND (base_uom_id = ? OR alternate_uom_id = ?))
+                        + (SELECT COUNT(*) FROM mc_uom WHERE company_id = ? AND id <> ? AND (first_uom_id = ? OR second_uom_id = ?))
+                        + (SELECT COUNT(*) FROM mc_inventory_allocation WHERE company_id = ? AND uom_id = ?)
+                    )
+                    """,
+                    Long.class,
+                    companyId, uomId, uomId,
+                    companyId, uomId, uomId, uomId,
+                    companyId, uomId
+                );
+                if (uomRefs != null && uomRefs > 0L) {
+                    throw new MoneyCraftException(
+                        HttpStatus.CONFLICT,
+                        "MC-INV-UOM-LOCKED",
+                        "Referenced UOM Structure Immutable",
+                        "UOM '" + before.symbol()
+                            + "' type, constituents, or conversion factor cannot be altered while referenced by stock items or movements."
+                    );
+                }
+            }
+
             assertUniqueUomSymbol(companyId, spec.symbol(), uomId);
             if ("COMPOUND".equals(spec.uomType())) {
                 if (uomId.equals(spec.firstUomId()) || uomId.equals(spec.secondUomId())) {
@@ -354,7 +394,16 @@ public class InventoryMasterService {
     // =========================================================================
 
     public List<InventoryMasterDtos.GodownDto> listGodowns(MoneyCraftPrincipal principal, UUID companyId) {
+        return listGodowns(principal, companyId, false);
+    }
+
+    public List<InventoryMasterDtos.GodownDto> listGodowns(
+        MoneyCraftPrincipal principal,
+        UUID companyId,
+        boolean includeInactive
+    ) {
         rbacGuard.requireCompanyAccess(principal, companyId);
+        String activeClause = includeInactive ? "" : " AND g.active = true";
         return businessJdbcTemplate.query(
             """
             SELECT g.id, g.company_id, g.name, g.alias_code, g.parent_godown_id, pg.name AS parent_name,
@@ -363,9 +412,9 @@ public class InventoryMasterService {
                    g.active, g.master_seq_id, g.alter_id, g.version_no, g.created_at, g.updated_at
               FROM mc_godown g
               LEFT JOIN mc_godown pg ON pg.company_id = g.company_id AND pg.id = g.parent_godown_id
-             WHERE g.company_id = ? AND g.active = true
+             WHERE g.company_id = ?%s
              ORDER BY g.is_system_godown DESC, g.depth_level ASC, lower(g.name) ASC
-            """,
+            """.formatted(activeClause),
             (rs, rowNum) -> mapGodownRow(rs),
             companyId
         );
@@ -467,12 +516,22 @@ public class InventoryMasterService {
             InventoryMasterDtos.GodownDto before = lockGodownById(companyId, godownId);
             CompanyMasterSequenceHelper.assertExpectedVersion(expectedVersion, before.versionNo(), "godown");
 
-            if (before.isSystemGodown() && !before.name().equalsIgnoreCase(spec.name())) {
+            boolean isDefaultGodown = before.isSystemGodown()
+                || "Main Location".equalsIgnoreCase(before.name());
+            if (isDefaultGodown && !before.name().equalsIgnoreCase(spec.name())) {
                 throw new MoneyCraftException(
                     HttpStatus.UNPROCESSABLE_ENTITY,
                     "MC-INV-SYSTEM-GODOWN-PROTECTED",
                     "System Godown Protected",
                     "Default godown '" + before.name() + "' cannot be renamed."
+                );
+            }
+            if (isDefaultGodown && !spec.active()) {
+                throw new MoneyCraftException(
+                    HttpStatus.UNPROCESSABLE_ENTITY,
+                    "MC-INV-SYSTEM-GODOWN-PROTECTED",
+                    "System Godown Protected",
+                    "Default godown '" + before.name() + "' cannot be deactivated."
                 );
             }
             assertUniqueGodownName(companyId, spec.name(), godownId);
@@ -618,7 +677,16 @@ public class InventoryMasterService {
     // =========================================================================
 
     public List<InventoryMasterDtos.StockGroupDto> listStockGroups(MoneyCraftPrincipal principal, UUID companyId) {
+        return listStockGroups(principal, companyId, false);
+    }
+
+    public List<InventoryMasterDtos.StockGroupDto> listStockGroups(
+        MoneyCraftPrincipal principal,
+        UUID companyId,
+        boolean includeInactive
+    ) {
         rbacGuard.requireCompanyAccess(principal, companyId);
+        String activeClause = includeInactive ? "" : " AND sg.active = true";
         return businessJdbcTemplate.query(
             """
             SELECT sg.id, sg.company_id, sg.name, sg.alias_code,
@@ -628,9 +696,9 @@ public class InventoryMasterService {
                    sg.active, sg.master_seq_id, sg.alter_id, sg.version_no, sg.created_at, sg.updated_at
               FROM mc_stock_group sg
               LEFT JOIN mc_stock_group pg ON pg.company_id = sg.company_id AND pg.id = sg.parent_stock_group_id
-             WHERE sg.company_id = ? AND sg.active = true
+             WHERE sg.company_id = ?%s
              ORDER BY sg.depth_level ASC, lower(sg.name) ASC
-            """,
+            """.formatted(activeClause),
             (rs, rowNum) -> mapStockGroupRow(rs),
             companyId
         );
@@ -869,7 +937,16 @@ public class InventoryMasterService {
         MoneyCraftPrincipal principal,
         UUID companyId
     ) {
+        return listStockCategories(principal, companyId, false);
+    }
+
+    public List<InventoryMasterDtos.StockCategoryDto> listStockCategories(
+        MoneyCraftPrincipal principal,
+        UUID companyId,
+        boolean includeInactive
+    ) {
         rbacGuard.requireCompanyAccess(principal, companyId);
+        String activeClause = includeInactive ? "" : " AND sc.active = true";
         return businessJdbcTemplate.query(
             """
             SELECT sc.id, sc.company_id, sc.name, sc.alias_code,
@@ -878,9 +955,9 @@ public class InventoryMasterService {
                    sc.master_seq_id, sc.alter_id, sc.version_no, sc.created_at, sc.updated_at
               FROM mc_stock_category sc
               LEFT JOIN mc_stock_category pc ON pc.company_id = sc.company_id AND pc.id = sc.parent_stock_category_id
-             WHERE sc.company_id = ? AND sc.active = true
+             WHERE sc.company_id = ?%s
              ORDER BY sc.depth_level ASC, lower(sc.name) ASC
-            """,
+            """.formatted(activeClause),
             (rs, rowNum) -> mapStockCategoryRow(rs),
             companyId
         );
@@ -1118,12 +1195,22 @@ public class InventoryMasterService {
         UUID stockGroupId,
         String q
     ) {
+        return listStockItems(principal, companyId, stockGroupId, q, false);
+    }
+
+    public List<InventoryMasterDtos.StockItemDto> listStockItems(
+        MoneyCraftPrincipal principal,
+        UUID companyId,
+        UUID stockGroupId,
+        String q,
+        boolean includeInactive
+    ) {
         rbacGuard.requireCompanyAccess(principal, companyId);
         int scale = sequenceHelper.readCompanyCurrencyMeta(companyId).currencyScale();
         StringBuilder sql = new StringBuilder(stockItemSelectPrefix());
         List<Object> params = new ArrayList<>();
         params.add(companyId);
-        sql.append(" WHERE si.company_id = ? AND si.active = true");
+        sql.append(includeInactive ? " WHERE si.company_id = ?" : " WHERE si.company_id = ? AND si.active = true");
 
         if (stockGroupId != null) {
             sql.append(" AND si.stock_group_id = ?");
@@ -1347,6 +1434,29 @@ public class InventoryMasterService {
             CompanyMasterSequenceHelper.assertExpectedVersion(expectedVersion, before.versionNo(), "stockItem");
 
             NormalizedStockItemSpec spec = normalizeStockItem(request, seq.currencyScale());
+
+            boolean uomChanged = !before.baseUomId().equals(spec.baseUomId())
+                || !Objects.equals(before.alternateUomId(), spec.alternateUomId())
+                || decimalsDiffer(before.conversionNumerator(), spec.conversionNumerator())
+                || decimalsDiffer(before.conversionDenominator(), spec.conversionDenominator());
+            if (uomChanged) {
+                Long movementRefs = businessJdbcTemplate.queryForObject(
+                    "SELECT COUNT(*) FROM mc_inventory_allocation WHERE company_id = ? AND stock_item_id = ?",
+                    Long.class,
+                    companyId,
+                    stockItemId
+                );
+                if (movementRefs != null && movementRefs > 0L) {
+                    throw new MoneyCraftException(
+                        HttpStatus.CONFLICT,
+                        "MC-INV-ITEM-UOM-LOCKED",
+                        "Stock Item UOM Immutable After Transactions",
+                        "Base UOM or alternate UOM conversion of stock item '" + before.name()
+                            + "' cannot be changed because inventory voucher movements already exist."
+                    );
+                }
+            }
+
             assertUniqueStockItemName(companyId, spec.name(), stockItemId);
             validateStockItemReferences(companyId, spec);
 
@@ -1639,16 +1749,25 @@ public class InventoryMasterService {
     // =========================================================================
 
     public List<InventoryMasterDtos.PriceListDto> listPriceLists(MoneyCraftPrincipal principal, UUID companyId) {
+        return listPriceLists(principal, companyId, false);
+    }
+
+    public List<InventoryMasterDtos.PriceListDto> listPriceLists(
+        MoneyCraftPrincipal principal,
+        UUID companyId,
+        boolean includeInactive
+    ) {
         rbacGuard.requireCompanyAccess(principal, companyId);
         int scale = sequenceHelper.readCompanyCurrencyMeta(companyId).currencyScale();
+        String activeClause = includeInactive ? "" : " AND active = true";
         List<PriceListHeaderRow> headers = businessJdbcTemplate.query(
             """
             SELECT id, company_id, price_level_name, effective_from, trim(currency_code) AS ccy,
-                   active, version_no, created_at
+                   active, master_seq_id, alter_id, version_no, created_at, updated_at
               FROM mc_price_list
-             WHERE company_id = ? AND active = true
+             WHERE company_id = ?%s
              ORDER BY lower(price_level_name) ASC, effective_from DESC
-            """,
+            """.formatted(activeClause),
             (rs, rowNum) -> new PriceListHeaderRow(
                 rs.getObject("id", UUID.class),
                 rs.getObject("company_id", UUID.class),
@@ -1656,8 +1775,11 @@ public class InventoryMasterService {
                 rs.getObject("effective_from", LocalDate.class),
                 rs.getString("ccy"),
                 rs.getBoolean("active"),
+                rs.getLong("master_seq_id"),
+                rs.getLong("alter_id"),
                 rs.getLong("version_no"),
-                toInstant(rs, "created_at")
+                toInstant(rs, "created_at"),
+                toInstant(rs, "updated_at")
             ),
             companyId
         );
@@ -1675,8 +1797,11 @@ public class InventoryMasterService {
                 h.currencyCode(),
                 tiersByList.getOrDefault(h.id(), List.of()),
                 h.active(),
+                h.masterSeqId(),
+                h.alterId(),
                 h.versionNo(),
-                h.createdAt()
+                h.createdAt(),
+                h.updatedAt()
             ))
             .toList();
     }
@@ -1726,19 +1851,37 @@ public class InventoryMasterService {
             businessJdbcTemplate.update(
                 """
                 INSERT INTO mc_price_list (
-                    id, company_id, price_level_name, effective_from, currency_code, active, version_no
-                ) VALUES (?, ?, ?, ?, ?, ?, 1)
+                    id, company_id, price_level_name, effective_from, currency_code,
+                    active, master_seq_id, alter_id, version_no
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, 1)
                 """,
                 id,
                 companyId,
                 spec.priceLevelName(),
                 spec.effectiveFrom(),
                 spec.currencyCode(),
-                spec.active()
+                spec.active(),
+                seq.masterSeqId(),
+                seq.alterId()
             );
 
             insertPriceTiers(companyId, id, spec.tiers());
             InventoryMasterDtos.PriceListDto created = requirePriceListById(companyId, id, seq.currencyScale());
+            editLogSnapshotService.recordVersion(
+                companyId,
+                "PRICE_LIST",
+                id,
+                created.masterSeqId(),
+                created.alterId(),
+                created.versionNo(),
+                "CREATE",
+                actor.principalId(),
+                actor.username(),
+                created.priceLevelName(),
+                created.effectiveFrom(),
+                null,
+                created
+            );
             auditChainService.appendCompanyEvent(
                 companyId,
                 actor.principalId(),
@@ -1790,6 +1933,11 @@ public class InventoryMasterService {
                 );
             }
             CompanyMasterSequenceHelper.assertExpectedVersion(expectedVersion, verRows.getFirst(), "priceList");
+            InventoryMasterDtos.PriceListDto before = requirePriceListById(
+                companyId,
+                priceListId,
+                seq.currencyScale()
+            );
 
             NormalizedPriceListSpec spec = normalizePriceList(request, seq.baseCurrencyCode());
             long nextVersion = verRows.getFirst() + 1L;
@@ -1800,13 +1948,16 @@ public class InventoryMasterService {
                        effective_from = ?,
                        currency_code = ?,
                        active = ?,
-                       version_no = ?
+                       alter_id = ?,
+                       version_no = ?,
+                       updated_at = clock_timestamp()
                  WHERE company_id = ? AND id = ?
                 """,
                 spec.priceLevelName(),
                 spec.effectiveFrom(),
                 spec.currencyCode(),
                 spec.active(),
+                seq.alterId(),
                 nextVersion,
                 companyId,
                 priceListId
@@ -1824,6 +1975,21 @@ public class InventoryMasterService {
                 priceListId,
                 seq.currencyScale()
             );
+            editLogSnapshotService.recordVersion(
+                companyId,
+                "PRICE_LIST",
+                priceListId,
+                updated.masterSeqId(),
+                updated.alterId(),
+                updated.versionNo(),
+                "ALTER",
+                actor.principalId(),
+                actor.username(),
+                updated.priceLevelName(),
+                updated.effectiveFrom(),
+                before,
+                updated
+            );
             auditChainService.appendCompanyEvent(
                 companyId,
                 actor.principalId(),
@@ -1836,6 +2002,74 @@ public class InventoryMasterService {
                 Map.of("priceLevelName", updated.priceLevelName(), "versionNo", updated.versionNo())
             );
             return updated;
+        });
+    }
+
+    public void deletePriceList(MoneyCraftPrincipal actor, UUID companyId, UUID priceListId) {
+        authorityGuard.assertWritable();
+        CompanyMasterSequenceHelper.requireInventoryWriteRole(rbacGuard, actor, companyId);
+
+        businessTxTemplate.executeWithoutResult(tx -> {
+            CompanyMasterSequenceHelper.AllocatedMasterSeq seq =
+                sequenceHelper.allocateForAlterOrDelete(companyId, false);
+            List<UUID> locked = businessJdbcTemplate.query(
+                "SELECT id FROM mc_price_list WHERE company_id = ? AND id = ? FOR UPDATE",
+                (rs, rowNum) -> rs.getObject("id", UUID.class),
+                companyId,
+                priceListId
+            );
+            if (locked.isEmpty()) {
+                throw new MoneyCraftException(
+                    HttpStatus.NOT_FOUND,
+                    "MC-INV-PRICE-LIST-NOT-FOUND",
+                    "Price List Not Found",
+                    "Price list " + priceListId + " does not exist."
+                );
+            }
+            InventoryMasterDtos.PriceListDto before = requirePriceListById(
+                companyId,
+                priceListId,
+                seq.currencyScale()
+            );
+
+            businessJdbcTemplate.update(
+                "DELETE FROM mc_price_tier WHERE company_id = ? AND price_list_id = ?",
+                companyId,
+                priceListId
+            );
+            businessJdbcTemplate.update(
+                "DELETE FROM mc_price_list WHERE company_id = ? AND id = ?",
+                companyId,
+                priceListId
+            );
+
+            long deleteVersion = before.versionNo() + 1L;
+            editLogSnapshotService.recordVersion(
+                companyId,
+                "PRICE_LIST",
+                priceListId,
+                before.masterSeqId(),
+                seq.alterId(),
+                deleteVersion,
+                "DELETE",
+                actor.principalId(),
+                actor.username(),
+                before.priceLevelName(),
+                before.effectiveFrom(),
+                before,
+                Map.of("deleted", true, "id", priceListId.toString())
+            );
+            auditChainService.appendCompanyEvent(
+                companyId,
+                actor.principalId(),
+                actor.kind(),
+                "PRICE_LIST_DELETE",
+                "PRICE_LIST",
+                priceListId.toString(),
+                "SUCCESS",
+                null,
+                Map.of("priceLevelName", before.priceLevelName(), "deletedVersionNo", deleteVersion)
+            );
         });
     }
 
@@ -1919,16 +2153,26 @@ public class InventoryMasterService {
         UUID companyId,
         UUID stockItemId
     ) {
+        return listBoms(principal, companyId, stockItemId, false);
+    }
+
+    public List<InventoryMasterDtos.BomDto> listBoms(
+        MoneyCraftPrincipal principal,
+        UUID companyId,
+        UUID stockItemId,
+        boolean includeInactive
+    ) {
         rbacGuard.requireCompanyAccess(principal, companyId);
+        String activeClause = includeInactive ? "" : " AND b.active = true";
         StringBuilder sql = new StringBuilder(
             """
             SELECT b.id, b.company_id, b.stock_item_id, si.name AS item_name,
                    b.bom_name, b.unit_of_manufacture, b.additional_cost_rules::text AS rules_json,
-                   b.active, b.version_no, b.created_at, b.updated_at
+                   b.active, b.master_seq_id, b.alter_id, b.version_no, b.created_at, b.updated_at
               FROM mc_bom b
               JOIN mc_stock_item si ON si.company_id = b.company_id AND si.id = b.stock_item_id
-             WHERE b.company_id = ? AND b.active = true
-            """
+             WHERE b.company_id = ?%s
+            """.formatted(activeClause)
         );
         List<Object> params = new ArrayList<>();
         params.add(companyId);
@@ -1949,6 +2193,8 @@ public class InventoryMasterService {
                 rs.getBigDecimal("unit_of_manufacture"),
                 rs.getString("rules_json"),
                 rs.getBoolean("active"),
+                rs.getLong("master_seq_id"),
+                rs.getLong("alter_id"),
                 rs.getLong("version_no"),
                 toInstant(rs, "created_at"),
                 toInstant(rs, "updated_at")
@@ -1979,7 +2225,7 @@ public class InventoryMasterService {
         NormalizedBomSpec spec = normalizeBom(request);
 
         return businessTxTemplate.execute(tx -> {
-            sequenceHelper.allocateForCreate(companyId, false);
+            CompanyMasterSequenceHelper.AllocatedMasterSeq seq = sequenceHelper.allocateForCreate(companyId, false);
             assertBomItemExists(companyId, spec.stockItemId());
 
             Long dup = businessJdbcTemplate.queryForObject(
@@ -2006,8 +2252,8 @@ public class InventoryMasterService {
                 """
                 INSERT INTO mc_bom (
                     id, company_id, stock_item_id, bom_name, unit_of_manufacture,
-                    additional_cost_rules, active, version_no
-                ) VALUES (?, ?, ?, ?, ?, ?::jsonb, ?, 1)
+                    additional_cost_rules, active, master_seq_id, alter_id, version_no
+                ) VALUES (?, ?, ?, ?, ?, ?::jsonb, ?, ?, ?, 1)
                 """,
                 id,
                 companyId,
@@ -2015,11 +2261,28 @@ public class InventoryMasterService {
                 spec.bomName(),
                 spec.unitOfManufacture(),
                 spec.rulesJson(),
-                spec.active()
+                spec.active(),
+                seq.masterSeqId(),
+                seq.alterId()
             );
             insertBomComponents(companyId, id, spec.stockItemId(), spec.components());
 
             InventoryMasterDtos.BomDto created = requireBomById(companyId, id);
+            editLogSnapshotService.recordVersion(
+                companyId,
+                "BOM",
+                id,
+                created.masterSeqId(),
+                created.alterId(),
+                created.versionNo(),
+                "CREATE",
+                actor.principalId(),
+                actor.username(),
+                created.bomName(),
+                null,
+                null,
+                created
+            );
             auditChainService.appendCompanyEvent(
                 companyId,
                 actor.principalId(),
@@ -2051,7 +2314,8 @@ public class InventoryMasterService {
         NormalizedBomSpec spec = normalizeBom(request);
 
         return businessTxTemplate.execute(tx -> {
-            sequenceHelper.allocateForAlterOrDelete(companyId, false);
+            CompanyMasterSequenceHelper.AllocatedMasterSeq seq =
+                sequenceHelper.allocateForAlterOrDelete(companyId, false);
             List<Long> verRows = businessJdbcTemplate.query(
                 "SELECT version_no FROM mc_bom WHERE company_id = ? AND id = ? FOR UPDATE",
                 (rs, rowNum) -> rs.getLong("version_no"),
@@ -2067,6 +2331,7 @@ public class InventoryMasterService {
                 );
             }
             CompanyMasterSequenceHelper.assertExpectedVersion(expectedVersion, verRows.getFirst(), "bom");
+            InventoryMasterDtos.BomDto before = requireBomById(companyId, bomId);
             assertBomItemExists(companyId, spec.stockItemId());
 
             long nextVersion = verRows.getFirst() + 1L;
@@ -2078,6 +2343,7 @@ public class InventoryMasterService {
                        unit_of_manufacture = ?,
                        additional_cost_rules = ?::jsonb,
                        active = ?,
+                       alter_id = ?,
                        version_no = ?,
                        updated_at = clock_timestamp()
                  WHERE company_id = ? AND id = ?
@@ -2087,6 +2353,7 @@ public class InventoryMasterService {
                 spec.unitOfManufacture(),
                 spec.rulesJson(),
                 spec.active(),
+                seq.alterId(),
                 nextVersion,
                 companyId,
                 bomId
@@ -2099,6 +2366,21 @@ public class InventoryMasterService {
             insertBomComponents(companyId, bomId, spec.stockItemId(), spec.components());
 
             InventoryMasterDtos.BomDto updated = requireBomById(companyId, bomId);
+            editLogSnapshotService.recordVersion(
+                companyId,
+                "BOM",
+                bomId,
+                updated.masterSeqId(),
+                updated.alterId(),
+                updated.versionNo(),
+                "ALTER",
+                actor.principalId(),
+                actor.username(),
+                updated.bomName(),
+                null,
+                before,
+                updated
+            );
             auditChainService.appendCompanyEvent(
                 companyId,
                 actor.principalId(),
@@ -2111,6 +2393,70 @@ public class InventoryMasterService {
                 Map.of("bomName", updated.bomName(), "versionNo", updated.versionNo())
             );
             return updated;
+        });
+    }
+
+    public void deleteBom(MoneyCraftPrincipal actor, UUID companyId, UUID bomId) {
+        authorityGuard.assertWritable();
+        CompanyMasterSequenceHelper.requireInventoryWriteRole(rbacGuard, actor, companyId);
+
+        businessTxTemplate.executeWithoutResult(tx -> {
+            CompanyMasterSequenceHelper.AllocatedMasterSeq seq =
+                sequenceHelper.allocateForAlterOrDelete(companyId, false);
+            List<UUID> locked = businessJdbcTemplate.query(
+                "SELECT id FROM mc_bom WHERE company_id = ? AND id = ? FOR UPDATE",
+                (rs, rowNum) -> rs.getObject("id", UUID.class),
+                companyId,
+                bomId
+            );
+            if (locked.isEmpty()) {
+                throw new MoneyCraftException(
+                    HttpStatus.NOT_FOUND,
+                    "MC-INV-BOM-NOT-FOUND",
+                    "BOM Not Found",
+                    "BOM " + bomId + " does not exist."
+                );
+            }
+            InventoryMasterDtos.BomDto before = requireBomById(companyId, bomId);
+
+            businessJdbcTemplate.update(
+                "DELETE FROM mc_bom_component WHERE company_id = ? AND bom_id = ?",
+                companyId,
+                bomId
+            );
+            businessJdbcTemplate.update(
+                "DELETE FROM mc_bom WHERE company_id = ? AND id = ?",
+                companyId,
+                bomId
+            );
+
+            long deleteVersion = before.versionNo() + 1L;
+            editLogSnapshotService.recordVersion(
+                companyId,
+                "BOM",
+                bomId,
+                before.masterSeqId(),
+                seq.alterId(),
+                deleteVersion,
+                "DELETE",
+                actor.principalId(),
+                actor.username(),
+                before.bomName(),
+                null,
+                before,
+                Map.of("deleted", true, "id", bomId.toString())
+            );
+            auditChainService.appendCompanyEvent(
+                companyId,
+                actor.principalId(),
+                actor.kind(),
+                "BOM_DELETE",
+                "BOM",
+                bomId.toString(),
+                "SUCCESS",
+                null,
+                Map.of("bomName", before.bomName(), "deletedVersionNo", deleteVersion)
+            );
         });
     }
 
@@ -2457,6 +2803,14 @@ public class InventoryMasterService {
         BigDecimal cessUnit = parseOptionalBounded(req.cessPerUnit(), 6, BigDecimal.ZERO, null, "cessPerUnit");
         boolean tobacco = req.isTobaccoMrpItem() != null && req.isTobaccoMrpItem();
         BigDecimal mrp = parseOptionalBounded(req.mrpPerUnit(), 6, BigDecimal.ZERO, null, "mrpPerUnit");
+        if (tobacco && (mrp == null || mrp.compareTo(BigDecimal.ZERO) <= 0)) {
+            throw new MoneyCraftException(
+                HttpStatus.UNPROCESSABLE_ENTITY,
+                "MC-TAX-MRP-REQUIRED",
+                "Declared MRP Per Unit Required",
+                "Tobacco / Deemed MRP stock items require mrpPerUnit strictly greater than 0."
+            );
+        }
 
         boolean batches = req.maintainInBatches() != null && req.maintainInBatches();
         boolean mfg = req.trackDateOfMfg() != null && req.trackDateOfMfg();
@@ -3120,7 +3474,7 @@ public class InventoryMasterService {
         List<PriceListHeaderRow> headers = businessJdbcTemplate.query(
             """
             SELECT id, company_id, price_level_name, effective_from, trim(currency_code) AS ccy,
-                   active, version_no, created_at
+                   active, master_seq_id, alter_id, version_no, created_at, updated_at
               FROM mc_price_list
              WHERE company_id = ? AND id = ?
             """,
@@ -3131,8 +3485,11 @@ public class InventoryMasterService {
                 rs.getObject("effective_from", LocalDate.class),
                 rs.getString("ccy"),
                 rs.getBoolean("active"),
+                rs.getLong("master_seq_id"),
+                rs.getLong("alter_id"),
                 rs.getLong("version_no"),
-                toInstant(rs, "created_at")
+                toInstant(rs, "created_at"),
+                toInstant(rs, "updated_at")
             ),
             companyId,
             priceListId
@@ -3168,8 +3525,11 @@ public class InventoryMasterService {
             h.currencyCode(),
             tiers,
             h.active(),
+            h.masterSeqId(),
+            h.alterId(),
             h.versionNo(),
-            h.createdAt()
+            h.createdAt(),
+            h.updatedAt()
         );
     }
 
@@ -3198,7 +3558,7 @@ public class InventoryMasterService {
             """
             SELECT b.id, b.company_id, b.stock_item_id, si.name AS item_name,
                    b.bom_name, b.unit_of_manufacture, b.additional_cost_rules::text AS rules_json,
-                   b.active, b.version_no, b.created_at, b.updated_at
+                   b.active, b.master_seq_id, b.alter_id, b.version_no, b.created_at, b.updated_at
               FROM mc_bom b
               JOIN mc_stock_item si ON si.company_id = b.company_id AND si.id = b.stock_item_id
              WHERE b.company_id = ? AND b.id = ?
@@ -3212,6 +3572,8 @@ public class InventoryMasterService {
                 rs.getBigDecimal("unit_of_manufacture"),
                 rs.getString("rules_json"),
                 rs.getBoolean("active"),
+                rs.getLong("master_seq_id"),
+                rs.getLong("alter_id"),
                 rs.getLong("version_no"),
                 toInstant(rs, "created_at"),
                 toInstant(rs, "updated_at")
@@ -3285,6 +3647,8 @@ public class InventoryMasterService {
             rules,
             comps,
             h.active(),
+            h.masterSeqId(),
+            h.alterId(),
             h.versionNo(),
             h.createdAt(),
             h.updatedAt()
@@ -3520,6 +3884,16 @@ public class InventoryMasterService {
         return trimmed;
     }
 
+    private static boolean decimalsDiffer(String existingStr, BigDecimal nextVal) {
+        if ((existingStr == null || existingStr.isBlank()) && nextVal == null) {
+            return false;
+        }
+        if (existingStr == null || existingStr.isBlank() || nextVal == null) {
+            return true;
+        }
+        return new BigDecimal(existingStr.trim()).compareTo(nextVal) != 0;
+    }
+
     private static Instant toInstant(ResultSet rs, String col) throws SQLException {
         OffsetDateTime odt = rs.getObject(col, OffsetDateTime.class);
         return odt == null ? null : odt.toInstant();
@@ -3619,15 +3993,18 @@ public class InventoryMasterService {
     ) {
     }
 
-    private record PriceListHeaderRow(
+    record PriceListHeaderRow(
         UUID id,
         UUID companyId,
         String priceLevelName,
         LocalDate effectiveFrom,
         String currencyCode,
         boolean active,
+        long masterSeqId,
+        long alterId,
         long versionNo,
-        Instant createdAt
+        Instant createdAt,
+        Instant updatedAt
     ) {
     }
 
@@ -3651,7 +4028,7 @@ public class InventoryMasterService {
     ) {
     }
 
-    private record BomRow(
+    record BomRow(
         UUID id,
         UUID companyId,
         UUID stockItemId,
@@ -3660,6 +4037,8 @@ public class InventoryMasterService {
         BigDecimal unitOfManufacture,
         String rulesJson,
         boolean active,
+        long masterSeqId,
+        long alterId,
         long versionNo,
         Instant createdAt,
         Instant updatedAt

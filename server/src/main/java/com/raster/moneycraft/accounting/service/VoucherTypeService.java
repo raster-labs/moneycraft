@@ -9,6 +9,7 @@ import com.raster.moneycraft.foundation.security.MoneyCraftPrincipal;
 import com.raster.moneycraft.foundation.security.RbacAuthorizationService;
 import java.sql.ResultSet;
 import java.sql.SQLException;
+import java.util.ArrayList;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
@@ -22,10 +23,12 @@ import org.springframework.transaction.PlatformTransactionManager;
 import org.springframework.transaction.support.TransactionTemplate;
 
 /**
- * TallyPrime 7.2 24 predefined + custom Voucher Type master service.
+ * TallyPrime 7.2 24 predefined + custom Voucher Type & Number Series master service.
  */
 @Service
 public class VoucherTypeService {
+
+    private static final UUID ZERO_UUID = UUID.fromString("00000000-0000-0000-0000-000000000000");
 
     private static final Set<String> VALID_CATEGORIES = Set.of(
         "CONTRA", "PAYMENT", "RECEIPT", "JOURNAL", "SALES", "PURCHASE",
@@ -41,7 +44,16 @@ public class VoucherTypeService {
     );
 
     private static final Set<String> VALID_NUMBERING_METHODS = Set.of(
-        "AUTOMATIC_RETAIN_NUMBERS", "AUTOMATIC_RENUMBER", "MULTI_USER_AUTO", "MANUAL", "NONE"
+        "AUTOMATIC_RETAIN_NUMBERS",
+        "AUTOMATIC_RENUMBER",
+        "AUTOMATIC_MANUAL_OVERRIDE",
+        "MULTI_USER_AUTO",
+        "MANUAL",
+        "NONE"
+    );
+
+    private static final Set<String> VALID_RESTART_PERIODICITIES = Set.of(
+        "DAILY", "WEEKLY", "MONTHLY", "YEARLY", "NEVER"
     );
 
     private static final Set<String> VALID_APPROVAL_POLICIES = Set.of(
@@ -78,9 +90,18 @@ public class VoucherTypeService {
         MoneyCraftPrincipal principal,
         UUID companyId
     ) {
+        return listVoucherTypes(principal, companyId, false);
+    }
+
+    public List<VoucherTypeDtos.VoucherTypeResponse> listVoucherTypes(
+        MoneyCraftPrincipal principal,
+        UUID companyId,
+        boolean includeInactive
+    ) {
         rbacGuard.requireCompanyAccess(principal, companyId);
+        String where = includeInactive ? "vt.company_id = ?" : "vt.company_id = ? AND vt.active = true";
         return businessJdbcTemplate.query(
-            voucherTypeSelectSql("vt.company_id = ?") + " ORDER BY vt.master_seq_id ASC, lower(vt.name) ASC",
+            voucherTypeSelectSql(where) + " ORDER BY vt.master_seq_id ASC, lower(vt.name) ASC",
             this::mapVoucherTypeRow,
             companyId
         );
@@ -121,14 +142,18 @@ public class VoucherTypeService {
                 INSERT INTO mc_voucher_type (
                     id, company_id, name, abbreviation, base_category, parent_voucher_type_id,
                     posts_accounting_entries, moves_inventory, default_entry_mode,
-                    numbering_method, prevent_duplicate_numbers, allow_zero_valued_transactions,
-                    make_optional_by_default, print_after_save, approval_policy, shortcut_key,
+                    numbering_method, prevent_duplicate_numbers, use_effective_dates,
+                    allow_zero_valued_transactions, make_optional_by_default,
+                    allow_narration_per_ledger, print_after_save, is_manufacturing_journal,
+                    approval_policy, shortcut_key,
                     is_system_voucher_type, active, master_seq_id, alter_id, version_no
                 ) VALUES (
                     ?, ?, ?, ?, ?, ?,
                     ?, ?, ?,
                     ?, ?, ?,
-                    ?, ?, ?, ?,
+                    ?, ?,
+                    ?, ?, ?,
+                    ?, ?,
                     false, ?, ?, ?, 1
                 )
                 """,
@@ -143,9 +168,12 @@ public class VoucherTypeService {
                 spec.defaultEntryMode(),
                 spec.numberingMethod(),
                 spec.preventDuplicates(),
+                spec.useEffectiveDates(),
                 spec.allowZeroValued(),
                 spec.isOptionalByDefault(),
+                spec.allowNarrationPerLedger(),
                 spec.printAfterSave(),
+                spec.isManufacturingJournal(),
                 spec.approvalPolicy(),
                 spec.shortcutKey(),
                 spec.active(),
@@ -248,9 +276,12 @@ public class VoucherTypeService {
                        default_entry_mode = ?,
                        numbering_method = ?,
                        prevent_duplicate_numbers = ?,
+                       use_effective_dates = ?,
                        allow_zero_valued_transactions = ?,
                        make_optional_by_default = ?,
+                       allow_narration_per_ledger = ?,
                        print_after_save = ?,
+                       is_manufacturing_journal = ?,
                        approval_policy = ?,
                        shortcut_key = ?,
                        active = ?,
@@ -268,9 +299,12 @@ public class VoucherTypeService {
                 spec.defaultEntryMode(),
                 spec.numberingMethod(),
                 spec.preventDuplicates(),
+                spec.useEffectiveDates(),
                 spec.allowZeroValued(),
                 spec.isOptionalByDefault(),
+                spec.allowNarrationPerLedger(),
                 spec.printAfterSave(),
+                spec.isManufacturingJournal(),
                 spec.approvalPolicy(),
                 spec.shortcutKey(),
                 before.isSystemType() || spec.active(),
@@ -309,6 +343,293 @@ public class VoucherTypeService {
                 Map.of("name", after.name(), "versionNo", after.versionNo())
             );
             return after;
+        });
+    }
+
+    public void deleteVoucherType(
+        MoneyCraftPrincipal actor,
+        UUID companyId,
+        UUID voucherTypeId
+    ) {
+        authorityGuard.assertWritable();
+        CompanyMasterSequenceHelper.requireMasterWriteRole(rbacGuard, actor, companyId);
+
+        businessTxTemplate.executeWithoutResult(tx -> {
+            CompanyMasterSequenceHelper.AllocatedMasterSeq seq =
+                sequenceHelper.allocateForAlterOrDelete(companyId, false);
+
+            VoucherTypeDtos.VoucherTypeResponse before = lockVoucherTypeById(companyId, voucherTypeId);
+            if (before.isSystemType()) {
+                throw new MoneyCraftException(
+                    HttpStatus.CONFLICT,
+                    "MC-ACC-SYSTEM-VCHTYPE-PROTECTED",
+                    "Predefined System Voucher Type Protected",
+                    "Predefined system voucher type '" + before.name() + "' cannot be deleted."
+                );
+            }
+
+            Long refCount = businessJdbcTemplate.queryForObject(
+                """
+                SELECT (
+                    (SELECT COUNT(*) FROM mc_journal WHERE company_id = ? AND voucher_type_id = ?)
+                    + (SELECT COUNT(*) FROM mc_voucher_type WHERE company_id = ? AND parent_voucher_type_id = ?)
+                    + (SELECT COUNT(*) FROM mc_voucher_class WHERE company_id = ? AND voucher_type_id = ?)
+                    + (SELECT COUNT(*) FROM mc_unused_voucher_number WHERE company_id = ? AND voucher_type_id = ?)
+                )
+                """,
+                Long.class,
+                companyId, voucherTypeId,
+                companyId, voucherTypeId,
+                companyId, voucherTypeId,
+                companyId, voucherTypeId
+            );
+            if (refCount != null && refCount > 0L) {
+                throw new MoneyCraftException(
+                    HttpStatus.CONFLICT,
+                    "MC-ACC-VOUCHER-TYPE-IN-USE",
+                    "Voucher Type Referenced by Vouchers or Sub-Types",
+                    "Voucher type '" + before.name()
+                        + "' cannot be deleted because vouchers, sub-types, or classes reference it."
+                );
+            }
+
+            businessJdbcTemplate.update(
+                "DELETE FROM mc_number_series WHERE company_id = ? AND voucher_type_id = ?",
+                companyId,
+                voucherTypeId
+            );
+            businessJdbcTemplate.update(
+                "DELETE FROM mc_voucher_type WHERE company_id = ? AND id = ?",
+                companyId,
+                voucherTypeId
+            );
+
+            long deleteVersion = before.versionNo() + 1L;
+            editLogSnapshotService.recordVersion(
+                companyId,
+                "VOUCHER_TYPE",
+                voucherTypeId,
+                before.masterSeqId(),
+                seq.alterId(),
+                deleteVersion,
+                "DELETE",
+                actor.principalId(),
+                actor.username(),
+                before.name(),
+                null,
+                before,
+                before
+            );
+
+            auditChainService.appendCompanyEvent(
+                companyId,
+                actor.principalId(),
+                actor.kind(),
+                "VOUCHER_TYPE_DELETE",
+                "VOUCHER_TYPE",
+                voucherTypeId.toString(),
+                "SUCCESS",
+                null,
+                Map.of("name", before.name(), "deletedVersionNo", deleteVersion)
+            );
+        });
+    }
+
+    public List<VoucherTypeDtos.NumberSeriesResponse> listNumberSeries(
+        MoneyCraftPrincipal principal,
+        UUID companyId,
+        UUID voucherTypeId,
+        UUID fiscalYearId,
+        UUID gstRegistrationId
+    ) {
+        rbacGuard.requireCompanyAccess(principal, companyId);
+        requireVoucherTypeById(companyId, voucherTypeId);
+
+        StringBuilder sql = new StringBuilder(
+            """
+            SELECT id, company_id, voucher_type_id, fiscal_year_id, gst_registration_id,
+                   series_name, prefix, suffix, starting_number, next_number,
+                   min_width, prefill_with_zero, restart_periodicity, version_no
+              FROM mc_number_series
+             WHERE company_id = ? AND voucher_type_id = ?
+            """
+        );
+        List<Object> params = new ArrayList<>();
+        params.add(companyId);
+        params.add(voucherTypeId);
+
+        if (fiscalYearId != null) {
+            sql.append(" AND fiscal_year_id = ?");
+            params.add(fiscalYearId);
+        }
+        if (gstRegistrationId != null) {
+            sql.append(" AND gst_registration_id = ?");
+            params.add(gstRegistrationId);
+        }
+        sql.append(
+            " ORDER BY (lower(series_name) = 'default') DESC, fiscal_year_id NULLS FIRST,"
+                + " gst_registration_id NULLS FIRST, lower(series_name) ASC"
+        );
+
+        return businessJdbcTemplate.query(
+            sql.toString(),
+            this::mapNumberSeriesRow,
+            params.toArray()
+        );
+    }
+
+    public VoucherTypeDtos.NumberSeriesResponse upsertNumberSeries(
+        MoneyCraftPrincipal actor,
+        UUID companyId,
+        UUID voucherTypeId,
+        String ifMatchHeader,
+        VoucherTypeDtos.UpsertNumberSeriesRequest request
+    ) {
+        authorityGuard.assertWritable();
+        CompanyMasterSequenceHelper.requireMasterWriteRole(rbacGuard, actor, companyId);
+        NormalizedNumberSeriesSpec spec = validateAndNormalizeNumberSeries(request);
+
+        return businessTxTemplate.execute(tx -> {
+            sequenceHelper.allocateForAlterOrDelete(companyId, false);
+            requireVoucherTypeById(companyId, voucherTypeId);
+            validateNumberSeriesReferences(companyId, spec.fiscalYearId(), spec.gstRegistrationId());
+
+            List<VoucherTypeDtos.NumberSeriesResponse> existingRows = businessJdbcTemplate.query(
+                """
+                SELECT id, company_id, voucher_type_id, fiscal_year_id, gst_registration_id,
+                       series_name, prefix, suffix, starting_number, next_number,
+                       min_width, prefill_with_zero, restart_periodicity, version_no
+                  FROM mc_number_series
+                 WHERE company_id = ?
+                   AND voucher_type_id = ?
+                   AND COALESCE(fiscal_year_id, ?::uuid) = COALESCE(?::uuid, ?::uuid)
+                   AND COALESCE(gst_registration_id, ?::uuid) = COALESCE(?::uuid, ?::uuid)
+                   AND lower(series_name) = lower(?)
+                   FOR UPDATE
+                """,
+                this::mapNumberSeriesRow,
+                companyId,
+                voucherTypeId,
+                ZERO_UUID,
+                spec.fiscalYearId(),
+                ZERO_UUID,
+                ZERO_UUID,
+                spec.gstRegistrationId(),
+                ZERO_UUID,
+                spec.seriesName()
+            );
+
+            UUID seriesId;
+            if (existingRows.isEmpty()) {
+                seriesId = UUID.randomUUID();
+                businessJdbcTemplate.update(
+                    """
+                    INSERT INTO mc_number_series (
+                        id, company_id, voucher_type_id, fiscal_year_id, gst_registration_id,
+                        series_name, prefix, suffix, starting_number, next_number,
+                        min_width, prefill_with_zero, restart_periodicity, version_no
+                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1)
+                    """,
+                    seriesId,
+                    companyId,
+                    voucherTypeId,
+                    spec.fiscalYearId(),
+                    spec.gstRegistrationId(),
+                    spec.seriesName(),
+                    spec.prefix(),
+                    spec.suffix(),
+                    spec.startingNumber(),
+                    spec.startingNumber(),
+                    (short) spec.minWidth(),
+                    spec.prefillWithZero(),
+                    spec.restartPeriodicity()
+                );
+            } else {
+                VoucherTypeDtos.NumberSeriesResponse existing = existingRows.getFirst();
+                seriesId = existing.id();
+                if ((ifMatchHeader != null && !ifMatchHeader.isBlank()) || request.versionNo() != null) {
+                    long expectedVer = CompanyMasterSequenceHelper.requireIfMatchVersion(
+                        ifMatchHeader,
+                        request.versionNo()
+                    );
+                    CompanyMasterSequenceHelper.assertExpectedVersion(
+                        expectedVer,
+                        existing.versionNo(),
+                        "number series"
+                    );
+                }
+
+                Long issuedCount = businessJdbcTemplate.queryForObject(
+                    "SELECT COUNT(*) FROM mc_journal WHERE company_id = ? AND number_series_id = ?",
+                    Long.class,
+                    companyId,
+                    seriesId
+                );
+                long resolvedNext = (issuedCount == null || issuedCount == 0L)
+                    ? spec.startingNumber()
+                    : Math.max(existing.nextNumber(), spec.startingNumber());
+
+                businessJdbcTemplate.update(
+                    """
+                    UPDATE mc_number_series
+                       SET series_name = ?,
+                           prefix = ?,
+                           suffix = ?,
+                           starting_number = ?,
+                           next_number = ?,
+                           min_width = ?,
+                           prefill_with_zero = ?,
+                           restart_periodicity = ?,
+                           version_no = version_no + 1,
+                           updated_at = clock_timestamp()
+                     WHERE company_id = ? AND id = ?
+                    """,
+                    spec.seriesName(),
+                    spec.prefix(),
+                    spec.suffix(),
+                    spec.startingNumber(),
+                    resolvedNext,
+                    (short) spec.minWidth(),
+                    spec.prefillWithZero(),
+                    spec.restartPeriodicity(),
+                    companyId,
+                    seriesId
+                );
+            }
+
+            List<VoucherTypeDtos.NumberSeriesResponse> savedRows = businessJdbcTemplate.query(
+                """
+                SELECT id, company_id, voucher_type_id, fiscal_year_id, gst_registration_id,
+                       series_name, prefix, suffix, starting_number, next_number,
+                       min_width, prefill_with_zero, restart_periodicity, version_no
+                  FROM mc_number_series
+                 WHERE company_id = ? AND id = ?
+                """,
+                this::mapNumberSeriesRow,
+                companyId,
+                seriesId
+            );
+            VoucherTypeDtos.NumberSeriesResponse saved = savedRows.getFirst();
+
+            auditChainService.appendCompanyEvent(
+                companyId,
+                actor.principalId(),
+                actor.kind(),
+                "VOUCHER_NUMBER_SERIES_UPSERT",
+                "NUMBER_SERIES",
+                seriesId.toString(),
+                "SUCCESS",
+                null,
+                Map.of(
+                    "voucherTypeId", voucherTypeId.toString(),
+                    "seriesName", saved.seriesName(),
+                    "prefix", saved.prefix(),
+                    "suffix", saved.suffix(),
+                    "restartPeriodicity", saved.restartPeriodicity(),
+                    "versionNo", saved.versionNo()
+                )
+            );
+            return saved;
         });
     }
 
@@ -410,8 +731,10 @@ public class VoucherTypeService {
                    vt.parent_voucher_type_id, pvt.name AS parent_voucher_type_name,
                    vt.base_category, vt.posts_accounting_entries, vt.moves_inventory,
                    vt.default_entry_mode, vt.numbering_method, vt.approval_policy,
-                   vt.prevent_duplicate_numbers, vt.allow_zero_valued_transactions,
-                   vt.make_optional_by_default, vt.print_after_save,
+                   vt.prevent_duplicate_numbers, vt.use_effective_dates,
+                   vt.allow_zero_valued_transactions, vt.make_optional_by_default,
+                   vt.allow_narration_per_ledger, vt.print_after_save,
+                   vt.is_manufacturing_journal,
                    vt.shortcut_key, vt.is_system_voucher_type, vt.active,
                    vt.master_seq_id, vt.alter_id, vt.version_no
               FROM mc_voucher_type vt
@@ -436,9 +759,12 @@ public class VoucherTypeService {
             rs.getString("numbering_method"),
             rs.getString("approval_policy"),
             rs.getBoolean("prevent_duplicate_numbers"),
+            rs.getBoolean("use_effective_dates"),
             rs.getBoolean("allow_zero_valued_transactions"),
             rs.getBoolean("make_optional_by_default"),
+            rs.getBoolean("allow_narration_per_ledger"),
             rs.getBoolean("print_after_save"),
+            rs.getBoolean("is_manufacturing_journal"),
             rs.getString("shortcut_key"),
             rs.getBoolean("is_system_voucher_type"),
             rs.getBoolean("active"),
@@ -448,7 +774,151 @@ public class VoucherTypeService {
         );
     }
 
-    private static NormalizedVoucherTypeSpec validateAndNormalize(
+    private VoucherTypeDtos.NumberSeriesResponse mapNumberSeriesRow(ResultSet rs, int rowNum) throws SQLException {
+        String prefix = rs.getString("prefix");
+        String suffix = rs.getString("suffix");
+        long nextNumber = rs.getLong("next_number");
+        int minWidth = rs.getShort("min_width");
+        boolean prefill = rs.getBoolean("prefill_with_zero");
+        String preview = VoucherNumberingService.formatSeriesNumber(prefix, nextNumber, minWidth, prefill, suffix);
+        return new VoucherTypeDtos.NumberSeriesResponse(
+            rs.getObject("id", UUID.class),
+            rs.getObject("company_id", UUID.class),
+            rs.getObject("voucher_type_id", UUID.class),
+            rs.getObject("fiscal_year_id", UUID.class),
+            rs.getObject("gst_registration_id", UUID.class),
+            rs.getString("series_name"),
+            prefix,
+            suffix,
+            rs.getLong("starting_number"),
+            nextNumber,
+            minWidth,
+            prefill,
+            rs.getString("restart_periodicity"),
+            preview,
+            rs.getLong("version_no")
+        );
+    }
+
+    private void validateNumberSeriesReferences(UUID companyId, UUID fiscalYearId, UUID gstRegistrationId) {
+        if (fiscalYearId != null) {
+            Integer fyCount = businessJdbcTemplate.queryForObject(
+                "SELECT COUNT(*) FROM mc_fiscal_year WHERE company_id = ? AND id = ?",
+                Integer.class,
+                companyId,
+                fiscalYearId
+            );
+            if (fyCount == null || fyCount == 0) {
+                throw new MoneyCraftException(
+                    HttpStatus.UNPROCESSABLE_ENTITY,
+                    "MC-ACC-FY-NOT-FOUND",
+                    "Fiscal Year Not Found",
+                    "Fiscal year " + fiscalYearId + " does not exist in company."
+                );
+            }
+        }
+        if (gstRegistrationId != null) {
+            Integer gstCount = businessJdbcTemplate.queryForObject(
+                "SELECT COUNT(*) FROM mc_gst_registration WHERE company_id = ? AND id = ?",
+                Integer.class,
+                companyId,
+                gstRegistrationId
+            );
+            if (gstCount == null || gstCount == 0) {
+                throw new MoneyCraftException(
+                    HttpStatus.UNPROCESSABLE_ENTITY,
+                    "MC-STAT-GST-REG-NOT-FOUND",
+                    "GST Registration Not Found",
+                    "GST registration " + gstRegistrationId + " does not exist in company."
+                );
+            }
+        }
+    }
+
+    static NormalizedNumberSeriesSpec validateAndNormalizeNumberSeries(
+        VoucherTypeDtos.UpsertNumberSeriesRequest req
+    ) {
+        if (req == null) {
+            throw new MoneyCraftException(
+                HttpStatus.UNPROCESSABLE_ENTITY,
+                "MC-ACC-NUMBER-SERIES-INVALID",
+                "Number Series Payload Required",
+                "Request body is required."
+            );
+        }
+        String seriesName = req.seriesName() == null || req.seriesName().isBlank()
+            ? "Default"
+            : req.seriesName().trim();
+        if (seriesName.length() > 80) {
+            throw new MoneyCraftException(
+                HttpStatus.UNPROCESSABLE_ENTITY,
+                "MC-ACC-NUMBER-SERIES-NAME-TOO-LONG",
+                "Series Name Too Long",
+                "seriesName must not exceed 80 characters."
+            );
+        }
+        String prefix = req.prefix() == null ? "" : req.prefix().trim();
+        if (prefix.length() > 16) {
+            throw new MoneyCraftException(
+                HttpStatus.UNPROCESSABLE_ENTITY,
+                "MC-ACC-NUMBER-SERIES-PREFIX-TOO-LONG",
+                "Prefix Too Long",
+                "prefix must not exceed 16 characters."
+            );
+        }
+        String suffix = req.suffix() == null ? "" : req.suffix().trim();
+        if (suffix.length() > 16) {
+            throw new MoneyCraftException(
+                HttpStatus.UNPROCESSABLE_ENTITY,
+                "MC-ACC-NUMBER-SERIES-SUFFIX-TOO-LONG",
+                "Suffix Too Long",
+                "suffix must not exceed 16 characters."
+            );
+        }
+        long startingNumber = req.startingNumber() == null ? 1L : req.startingNumber();
+        if (startingNumber < 1L || startingNumber > 1_000_000_000_000L) {
+            throw new MoneyCraftException(
+                HttpStatus.UNPROCESSABLE_ENTITY,
+                "MC-ACC-NUMBER-SERIES-START-INVALID",
+                "Invalid Starting Number",
+                "startingNumber must be between 1 and 1000000000000."
+            );
+        }
+        int minWidth = req.minWidth() == null ? 1 : req.minWidth();
+        if (minWidth < 1 || minWidth > 16) {
+            throw new MoneyCraftException(
+                HttpStatus.UNPROCESSABLE_ENTITY,
+                "MC-ACC-NUMBER-SERIES-WIDTH-INVALID",
+                "Invalid Number Width",
+                "minWidth must be between 1 and 16."
+            );
+        }
+        boolean prefill = Boolean.TRUE.equals(req.prefillWithZero());
+        String periodicity = req.restartPeriodicity() == null || req.restartPeriodicity().isBlank()
+            ? "YEARLY"
+            : req.restartPeriodicity().trim().toUpperCase(Locale.ROOT);
+        if (!VALID_RESTART_PERIODICITIES.contains(periodicity)) {
+            throw new MoneyCraftException(
+                HttpStatus.UNPROCESSABLE_ENTITY,
+                "MC-ACC-NUMBER-SERIES-PERIODICITY-INVALID",
+                "Invalid Restart Periodicity",
+                "restartPeriodicity must be one of " + VALID_RESTART_PERIODICITIES + "."
+            );
+        }
+        return new NormalizedNumberSeriesSpec(
+            req.fiscalYearId(),
+            req.gstRegistrationId(),
+            seriesName,
+            prefix,
+            suffix,
+            startingNumber,
+            minWidth,
+            prefill,
+            periodicity
+        );
+    }
+
+    static NormalizedVoucherTypeSpec validateAndNormalize(
         VoucherTypeDtos.CreateOrUpdateVoucherTypeRequest req,
         VoucherTypeDtos.VoucherTypeResponse fallbackTemplate,
         String companyDefaultApprovalPolicy
@@ -525,15 +995,24 @@ public class VoucherTypeService {
         boolean preventDup = req.preventDuplicates() != null
             ? req.preventDuplicates()
             : (fallbackTemplate == null || fallbackTemplate.preventDuplicates());
+        boolean useEffDates = req.useEffectiveDates() != null
+            ? req.useEffectiveDates()
+            : (fallbackTemplate != null && fallbackTemplate.useEffectiveDates());
         boolean allowZero = req.allowZeroValued() != null
             ? req.allowZeroValued()
             : (fallbackTemplate != null && fallbackTemplate.allowZeroValued());
         boolean optDefault = req.isOptionalByDefault() != null
             ? req.isOptionalByDefault()
             : (fallbackTemplate != null && fallbackTemplate.isOptionalByDefault());
+        boolean narrationPerLedger = req.allowNarrationPerLedger() != null
+            ? req.allowNarrationPerLedger()
+            : (fallbackTemplate != null && fallbackTemplate.allowNarrationPerLedger());
         boolean printSave = req.printAfterSave() != null
             ? req.printAfterSave()
             : (fallbackTemplate != null && fallbackTemplate.printAfterSave());
+        boolean mfgJournal = req.isManufacturingJournal() != null
+            ? req.isManufacturingJournal()
+            : (fallbackTemplate != null && fallbackTemplate.isManufacturingJournal());
 
         String shortcut = req.shortcutKey() == null || req.shortcutKey().isBlank()
             ? null
@@ -549,15 +1028,31 @@ public class VoucherTypeService {
             numbering,
             approval,
             preventDup,
+            useEffDates,
             allowZero,
             optDefault,
+            narrationPerLedger,
             printSave,
+            mfgJournal,
             shortcut,
             req.active() == null || req.active()
         );
     }
 
-    private record NormalizedVoucherTypeSpec(
+    record NormalizedNumberSeriesSpec(
+        UUID fiscalYearId,
+        UUID gstRegistrationId,
+        String seriesName,
+        String prefix,
+        String suffix,
+        long startingNumber,
+        int minWidth,
+        boolean prefillWithZero,
+        String restartPeriodicity
+    ) {
+    }
+
+    record NormalizedVoucherTypeSpec(
         String name,
         String abbreviation,
         String category,
@@ -567,9 +1062,12 @@ public class VoucherTypeService {
         String numberingMethod,
         String approvalPolicy,
         boolean preventDuplicates,
+        boolean useEffectiveDates,
         boolean allowZeroValued,
         boolean isOptionalByDefault,
+        boolean allowNarrationPerLedger,
         boolean printAfterSave,
+        boolean isManufacturingJournal,
         String shortcutKey,
         boolean active
     ) {

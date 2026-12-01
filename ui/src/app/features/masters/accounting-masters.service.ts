@@ -23,6 +23,8 @@ import {
   Ledger,
   LedgerTypeaheadFilter,
   LedgerTypeaheadItem,
+  NumberSeriesMaster,
+  UpsertNumberSeriesPayload,
   VoucherBaseCategory,
   VoucherTypeMaster,
 } from './masters.models';
@@ -110,6 +112,11 @@ function normalizeLedger(raw: RawLedgerWire, fallbackCompanyId = ''): Ledger {
     tdsApplicable: Boolean(raw.tdsApplicable),
     tdsNatureCode: raw.tdsNatureCode ?? null,
     tdsDeducteeType: raw.tdsDeducteeType ?? null,
+    lowerTdsApplicable: Boolean(raw.lowerTdsApplicable),
+    lowerTdsCertificateNo: raw.lowerTdsCertificateNo ?? null,
+    lowerTdsRatePct: raw.lowerTdsRatePct ?? null,
+    lowerTdsValidFrom: raw.lowerTdsValidFrom ?? null,
+    lowerTdsValidTo: raw.lowerTdsValidTo ?? null,
     bankDetails: bank,
     bankAccountHolder: raw.bankAccountHolder ?? bank?.accountHolder ?? null,
     bankAccountMasked: raw.bankAccountMasked ?? bank?.accountNumber ?? null,
@@ -127,32 +134,42 @@ function buildLedgerRequestWire(
   payload: CreateOrUpdateLedgerPayload,
   versionNo?: number,
 ): Record<string, unknown> {
+  const v = versionNo ?? payload.versionNo;
+  const clearBankDetails = Boolean(payload.clearBankDetails);
+  const rawAcctNo = payload.bankAccountNumber?.trim() || null;
+  const sanitizedAcctNo = rawAcctNo && !rawAcctNo.includes('*') ? rawAcctNo : null;
   const hasBankField = Boolean(
     payload.bankAccountHolder ||
-      payload.bankAccountNumber ||
+      sanitizedAcctNo ||
       payload.bankIfscCode ||
       payload.bankName ||
       payload.bankBranch ||
       payload.upiId,
   );
-  const bankDetails: BankDetailsDto | null =
-    payload.bankDetails !== undefined
-      ? payload.bankDetails
-      : hasBankField
-        ? {
-            accountHolder: payload.bankAccountHolder,
-            accountNumber: payload.bankAccountNumber,
-            ifscCode: payload.bankIfscCode,
-            bankName: payload.bankName,
-            branch: payload.bankBranch,
-            upiId: payload.upiId,
-          }
-        : null;
 
-  const v = versionNo ?? payload.versionNo;
+  let bankDetails: BankDetailsDto | null | undefined;
+  if (clearBankDetails) {
+    bankDetails = null;
+  } else if (payload.bankDetails !== undefined) {
+    bankDetails = payload.bankDetails;
+  } else if (hasBankField) {
+    bankDetails = {
+      accountHolder: payload.bankAccountHolder,
+      accountNumber: sanitizedAcctNo,
+      ifscCode: payload.bankIfscCode,
+      bankName: payload.bankName,
+      branch: payload.bankBranch,
+      upiId: payload.upiId,
+    };
+  } else {
+    // Omit bankDetails when untouched so server preserves any stored encrypted bank account.
+    bankDetails = undefined;
+  }
+
   return {
     ...payload,
-    bankDetails,
+    ...(bankDetails !== undefined ? { bankDetails } : {}),
+    ...(clearBankDetails ? { clearBankDetails: true } : {}),
     ...(v !== undefined ? { versionNo: v } : {}),
   };
 }
@@ -408,13 +425,19 @@ export class AccountingMastersService {
   // Account Groups (28 Predefined + Custom)
   // ---------------------------------------------------------------------------
 
-  async listAccountGroups(companyId: string): Promise<readonly AccountGroup[]> {
+  async listAccountGroups(
+    companyId: string,
+    options?: { readonly includeInactive?: boolean },
+  ): Promise<readonly AccountGroup[]> {
     const all: AccountGroup[] = [];
     let cursor: string | undefined;
     for (let guard = 0; guard < 10; guard += 1) {
       let params = new HttpParams().set('limit', '200');
       if (cursor) {
         params = params.set('cursor', cursor);
+      }
+      if (options?.includeInactive !== undefined) {
+        params = params.set('includeInactive', String(options.includeInactive));
       }
       const body = await firstValueFrom(
         this.http.get<CursorPage<AccountGroup> | readonly AccountGroup[]>(
@@ -496,6 +519,7 @@ export class AccountingMastersService {
       readonly q?: string;
       readonly groupId?: string;
       readonly taxType?: string;
+      readonly includeInactive?: boolean;
     },
   ): Promise<CursorPage<Ledger>> {
     let params = new HttpParams();
@@ -513,6 +537,9 @@ export class AccountingMastersService {
     }
     if (options?.taxType) {
       params = params.set('taxType', options.taxType);
+    }
+    if (options?.includeInactive !== undefined) {
+      params = params.set('includeInactive', String(options.includeInactive));
     }
     const body = await firstValueFrom(
       this.http.get<CursorPage<RawLedgerWire> | readonly RawLedgerWire[]>(
@@ -611,11 +638,18 @@ export class AccountingMastersService {
   // Currencies & Date-Effective Forex Rates
   // ---------------------------------------------------------------------------
 
-  async listCurrencies(companyId: string): Promise<readonly CurrencyMaster[]> {
+  async listCurrencies(
+    companyId: string,
+    options?: { readonly includeInactive?: boolean },
+  ): Promise<readonly CurrencyMaster[]> {
+    let params = new HttpParams();
+    if (options?.includeInactive !== undefined) {
+      params = params.set('includeInactive', String(options.includeInactive));
+    }
     const body = await firstValueFrom(
       this.http.get<CursorPage<CurrencyMaster> | readonly CurrencyMaster[]>(
         this.companyBase(companyId, '/currencies'),
-        { withCredentials: true },
+        { params, withCredentials: true },
       ),
     );
     return unwrapItems(body);
@@ -660,6 +694,19 @@ export class AccountingMastersService {
     );
   }
 
+  async deleteCurrency(
+    companyId: string,
+    currencyId: string,
+    versionNo?: number,
+  ): Promise<void> {
+    await firstValueFrom(
+      this.http.delete<void>(
+        this.companyBase(companyId, `/currencies/${encodeURIComponent(currencyId)}`),
+        { headers: ifMatchHeader(versionNo), withCredentials: true },
+      ),
+    );
+  }
+
   async listForexRates(companyId: string, currencyId: string): Promise<readonly ForexRate[]> {
     const body = await firstValueFrom(
       this.http.get<CursorPage<ForexRate> | readonly ForexRate[]>(
@@ -684,18 +731,50 @@ export class AccountingMastersService {
     );
   }
 
+  async deleteForexRate(
+    companyId: string,
+    currencyId: string,
+    rateId: string,
+  ): Promise<void> {
+    await firstValueFrom(
+      this.http.delete<void>(
+        this.companyBase(
+          companyId,
+          `/currencies/${encodeURIComponent(currencyId)}/rates/${encodeURIComponent(rateId)}`,
+        ),
+        { withCredentials: true },
+      ),
+    );
+  }
+
   // ---------------------------------------------------------------------------
   // Cost Categories & Cost Centres
   // ---------------------------------------------------------------------------
 
-  async listCostCategories(companyId: string): Promise<readonly CostCategory[]> {
+  async listCostCategories(
+    companyId: string,
+    options?: { readonly includeInactive?: boolean },
+  ): Promise<readonly CostCategory[]> {
+    let params = new HttpParams();
+    if (options?.includeInactive !== undefined) {
+      params = params.set('includeInactive', String(options.includeInactive));
+    }
     const body = await firstValueFrom(
       this.http.get<CursorPage<CostCategory> | readonly CostCategory[]>(
         this.companyBase(companyId, '/cost-categories'),
-        { withCredentials: true },
+        { params, withCredentials: true },
       ),
     );
     return unwrapItems(body);
+  }
+
+  async getCostCategory(companyId: string, categoryId: string): Promise<CostCategory> {
+    return firstValueFrom(
+      this.http.get<CostCategory>(
+        this.companyBase(companyId, `/cost-categories/${encodeURIComponent(categoryId)}`),
+        { withCredentials: true },
+      ),
+    );
   }
 
   async createCostCategory(
@@ -728,10 +807,30 @@ export class AccountingMastersService {
     );
   }
 
-  async listCostCentres(companyId: string, categoryId?: string): Promise<readonly CostCentre[]> {
+  async deleteCostCategory(
+    companyId: string,
+    categoryId: string,
+    versionNo?: number,
+  ): Promise<void> {
+    await firstValueFrom(
+      this.http.delete<void>(
+        this.companyBase(companyId, `/cost-categories/${encodeURIComponent(categoryId)}`),
+        { headers: ifMatchHeader(versionNo), withCredentials: true },
+      ),
+    );
+  }
+
+  async listCostCentres(
+    companyId: string,
+    categoryId?: string,
+    options?: { readonly includeInactive?: boolean },
+  ): Promise<readonly CostCentre[]> {
     let params = new HttpParams();
     if (categoryId) {
       params = params.set('categoryId', categoryId);
+    }
+    if (options?.includeInactive !== undefined) {
+      params = params.set('includeInactive', String(options.includeInactive));
     }
     const body = await firstValueFrom(
       this.http.get<CursorPage<RawCostCentreWire> | readonly RawCostCentreWire[]>(
@@ -804,11 +903,18 @@ export class AccountingMastersService {
   // Voucher Types (24 Predefined + Custom Sub-Types)
   // ---------------------------------------------------------------------------
 
-  async listVoucherTypes(companyId: string): Promise<readonly VoucherTypeMaster[]> {
+  async listVoucherTypes(
+    companyId: string,
+    options?: { readonly includeInactive?: boolean },
+  ): Promise<readonly VoucherTypeMaster[]> {
+    let params = new HttpParams();
+    if (options?.includeInactive !== undefined) {
+      params = params.set('includeInactive', String(options.includeInactive));
+    }
     const body = await firstValueFrom(
       this.http.get<CursorPage<RawVoucherTypeWire> | readonly RawVoucherTypeWire[]>(
         this.companyBase(companyId, '/voucher-types'),
-        { withCredentials: true },
+        { params, withCredentials: true },
       ),
     );
     return unwrapItems(body).map((item) => normalizeVoucherType(item, companyId));
@@ -853,5 +959,62 @@ export class AccountingMastersService {
       ),
     );
     return normalizeVoucherType(raw, companyId);
+  }
+
+  async deleteVoucherType(
+    companyId: string,
+    voucherTypeId: string,
+    versionNo?: number,
+  ): Promise<void> {
+    await firstValueFrom(
+      this.http.delete<void>(
+        this.companyBase(companyId, `/voucher-types/${encodeURIComponent(voucherTypeId)}`),
+        { headers: ifMatchHeader(versionNo), withCredentials: true },
+      ),
+    );
+  }
+
+  async listVoucherTypeNumberSeries(
+    companyId: string,
+    voucherTypeId: string,
+    options?: { readonly fiscalYearId?: string | null; readonly gstRegistrationId?: string | null },
+  ): Promise<readonly NumberSeriesMaster[]> {
+    let params = new HttpParams();
+    if (options?.fiscalYearId) {
+      params = params.set('fiscalYearId', options.fiscalYearId);
+    }
+    if (options?.gstRegistrationId) {
+      params = params.set('gstRegistrationId', options.gstRegistrationId);
+    }
+    const body = await firstValueFrom(
+      this.http.get<CursorPage<NumberSeriesMaster> | readonly NumberSeriesMaster[]>(
+        this.companyBase(
+          companyId,
+          `/voucher-types/${encodeURIComponent(voucherTypeId)}/number-series`,
+        ),
+        { params, withCredentials: true },
+      ),
+    );
+    return unwrapItems(body);
+  }
+
+  async upsertVoucherTypeNumberSeries(
+    companyId: string,
+    voucherTypeId: string,
+    payload: UpsertNumberSeriesPayload,
+    versionNo?: number,
+  ): Promise<NumberSeriesMaster> {
+    const v = versionNo ?? payload.versionNo;
+    const body = v !== undefined ? { ...payload, versionNo: v } : payload;
+    return firstValueFrom(
+      this.http.put<NumberSeriesMaster>(
+        this.companyBase(
+          companyId,
+          `/voucher-types/${encodeURIComponent(voucherTypeId)}/number-series`,
+        ),
+        body,
+        { headers: ifMatchHeader(v), withCredentials: true },
+      ),
+    );
   }
 }

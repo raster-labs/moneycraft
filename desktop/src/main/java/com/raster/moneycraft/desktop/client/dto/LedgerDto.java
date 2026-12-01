@@ -1,8 +1,16 @@
 package com.raster.moneycraft.desktop.client.dto;
 
+import com.fasterxml.jackson.annotation.JsonIgnoreProperties;
 import java.math.BigDecimal;
+import java.time.LocalDate;
 import java.util.UUID;
 
+/**
+ * Full canonical Ledger master response DTO matching server {@code LedgerDtos.LedgerResponse}
+ * including bill-wise, credit limit, cost-centre, GST, TDS/lower-TDS, MSME, mailing, rounding,
+ * and masked bank details (GAP-W2-SWG-009).
+ */
+@JsonIgnoreProperties(ignoreUnknown = true)
 public record LedgerDto(
     UUID id,
     UUID companyId,
@@ -14,9 +22,122 @@ public record LedgerDto(
     BigDecimal openingBalance,
     String openingSide,
     String currencyCode,
+    boolean maintainBalancesBillByBill,
+    Integer defaultCreditPeriodDays,
+    boolean checkCreditDaysDuringVoucher,
+    BigDecimal creditLimit,
+    boolean inventoryValuesAffected,
+    boolean costCentresApplicable,
     String taxType,
+    String dutyHead,
+    String gstApplicability,
+    String gstSupplyType,
+    BigDecimal gstRatePct,
+    BigDecimal cessRatePct,
+    String hsnSacCode,
+    String appropriateFor,
+    String appropriationBasis,
+    String roundingMethod,
+    BigDecimal roundingLimit,
+    String partyRegistrationType,
+    String countryCode,
+    String stateCode,
+    String stateName,
+    String pincode,
+    String mailingName,
+    String mailingAddress,
     String gstin,
+    String panMasked,
+    boolean tdsApplicable,
+    String tdsNatureCode,
+    String tdsDeducteeType,
+    boolean lowerTdsApplicable,
+    String lowerTdsCertificateNo,
+    BigDecimal lowerTdsRatePct,
+    LocalDate lowerTdsValidFrom,
+    LocalDate lowerTdsValidTo,
+    String msmeRegistrationType,
+    String msmeUdyamNo,
+    MasterDtos.BankDetailsDto bankDetails,
     boolean isSystemLedger,
+    boolean active,
+    long masterSeqId,
+    long alterId,
     long versionNo
 ) {
+
+    /**
+     * Backward-compatible 14-argument constructor preserved for existing unit tests.
+     */
+    public LedgerDto(
+        UUID id,
+        UUID companyId,
+        String name,
+        String aliasCode,
+        UUID groupId,
+        String groupName,
+        String nature,
+        BigDecimal openingBalance,
+        String openingSide,
+        String currencyCode,
+        String taxType,
+        String gstin,
+        boolean isSystemLedger,
+        long versionNo
+    ) {
+        this(
+            id,
+            companyId,
+            name,
+            aliasCode,
+            groupId,
+            groupName,
+            nature,
+            openingBalance,
+            openingSide,
+            currencyCode,
+            false,
+            null,
+            false,
+            null,
+            false,
+            false,
+            taxType,
+            null,
+            null,
+            null,
+            null,
+            null,
+            null,
+            null,
+            null,
+            null,
+            null,
+            null,
+            "IN",
+            null,
+            null,
+            null,
+            null,
+            null,
+            gstin,
+            null,
+            false,
+            null,
+            null,
+            false,
+            null,
+            null,
+            null,
+            null,
+            null,
+            null,
+            null,
+            isSystemLedger,
+            true,
+            0L,
+            0L,
+            versionNo
+        );
+    }
 }

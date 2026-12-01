@@ -309,8 +309,11 @@ public final class InventoryMasterDtos {
         String currencyCode,
         List<PriceTierDto> tiers,
         boolean active,
+        long masterSeqId,
+        long alterId,
         long versionNo,
-        Instant createdAt
+        Instant createdAt,
+        Instant updatedAt
     ) {
     }
 
@@ -375,6 +378,8 @@ public final class InventoryMasterDtos {
         List<BomAdditionalCostRuleDto> additionalCostRules,
         List<BomComponentDto> components,
         boolean active,
+        long masterSeqId,
+        long alterId,
         long versionNo,
         Instant createdAt,
         Instant updatedAt

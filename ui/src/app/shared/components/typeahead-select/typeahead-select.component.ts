@@ -23,12 +23,13 @@ export interface TypeaheadOption {
   standalone: true,
   changeDetection: ChangeDetectionStrategy.OnPush,
   template: `
-    <div class="mc-typeahead-host">
+    <div #hostContainer class="mc-typeahead-host">
       <input
         #comboInput
         type="text"
         role="combobox"
         class="mc-input"
+        [class.mc-input-spelling-invalid]="spellingErrorInvalid()"
         data-mc-grid-cell="true"
         [id]="inputId()"
         [value]="queryText()"
@@ -36,12 +37,12 @@ export interface TypeaheadOption {
         [disabled]="disabled()"
         [attr.aria-label]="listTitle()"
         [attr.aria-expanded]="dropdownOpen()"
-        [attr.aria-invalid]="spellingErrorOpen()"
+        [attr.aria-invalid]="spellingErrorOpen() || spellingErrorInvalid()"
         autocomplete="off"
         (focus)="onFocus()"
         (input)="onInput($event)"
         (keydown)="onKeyDown($event)"
-        (blur)="onBlur()"
+        (blur)="onBlur($event)"
       />
 
       @if (dropdownOpen()) {
@@ -132,6 +133,11 @@ export interface TypeaheadOption {
     .mc-typeahead-host {
       position: relative;
       width: 100%;
+    }
+
+    .mc-input-spelling-invalid {
+      border-color: var(--mc-color-danger-600);
+      background: var(--mc-color-danger-50, #fdecec);
     }
 
     .mc-typeahead-panel {
@@ -275,6 +281,7 @@ export class TypeaheadSelectComponent {
   readonly createRequested = output<string>();
   readonly alterRequested = output<TypeaheadOption>();
 
+  private readonly hostContainerRef = viewChild<ElementRef<HTMLElement>>('hostContainer');
   private readonly comboInputRef = viewChild<ElementRef<HTMLInputElement>>('comboInput');
   private readonly errorAckBtnRef = viewChild<ElementRef<HTMLButtonElement>>('errorAckBtn');
 
@@ -282,8 +289,11 @@ export class TypeaheadSelectComponent {
   readonly dropdownOpen = signal<boolean>(false);
   readonly highlightedIndex = signal<number>(0);
   readonly spellingErrorOpen = signal<boolean>(false);
+  readonly spellingErrorInvalid = signal<boolean>(false);
 
   private lastSyncedSelectedId: string | null = null;
+  private lastSyncedSelectedLabel: string | null = null;
+  private pendingInlineAction = false;
 
   constructor() {
     effect(() => {
@@ -292,14 +302,24 @@ export class TypeaheadSelectComponent {
       if (selId === null) {
         if (this.lastSyncedSelectedId !== null) {
           this.lastSyncedSelectedId = null;
+          this.lastSyncedSelectedLabel = null;
           this.queryText.set('');
+          this.spellingErrorInvalid.set(false);
         }
         return;
       }
       const matched = opts.find((o) => o.id === selId);
-      if (matched && (this.lastSyncedSelectedId !== selId || this.queryText().trim().length === 0)) {
+      if (
+        matched &&
+        (this.lastSyncedSelectedId !== selId ||
+          this.lastSyncedSelectedLabel !== matched.label ||
+          this.queryText().trim().length === 0)
+      ) {
         this.lastSyncedSelectedId = selId;
+        this.lastSyncedSelectedLabel = matched.label;
         this.queryText.set(matched.label);
+        this.spellingErrorInvalid.set(false);
+        this.pendingInlineAction = false;
       }
     });
   }
@@ -330,10 +350,13 @@ export class TypeaheadSelectComponent {
     if (this.disabled()) {
       return;
     }
+    this.pendingInlineAction = false;
     const selId = this.selectedId();
     if (selId && this.queryText().length === 0) {
       const existing = this.options().find((o) => o.id === selId);
       if (existing) {
+        this.lastSyncedSelectedId = selId;
+        this.lastSyncedSelectedLabel = existing.label;
         this.queryText.set(existing.label);
       }
     }
@@ -343,34 +366,45 @@ export class TypeaheadSelectComponent {
 
   onInput(event: Event): void {
     const val = (event.target as HTMLInputElement).value;
+    this.pendingInlineAction = false;
+    this.spellingErrorInvalid.set(false);
     this.queryText.set(val);
     this.dropdownOpen.set(true);
     this.highlightedIndex.set(0);
   }
 
-  onBlur(): void {
-    setTimeout(() => {
-      if (!this.spellingErrorOpen()) {
-        this.flushPendingSelection(false);
-        this.dropdownOpen.set(false);
-      }
-    }, 120);
+  onBlur(event?: FocusEvent): void {
+    if (this.disabled() || this.spellingErrorOpen()) {
+      return;
+    }
+    if (this.pendingInlineAction) {
+      this.dropdownOpen.set(false);
+      return;
+    }
+    const related = event?.relatedTarget;
+    const hostEl = this.hostContainerRef()?.nativeElement;
+    if (related instanceof Node && hostEl?.contains(related)) {
+      return;
+    }
+    this.flushPendingSelection(false);
   }
 
   /**
-   * UM-110-02: Resolves pending typed text on Tab, mouse blur, or pre-submit Ctrl+A flush
-   * so human users typing "Cash" + Tab/Click never leave `selectedId === null` behind deceptive text.
+   * Resolves pending typed text on Tab, blur, or pre-submit Ctrl+A flush.
+   * Returns `'SPELLING_ERROR'` and raises the blocking Spelling Error dialog
+   * whenever non-empty text does not match a valid master (never silently wiping text).
    */
-  flushPendingSelection(fromTab = false): void {
+  flushPendingSelection(fromTab = false): 'COMMITTED' | 'EMPTY' | 'SPELLING_ERROR' {
     if (this.disabled() || this.spellingErrorOpen()) {
-      return;
+      return 'EMPTY';
     }
     const opts = this.options();
     const selId = this.selectedId();
     const trimmed = this.queryText().trim();
     if (trimmed.length === 0) {
+      this.spellingErrorInvalid.set(false);
       this.dropdownOpen.set(false);
-      return;
+      return 'EMPTY';
     }
 
     const currentSelected = selId ? opts.find((o) => o.id === selId) : undefined;
@@ -378,8 +412,9 @@ export class TypeaheadSelectComponent {
       currentSelected &&
       currentSelected.label.trim().toLowerCase() === trimmed.toLowerCase()
     ) {
+      this.spellingErrorInvalid.set(false);
       this.dropdownOpen.set(false);
-      return;
+      return 'COMMITTED';
     }
 
     const lower = trimmed.toLowerCase();
@@ -390,22 +425,19 @@ export class TypeaheadSelectComponent {
     );
     if (exactMatch) {
       this.commitSelection(exactMatch);
-      return;
+      return 'COMMITTED';
     }
 
     const matches = this.filteredOptions();
     if ((fromTab && this.dropdownOpen() && matches.length > 0) || matches.length === 1) {
       const chosen = matches[this.highlightedIndex()] ?? matches[0];
       this.commitSelection(chosen);
-      return;
+      return 'COMMITTED';
     }
 
-    if (currentSelected) {
-      this.queryText.set(currentSelected.label);
-    } else {
-      this.queryText.set('');
-    }
-    this.dropdownOpen.set(false);
+    // TallyPrime strict combobox rule: block with Spelling Error rather than silently wiping text
+    this.openSpellingError();
+    return 'SPELLING_ERROR';
   }
 
   onKeyDown(event: KeyboardEvent): void {
@@ -415,7 +447,11 @@ export class TypeaheadSelectComponent {
     }
 
     if (event.key === 'Tab') {
-      this.flushPendingSelection(true);
+      const outcome = this.flushPendingSelection(true);
+      if (outcome === 'SPELLING_ERROR') {
+        event.preventDefault();
+        event.stopPropagation();
+      }
       return;
     }
 
@@ -428,6 +464,7 @@ export class TypeaheadSelectComponent {
     if (isAltC && this.allowInlineCreate()) {
       event.preventDefault();
       event.stopPropagation();
+      this.pendingInlineAction = true;
       this.dropdownOpen.set(false);
       this.createRequested.emit(this.queryText().trim());
       return;
@@ -471,6 +508,7 @@ export class TypeaheadSelectComponent {
       if (targetOpt) {
         event.preventDefault();
         event.stopPropagation();
+        this.pendingInlineAction = true;
         this.dropdownOpen.set(false);
         this.alterRequested.emit(targetOpt);
         return;
@@ -494,7 +532,9 @@ export class TypeaheadSelectComponent {
         event.preventDefault();
         event.stopPropagation();
         this.dropdownOpen.set(false);
+        this.spellingErrorInvalid.set(false);
         this.lastSyncedSelectedId = null;
+        this.lastSyncedSelectedLabel = null;
         this.emptyConfirmed.emit();
         const inputEl = this.comboInputRef()?.nativeElement;
         if (inputEl && this.advanceFocusOnEnter()) {
@@ -507,11 +547,7 @@ export class TypeaheadSelectComponent {
         // TallyPrime 7.2 empirical rule: raise blocking Spelling Error alert
         event.preventDefault();
         event.stopPropagation();
-        this.dropdownOpen.set(false);
-        this.spellingErrorOpen.set(true);
-        queueMicrotask(() => {
-          this.errorAckBtnRef()?.nativeElement.focus();
-        });
+        this.openSpellingError();
         return;
       }
 
@@ -560,7 +596,9 @@ export class TypeaheadSelectComponent {
 
   createFromSpellingError(): void {
     const seed = this.queryText().trim();
+    this.pendingInlineAction = true;
     this.spellingErrorOpen.set(false);
+    this.spellingErrorInvalid.set(false);
     this.dropdownOpen.set(false);
     this.createRequested.emit(seed);
   }
@@ -572,15 +610,28 @@ export class TypeaheadSelectComponent {
 
   triggerInlineCreate(event: MouseEvent): void {
     event.preventDefault();
+    this.pendingInlineAction = true;
     this.dropdownOpen.set(false);
     this.createRequested.emit(this.queryText().trim());
   }
 
+  private openSpellingError(): void {
+    this.dropdownOpen.set(false);
+    this.spellingErrorInvalid.set(true);
+    this.spellingErrorOpen.set(true);
+    queueMicrotask(() => {
+      this.errorAckBtnRef()?.nativeElement.focus();
+    });
+  }
+
   private commitSelection(option: TypeaheadOption): void {
+    this.pendingInlineAction = false;
     this.lastSyncedSelectedId = option.id;
+    this.lastSyncedSelectedLabel = option.label;
     this.queryText.set(option.label);
     this.dropdownOpen.set(false);
     this.spellingErrorOpen.set(false);
+    this.spellingErrorInvalid.set(false);
     this.optionSelected.emit(option);
   }
 }

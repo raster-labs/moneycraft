@@ -148,6 +148,11 @@ export interface Ledger {
   readonly tdsApplicable: boolean;
   readonly tdsNatureCode: string | null;
   readonly tdsDeducteeType: string | null;
+  readonly lowerTdsApplicable?: boolean;
+  readonly lowerTdsCertificateNo?: string | null;
+  readonly lowerTdsRatePct?: string | null;
+  readonly lowerTdsValidFrom?: string | null;
+  readonly lowerTdsValidTo?: string | null;
   readonly bankDetails?: BankDetailsDto | null;
   readonly bankAccountHolder: string | null;
   readonly bankAccountMasked?: string | null;
@@ -198,7 +203,13 @@ export interface CreateOrUpdateLedgerPayload {
   readonly tdsApplicable: boolean;
   readonly tdsNatureCode: string | null;
   readonly tdsDeducteeType: string | null;
+  readonly lowerTdsApplicable?: boolean;
+  readonly lowerTdsCertificateNo?: string | null;
+  readonly lowerTdsRatePct?: string | null;
+  readonly lowerTdsValidFrom?: string | null;
+  readonly lowerTdsValidTo?: string | null;
   readonly bankDetails?: BankDetailsDto | null;
+  readonly clearBankDetails?: boolean;
   readonly bankAccountHolder: string | null;
   readonly bankAccountNumber: string | null;
   readonly bankIfscCode: string | null;
@@ -402,9 +413,43 @@ export type VoucherEntryMode =
 export type VoucherNumberingMethod =
   | 'AUTOMATIC_RETAIN_NUMBERS'
   | 'AUTOMATIC_RENUMBER'
+  | 'AUTOMATIC_MANUAL_OVERRIDE'
   | 'MULTI_USER_AUTO'
   | 'MANUAL'
   | 'NONE';
+
+export type NumberSeriesRestartPeriodicity = 'YEARLY' | 'MONTHLY' | 'DAILY' | 'NEVER';
+
+export interface NumberSeriesMaster {
+  readonly id: string;
+  readonly companyId: string;
+  readonly voucherTypeId: string;
+  readonly fiscalYearId: string | null;
+  readonly gstRegistrationId: string | null;
+  readonly seriesName: string;
+  readonly prefix: string | null;
+  readonly suffix: string | null;
+  readonly startingNumber: number;
+  readonly nextNumber: number;
+  readonly minWidth: number;
+  readonly prefillWithZero: boolean;
+  readonly restartPeriodicity: NumberSeriesRestartPeriodicity;
+  readonly previewExample: string;
+  readonly versionNo: number;
+}
+
+export interface UpsertNumberSeriesPayload {
+  readonly fiscalYearId?: string | null;
+  readonly gstRegistrationId?: string | null;
+  readonly seriesName: string;
+  readonly prefix: string | null;
+  readonly suffix: string | null;
+  readonly startingNumber: number;
+  readonly minWidth: number;
+  readonly prefillWithZero: boolean;
+  readonly restartPeriodicity: NumberSeriesRestartPeriodicity;
+  readonly versionNo?: number;
+}
 
 export type VoucherApprovalPolicy = 'SINGLE_STEP' | 'FOUR_EYES';
 

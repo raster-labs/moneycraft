@@ -104,6 +104,28 @@ public class VoucherNumberingService {
             gstRegistrationId
         );
 
+        if ("AUTOMATIC_MANUAL_OVERRIDE".equals(numberingMethod) && trimmedManual != null) {
+            if (preventDuplicateNumbers) {
+                assertUniqueVoucherNumber(companyId, voucherTypeId, fiscalYearId, trimmedManual, journalId);
+            }
+            Long parsedSeq = tryParsePositiveLong(trimmedManual);
+            if (parsedSeq != null && parsedSeq >= series.nextNumber()) {
+                businessJdbcTemplate.update(
+                    """
+                    UPDATE mc_number_series
+                       SET next_number = ?,
+                           version_no = version_no + 1,
+                           updated_at = clock_timestamp()
+                     WHERE company_id = ? AND id = ?
+                    """,
+                    parsedSeq + 1L,
+                    companyId,
+                    series.id()
+                );
+            }
+            return new AllocatedVoucherNumber(series.id(), trimmedManual, parsedSeq);
+        }
+
         if (preserveExplicitNumber && trimmedManual != null) {
             Long parsedSeq = tryParsePositiveLong(trimmedManual);
             if (parsedSeq != null && parsedSeq >= series.nextNumber()) {
@@ -279,9 +301,11 @@ public class VoucherNumberingService {
               FROM mc_number_series
              WHERE company_id = ?
                AND voucher_type_id = ?
-               AND COALESCE(fiscal_year_id, ?::uuid) = COALESCE(?::uuid, ?::uuid)
-               AND COALESCE(gst_registration_id, ?::uuid) = ?::uuid
+               AND (fiscal_year_id = ? OR fiscal_year_id IS NULL)
+               AND gst_registration_id IS NULL
                AND lower(series_name) = 'default'
+             ORDER BY (fiscal_year_id IS NOT NULL) DESC
+             LIMIT 1
             """,
             (rs, rowNum) -> new LockedSeriesRow(
                 rs.getObject("id", UUID.class),
@@ -294,11 +318,7 @@ public class VoucherNumberingService {
             ),
             companyId,
             voucherTypeId,
-            ZERO_UUID,
-            fiscalYearId,
-            ZERO_UUID,
-            ZERO_UUID,
-            ZERO_UUID
+            fiscalYearId
         );
 
         if (existingSeries.isEmpty()) {
@@ -422,13 +442,44 @@ public class VoucherNumberingService {
         UUID fiscalYearId,
         UUID gstRegistrationId
     ) {
+        // Inherit configured template defaults (e.g., voucher-type-level series with null FY/GSTIN)
+        // when lazily materializing a fiscal-year / GSTIN scoped series row.
+        List<SeriesTemplateRow> templates = businessJdbcTemplate.query(
+            """
+            SELECT prefix, suffix, starting_number, min_width, prefill_with_zero, restart_periodicity
+              FROM mc_number_series
+             WHERE company_id = ?
+               AND voucher_type_id = ?
+               AND lower(series_name) = 'default'
+               AND (fiscal_year_id = ? OR fiscal_year_id IS NULL)
+               AND (gst_registration_id = ? OR gst_registration_id IS NULL)
+             ORDER BY (fiscal_year_id IS NOT NULL) DESC, (gst_registration_id IS NOT NULL) DESC
+             LIMIT 1
+            """,
+            (rs, rowNum) -> new SeriesTemplateRow(
+                rs.getString("prefix"),
+                rs.getString("suffix"),
+                rs.getLong("starting_number"),
+                rs.getShort("min_width"),
+                rs.getBoolean("prefill_with_zero"),
+                rs.getString("restart_periodicity")
+            ),
+            companyId,
+            voucherTypeId,
+            fiscalYearId,
+            gstRegistrationId
+        );
+        SeriesTemplateRow tpl = templates.isEmpty()
+            ? new SeriesTemplateRow("", "", 1L, 1, false, "YEARLY")
+            : templates.getFirst();
+
         businessJdbcTemplate.update(
             """
             INSERT INTO mc_number_series (
                 id, company_id, voucher_type_id, fiscal_year_id, gst_registration_id,
                 series_name, prefix, suffix, starting_number, next_number, min_width,
                 prefill_with_zero, restart_periodicity
-            ) VALUES (?, ?, ?, ?, ?, 'Default', '', '', 1, 1, 1, false, 'YEARLY')
+            ) VALUES (?, ?, ?, ?, ?, 'Default', ?, ?, ?, ?, ?, ?, ?)
             ON CONFLICT (
                 company_id,
                 voucher_type_id,
@@ -441,7 +492,14 @@ public class VoucherNumberingService {
             companyId,
             voucherTypeId,
             fiscalYearId,
-            gstRegistrationId
+            gstRegistrationId,
+            tpl.prefix(),
+            tpl.suffix(),
+            tpl.startingNumber(),
+            tpl.startingNumber(),
+            (short) tpl.minWidth(),
+            tpl.prefillWithZero(),
+            tpl.restartPeriodicity()
         );
 
         List<LockedSeriesRow> locked = businessJdbcTemplate.query(
@@ -594,6 +652,16 @@ public class VoucherNumberingService {
         UUID id,
         String voucherNumber,
         Long numericSeq
+    ) {
+    }
+
+    private record SeriesTemplateRow(
+        String prefix,
+        String suffix,
+        long startingNumber,
+        int minWidth,
+        boolean prefillWithZero,
+        String restartPeriodicity
     ) {
     }
 }

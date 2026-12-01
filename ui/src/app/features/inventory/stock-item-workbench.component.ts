@@ -13,6 +13,7 @@ import {
 } from '@angular/core';
 import { FormsModule } from '@angular/forms';
 import { ActivatedRoute, RouterLink } from '@angular/router';
+import { extractApiErrorMessage } from '../../core/http/problem-details.interceptor';
 import { ShortcutCommandRegistry } from '../../core/keyboard/shortcut-command.registry';
 import { ExactDecimal } from '../../core/money/exact-decimal';
 import { CodeBadgeComponent } from '../../shared/components/code-badge/code-badge.component';
@@ -22,9 +23,10 @@ import {
 } from '../../shared/components/typeahead-select/typeahead-select.component';
 import { GridCellNavDirective } from '../../shared/directives/grid-cell-nav.directive';
 import { CompanyContextStore } from '../../state/company-context.store';
+import { EditorDraftCoordinatorService } from '../../state/editor-draft-coordinator.service';
 import { NavigationStackStore } from '../../state/navigation-stack.store';
 import { ChartOfAccountsStore } from '../masters/chart-of-accounts.store';
-import { GstApplicability, GstSupplyType } from '../masters/masters.models';
+import { GstSupplyType } from '../masters/masters.models';
 import { SecondaryMasterModalService } from '../masters/secondary-master-modal.service';
 import { EditLogModalService } from '../statutory/edit-log-modal.service';
 import {
@@ -36,10 +38,14 @@ import {
   MARKET_VALUATION_METHOD_OPTIONS,
   MarketValuationMethod,
   STOCK_COSTING_METHOD_OPTIONS,
+  STOCK_ITEM_GST_APPLICABILITY_OPTIONS,
   StockCostingMethod,
+  StockItemGstApplicability,
   StockItemMaster,
   UpsertBomRequest,
   UpsertStockItemRequest,
+  normalizeBomComponentRole,
+  normalizeStockItemGstApplicability,
 } from './inventory.models';
 import { InventoryStore } from './inventory.store';
 
@@ -171,6 +177,34 @@ interface EditableBomCostRuleRow {
         @if (savedMsg(); as ok) {
           <div class="mc-si-banner mc-si-banner-ok" role="status">{{ ok }}</div>
         }
+        @if (confirmDeleteOpen()) {
+          <div
+            class="mc-si-banner mc-si-banner-warn"
+            role="alert"
+            data-testid="stock-item-delete-confirm"
+          >
+            <span>Delete Stock Item "{{ name }}"? This cannot be undone.</span>
+            <div class="mc-si-btns">
+              <button
+                type="button"
+                class="mc-btn"
+                data-testid="stock-item-cancel-delete-btn"
+                (click)="confirmDeleteOpen.set(false)"
+              >
+                Cancel
+              </button>
+              <button
+                type="button"
+                class="mc-btn mc-btn-danger"
+                data-testid="stock-item-confirm-delete-btn"
+                [disabled]="saving() || companyContext.quarantined()"
+                (click)="deleteCurrent()"
+              >
+                Confirm Delete
+              </button>
+            </div>
+          </div>
+        }
 
         <form class="mc-si-form" data-mc-nav-container (ngSubmit)="saveStockItem()">
           <!-- Identity Row -->
@@ -186,6 +220,7 @@ interface EditableBomCostRuleRow {
                 data-testid="si-name-input"
                 mcGridCellNav
                 [(ngModel)]="name"
+                (ngModelChange)="markDirty()"
                 placeholder="Pulse Oximeter Pro"
                 required
               />
@@ -200,6 +235,7 @@ interface EditableBomCostRuleRow {
                 class="mc-input mc-code"
                 mcGridCellNav
                 [(ngModel)]="aliasCode"
+                (ngModelChange)="markDirty()"
                 placeholder="POP-01"
               />
             </div>
@@ -214,9 +250,25 @@ interface EditableBomCostRuleRow {
                 data-testid="si-part-input"
                 mcGridCellNav
                 [(ngModel)]="partNo"
+                (ngModelChange)="markDirty()"
                 placeholder="SKU-OXI-900"
               />
             </div>
+          </div>
+
+          <div>
+            <label class="mc-field-label" for="si-description">Description</label>
+            <input
+              id="si-description"
+              type="text"
+              name="description"
+              class="mc-input"
+              data-testid="si-description-input"
+              mcGridCellNav
+              [(ngModel)]="description"
+              (ngModelChange)="markDirty()"
+              placeholder="Technical specification / invoice description"
+            />
           </div>
 
           <!-- Hierarchy & Units Row -->
@@ -233,18 +285,23 @@ interface EditableBomCostRuleRow {
                 [allowInlineCreate]="true"
                 (optionSelected)="onStockGroupSelected($event)"
                 (createRequested)="openInlineStockGroupCreate($event)"
+                (alterRequested)="openInlineStockGroupAlter($event)"
               />
             </div>
 
             <div>
-              <label class="mc-field-label" for="si-category">Category</label>
+              <label class="mc-field-label" for="si-category">
+                Category (<span class="mc-key-alt">C</span> = Category)
+              </label>
               <mc-typeahead-select
                 inputId="si-category"
                 listTitle="List of Stock Categories"
                 [options]="inventoryStore.parentStockCategoryOptions()"
                 [selectedId]="stockCategoryId() ?? '__PRIMARY__'"
-                [allowInlineCreate]="false"
-                (optionSelected)="stockCategoryId.set($event.id === '__PRIMARY__' ? null : $event.id)"
+                [allowInlineCreate]="true"
+                (optionSelected)="onStockCategorySelected($event)"
+                (createRequested)="openInlineStockCategoryCreate($event)"
+                (alterRequested)="openInlineStockCategoryAlter($event)"
               />
             </div>
 
@@ -258,8 +315,9 @@ interface EditableBomCostRuleRow {
                 [options]="inventoryStore.uomOptions()"
                 [selectedId]="baseUomId()"
                 [allowInlineCreate]="true"
-                (optionSelected)="baseUomId.set($event.id)"
+                (optionSelected)="onBaseUomSelected($event)"
                 (createRequested)="openInlineUomCreate($event, 'BASE')"
+                (alterRequested)="openInlineUomAlter($event)"
               />
             </div>
           </div>
@@ -291,6 +349,7 @@ interface EditableBomCostRuleRow {
                   [allowInlineCreate]="true"
                   (optionSelected)="onAlternateUomSelected($event)"
                   (createRequested)="openInlineUomCreate($event, 'ALT')"
+                  (alterRequested)="openInlineUomAlter($event)"
                 />
               </div>
 
@@ -306,6 +365,7 @@ interface EditableBomCostRuleRow {
                     class="mc-input mc-amount"
                     mcGridCellNav
                     [(ngModel)]="conversionDenominator"
+                    (ngModelChange)="markDirty()"
                     placeholder="1"
                   />
                 </div>
@@ -320,6 +380,7 @@ interface EditableBomCostRuleRow {
                     class="mc-input mc-amount"
                     mcGridCellNav
                     [(ngModel)]="conversionNumerator"
+                    (ngModelChange)="markDirty()"
                     placeholder="10"
                   />
                 </div>
@@ -439,12 +500,14 @@ interface EditableBomCostRuleRow {
                   id="si-gst-app"
                   name="gstApplicability"
                   class="mc-select"
+                  data-testid="si-gst-app-select"
                   mcGridCellNav
                   [(ngModel)]="gstApplicability"
+                  (ngModelChange)="markDirty()"
                 >
-                  <option value="APPLICABLE">Applicable</option>
-                  <option value="NOT_APPLICABLE">Not Applicable</option>
-                  <option value="UNDEFINED">Undefined</option>
+                  @for (opt of gstApplicabilityOptions; track opt.value) {
+                    <option [value]="opt.value">{{ opt.label }}</option>
+                  }
                 </select>
               </div>
 
@@ -525,7 +588,7 @@ interface EditableBomCostRuleRow {
                   name="isTobaccoMrpItem"
                   data-testid="si-tobacco-mrp-checkbox"
                   [ngModel]="isTobaccoMrpItem()"
-                  (ngModelChange)="isTobaccoMrpItem.set($event)"
+                  (ngModelChange)="onTobaccoMrpChange($event)"
                 />
                 <span>Tobacco / Retail Sale Price (MRP) Item</span>
               </label>
@@ -541,6 +604,7 @@ interface EditableBomCostRuleRow {
                     data-testid="si-mrp-input"
                     mcGridCellNav
                     [(ngModel)]="mrpPerUnit"
+                    (ngModelChange)="markDirty()"
                     placeholder="350.00"
                   />
                 </div>
@@ -549,26 +613,34 @@ interface EditableBomCostRuleRow {
 
             <div class="mc-si-row-2">
               <div>
-                <label class="mc-field-label" for="si-def-sales">Default Sales Ledger</label>
+                <label class="mc-field-label" for="si-def-sales">
+                  Default Sales Ledger (<span class="mc-key-alt">C</span> = Ledger)
+                </label>
                 <mc-typeahead-select
                   inputId="si-def-sales"
                   listTitle="List of Sales Ledgers"
                   [options]="salesLedgerOptions()"
                   [selectedId]="defaultSalesLedgerId() ?? '__NONE__'"
-                  [allowInlineCreate]="false"
-                  (optionSelected)="defaultSalesLedgerId.set($event.id === '__NONE__' ? null : $event.id)"
+                  [allowInlineCreate]="true"
+                  (optionSelected)="onDefaultSalesLedgerSelected($event)"
+                  (createRequested)="openInlineLedgerCreate('SALES', $event)"
+                  (alterRequested)="openInlineLedgerAlter($event)"
                 />
               </div>
 
               <div>
-                <label class="mc-field-label" for="si-def-purchase">Default Purchase Ledger</label>
+                <label class="mc-field-label" for="si-def-purchase">
+                  Default Purchase Ledger (<span class="mc-key-alt">C</span> = Ledger)
+                </label>
                 <mc-typeahead-select
                   inputId="si-def-purchase"
                   listTitle="List of Purchase Ledgers"
                   [options]="purchaseLedgerOptions()"
                   [selectedId]="defaultPurchaseLedgerId() ?? '__NONE__'"
-                  [allowInlineCreate]="false"
-                  (optionSelected)="defaultPurchaseLedgerId.set($event.id === '__NONE__' ? null : $event.id)"
+                  [allowInlineCreate]="true"
+                  (optionSelected)="onDefaultPurchaseLedgerSelected($event)"
+                  (createRequested)="openInlineLedgerCreate('PURCHASE', $event)"
+                  (alterRequested)="openInlineLedgerAlter($event)"
                 />
               </div>
             </div>
@@ -621,7 +693,7 @@ interface EditableBomCostRuleRow {
                   data-testid="si-open-val-input"
                   mcGridCellNav
                   [ngModel]="openingValue()"
-                  (ngModelChange)="openingValue.set($event)"
+                  (ngModelChange)="onOpeningValueChange($event)"
                   placeholder="0.00"
                 />
               </div>
@@ -636,8 +708,9 @@ interface EditableBomCostRuleRow {
                   [options]="openingGodownOptions()"
                   [selectedId]="openingGodownId() ?? '__NONE__'"
                   [allowInlineCreate]="true"
-                  (optionSelected)="openingGodownId.set($event.id === '__NONE__' ? null : $event.id)"
+                  (optionSelected)="onOpeningGodownSelected($event)"
                   (createRequested)="openInlineGodownCreate($event)"
+                  (alterRequested)="openInlineGodownAlter($event)"
                 />
               </div>
             </div>
@@ -653,6 +726,7 @@ interface EditableBomCostRuleRow {
                     class="mc-input mc-code"
                     mcGridCellNav
                     [(ngModel)]="openingBatchName"
+                    (ngModelChange)="markDirty()"
                     placeholder="BATCH-001"
                   />
                 </div>
@@ -667,6 +741,7 @@ interface EditableBomCostRuleRow {
                       class="mc-input mc-code"
                       mcGridCellNav
                       [(ngModel)]="openingMfgDate"
+                      (ngModelChange)="markDirty()"
                     />
                   </div>
                 }
@@ -681,6 +756,7 @@ interface EditableBomCostRuleRow {
                       class="mc-input mc-code"
                       mcGridCellNav
                       [(ngModel)]="openingExpiryDate"
+                      (ngModelChange)="markDirty()"
                     />
                   </div>
                 }
@@ -690,17 +766,18 @@ interface EditableBomCostRuleRow {
 
           <footer class="mc-si-footer">
             <span class="mc-si-hint">
-              Enter = Next Field &bull; Alt+C = Create Group / UOM / Godown &bull; Ctrl+A = Accept
+              Enter = Next Field &bull; Alt+C = Create Master &bull; Ctrl+Enter = Alter Master &bull; Alt+D = Delete &bull; Alt+Q = Edit Log &bull; Ctrl+A = Accept
             </span>
             <div class="mc-si-btns">
               @if (editingId()) {
                 <button
                   type="button"
                   class="mc-btn"
+                  data-testid="stock-item-delete-btn"
                   [disabled]="saving() || companyContext.quarantined()"
-                  (click)="deleteCurrent()"
+                  (click)="requestDeleteStockItem()"
                 >
-                  Delete
+                  Delete (<span class="mc-key-alt">D</span>)
                 </button>
               }
               <button
@@ -733,11 +810,51 @@ interface EditableBomCostRuleRow {
             <span id="mc-bom-modal-title">
               Stock Item Multi-Component List (BOM) — {{ name || 'New Finished Good' }}
             </span>
-            <button type="button" class="mc-btn" (click)="closeBomModal()">Esc Close</button>
+            <div class="mc-si-head-actions">
+              @if (editingBomId()) {
+                <button
+                  type="button"
+                  class="mc-btn"
+                  data-testid="bom-edit-log-btn"
+                  (click)="openBomEditLog()"
+                >
+                  Edit Log (<span class="mc-key-alt">Q</span>)
+                </button>
+              }
+              <button type="button" class="mc-btn" (click)="closeBomModal()">Esc Close</button>
+            </div>
           </header>
 
           @if (bomErrorMsg(); as bErr) {
             <div class="mc-si-banner mc-si-banner-err" role="alert">{{ bErr }}</div>
+          }
+          @if (bomConfirmDeleteOpen()) {
+            <div
+              class="mc-si-banner mc-si-banner-warn"
+              role="alert"
+              data-testid="bom-delete-confirm"
+            >
+              <span>Delete BOM "{{ bomName }}"? This cannot be undone.</span>
+              <div class="mc-si-btns">
+                <button
+                  type="button"
+                  class="mc-btn"
+                  data-testid="bom-cancel-delete-btn"
+                  (click)="bomConfirmDeleteOpen.set(false)"
+                >
+                  Cancel
+                </button>
+                <button
+                  type="button"
+                  class="mc-btn mc-btn-danger"
+                  data-testid="bom-confirm-delete-btn"
+                  [disabled]="savingBom() || companyContext.quarantined()"
+                  (click)="confirmDeleteBom()"
+                >
+                  Confirm Delete BOM
+                </button>
+              </div>
+            </div>
           }
 
           <div class="mc-bom-body">
@@ -820,11 +937,12 @@ interface EditableBomCostRuleRow {
                     <td>
                       <select
                         class="mc-select"
+                        [attr.data-testid]="'bom-comp-role-' + rIdx"
                         [name]="'bomRole' + row.rowKey"
                         mcGridCellNav
                         [(ngModel)]="row.componentType"
                       >
-                        <option value="COMPONENT">Component</option>
+                        <option value="RAW_MATERIAL">Raw Material / Component</option>
                         <option value="CO_PRODUCT">Co-Product</option>
                         <option value="BY_PRODUCT">By-Product</option>
                         <option value="SCRAP">Scrap</option>
@@ -839,6 +957,7 @@ interface EditableBomCostRuleRow {
                         [allowInlineCreate]="true"
                         (optionSelected)="row.stockItemId = $event.id"
                         (createRequested)="openInlineBomItemCreate(rIdx, $event)"
+                        (alterRequested)="openInlineBomItemAlter($event)"
                       />
                     </td>
                     <td>
@@ -908,7 +1027,7 @@ interface EditableBomCostRuleRow {
                   </tr>
                 </thead>
                 <tbody>
-                  @for (rule of bomCostRules(); track rule.rowKey) {
+                  @for (rule of bomCostRules(); track rule.rowKey; let rIdx = $index) {
                     <tr>
                       <td>
                         <mc-typeahead-select
@@ -916,8 +1035,10 @@ interface EditableBomCostRuleRow {
                           listTitle="List of Expense Ledgers"
                           [options]="expenseLedgerOptions()"
                           [selectedId]="rule.ledgerId || null"
-                          [allowInlineCreate]="false"
+                          [allowInlineCreate]="true"
                           (optionSelected)="rule.ledgerId = $event.id"
+                          (createRequested)="openInlineBomExpenseLedgerCreate(rIdx, $event)"
+                          (alterRequested)="openInlineLedgerAlter($event)"
                         />
                       </td>
                       <td>
@@ -960,12 +1081,23 @@ interface EditableBomCostRuleRow {
           <footer class="mc-bom-footer">
             <span class="mc-si-hint">
               @if (editingId()) {
-                Persists directly to /boms for {{ name }}
+                Persists directly to /boms for {{ name }} &bull; Ctrl+A = Save BOM
               } @else {
-                Staged for automatic /boms creation when {{ name || 'this Stock Item' }} is accepted
+                Staged for automatic /boms creation when {{ name || 'this Stock Item' }} is accepted &bull; Ctrl+A = Stage BOM
               }
             </span>
             <div class="mc-si-btns">
+              @if (editingBomId()) {
+                <button
+                  type="button"
+                  class="mc-btn"
+                  data-testid="bom-delete-btn"
+                  [disabled]="savingBom() || companyContext.quarantined()"
+                  (click)="requestDeleteBom()"
+                >
+                  Delete BOM (<span class="mc-key-alt">D</span>)
+                </button>
+              }
               <button type="button" class="mc-btn" (click)="closeBomModal()">Cancel</button>
               <button
                 type="button"
@@ -974,7 +1106,7 @@ interface EditableBomCostRuleRow {
                 [disabled]="savingBom()"
                 (click)="saveBomFromModal()"
               >
-                Save BOM
+                Save BOM (<span class="mc-key-ctrl">A</span>)
               </button>
             </div>
           </footer>
@@ -1092,6 +1224,26 @@ interface EditableBomCostRuleRow {
       background: var(--mc-color-teal-50);
       color: var(--mc-color-pressed-teal);
       border: 1px solid var(--mc-color-teal-100);
+    }
+
+    .mc-si-banner-warn {
+      background: #fff5f5;
+      color: #8f1d1d;
+      border: 1px solid var(--mc-color-danger-600);
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      gap: var(--mc-space-2);
+    }
+
+    .mc-btn-danger {
+      background: #b91c1c;
+      color: var(--mc-color-surface);
+      border-color: #991b1b;
+    }
+
+    .mc-btn-danger:hover:not(:disabled) {
+      background: #991b1b;
     }
 
     .mc-si-form {
@@ -1246,6 +1398,7 @@ export class StockItemWorkbenchComponent implements OnInit {
   private readonly secondaryModal = inject(SecondaryMasterModalService);
   private readonly editLogModal = inject(EditLogModalService);
   private readonly shortcutRegistry = inject(ShortcutCommandRegistry);
+  private readonly draftCoordinator = inject(EditorDraftCoordinatorService);
   private readonly navStack = inject(NavigationStackStore);
   private readonly route = inject(ActivatedRoute);
   private readonly destroyRef = inject(DestroyRef);
@@ -1254,10 +1407,12 @@ export class StockItemWorkbenchComponent implements OnInit {
 
   readonly costingMethodOptions = STOCK_COSTING_METHOD_OPTIONS;
   readonly marketValuationOptions = MARKET_VALUATION_METHOD_OPTIONS;
+  readonly gstApplicabilityOptions = STOCK_ITEM_GST_APPLICABILITY_OPTIONS;
 
   readonly searchQuery = signal<string>('');
   readonly editingId = signal<string | null>(null);
   readonly editingVersionNo = signal<number>(1);
+  readonly confirmDeleteOpen = signal<boolean>(false);
   readonly saving = signal<boolean>(false);
   readonly errorMsg = signal<string | null>(null);
   readonly savedMsg = signal<string | null>(null);
@@ -1283,7 +1438,7 @@ export class StockItemWorkbenchComponent implements OnInit {
   standardCost = '';
   standardSellingPrice = '';
 
-  gstApplicability: GstApplicability = 'APPLICABLE';
+  gstApplicability: StockItemGstApplicability = 'APPLICABLE';
   gstSupplyType: GstSupplyType = 'GOODS';
   hsnSacCode = '';
   gstRatePct = '';
@@ -1307,6 +1462,7 @@ export class StockItemWorkbenchComponent implements OnInit {
   readonly bomModalOpen = signal<boolean>(false);
   readonly editingBomId = signal<string | null>(null);
   readonly editingBomVersion = signal<number>(1);
+  readonly bomConfirmDeleteOpen = signal<boolean>(false);
   readonly savingBom = signal<boolean>(false);
   readonly bomErrorMsg = signal<string | null>(null);
   readonly pendingBomDraft = signal<Omit<UpsertBomRequest, 'stockItemId'> | null>(null);
@@ -1414,47 +1570,125 @@ export class StockItemWorkbenchComponent implements OnInit {
   }
 
   ngOnInit(): void {
+    const scope = this.embeddedOverlay() ? 'MODAL' : 'SCREEN';
+    const isMainTop = (): boolean =>
+      !this.bomModalOpen() &&
+      !this.secondaryModal.isOpen() &&
+      !this.editLogModal.isOpen() &&
+      (!this.navStack.hasOverlays() || this.embeddedOverlay());
+    const isBomTop = (): boolean =>
+      this.bomModalOpen() && !this.secondaryModal.isOpen() && !this.editLogModal.isOpen();
+
+    const disposers = [
+      // BOM Modal runs strictly at MODAL scope so Ctrl+A / Alt+D / Alt+Q affect ONLY the BOM modal.
+      this.shortcutRegistry.bindHandler(
+        'screen.accept',
+        'MODAL',
+        () => {
+          void this.saveBomFromModal();
+        },
+        isBomTop,
+      ),
+      this.shortcutRegistry.bindHandler(
+        'register.deleteVoucher',
+        'MODAL',
+        () => {
+          this.requestDeleteBom();
+        },
+        () => isBomTop() && Boolean(this.editingBomId()),
+      ),
+      this.shortcutRegistry.bindHandler(
+        'audit.editLog',
+        'MODAL',
+        () => {
+          this.openBomEditLog();
+        },
+        () => isBomTop() && Boolean(this.editingBomId()),
+      ),
+      // Main Stock Item workbench shortcuts
+      this.shortcutRegistry.bindHandler(
+        'screen.accept',
+        scope,
+        () => {
+          void this.saveStockItem();
+        },
+        isMainTop,
+      ),
+      this.shortcutRegistry.bindHandler(
+        'register.deleteVoucher',
+        scope,
+        () => {
+          this.requestDeleteStockItem();
+        },
+        () => isMainTop() && Boolean(this.editingId()),
+      ),
+      this.shortcutRegistry.bindHandler(
+        'audit.editLog',
+        scope,
+        () => {
+          const itemId = this.editingId();
+          if (itemId) {
+            this.openStockItemEditLog(itemId);
+          }
+        },
+        () => isMainTop() && Boolean(this.editingId()),
+      ),
+      this.draftCoordinator.registerAsyncDraftSaver(async () => {
+        await this.saveStockItem();
+        return !this.errorMsg();
+      }),
+    ];
+
+    let initialized = false;
+    const qpSub = this.route.queryParamMap.subscribe((qpm) => {
+      if (!initialized) return;
+      this.applyRouteParams(
+        qpm.get('mode'),
+        this.initialItemId() ?? qpm.get('stockItemId') ?? qpm.get('id'),
+      );
+    });
+
+    this.destroyRef.onDestroy(() => {
+      qpSub.unsubscribe();
+      for (const d of disposers) d();
+      this.companyContext.setHasUnsavedDraft(false);
+    });
+
     void this.inventoryStore.ensureLoaded().then(() => {
-      const targetId =
-        this.initialItemId() ?? this.route.snapshot.queryParamMap.get('stockItemId');
-      if (targetId) {
-        const found = this.inventoryStore.stockItems().find((i) => i.id === targetId);
-        if (found) {
-          this.selectForAlter(found);
-        }
-      }
+      initialized = true;
+      const qpm = this.route.snapshot.queryParamMap;
+      this.applyRouteParams(
+        qpm.get('mode'),
+        this.initialItemId() ?? qpm.get('stockItemId') ?? qpm.get('id'),
+      );
     });
     void this.coaStore.ensureAccountingMastersLoaded();
+  }
 
-    const dispose = this.shortcutRegistry.bindHandler(
-      'screen.accept',
-      'SCREEN',
-      () => {
-        if (this.bomModalOpen()) {
-          void this.saveBomFromModal();
-        } else {
-          void this.saveStockItem();
-        }
-      },
-      () =>
-        !this.secondaryModal.isOpen() &&
-        (!this.navStack.hasOverlays() || this.embeddedOverlay()),
-    );
-    const disposeEditLog = this.shortcutRegistry.bindHandler(
-      'audit.editLog',
-      'SCREEN',
-      () => {
-        const itemId = this.editingId();
-        if (itemId) {
-          this.openStockItemEditLog(itemId);
-        }
-      },
-      () => Boolean(this.editingId()) && !this.bomModalOpen(),
-    );
-    this.destroyRef.onDestroy(() => {
-      dispose();
-      disposeEditLog();
-    });
+  private applyRouteParams(mode: string | null, targetId: string | null): void {
+    const items = this.inventoryStore.stockItems();
+    if (targetId) {
+      const found = items.find((i) => i.id === targetId);
+      if (found) {
+        this.selectForAlter(found);
+        return;
+      }
+    }
+    if (mode === 'alter' && items.length > 0) {
+      this.selectForAlter(items[0]);
+      return;
+    }
+    if (mode === 'create') {
+      this.resetToCreate();
+    }
+  }
+
+  markDirty(): void {
+    this.companyContext.setHasUnsavedDraft(true);
+  }
+
+  private clearDirty(): void {
+    this.companyContext.setHasUnsavedDraft(false);
   }
 
   openStockItemEditLog(itemId: string): void {
@@ -1462,6 +1696,16 @@ export class StockItemWorkbenchComponent implements OnInit {
       entityType: 'STOCK_ITEM',
       entityId: itemId,
       entityLabel: this.name.trim() || itemId,
+    });
+  }
+
+  openBomEditLog(): void {
+    const bomId = this.editingBomId();
+    if (!bomId) return;
+    this.editLogModal.open({
+      entityType: 'BOM',
+      entityId: bomId,
+      entityLabel: this.bomName.trim() || bomId,
     });
   }
 
@@ -1479,6 +1723,20 @@ export class StockItemWorkbenchComponent implements OnInit {
         }
       }
     }
+    this.markDirty();
+  }
+
+  onStockCategorySelected(opt: TypeaheadOption): void {
+    this.stockCategoryId.set(opt.id === '__PRIMARY__' ? null : opt.id);
+    this.markDirty();
+  }
+
+  onBaseUomSelected(opt: TypeaheadOption): void {
+    this.baseUomId.set(opt.id);
+    if (this.alternateUomId() === opt.id) {
+      this.clearAlternateUom();
+    }
+    this.markDirty();
   }
 
   onAlternateUomSelected(opt: TypeaheadOption): void {
@@ -1486,6 +1744,7 @@ export class StockItemWorkbenchComponent implements OnInit {
       this.clearAlternateUom();
     } else {
       this.alternateUomId.set(opt.id);
+      this.markDirty();
     }
   }
 
@@ -1493,6 +1752,7 @@ export class StockItemWorkbenchComponent implements OnInit {
     this.alternateUomId.set(null);
     this.conversionNumerator = '10';
     this.conversionDenominator = '1';
+    this.markDirty();
   }
 
   onMaintainInBatchesChange(enabled: boolean): void {
@@ -1501,6 +1761,32 @@ export class StockItemWorkbenchComponent implements OnInit {
       this.trackDateOfMfg = false;
       this.useExpiryDates = false;
     }
+    this.markDirty();
+  }
+
+  onTobaccoMrpChange(enabled: boolean): void {
+    this.isTobaccoMrpItem.set(enabled);
+    this.markDirty();
+  }
+
+  onDefaultSalesLedgerSelected(opt: TypeaheadOption): void {
+    this.defaultSalesLedgerId.set(opt.id === '__NONE__' ? null : opt.id);
+    this.markDirty();
+  }
+
+  onDefaultPurchaseLedgerSelected(opt: TypeaheadOption): void {
+    this.defaultPurchaseLedgerId.set(opt.id === '__NONE__' ? null : opt.id);
+    this.markDirty();
+  }
+
+  onOpeningValueChange(val: string): void {
+    this.openingValue.set(val);
+    this.markDirty();
+  }
+
+  onOpeningGodownSelected(opt: TypeaheadOption): void {
+    this.openingGodownId.set(opt.id === '__NONE__' ? null : opt.id);
+    this.markDirty();
   }
 
   onOpeningQtyOrRateChange(nextQty: string, nextRate: string): void {
@@ -1514,6 +1800,7 @@ export class StockItemWorkbenchComponent implements OnInit {
     } else if (!nextQty.trim() || !nextRate.trim()) {
       this.openingValue.set('');
     }
+    this.markDirty();
   }
 
   openInlineStockGroupCreate(initialName: string): void {
@@ -1522,8 +1809,30 @@ export class StockItemWorkbenchComponent implements OnInit {
       initialName,
       onCreated: (created) => {
         this.stockGroupId.set(created.id);
+        this.markDirty();
       },
     });
+  }
+
+  openInlineStockGroupAlter(opt: TypeaheadOption): void {
+    if (!opt.id || opt.id === '__PRIMARY__') return;
+    void this.secondaryModal.openAlter('STOCK_GROUP', opt.id);
+  }
+
+  openInlineStockCategoryCreate(initialName: string): void {
+    void this.secondaryModal.open({
+      kind: 'STOCK_CATEGORY',
+      initialName,
+      onCreated: (created) => {
+        this.stockCategoryId.set(created.id);
+        this.markDirty();
+      },
+    });
+  }
+
+  openInlineStockCategoryAlter(opt: TypeaheadOption): void {
+    if (!opt.id || opt.id === '__PRIMARY__') return;
+    void this.secondaryModal.openAlter('STOCK_CATEGORY', opt.id);
   }
 
   openInlineUomCreate(initialSymbol: string, target: 'BASE' | 'ALT'): void {
@@ -1536,8 +1845,14 @@ export class StockItemWorkbenchComponent implements OnInit {
         } else {
           this.alternateUomId.set(created.id);
         }
+        this.markDirty();
       },
     });
+  }
+
+  openInlineUomAlter(opt: TypeaheadOption): void {
+    if (!opt.id || opt.id === '__NONE__') return;
+    void this.secondaryModal.openAlter('UOM', opt.id);
   }
 
   openInlineGodownCreate(initialName: string): void {
@@ -1546,8 +1861,40 @@ export class StockItemWorkbenchComponent implements OnInit {
       initialName,
       onCreated: (created) => {
         this.openingGodownId.set(created.id);
+        this.markDirty();
       },
     });
+  }
+
+  openInlineGodownAlter(opt: TypeaheadOption): void {
+    if (!opt.id || opt.id === '__NONE__') return;
+    void this.secondaryModal.openAlter('GODOWN', opt.id);
+  }
+
+  openInlineLedgerCreate(target: 'SALES' | 'PURCHASE', initialName: string): void {
+    const preferredGroupName = target === 'SALES' ? 'Sales Accounts' : 'Purchase Accounts';
+    const defaultGroupId =
+      this.coaStore
+        .groups()
+        .find((g) => g.name.toLowerCase() === preferredGroupName.toLowerCase())?.id ?? null;
+    void this.secondaryModal.open({
+      kind: 'LEDGER',
+      initialName,
+      defaultGroupId,
+      onCreated: (created) => {
+        if (target === 'SALES') {
+          this.defaultSalesLedgerId.set(created.id);
+        } else {
+          this.defaultPurchaseLedgerId.set(created.id);
+        }
+        this.markDirty();
+      },
+    });
+  }
+
+  openInlineLedgerAlter(opt: TypeaheadOption): void {
+    if (!opt.id || opt.id === '__NONE__') return;
+    void this.secondaryModal.openAlter('LEDGER', opt.id);
   }
 
   openInlineBomItemCreate(rowIndex: number, initialName: string): void {
@@ -1565,9 +1912,38 @@ export class StockItemWorkbenchComponent implements OnInit {
     });
   }
 
+  openInlineBomItemAlter(opt: TypeaheadOption): void {
+    if (!opt.id) return;
+    void this.secondaryModal.openAlter('STOCK_ITEM', opt.id);
+  }
+
+  openInlineBomExpenseLedgerCreate(rowIndex: number, initialName: string): void {
+    const defaultGroupId =
+      this.coaStore
+        .groups()
+        .find(
+          (g) =>
+            g.name.toLowerCase() === 'direct expenses' ||
+            g.name.toLowerCase() === 'indirect expenses',
+        )?.id ?? null;
+    void this.secondaryModal.open({
+      kind: 'LEDGER',
+      initialName,
+      defaultGroupId,
+      onCreated: (created) => {
+        const rows = [...this.bomCostRules()];
+        if (rows[rowIndex]) {
+          rows[rowIndex] = { ...rows[rowIndex], ledgerId: created.id };
+          this.bomCostRules.set(rows);
+        }
+      },
+    });
+  }
+
   resetToCreate(): void {
     this.editingId.set(null);
     this.editingVersionNo.set(1);
+    this.confirmDeleteOpen.set(false);
     this.name = '';
     this.aliasCode = '';
     this.partNo = '';
@@ -1604,12 +1980,14 @@ export class StockItemWorkbenchComponent implements OnInit {
     this.openingExpiryDate = '';
     this.pendingBomDraft.set(null);
     this.errorMsg.set(null);
+    this.clearDirty();
     queueMicrotask(() => this.nameInputRef()?.nativeElement.focus());
   }
 
   selectForAlter(item: StockItemMaster): void {
     this.editingId.set(item.id);
     this.editingVersionNo.set(item.versionNo);
+    this.confirmDeleteOpen.set(false);
     this.name = item.name;
     this.aliasCode = item.aliasCode ?? '';
     this.partNo = item.partNo ?? '';
@@ -1627,7 +2005,7 @@ export class StockItemWorkbenchComponent implements OnInit {
     this.marketValuationMethod = item.marketValuationMethod;
     this.standardCost = item.standardCost ?? '';
     this.standardSellingPrice = item.standardSellingPrice ?? '';
-    this.gstApplicability = item.gstApplicability;
+    this.gstApplicability = normalizeStockItemGstApplicability(item.gstApplicability);
     this.gstSupplyType = item.gstSupplyType ?? 'GOODS';
     this.hsnSacCode = item.hsnSacCode ?? '';
     this.gstRatePct = item.gstRatePct ?? '';
@@ -1647,6 +2025,7 @@ export class StockItemWorkbenchComponent implements OnInit {
     this.pendingBomDraft.set(null);
     this.errorMsg.set(null);
     this.savedMsg.set(null);
+    this.clearDirty();
   }
 
   async saveStockItem(): Promise<void> {
@@ -1661,9 +2040,14 @@ export class StockItemWorkbenchComponent implements OnInit {
       this.errorMsg.set('Base Unit (UOM) is required. Press Alt+C in Units to create one.');
       return;
     }
-    if (this.isTobaccoMrpItem() && !this.mrpPerUnit.trim()) {
-      this.errorMsg.set('MRP / Unit is required when Tobacco / Retail Sale Price item is enabled.');
-      return;
+    if (this.isTobaccoMrpItem()) {
+      const mrpDec = ExactDecimal.tryParse(this.mrpPerUnit.trim());
+      if (!mrpDec || !mrpDec.isPositive()) {
+        this.errorMsg.set(
+          'MRP / Unit must be greater than zero when Tobacco / Retail Sale Price item is enabled.',
+        );
+        return;
+      }
     }
     if (this.alternateUomId()) {
       const cleanNum = this.conversionNumerator.trim();
@@ -1714,7 +2098,7 @@ export class StockItemWorkbenchComponent implements OnInit {
         this.maintainInBatches() && this.useExpiryDates && this.openingExpiryDate
           ? this.openingExpiryDate
           : null,
-      gstApplicability: this.gstApplicability,
+      gstApplicability: normalizeStockItemGstApplicability(this.gstApplicability),
       gstSupplyType: this.gstSupplyType,
       hsnSacCode: this.hsnSacCode.trim() || null,
       gstRatePct: this.gstRatePct.trim() || null,
@@ -1738,9 +2122,22 @@ export class StockItemWorkbenchComponent implements OnInit {
           this.editingVersionNo(),
         );
         this.editingVersionNo.set(updated.versionNo);
+        const stagedBom = this.pendingBomDraft();
+        if (stagedBom) {
+          await this.inventoryStore.createBom({
+            ...stagedBom,
+            stockItemId: updated.id,
+          });
+          this.pendingBomDraft.set(null);
+        }
+        this.clearDirty();
         this.savedMsg.set(`Updated Stock Item "${updated.name}".`);
       } else {
         const created = await this.inventoryStore.createStockItem(payload);
+        // Immediately lock onto the persisted Stock Item so if staged BOM save fails,
+        // a retry updates this Stock Item and posts the BOM instead of creating a duplicate item.
+        this.editingId.set(created.id);
+        this.editingVersionNo.set(created.versionNo);
         const stagedBom = this.pendingBomDraft();
         if (stagedBom) {
           await this.inventoryStore.createBom({
@@ -1753,22 +2150,31 @@ export class StockItemWorkbenchComponent implements OnInit {
         this.savedMsg.set(`Created Stock Item "${created.name}".`);
       }
     } catch (err: unknown) {
-      this.errorMsg.set(err instanceof Error ? err.message : 'Unable to save Stock Item.');
+      this.errorMsg.set(extractApiErrorMessage(err, 'Unable to save Stock Item.'));
     } finally {
       this.saving.set(false);
     }
+  }
+
+  requestDeleteStockItem(): void {
+    if (!this.editingId() || this.saving()) return;
+    this.errorMsg.set(null);
+    this.confirmDeleteOpen.set(true);
   }
 
   async deleteCurrent(): Promise<void> {
     const id = this.editingId();
     if (!id || this.saving()) return;
     this.saving.set(true);
+    this.errorMsg.set(null);
     try {
       await this.inventoryStore.deleteStockItem(id);
+      this.confirmDeleteOpen.set(false);
       this.resetToCreate();
       this.savedMsg.set('Deleted Stock Item.');
     } catch (err: unknown) {
-      this.errorMsg.set(err instanceof Error ? err.message : 'Unable to delete Stock Item.');
+      this.confirmDeleteOpen.set(false);
+      this.errorMsg.set(extractApiErrorMessage(err, 'Unable to delete Stock Item.'));
     } finally {
       this.saving.set(false);
     }
@@ -1778,6 +2184,7 @@ export class StockItemWorkbenchComponent implements OnInit {
 
   openBomModal(): void {
     this.bomErrorMsg.set(null);
+    this.bomConfirmDeleteOpen.set(false);
     const existingBoms = this.activeItemBoms();
     if (existingBoms.length > 0) {
       this.loadBomIntoModal(existingBoms[0]);
@@ -1789,7 +2196,7 @@ export class StockItemWorkbenchComponent implements OnInit {
       this.bomComponents.set(
         draft.components.map((c) => ({
           rowKey: this.nextBomRowKey++,
-          componentType: c.componentType ?? 'COMPONENT',
+          componentType: normalizeBomComponentRole(c.componentType),
           stockItemId: c.stockItemId,
           godownId: c.godownId ?? null,
           quantity: c.quantity,
@@ -1811,18 +2218,20 @@ export class StockItemWorkbenchComponent implements OnInit {
   }
 
   closeBomModal(): void {
+    this.bomConfirmDeleteOpen.set(false);
     this.bomModalOpen.set(false);
   }
 
   resetBomModalFields(): void {
     this.editingBomId.set(null);
     this.editingBomVersion.set(1);
+    this.bomConfirmDeleteOpen.set(false);
     this.bomName = this.name.trim() ? `${this.name.trim()} Standard BOM` : 'Standard BOM';
     this.unitOfManufacture = '1';
     this.bomComponents.set([
       {
         rowKey: this.nextBomRowKey++,
-        componentType: 'COMPONENT',
+        componentType: 'RAW_MATERIAL',
         stockItemId: '',
         godownId: null,
         quantity: '1',
@@ -1836,12 +2245,13 @@ export class StockItemWorkbenchComponent implements OnInit {
   loadBomIntoModal(bom: BomMaster): void {
     this.editingBomId.set(bom.id);
     this.editingBomVersion.set(bom.versionNo);
+    this.bomConfirmDeleteOpen.set(false);
     this.bomName = bom.bomName;
     this.unitOfManufacture = bom.unitOfManufacture;
     this.bomComponents.set(
       bom.components.map((c) => ({
         rowKey: this.nextBomRowKey++,
-        componentType: c.componentType ?? 'COMPONENT',
+        componentType: normalizeBomComponentRole(c.componentType),
         stockItemId: c.stockItemId,
         godownId: c.godownId ?? null,
         quantity: c.quantity,
@@ -1859,12 +2269,41 @@ export class StockItemWorkbenchComponent implements OnInit {
     this.bomErrorMsg.set(null);
   }
 
+  requestDeleteBom(): void {
+    if (!this.editingBomId() || this.savingBom()) return;
+    this.bomErrorMsg.set(null);
+    this.bomConfirmDeleteOpen.set(true);
+  }
+
+  async confirmDeleteBom(): Promise<void> {
+    const bomId = this.editingBomId();
+    if (!bomId || this.savingBom()) return;
+    this.savingBom.set(true);
+    this.bomErrorMsg.set(null);
+    try {
+      await this.inventoryStore.deleteBom(bomId);
+      this.bomConfirmDeleteOpen.set(false);
+      const remaining = this.activeItemBoms();
+      if (remaining.length > 0) {
+        this.loadBomIntoModal(remaining[0]);
+      } else {
+        this.resetBomModalFields();
+      }
+      this.savedMsg.set('Deleted BOM.');
+    } catch (err: unknown) {
+      this.bomConfirmDeleteOpen.set(false);
+      this.bomErrorMsg.set(extractApiErrorMessage(err, 'Unable to delete BOM.'));
+    } finally {
+      this.savingBom.set(false);
+    }
+  }
+
   addBomComponentRow(): void {
     this.bomComponents.set([
       ...this.bomComponents(),
       {
         rowKey: this.nextBomRowKey++,
-        componentType: 'COMPONENT',
+        componentType: 'RAW_MATERIAL',
         stockItemId: '',
         godownId: null,
         quantity: '1',
@@ -1906,7 +2345,7 @@ export class StockItemWorkbenchComponent implements OnInit {
       .filter((c) => c.stockItemId && (ExactDecimal.tryParse(c.quantity)?.isPositive() ?? false))
       .map((c) => ({
         stockItemId: c.stockItemId,
-        componentType: c.componentType,
+        componentType: normalizeBomComponentRole(c.componentType),
         godownId: c.godownId,
         quantity: c.quantity.trim(),
         costAllocationPct: c.costAllocationPct.trim() || null,
@@ -1934,6 +2373,7 @@ export class StockItemWorkbenchComponent implements OnInit {
         additionalCostRules: validRules,
       });
       this.bomModalOpen.set(false);
+      this.markDirty();
       this.savedMsg.set(
         `BOM "${cleanBomName}" staged (${validComponents.length} components) — press Ctrl+A to save Stock Item + BOM.`,
       );
@@ -1960,7 +2400,7 @@ export class StockItemWorkbenchComponent implements OnInit {
       }
       this.bomModalOpen.set(false);
     } catch (err: unknown) {
-      this.bomErrorMsg.set(err instanceof Error ? err.message : 'Unable to save BOM.');
+      this.bomErrorMsg.set(extractApiErrorMessage(err, 'Unable to save BOM.'));
     } finally {
       this.savingBom.set(false);
     }

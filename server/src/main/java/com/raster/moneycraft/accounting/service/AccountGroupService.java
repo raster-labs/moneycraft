@@ -23,6 +23,7 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
+import java.util.Objects;
 import java.util.Set;
 import java.util.UUID;
 import org.springframework.beans.factory.annotation.Qualifier;
@@ -357,18 +358,54 @@ public class AccountGroupService {
                 "account group"
             );
 
-            if (before.isSystemGroup() && !before.name().equalsIgnoreCase(spec.name())) {
-                throw new MoneyCraftException(
-                    HttpStatus.UNPROCESSABLE_ENTITY,
-                    "MC-ACC-SYSTEM-GROUP-PROTECTED",
-                    "Predefined System Group Protected",
-                    "Predefined system group '" + before.name() + "' cannot be renamed."
-                );
+            if (before.isSystemGroup()) {
+                if (!before.name().equalsIgnoreCase(spec.name())) {
+                    throw new MoneyCraftException(
+                        HttpStatus.UNPROCESSABLE_ENTITY,
+                        "MC-ACC-SYSTEM-GROUP-PROTECTED",
+                        "Predefined System Group Protected",
+                        "Predefined system group '" + before.name() + "' cannot be renamed."
+                    );
+                }
+                if (!Objects.equals(before.parentGroupId(), spec.parentGroupId())) {
+                    throw new MoneyCraftException(
+                        HttpStatus.UNPROCESSABLE_ENTITY,
+                        "MC-ACC-SYSTEM-GROUP-PROTECTED",
+                        "Predefined System Group Protected",
+                        "Predefined system group '" + before.name() + "' cannot be re-parented."
+                    );
+                }
+                if (request != null
+                    && request.nature() != null
+                    && !request.nature().isBlank()
+                    && !before.nature().equalsIgnoreCase(request.nature().trim())) {
+                    throw new MoneyCraftException(
+                        HttpStatus.UNPROCESSABLE_ENTITY,
+                        "MC-ACC-SYSTEM-GROUP-PROTECTED",
+                        "Predefined System Group Protected",
+                        "Predefined system group '" + before.name() + "' nature cannot be changed."
+                    );
+                }
+                if (request != null
+                    && request.affectsGrossProfit() != null
+                    && request.affectsGrossProfit() != before.affectsGrossProfit()) {
+                    throw new MoneyCraftException(
+                        HttpStatus.UNPROCESSABLE_ENTITY,
+                        "MC-ACC-SYSTEM-GROUP-PROTECTED",
+                        "Predefined System Group Protected",
+                        "Predefined system group '" + before.name() + "' affectsGrossProfit flag cannot be changed."
+                    );
+                }
             }
 
             assertUniqueGroupName(companyId, spec.name(), groupId);
             assertNoGroupCycle(companyId, groupId, spec.parentGroupId());
-            String resolvedNature = resolveNatureForInsertOrUpdate(companyId, spec.parentGroupId(), spec.nature());
+            String resolvedNature = before.isSystemGroup()
+                ? before.nature()
+                : resolveNatureForInsertOrUpdate(companyId, spec.parentGroupId(), spec.nature());
+            boolean resolvedAffectsGrossProfit = before.isSystemGroup()
+                ? before.affectsGrossProfit()
+                : spec.affectsGrossProfit();
             long nextVersion = before.versionNo() + 1L;
 
             businessJdbcTemplate.update(
@@ -396,7 +433,7 @@ public class AccountGroupService {
                 spec.aliasCode(),
                 spec.parentGroupId(),
                 resolvedNature,
-                spec.affectsGrossProfit(),
+                resolvedAffectsGrossProfit,
                 spec.behavesLikeSubledger(),
                 spec.netDebitCreditForReporting(),
                 spec.usedForCalculation(),

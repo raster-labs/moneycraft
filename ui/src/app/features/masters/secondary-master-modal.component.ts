@@ -10,6 +10,7 @@ import {
   viewChild,
 } from '@angular/core';
 import { FormsModule } from '@angular/forms';
+import { extractApiErrorMessage } from '../../core/http/problem-details.interceptor';
 import {
   ActiveModalContextHandle,
   ShortcutCommandRegistry,
@@ -28,23 +29,46 @@ import { CompanyContextStore } from '../../state/company-context.store';
 import { NavigationStackStore } from '../../state/navigation-stack.store';
 import {
   GST_UQC_OPTIONS,
+  GodownMaster,
   STOCK_COSTING_METHOD_OPTIONS,
+  StockCategoryMaster,
   StockCostingMethod,
+  StockGroupMaster,
+  StockItemMaster,
+  UomMaster,
   UomType,
+  normalizeStockItemGstApplicability,
 } from '../inventory/inventory.models';
+import { InventoryService } from '../inventory/inventory.service';
 import { InventoryStore } from '../inventory/inventory.store';
+import { StatutoryService } from '../statutory/statutory.service';
+import { AccountingMastersService } from './accounting-masters.service';
 import { ChartOfAccountsStore } from './chart-of-accounts.store';
 import {
+  AccountGroup,
   AccountNature,
   BalanceSide,
+  CostCategory,
+  CostCentre,
+  CurrencyMaster,
+  Ledger,
   LedgerDutyHead,
   LedgerTaxType,
   PartyRegistrationType,
   TDS_DEDUCTEE_TYPES,
   TDS_NATURE_SECTIONS,
+  VOUCHER_BASE_CATEGORIES,
+  VoucherBaseCategory,
+  VoucherEntryMode,
+  VoucherNumberingMethod,
+  VoucherTypeMaster,
   resolveGroupLineageFlags,
 } from './masters.models';
-import { SecondaryMasterKind, SecondaryMasterModalService } from './secondary-master-modal.service';
+import {
+  SecondaryMasterKind,
+  SecondaryMasterModalService,
+  SecondaryMasterSession,
+} from './secondary-master-modal.service';
 
 @Component({
   selector: 'mc-secondary-master-modal',
@@ -64,6 +88,9 @@ import { SecondaryMasterKind, SecondaryMasterModalService } from './secondary-ma
         class="mc-modal-backdrop mc-secondary-modal-backdrop"
         role="dialog"
         aria-modal="true"
+        data-testid="secondary-master-modal"
+        [attr.data-mode]="session.mode"
+        [attr.data-kind]="session.kind"
         [attr.aria-label]="session.title"
       >
         <form
@@ -73,7 +100,7 @@ import { SecondaryMasterKind, SecondaryMasterModalService } from './secondary-ma
         >
           <div class="mc-modal-header">
             <div class="mc-secondary-header-title">
-              <span>{{ session.title }}</span>
+              <span data-testid="sec-master-title">{{ session.title }}</span>
               <span class="mc-badge mc-badge-jade">Stack {{ navStack.depth() }}/8</span>
             </div>
             <button
@@ -86,6 +113,10 @@ import { SecondaryMasterKind, SecondaryMasterModalService } from './secondary-ma
           </div>
 
           <div class="mc-modal-body mc-secondary-body">
+            @if (loadingAlter()) {
+              <div class="mc-sec-loading-hint">Loading latest master version...</div>
+            }
+
             @if (formError(); as err) {
               <div class="mc-field-error mc-secondary-error-banner" role="alert">{{ err }}</div>
             }
@@ -102,6 +133,7 @@ import { SecondaryMasterKind, SecondaryMasterModalService } from './secondary-ma
                       name="secGroupName"
                       class="mc-input"
                       mcGridCellNav
+                      [readOnly]="alterIsSystem()"
                       [(ngModel)]="groupName"
                       required
                     />
@@ -125,9 +157,10 @@ import { SecondaryMasterKind, SecondaryMasterModalService } from './secondary-ma
                     <mc-typeahead-select
                       inputId="sec-grp-under"
                       listTitle="List of Groups"
-                      [options]="coaStore.parentGroupTypeaheadOptions()"
+                      [options]="availableSecParentGroupOptions()"
                       [selectedId]="groupParentId() ?? '__PRIMARY__'"
                       [allowInlineCreate]="false"
+                      [disabled]="alterIsSystem()"
                       (optionSelected)="onSecGroupParentSelected($event)"
                     />
                   </div>
@@ -140,6 +173,7 @@ import { SecondaryMasterKind, SecondaryMasterModalService } from './secondary-ma
                         name="secGroupNature"
                         class="mc-select"
                         mcGridCellNav
+                        [disabled]="alterIsSystem()"
                         [(ngModel)]="groupNature"
                       >
                         <option value="ASSETS">Assets</option>
@@ -182,6 +216,7 @@ import { SecondaryMasterKind, SecondaryMasterModalService } from './secondary-ma
                       name="secLedgerName"
                       class="mc-input"
                       mcGridCellNav
+                      [readOnly]="alterIsSystem()"
                       [(ngModel)]="ledgerName"
                       required
                     />
@@ -210,8 +245,10 @@ import { SecondaryMasterKind, SecondaryMasterModalService } from './secondary-ma
                       [options]="coaStore.groupTypeaheadOptions()"
                       [selectedId]="ledgerGroupId()"
                       [allowInlineCreate]="true"
+                      [disabled]="alterIsSystem()"
                       (optionSelected)="onSecLedgerGroupSelected($event)"
                       (createRequested)="openNestedGroupCreation($event)"
+                      (alterRequested)="openNestedGroupAlteration($event)"
                     />
                   </div>
 
@@ -293,7 +330,7 @@ import { SecondaryMasterKind, SecondaryMasterModalService } from './secondary-ma
                           class="mc-input mc-code"
                           mcGridCellNav
                           [ngModel]="ledgerGstin()"
-                          (ngModelChange)="ledgerGstin.set($event)"
+                          (ngModelChange)="onSecLedgerGstinChange($event)"
                           [attr.aria-invalid]="ledgerGstin().trim().length > 0 && !secGstinCheck().valid"
                           placeholder="33AABCS9012H1ZM"
                         />
@@ -382,7 +419,7 @@ import { SecondaryMasterKind, SecondaryMasterModalService } from './secondary-ma
                             mcGridCellNav
                             [(ngModel)]="ledgerTdsNatureCode"
                           >
-                            @for (sec of tdsSections; track sec.section) {
+                            @for (sec of tdsSectionOptions(); track sec.section) {
                               <option [value]="sec.section">{{ sec.name }}</option>
                             }
                           </select>
@@ -391,6 +428,41 @@ import { SecondaryMasterKind, SecondaryMasterModalService } from './secondary-ma
                     </div>
                   </div>
                 }
+              }
+
+              @case ('COST_CATEGORY') {
+                <div>
+                  <label class="mc-field-label" for="sec-ccat-name">Cost Category Name</label>
+                  <input
+                    #primaryInput
+                    id="sec-ccat-name"
+                    type="text"
+                    name="secCostCategoryName"
+                    class="mc-input"
+                    mcGridCellNav
+                    [readOnly]="alterIsSystem()"
+                    [(ngModel)]="costCategoryName"
+                    required
+                  />
+                </div>
+                <div class="mc-sec-toggles">
+                  <label class="mc-sec-toggle">
+                    <input
+                      type="checkbox"
+                      name="secCostCatRev"
+                      [(ngModel)]="costCategoryAllocateRevenue"
+                    />
+                    <span>Allocate revenue items</span>
+                  </label>
+                  <label class="mc-sec-toggle">
+                    <input
+                      type="checkbox"
+                      name="secCostCatNonRev"
+                      [(ngModel)]="costCategoryAllocateNonRevenue"
+                    />
+                    <span>Allocate non-revenue items</span>
+                  </label>
+                </div>
               }
 
               @case ('COST_CENTRE') {
@@ -428,8 +500,9 @@ import { SecondaryMasterKind, SecondaryMasterModalService } from './secondary-ma
                       listTitle="List of Cost Categories"
                       [options]="coaStore.costCategoryTypeaheadOptions()"
                       [selectedId]="costCentreCategoryId()"
-                      [allowInlineCreate]="false"
-                      (optionSelected)="costCentreCategoryId.set($event.id)"
+                      [allowInlineCreate]="true"
+                      (optionSelected)="onSecCostCategorySelected($event)"
+                      (createRequested)="openNestedCostCategoryCreation($event)"
                     />
                   </div>
                   <div>
@@ -437,7 +510,7 @@ import { SecondaryMasterKind, SecondaryMasterModalService } from './secondary-ma
                     <mc-typeahead-select
                       inputId="sec-cc-under"
                       listTitle="List of Cost Centres"
-                      [options]="coaStore.costCentreTypeaheadOptions()"
+                      [options]="availableSecParentCostCentreOptions()"
                       [selectedId]="costCentreParentId() ?? '__PRIMARY__'"
                       [allowInlineCreate]="false"
                       (optionSelected)="costCentreParentId.set($event.id === '__PRIMARY__' ? null : $event.id)"
@@ -458,6 +531,7 @@ import { SecondaryMasterKind, SecondaryMasterModalService } from './secondary-ma
                       name="secCurIso"
                       class="mc-input mc-code"
                       mcGridCellNav
+                      [readOnly]="alterIsSystem()"
                       [(ngModel)]="currencyIsoCode"
                       placeholder="USD"
                       required
@@ -502,6 +576,105 @@ import { SecondaryMasterKind, SecondaryMasterModalService } from './secondary-ma
                     placeholder="US Dollar"
                     required
                   />
+                </div>
+              }
+
+              @case ('VOUCHER_TYPE') {
+                <div class="mc-sec-grid-2">
+                  <div>
+                    <label class="mc-field-label" for="sec-vt-name">Voucher Type Name</label>
+                    <input
+                      #primaryInput
+                      id="sec-vt-name"
+                      type="text"
+                      name="secVtName"
+                      class="mc-input"
+                      mcGridCellNav
+                      [readOnly]="alterIsSystem()"
+                      [(ngModel)]="voucherTypeName"
+                      required
+                    />
+                  </div>
+                  <div>
+                    <label class="mc-field-label" for="sec-vt-abbr">Abbreviation</label>
+                    <input
+                      id="sec-vt-abbr"
+                      type="text"
+                      name="secVtAbbr"
+                      class="mc-input mc-code"
+                      mcGridCellNav
+                      [(ngModel)]="voucherTypeAbbreviation"
+                      placeholder="Sls"
+                    />
+                  </div>
+                </div>
+                <div class="mc-sec-grid-3">
+                  <div>
+                    <label class="mc-field-label" for="sec-vt-cat">Base Category</label>
+                    <select
+                      id="sec-vt-cat"
+                      name="secVtCat"
+                      class="mc-select"
+                      mcGridCellNav
+                      [disabled]="alterIsSystem()"
+                      [(ngModel)]="voucherTypeCategory"
+                    >
+                      @for (cat of voucherBaseCategories; track cat.code) {
+                        <option [value]="cat.code">{{ cat.label }}</option>
+                      }
+                    </select>
+                  </div>
+                  <div>
+                    <label class="mc-field-label" for="sec-vt-mode">Default Mode</label>
+                    <select
+                      id="sec-vt-mode"
+                      name="secVtMode"
+                      class="mc-select"
+                      mcGridCellNav
+                      [(ngModel)]="voucherTypeDefaultMode"
+                    >
+                      <option value="SINGLE_ENTRY">Single Entry</option>
+                      <option value="DOUBLE_ENTRY">Double Entry</option>
+                      <option value="ITEM_INVOICE">Item Invoice</option>
+                      <option value="ACCOUNTING_INVOICE">Accounting Invoice</option>
+                      <option value="AS_VOUCHER">As Voucher</option>
+                    </select>
+                  </div>
+                  <div>
+                    <label class="mc-field-label" for="sec-vt-num">Numbering Method</label>
+                    <select
+                      id="sec-vt-num"
+                      name="secVtNum"
+                      class="mc-select"
+                      mcGridCellNav
+                      [(ngModel)]="voucherTypeNumbering"
+                    >
+                      <option value="AUTOMATIC_RETAIN_NUMBERS">Automatic (Retain Numbers)</option>
+                      <option value="AUTOMATIC_MANUAL_OVERRIDE">Automatic (Manual Override)</option>
+                      <option value="AUTOMATIC_RENUMBER">Automatic (Renumber)</option>
+                      <option value="MULTI_USER_AUTO">Multi-User Auto</option>
+                      <option value="MANUAL">Manual</option>
+                      <option value="NONE">None</option>
+                    </select>
+                  </div>
+                </div>
+                <div class="mc-sec-toggles">
+                  <label class="mc-sec-toggle">
+                    <input type="checkbox" name="secVtDup" [(ngModel)]="voucherTypePreventDuplicates" />
+                    <span>Prevent duplicates</span>
+                  </label>
+                  <label class="mc-sec-toggle">
+                    <input type="checkbox" name="secVtEff" [(ngModel)]="voucherTypeUseEffectiveDates" />
+                    <span>Use effective dates</span>
+                  </label>
+                  <label class="mc-sec-toggle">
+                    <input type="checkbox" name="secVtNarr" [(ngModel)]="voucherTypeAllowNarrationPerLedger" />
+                    <span>Narration for each ledger</span>
+                  </label>
+                  <label class="mc-sec-toggle">
+                    <input type="checkbox" name="secVtMfg" [(ngModel)]="voucherTypeIsManufacturingJournal" />
+                    <span>Use as Manufacturing Journal</span>
+                  </label>
                 </div>
               }
 
@@ -589,7 +762,7 @@ import { SecondaryMasterKind, SecondaryMasterModalService } from './secondary-ma
                         mcGridCellNav
                         [(ngModel)]="uomFirstId"
                       >
-                        @for (u of inventoryStore.uoms(); track u.id) {
+                        @for (u of simpleUomsList(); track u.id) {
                           <option [value]="u.id">{{ u.symbol }}</option>
                         }
                       </select>
@@ -615,8 +788,8 @@ import { SecondaryMasterKind, SecondaryMasterModalService } from './secondary-ma
                         mcGridCellNav
                         [(ngModel)]="uomSecondId"
                       >
-                        @for (u of inventoryStore.uoms(); track u.id) {
-                          <option [value]="u.id">{{ u.symbol }}</option>
+                        @for (u of simpleUomsList(); track u.id) {
+                          <option [value]="u.id" [disabled]="u.id === uomFirstId">{{ u.symbol }}</option>
                         }
                       </select>
                     </div>
@@ -635,6 +808,7 @@ import { SecondaryMasterKind, SecondaryMasterModalService } from './secondary-ma
                       name="secGodownName"
                       class="mc-input"
                       mcGridCellNav
+                      [readOnly]="alterIsSystem()"
                       [(ngModel)]="godownName"
                       required
                     />
@@ -656,7 +830,7 @@ import { SecondaryMasterKind, SecondaryMasterModalService } from './secondary-ma
                   <mc-typeahead-select
                     inputId="sec-gd-under"
                     listTitle="List of Godowns"
-                    [options]="inventoryStore.parentGodownOptions()"
+                    [options]="availableSecParentGodownOptions()"
                     [selectedId]="godownParentId() ?? '__PRIMARY__'"
                     [allowInlineCreate]="false"
                     (optionSelected)="godownParentId.set($event.id === '__PRIMARY__' ? null : $event.id)"
@@ -684,7 +858,7 @@ import { SecondaryMasterKind, SecondaryMasterModalService } from './secondary-ma
                     <mc-typeahead-select
                       inputId="sec-sg-under"
                       listTitle="List of Stock Groups"
-                      [options]="inventoryStore.parentStockGroupOptions()"
+                      [options]="availableSecParentStockGroupOptions()"
                       [selectedId]="stockGroupParentId() ?? '__PRIMARY__'"
                       [allowInlineCreate]="false"
                       (optionSelected)="stockGroupParentId.set($event.id === '__PRIMARY__' ? null : $event.id)"
@@ -722,6 +896,46 @@ import { SecondaryMasterKind, SecondaryMasterModalService } from './secondary-ma
                       [(ngModel)]="stockGroupGstRate"
                     />
                   </div>
+                </div>
+              }
+
+              @case ('STOCK_CATEGORY') {
+                <div class="mc-sec-grid-2">
+                  <div>
+                    <label class="mc-field-label" for="sec-sc-name">Stock Category Name</label>
+                    <input
+                      #primaryInput
+                      id="sec-sc-name"
+                      type="text"
+                      name="secScName"
+                      class="mc-input"
+                      mcGridCellNav
+                      [(ngModel)]="stockCategoryName"
+                      required
+                    />
+                  </div>
+                  <div>
+                    <label class="mc-field-label" for="sec-sc-alias">Alias</label>
+                    <input
+                      id="sec-sc-alias"
+                      type="text"
+                      name="secScAlias"
+                      class="mc-input mc-code"
+                      mcGridCellNav
+                      [(ngModel)]="stockCategoryAlias"
+                    />
+                  </div>
+                </div>
+                <div>
+                  <label class="mc-field-label" for="sec-sc-under">Under</label>
+                  <mc-typeahead-select
+                    inputId="sec-sc-under"
+                    listTitle="List of Stock Categories"
+                    [options]="availableSecParentStockCategoryOptions()"
+                    [selectedId]="stockCategoryParentId() ?? '__PRIMARY__'"
+                    [allowInlineCreate]="false"
+                    (optionSelected)="stockCategoryParentId.set($event.id === '__PRIMARY__' ? null : $event.id)"
+                  />
                 </div>
               }
 
@@ -780,6 +994,7 @@ import { SecondaryMasterKind, SecondaryMasterModalService } from './secondary-ma
                       [allowInlineCreate]="true"
                       (optionSelected)="stockItemGroupId.set($event.id === '__PRIMARY__' ? null : $event.id)"
                       (createRequested)="openNestedStockGroupCreation($event)"
+                      (alterRequested)="openNestedStockGroupAlteration($event)"
                     />
                   </div>
                   <div>
@@ -794,6 +1009,7 @@ import { SecondaryMasterKind, SecondaryMasterModalService } from './secondary-ma
                       [allowInlineCreate]="true"
                       (optionSelected)="stockItemBaseUomId.set($event.id)"
                       (createRequested)="openNestedUomCreation($event)"
+                      (alterRequested)="openNestedUomAlteration($event)"
                     />
                   </div>
                 </div>
@@ -855,7 +1071,8 @@ import { SecondaryMasterKind, SecondaryMasterModalService } from './secondary-ma
                 id="sec-master-accept"
                 type="button"
                 class="mc-btn mc-btn-primary"
-                [disabled]="saving() || companyContext.quarantined()"
+                data-testid="sec-master-accept-btn"
+                [disabled]="saving() || loadingAlter() || companyContext.quarantined()"
                 (click)="saveActiveSecondaryMaster()"
               >
                 <mc-icon name="save-document" [size]="16" />
@@ -900,6 +1117,12 @@ import { SecondaryMasterKind, SecondaryMasterModalService } from './secondary-ma
       display: flex;
       flex-direction: column;
       gap: var(--mc-space-3);
+    }
+
+    .mc-sec-loading-hint {
+      font-size: var(--mc-font-size-xs);
+      color: var(--mc-color-slate-600);
+      font-weight: 600;
     }
 
     .mc-secondary-error-banner {
@@ -990,19 +1213,37 @@ export class SecondaryMasterModalComponent {
   readonly companyContext = inject(CompanyContextStore);
   readonly navStack = inject(NavigationStackStore);
 
+  private readonly accountingApi = inject(AccountingMastersService);
+  private readonly inventoryApi = inject(InventoryService);
+  private readonly statutoryService = inject(StatutoryService);
   private readonly shortcutRegistry = inject(ShortcutCommandRegistry);
   private readonly destroyRef = inject(DestroyRef);
 
   private readonly primaryInputRef = viewChild<ElementRef<HTMLInputElement>>('primaryInput');
 
   readonly states = INDIAN_GST_STATES;
-  readonly tdsSections = TDS_NATURE_SECTIONS;
   readonly deducteeTypes = TDS_DEDUCTEE_TYPES;
   readonly uqcOptions = GST_UQC_OPTIONS;
   readonly costingMethods = STOCK_COSTING_METHOD_OPTIONS;
+  readonly voucherBaseCategories = VOUCHER_BASE_CATEGORIES;
 
   readonly saving = signal<boolean>(false);
+  readonly loadingAlter = signal<boolean>(false);
   readonly formError = signal<string | null>(null);
+  readonly alterIsSystem = signal<boolean>(false);
+
+  private alterVersionNo: number | undefined;
+  private alterOriginalGroup: AccountGroup | null = null;
+  private alterOriginalLedger: Ledger | null = null;
+  private alterOriginalCostCategory: CostCategory | null = null;
+  private alterOriginalCostCentre: CostCentre | null = null;
+  private alterOriginalCurrency: CurrencyMaster | null = null;
+  private alterOriginalVoucherType: VoucherTypeMaster | null = null;
+  private alterOriginalUom: UomMaster | null = null;
+  private alterOriginalGodown: GodownMaster | null = null;
+  private alterOriginalStockGroup: StockGroupMaster | null = null;
+  private alterOriginalStockCategory: StockCategoryMaster | null = null;
+  private alterOriginalStockItem: StockItemMaster | null = null;
 
   // Group fields
   groupName = '';
@@ -1028,6 +1269,11 @@ export class SecondaryMasterModalComponent {
   ledgerDutyHead: LedgerDutyHead = 'CGST';
   ledgerTdsNatureCode = '194J';
 
+  // Cost Category fields
+  costCategoryName = '';
+  costCategoryAllocateRevenue = true;
+  costCategoryAllocateNonRevenue = false;
+
   // Cost Centre fields
   costCentreName = '';
   costCentreAlias = '';
@@ -1039,6 +1285,17 @@ export class SecondaryMasterModalComponent {
   currencySymbol = '$';
   currencyFormalName = '';
   currencyDecimalPlaces = 2;
+
+  // Voucher Type fields
+  voucherTypeName = '';
+  voucherTypeAbbreviation = '';
+  voucherTypeCategory: VoucherBaseCategory = 'SALES';
+  voucherTypeDefaultMode: VoucherEntryMode = 'ITEM_INVOICE';
+  voucherTypeNumbering: VoucherNumberingMethod = 'AUTOMATIC_RETAIN_NUMBERS';
+  voucherTypePreventDuplicates = true;
+  voucherTypeUseEffectiveDates = false;
+  voucherTypeAllowNarrationPerLedger = false;
+  voucherTypeIsManufacturingJournal = false;
 
   // UOM fields
   uomType: UomType = 'SIMPLE';
@@ -1062,6 +1319,11 @@ export class SecondaryMasterModalComponent {
   stockGroupHsn = '';
   stockGroupGstRate = '';
 
+  // Stock Category fields
+  stockCategoryName = '';
+  stockCategoryAlias = '';
+  readonly stockCategoryParentId = signal<string | null>(null);
+
   // Stock Item fields
   stockItemName = '';
   stockItemPartNo = '';
@@ -1083,6 +1345,79 @@ export class SecondaryMasterModalComponent {
   readonly secGstinCheck = computed(() =>
     validateGstin(this.ledgerGstin(), this.ledgerStateCode()),
   );
+
+  readonly tdsSectionOptions = computed(() => {
+    const cid = this.companyContext.activeCompany()?.id;
+    const live = this.statutoryService.cachedTdsNaturesFor(cid);
+    if (live.length > 0) {
+      return live
+        .filter((n) => n.active !== false)
+        .map((n) => ({
+          section: n.sectionCode,
+          name: `${n.name || n.description} (${n.sectionCode})`,
+        }));
+    }
+    return TDS_NATURE_SECTIONS.map((s) => ({ section: s.section, name: s.name }));
+  });
+
+  readonly simpleUomsList = computed(() =>
+    this.inventoryStore.uoms().filter((u) => u.uomType === 'SIMPLE'),
+  );
+
+  readonly availableSecParentGroupOptions = computed<readonly TypeaheadOption[]>(() => {
+    const session = this.modalService.activeSession();
+    const excludeId = session?.mode === 'ALTER' && session.kind === 'GROUP' ? session.entityId : null;
+    if (!excludeId) {
+      return this.coaStore.parentGroupTypeaheadOptions();
+    }
+    return this.coaStore.parentGroupTypeaheadOptions().filter((o) => o.id !== excludeId);
+  });
+
+  readonly availableSecParentCostCentreOptions = computed<readonly TypeaheadOption[]>(() => {
+    const catId = this.costCentreCategoryId();
+    const session = this.modalService.activeSession();
+    const excludeId =
+      session?.mode === 'ALTER' && session.kind === 'COST_CENTRE' ? session.entityId : null;
+    const filtered = this.coaStore
+      .costCentres()
+      .filter((cc) => (!catId || cc.costCategoryId === catId) && cc.id !== excludeId)
+      .map<TypeaheadOption>((cc) => ({
+        id: cc.id,
+        label: cc.name,
+        secondaryLabel: cc.costCategoryName ?? 'Cost Centre',
+        codeBadge: cc.aliasCode ?? undefined,
+      }));
+    return [{ id: '__PRIMARY__', label: 'Primary', secondaryLabel: 'Root Cost Centre' }, ...filtered];
+  });
+
+  readonly availableSecParentGodownOptions = computed<readonly TypeaheadOption[]>(() => {
+    const session = this.modalService.activeSession();
+    const excludeId = session?.mode === 'ALTER' && session.kind === 'GODOWN' ? session.entityId : null;
+    if (!excludeId) {
+      return this.inventoryStore.parentGodownOptions();
+    }
+    return this.inventoryStore.parentGodownOptions().filter((o) => o.id !== excludeId);
+  });
+
+  readonly availableSecParentStockGroupOptions = computed<readonly TypeaheadOption[]>(() => {
+    const session = this.modalService.activeSession();
+    const excludeId =
+      session?.mode === 'ALTER' && session.kind === 'STOCK_GROUP' ? session.entityId : null;
+    if (!excludeId) {
+      return this.inventoryStore.parentStockGroupOptions();
+    }
+    return this.inventoryStore.parentStockGroupOptions().filter((o) => o.id !== excludeId);
+  });
+
+  readonly availableSecParentStockCategoryOptions = computed<readonly TypeaheadOption[]>(() => {
+    const session = this.modalService.activeSession();
+    const excludeId =
+      session?.mode === 'ALTER' && session.kind === 'STOCK_CATEGORY' ? session.entityId : null;
+    if (!excludeId) {
+      return this.inventoryStore.parentStockCategoryOptions();
+    }
+    return this.inventoryStore.parentStockCategoryOptions().filter((o) => o.id !== excludeId);
+  });
 
   actionHint(commandId: string, pairSpec: 'S/s' | 'C/c'): string | null {
     return this.shortcutRegistry.effectiveActionHint(
@@ -1124,9 +1459,11 @@ export class SecondaryMasterModalComponent {
               commandId: 'ledger.save',
               label: 'Save',
               letterPair: asciiPair('S/s'),
-              enabledWhen: () => !this.saving() && !this.companyContext.quarantined(),
+              enabledWhen: () =>
+                !this.saving() && !this.loadingAlter() && !this.companyContext.quarantined(),
               permissionRef: 'master.create',
-              effect: 'Persist valid secondary master and return permitted selection to originating cell.',
+              effect:
+                'Persist valid secondary master and return permitted selection to originating cell.',
               normalActivation: () => this.saveActiveSecondaryMaster(),
               iconSemanticId: 'mc.icon.save-document',
               stateTokenRole: 'action.primary',
@@ -1151,7 +1488,12 @@ export class SecondaryMasterModalComponent {
       if (!this.hydratedSessionIds.has(session.sessionId)) {
         this.hydratedSessionIds.add(session.sessionId);
         this.formError.set(null);
-        this.hydrateSessionDefaults(session.kind, session.initialName);
+        this.resetAlterState();
+        if (session.mode === 'ALTER' && session.entityId) {
+          void this.hydrateAlterSession(session);
+        } else {
+          this.hydrateCreateDefaults(session);
+        }
       }
 
       queueMicrotask(() => {
@@ -1162,6 +1504,22 @@ export class SecondaryMasterModalComponent {
         }
       });
     });
+  }
+
+  private resetAlterState(): void {
+    this.alterIsSystem.set(false);
+    this.alterVersionNo = undefined;
+    this.alterOriginalGroup = null;
+    this.alterOriginalLedger = null;
+    this.alterOriginalCostCategory = null;
+    this.alterOriginalCostCentre = null;
+    this.alterOriginalCurrency = null;
+    this.alterOriginalVoucherType = null;
+    this.alterOriginalUom = null;
+    this.alterOriginalGodown = null;
+    this.alterOriginalStockGroup = null;
+    this.alterOriginalStockCategory = null;
+    this.alterOriginalStockItem = null;
   }
 
   private releaseModalContext(): void {
@@ -1195,16 +1553,40 @@ export class SecondaryMasterModalComponent {
     }
   }
 
+  onSecLedgerGstinChange(val: string): void {
+    const clean = (val ?? '').toUpperCase();
+    this.ledgerGstin.set(clean);
+    if (clean.length >= 2) {
+      const prefix = clean.slice(0, 2);
+      if (INDIAN_GST_STATES.some((s) => s.code === prefix)) {
+        this.ledgerStateCode.set(prefix);
+      }
+    }
+  }
+
   onSecTaxTypeChange(nextType: LedgerTaxType): void {
     this.ledgerTaxType.set(nextType);
     if (nextType === 'GST') {
       this.ledgerDutyHead = 'CGST';
     } else if (nextType === 'TDS') {
       this.ledgerDutyHead = 'TDS_SEC';
+      this.ensureLiveTdsNatures();
     } else if (nextType === 'TCS') {
       this.ledgerDutyHead = 'TCS_SEC';
+      this.ensureLiveTdsNatures();
     } else {
       this.ledgerDutyHead = 'OTHERS';
+    }
+  }
+
+  onSecCostCategorySelected(opt: TypeaheadOption): void {
+    this.costCentreCategoryId.set(opt.id);
+    const parentId = this.costCentreParentId();
+    if (parentId) {
+      const parent = this.coaStore.costCentres().find((c) => c.id === parentId);
+      if (parent && parent.costCategoryId !== opt.id) {
+        this.costCentreParentId.set(null);
+      }
     }
   }
 
@@ -1219,6 +1601,23 @@ export class SecondaryMasterModalComponent {
     });
   }
 
+  openNestedGroupAlteration(opt: TypeaheadOption): void {
+    if (opt.id === '__PRIMARY__') return;
+    void this.modalService.openAlter('GROUP', opt.id, (saved) => {
+      this.onSecLedgerGroupSelected({ id: saved.id, label: saved.name });
+    });
+  }
+
+  openNestedCostCategoryCreation(seedText: string): void {
+    void this.modalService.open({
+      kind: 'COST_CATEGORY',
+      initialName: seedText,
+      onCreated: (created) => {
+        this.costCentreCategoryId.set(created.id);
+      },
+    });
+  }
+
   openNestedStockGroupCreation(seedText: string): void {
     void this.modalService.open({
       kind: 'STOCK_GROUP',
@@ -1226,6 +1625,13 @@ export class SecondaryMasterModalComponent {
       onCreated: (created) => {
         this.stockItemGroupId.set(created.id);
       },
+    });
+  }
+
+  openNestedStockGroupAlteration(opt: TypeaheadOption): void {
+    if (opt.id === '__PRIMARY__') return;
+    void this.modalService.openAlter('STOCK_GROUP', opt.id, (saved) => {
+      this.stockItemGroupId.set(saved.id);
     });
   }
 
@@ -1239,11 +1645,28 @@ export class SecondaryMasterModalComponent {
     });
   }
 
-  async saveActiveSecondaryMaster(): Promise<void> {
-    const session = this.modalService.activeSession();
-    if (!session || this.saving()) {
+  openNestedUomAlteration(opt: TypeaheadOption): void {
+    void this.modalService.openAlter('UOM', opt.id, (saved) => {
+      this.stockItemBaseUomId.set(saved.id);
+    });
+  }
+
+  private ensureLiveTdsNatures(): void {
+    const cid = this.companyContext.activeCompany()?.id;
+    if (!cid || this.statutoryService.cachedTdsNaturesFor(cid).length > 0) {
       return;
     }
+    void this.statutoryService.listTdsNatures(cid).catch(() => undefined);
+  }
+
+  async saveActiveSecondaryMaster(): Promise<void> {
+    const session = this.modalService.activeSession();
+    if (!session || this.saving() || this.loadingAlter()) {
+      return;
+    }
+
+    const isAlter = session.mode === 'ALTER' && Boolean(session.entityId);
+    const entityId = session.entityId;
 
     this.formError.set(null);
     this.saving.set(true);
@@ -1259,22 +1682,33 @@ export class SecondaryMasterModalComponent {
           const parent = this.groupParentId()
             ? this.coaStore.groups().find((g) => g.id === this.groupParentId())
             : undefined;
-          const created = await this.coaStore.createGroup({
+          const orig = this.alterOriginalGroup;
+          const payload = {
             name,
             aliasCode: this.groupAlias.trim() || null,
             parentGroupId: this.groupParentId(),
             nature: parent ? parent.nature : this.groupNature,
-            affectsGrossProfit: parent ? parent.affectsGrossProfit : false,
+            affectsGrossProfit: orig
+              ? orig.affectsGrossProfit
+              : parent
+                ? parent.affectsGrossProfit
+                : false,
             behavesLikeSubledger: this.groupBehavesLikeSubledger,
             netDebitCreditForReporting: this.groupNetBalances,
-            usedForCalculation: false,
-            methodToAllocatePurchase: 'NOT_APPLICABLE',
-            defaultGstRatePct: null,
-            defaultHsnSacCode: null,
-          });
+            usedForCalculation: orig?.usedForCalculation ?? false,
+            methodToAllocatePurchase: orig?.methodToAllocatePurchase ?? ('NOT_APPLICABLE' as const),
+            scheduleIiiLineCode: orig?.scheduleIiiLineCode ?? null,
+            defaultGstRatePct: orig?.defaultGstRatePct ?? null,
+            defaultHsnSacCode: orig?.defaultHsnSacCode ?? null,
+            versionNo: this.alterVersionNo,
+          };
+          const saved =
+            isAlter && entityId
+              ? await this.coaStore.updateGroup(entityId, payload, this.alterVersionNo)
+              : await this.coaStore.createGroup(payload);
           this.modalService.completeActiveSession({
-            id: created.id,
-            name: created.name,
+            id: saved.id,
+            name: saved.name,
             kind: 'GROUP',
           });
           return;
@@ -1301,63 +1735,113 @@ export class SecondaryMasterModalComponent {
             }
           }
           const stateInfo = INDIAN_GST_STATES.find((s) => s.code === this.ledgerStateCode());
-          const created = await this.coaStore.createLedger({
+          const orig = this.alterOriginalLedger;
+          const panInput = this.ledgerPan.trim().toUpperCase();
+          const panValue =
+            panInput && !panInput.includes('*')
+              ? panInput
+              : gstinClean.length === 15
+                ? gstinClean.slice(2, 12)
+                : null;
+          const payload = {
             name,
             aliasCode: this.ledgerAlias.trim() || null,
             groupId,
             openingBalance: this.ledgerOpeningBalance || '0.00',
             openingSide: this.ledgerOpeningSide,
-            currencyCode: this.companyContext.activeCompany()?.baseCurrencyCode ?? 'INR',
-            maintainBalancesBillByBill: flags.isPartyGroup ? this.ledgerBillWise : false,
-            defaultCreditPeriodDays: null,
-            checkCreditDaysDuringVoucher: false,
-            creditLimit: null,
-            inventoryValuesAffected: flags.isSalesOrPurchase,
-            costCentresApplicable: false,
-            taxType: flags.isDutiesAndTaxes ? this.ledgerTaxType() : 'NONE',
-            dutyHead: flags.isDutiesAndTaxes ? this.ledgerDutyHead : null,
-            gstApplicability: flags.isSalesOrPurchase ? 'APPLICABLE' : 'UNDEFINED',
-            gstSupplyType: flags.isSalesOrPurchase ? 'GOODS' : null,
-            hsnSacCode: null,
-            gstRatePct: null,
-            cessRatePct: null,
-            appropriateFor: 'NONE',
-            appropriationBasis: null,
-            roundingMethod: 'NONE',
-            roundingLimit: null,
-            partyRegistrationType: flags.isPartyGroup ? this.ledgerRegType : 'UNKNOWN',
-            gstin: flags.isPartyGroup && gstinClean ? gstinClean : null,
-            countryCode: this.companyContext.activeCompany()?.countryCode ?? 'IN',
-            stateCode: flags.isPartyGroup ? this.ledgerStateCode() : null,
-            stateName: flags.isPartyGroup ? (stateInfo?.name ?? null) : null,
-            pincode: null,
-            mailingName: name,
-            mailingAddress: null,
-            pan: flags.isPartyGroup
-              ? this.ledgerPan.trim().toUpperCase() ||
-                (gstinClean.length === 15 ? gstinClean.slice(2, 12) : null)
-              : null,
-            msmeRegistrationType: null,
-            msmeUdyamNo: null,
-            tdsApplicable: flags.isDutiesAndTaxes && this.ledgerTaxType() === 'TDS',
+            currencyCode:
+              orig?.currencyCode ?? this.companyContext.activeCompany()?.baseCurrencyCode ?? 'INR',
+            maintainBalancesBillByBill: flags.isPartyGroup
+              ? this.ledgerBillWise
+              : orig?.maintainBalancesBillByBill ?? false,
+            defaultCreditPeriodDays: orig?.defaultCreditPeriodDays ?? null,
+            checkCreditDaysDuringVoucher: orig?.checkCreditDaysDuringVoucher ?? false,
+            creditLimit: orig?.creditLimit ?? null,
+            inventoryValuesAffected: orig?.inventoryValuesAffected ?? flags.isSalesOrPurchase,
+            costCentresApplicable: orig?.costCentresApplicable ?? false,
+            taxType: flags.isDutiesAndTaxes ? this.ledgerTaxType() : orig?.taxType ?? 'NONE',
+            dutyHead: flags.isDutiesAndTaxes ? this.ledgerDutyHead : orig?.dutyHead ?? null,
+            gstApplicability:
+              orig?.gstApplicability ?? (flags.isSalesOrPurchase ? 'APPLICABLE' : 'UNDEFINED'),
+            gstSupplyType: orig?.gstSupplyType ?? (flags.isSalesOrPurchase ? 'GOODS' : null),
+            hsnSacCode: orig?.hsnSacCode ?? null,
+            gstRatePct: orig?.gstRatePct ?? null,
+            cessRatePct: orig?.cessRatePct ?? null,
+            appropriateFor: orig?.appropriateFor ?? 'NONE',
+            appropriationBasis: orig?.appropriationBasis ?? null,
+            roundingMethod: orig?.roundingMethod ?? 'NONE',
+            roundingLimit: orig?.roundingLimit ?? null,
+            partyRegistrationType: flags.isPartyGroup
+              ? this.ledgerRegType
+              : orig?.partyRegistrationType ?? 'UNKNOWN',
+            gstin: flags.isPartyGroup ? gstinClean || null : orig?.gstin ?? null,
+            countryCode:
+              orig?.countryCode ?? this.companyContext.activeCompany()?.countryCode ?? 'IN',
+            stateCode: flags.isPartyGroup ? this.ledgerStateCode() : orig?.stateCode ?? null,
+            stateName: flags.isPartyGroup ? (stateInfo?.name ?? null) : orig?.stateName ?? null,
+            pincode: orig?.pincode ?? null,
+            mailingName: orig?.mailingName ?? name,
+            mailingAddress: orig?.mailingAddress ?? null,
+            pan: flags.isPartyGroup ? panValue : null,
+            msmeRegistrationType: orig?.msmeRegistrationType ?? null,
+            msmeUdyamNo: orig?.msmeUdyamNo ?? null,
+            tdsApplicable:
+              orig?.tdsApplicable ?? (flags.isDutiesAndTaxes && this.ledgerTaxType() === 'TDS'),
             tdsNatureCode:
               flags.isDutiesAndTaxes &&
               (this.ledgerTaxType() === 'TDS' || this.ledgerTaxType() === 'TCS')
                 ? this.ledgerTdsNatureCode
-                : null,
-            tdsDeducteeType: flags.isPartyGroup ? this.ledgerDeducteeType || null : null,
+                : orig?.tdsNatureCode ?? null,
+            tdsDeducteeType: flags.isPartyGroup
+              ? this.ledgerDeducteeType || null
+              : orig?.tdsDeducteeType ?? null,
+            lowerTdsApplicable: orig?.lowerTdsApplicable ?? false,
+            lowerTdsCertificateNo: orig?.lowerTdsCertificateNo ?? null,
+            lowerTdsRatePct: orig?.lowerTdsRatePct ?? null,
+            lowerTdsValidFrom: orig?.lowerTdsValidFrom ?? null,
+            lowerTdsValidTo: orig?.lowerTdsValidTo ?? null,
+            // Preserve stored encrypted bank details by omitting bank fields on secondary alter
             bankAccountHolder: null,
             bankAccountNumber: null,
             bankIfscCode: null,
             bankName: null,
             bankBranch: null,
             upiId: null,
-            active: true,
-          });
+            active: orig?.active ?? true,
+            versionNo: this.alterVersionNo,
+          };
+          const saved =
+            isAlter && entityId
+              ? await this.coaStore.updateLedger(entityId, payload, this.alterVersionNo)
+              : await this.coaStore.createLedger(payload);
           this.modalService.completeActiveSession({
-            id: created.id,
-            name: created.name,
+            id: saved.id,
+            name: saved.name,
             kind: 'LEDGER',
+          });
+          return;
+        }
+
+        case 'COST_CATEGORY': {
+          const name = this.costCategoryName.trim();
+          if (!name) {
+            this.formError.set('Cost Category Name is required.');
+            return;
+          }
+          const payload = {
+            name,
+            allocateRevenueItems: this.costCategoryAllocateRevenue,
+            allocateNonRevenueItems: this.costCategoryAllocateNonRevenue,
+            versionNo: this.alterVersionNo,
+          };
+          const saved =
+            isAlter && entityId
+              ? await this.coaStore.updateCostCategory(entityId, payload, this.alterVersionNo)
+              : await this.coaStore.createCostCategory(payload);
+          this.modalService.completeActiveSession({
+            id: saved.id,
+            name: saved.name,
+            kind: 'COST_CATEGORY',
           });
           return;
         }
@@ -1369,16 +1853,25 @@ export class SecondaryMasterModalComponent {
             this.formError.set('Cost Centre Name and Cost Category are required.');
             return;
           }
-          const created = await this.coaStore.createCostCentre({
+          if (isAlter && entityId && this.costCentreParentId() === entityId) {
+            this.formError.set('A Cost Centre cannot be its own parent.');
+            return;
+          }
+          const payload = {
             costCategoryId: categoryId,
             parentCostCentreId: this.costCentreParentId(),
             name,
             aliasCode: this.costCentreAlias.trim() || null,
-            active: true,
-          });
+            active: this.alterOriginalCostCentre?.active ?? true,
+            versionNo: this.alterVersionNo,
+          };
+          const saved =
+            isAlter && entityId
+              ? await this.coaStore.updateCostCentre(entityId, payload, this.alterVersionNo)
+              : await this.coaStore.createCostCentre(payload);
           this.modalService.completeActiveSession({
-            id: created.id,
-            name: created.name,
+            id: saved.id,
+            name: saved.name,
             kind: 'COST_CENTRE',
           });
           return;
@@ -1391,20 +1884,67 @@ export class SecondaryMasterModalComponent {
             this.formError.set('3-letter ISO Code and Formal Name are required.');
             return;
           }
-          const created = await this.coaStore.createCurrency({
+          const orig = this.alterOriginalCurrency;
+          const payload = {
             isoCode: iso,
             symbol: this.currencySymbol.trim() || iso,
             formalName: formal,
             decimalPlaces: Math.min(6, Math.max(0, Math.trunc(this.currencyDecimalPlaces))),
-            decimalSymbol: 'cents',
-            showAmountInMillions: false,
-            suffixSymbolToAmount: false,
-            addSpaceBetweenAmountAndSymbol: true,
-          });
+            decimalSymbol: orig?.decimalSymbol ?? 'cents',
+            showAmountInMillions: orig?.showAmountInMillions ?? false,
+            suffixSymbolToAmount: orig?.suffixSymbolToAmount ?? false,
+            addSpaceBetweenAmountAndSymbol: orig?.addSpaceBetweenAmountAndSymbol ?? true,
+            versionNo: this.alterVersionNo,
+          };
+          const saved =
+            isAlter && entityId
+              ? await this.coaStore.updateCurrency(entityId, payload, this.alterVersionNo)
+              : await this.coaStore.createCurrency(payload);
           this.modalService.completeActiveSession({
-            id: created.id,
-            name: `${created.isoCode} — ${created.formalName}`,
+            id: saved.id,
+            name: `${saved.isoCode} — ${saved.formalName}`,
             kind: 'CURRENCY',
+          });
+          return;
+        }
+
+        case 'VOUCHER_TYPE': {
+          const name = this.voucherTypeName.trim();
+          if (!name) {
+            this.formError.set('Voucher Type Name is required.');
+            return;
+          }
+          const orig = this.alterOriginalVoucherType;
+          const catMeta = VOUCHER_BASE_CATEGORIES.find((c) => c.code === this.voucherTypeCategory);
+          const payload = {
+            name,
+            abbreviation: this.voucherTypeAbbreviation.trim() || name.slice(0, 6),
+            baseCategory: this.voucherTypeCategory,
+            parentVoucherTypeId: orig?.parentVoucherTypeId ?? null,
+            postsAccountingEntries: orig?.postsAccountingEntries ?? catMeta?.postsAccounting ?? true,
+            movesInventory: orig?.movesInventory ?? catMeta?.movesInventory ?? false,
+            defaultEntryMode: this.voucherTypeDefaultMode,
+            numberingMethod: this.voucherTypeNumbering,
+            preventDuplicateNumbers: this.voucherTypePreventDuplicates,
+            useEffectiveDates: this.voucherTypeUseEffectiveDates,
+            allowZeroValuedTransactions: orig?.allowZeroValuedTransactions ?? false,
+            makeOptionalByDefault: orig?.makeOptionalByDefault ?? false,
+            allowNarrationPerLedger: this.voucherTypeAllowNarrationPerLedger,
+            printAfterSave: orig?.printAfterSave ?? false,
+            isManufacturingJournal: this.voucherTypeIsManufacturingJournal,
+            approvalPolicy: orig?.approvalPolicy ?? ('SINGLE_STEP' as const),
+            shortcutKey: orig?.shortcutKey ?? null,
+            active: orig?.active ?? true,
+            versionNo: this.alterVersionNo,
+          };
+          const saved =
+            isAlter && entityId
+              ? await this.coaStore.updateVoucherType(entityId, payload, this.alterVersionNo)
+              : await this.coaStore.createVoucherType(payload);
+          this.modalService.completeActiveSession({
+            id: saved.id,
+            name: saved.name,
+            kind: 'VOUCHER_TYPE',
           });
           return;
         }
@@ -1415,11 +1955,17 @@ export class SecondaryMasterModalComponent {
             this.formError.set('Unit Symbol is required.');
             return;
           }
-          if (this.uomType === 'COMPOUND' && (!this.uomFirstId || !this.uomSecondId)) {
-            this.formError.set('Compound UOM requires First Unit and Second Unit.');
-            return;
+          if (this.uomType === 'COMPOUND') {
+            if (!this.uomFirstId || !this.uomSecondId) {
+              this.formError.set('Compound UOM requires First Unit and Second Unit.');
+              return;
+            }
+            if (this.uomFirstId === this.uomSecondId) {
+              this.formError.set('First Unit and Second Unit must be different.');
+              return;
+            }
           }
-          const created = await this.inventoryStore.createUom({
+          const payload = {
             uomType: this.uomType,
             symbol,
             formalName: this.uomType === 'SIMPLE' ? this.uomFormalName.trim() || symbol : null,
@@ -1429,10 +1975,16 @@ export class SecondaryMasterModalComponent {
             conversionFactor:
               this.uomType === 'COMPOUND' ? this.uomConversionFactor.trim() || '1' : null,
             secondUomId: this.uomType === 'COMPOUND' ? this.uomSecondId : null,
-          });
+            active: this.alterOriginalUom?.active ?? true,
+            versionNo: this.alterVersionNo,
+          };
+          const saved =
+            isAlter && entityId
+              ? await this.inventoryStore.updateUom(entityId, payload, this.alterVersionNo)
+              : await this.inventoryStore.createUom(payload);
           this.modalService.completeActiveSession({
-            id: created.id,
-            name: created.symbol,
+            id: saved.id,
+            name: saved.symbol,
             kind: 'UOM',
           });
           return;
@@ -1444,17 +1996,29 @@ export class SecondaryMasterModalComponent {
             this.formError.set('Godown Name is required.');
             return;
           }
-          const created = await this.inventoryStore.createGodown({
+          if (isAlter && entityId && this.godownParentId() === entityId) {
+            this.formError.set('A Godown cannot be its own parent.');
+            return;
+          }
+          const orig = this.alterOriginalGodown;
+          const payload = {
             name,
             aliasCode: this.godownAlias.trim() || null,
             parentGodownId: this.godownParentId(),
-            allowStorageOfMaterials: true,
-            ourStockWithThirdParty: false,
-            thirdPartyStockWithUs: false,
-          });
+            address: orig?.address ?? null,
+            allowStorageOfMaterials: orig?.allowStorageOfMaterials ?? true,
+            ourStockWithThirdParty: orig?.ourStockWithThirdParty ?? false,
+            thirdPartyStockWithUs: orig?.thirdPartyStockWithUs ?? false,
+            active: orig?.active ?? true,
+            versionNo: this.alterVersionNo,
+          };
+          const saved =
+            isAlter && entityId
+              ? await this.inventoryStore.updateGodown(entityId, payload, this.alterVersionNo)
+              : await this.inventoryStore.createGodown(payload);
           this.modalService.completeActiveSession({
-            id: created.id,
-            name: created.name,
+            id: saved.id,
+            name: saved.name,
             kind: 'GODOWN',
           });
           return;
@@ -1466,17 +2030,59 @@ export class SecondaryMasterModalComponent {
             this.formError.set('Stock Group Name is required.');
             return;
           }
-          const created = await this.inventoryStore.createStockGroup({
+          if (isAlter && entityId && this.stockGroupParentId() === entityId) {
+            this.formError.set('A Stock Group cannot be its own parent.');
+            return;
+          }
+          const orig = this.alterOriginalStockGroup;
+          const payload = {
             name,
+            aliasCode: orig?.aliasCode ?? null,
             parentStockGroupId: this.stockGroupParentId(),
             shouldQuantitiesOfItemsBeAdded: this.stockGroupAddQuantities,
             hsnSacCode: this.stockGroupHsn.trim() || null,
             gstRatePct: this.stockGroupGstRate.trim() || null,
-          });
+            active: orig?.active ?? true,
+            versionNo: this.alterVersionNo,
+          };
+          const saved =
+            isAlter && entityId
+              ? await this.inventoryStore.updateStockGroup(entityId, payload, this.alterVersionNo)
+              : await this.inventoryStore.createStockGroup(payload);
           this.modalService.completeActiveSession({
-            id: created.id,
-            name: created.name,
+            id: saved.id,
+            name: saved.name,
             kind: 'STOCK_GROUP',
+          });
+          return;
+        }
+
+        case 'STOCK_CATEGORY': {
+          const name = this.stockCategoryName.trim();
+          if (!name) {
+            this.formError.set('Stock Category Name is required.');
+            return;
+          }
+          if (isAlter && entityId && this.stockCategoryParentId() === entityId) {
+            this.formError.set('A Stock Category cannot be its own parent.');
+            return;
+          }
+          const orig = this.alterOriginalStockCategory;
+          const payload = {
+            name,
+            aliasCode: this.stockCategoryAlias.trim() || null,
+            parentStockCategoryId: this.stockCategoryParentId(),
+            active: orig?.active ?? true,
+            versionNo: this.alterVersionNo,
+          };
+          const saved =
+            isAlter && entityId
+              ? await this.inventoryStore.updateStockCategory(entityId, payload, this.alterVersionNo)
+              : await this.inventoryStore.createStockCategory(payload);
+          this.modalService.completeActiveSession({
+            id: saved.id,
+            name: saved.name,
+            kind: 'STOCK_CATEGORY',
           });
           return;
         }
@@ -1492,25 +2098,55 @@ export class SecondaryMasterModalComponent {
             this.formError.set('Select or create (Alt+C) a Base Unit of Measure.');
             return;
           }
-          const created = await this.inventoryStore.createStockItem({
+          const orig = this.alterOriginalStockItem;
+          const payload = {
             name,
+            aliasCode: orig?.aliasCode ?? null,
             partNo: this.stockItemPartNo.trim() || null,
+            description: orig?.description ?? null,
             stockGroupId: this.stockItemGroupId(),
+            stockCategoryId: orig?.stockCategoryId ?? null,
             baseUomId,
+            alternateUomId: orig?.alternateUomId ?? null,
+            conversionNumerator: orig?.conversionNumerator ?? null,
+            conversionDenominator: orig?.conversionDenominator ?? null,
             maintainInBatches: this.stockItemBatches,
-            trackDateOfMfg: false,
-            useExpiryDates: false,
+            trackDateOfMfg: orig?.trackDateOfMfg ?? false,
+            useExpiryDates: orig?.useExpiryDates ?? false,
             costingMethod: this.stockItemCostingMethod,
-            marketValuationMethod: 'AVG_PRICE',
-            gstApplicability: this.stockItemGstRate.trim() ? 'APPLICABLE' : 'UNDEFINED',
-            gstSupplyType: 'GOODS',
+            marketValuationMethod: orig?.marketValuationMethod ?? ('AVG_PRICE' as const),
+            standardCost: orig?.standardCost ?? null,
+            standardSellingPrice: orig?.standardSellingPrice ?? null,
+            gstApplicability:
+              this.stockItemGstRate.trim()
+                ? ('APPLICABLE' as const)
+                : normalizeStockItemGstApplicability(orig?.gstApplicability),
+            gstSupplyType: orig?.gstSupplyType ?? ('GOODS' as const),
             hsnSacCode: this.stockItemHsn.trim() || null,
             gstRatePct: this.stockItemGstRate.trim() || null,
-            isTobaccoMrpItem: false,
-          });
+            cessRatePct: orig?.cessRatePct ?? null,
+            cessPerUnit: orig?.cessPerUnit ?? null,
+            isTobaccoMrpItem: orig?.isTobaccoMrpItem ?? false,
+            mrpPerUnit: orig?.mrpPerUnit ?? null,
+            defaultSalesLedgerId: orig?.defaultSalesLedgerId ?? null,
+            defaultPurchaseLedgerId: orig?.defaultPurchaseLedgerId ?? null,
+            openingQty: orig?.openingQty ?? undefined,
+            openingRate: orig?.openingRate ?? undefined,
+            openingValue: orig?.openingValue ?? undefined,
+            openingGodownId: orig?.openingGodownId ?? null,
+            openingBatchName: orig?.openingBatchName ?? null,
+            openingMfgDate: orig?.openingMfgDate ?? null,
+            openingExpiryDate: orig?.openingExpiryDate ?? null,
+            active: orig?.active ?? true,
+            versionNo: this.alterVersionNo,
+          };
+          const saved =
+            isAlter && entityId
+              ? await this.inventoryStore.updateStockItem(entityId, payload, this.alterVersionNo)
+              : await this.inventoryStore.createStockItem(payload);
           this.modalService.completeActiveSession({
-            id: created.id,
-            name: created.name,
+            id: saved.id,
+            name: saved.name,
             kind: 'STOCK_ITEM',
           });
           return;
@@ -1518,30 +2154,316 @@ export class SecondaryMasterModalComponent {
       }
     } catch (err: unknown) {
       this.formError.set(
-        err instanceof Error ? err.message : 'Failed to create secondary master.',
+        extractApiErrorMessage(
+          err,
+          isAlter ? 'Failed to update secondary master.' : 'Failed to create secondary master.',
+        ),
       );
     } finally {
       this.saving.set(false);
     }
   }
 
-  private hydrateSessionDefaults(kind: SecondaryMasterKind, initialName: string): void {
-    const session = this.modalService.activeSession();
+  private async hydrateAlterSession(session: SecondaryMasterSession): Promise<void> {
+    const entityId = session.entityId;
+    const cid = this.companyContext.activeCompany()?.id;
+    if (!entityId) {
+      this.hydrateCreateDefaults(session);
+      return;
+    }
+
+    this.ensureStoreForKind(session.kind);
+    // Hydrate immediately from store cache while fetching latest server version
+    this.hydrateFromCacheForAlter(session.kind, entityId);
+
+    if (!cid) {
+      return;
+    }
+
+    this.loadingAlter.set(true);
+    try {
+      switch (session.kind) {
+        case 'GROUP': {
+          const fresh = await this.accountingApi.getAccountGroup(cid, entityId);
+          this.applyGroupForAlter(fresh);
+          break;
+        }
+        case 'LEDGER': {
+          const fresh = await this.accountingApi.getLedger(cid, entityId);
+          this.applyLedgerForAlter(fresh);
+          break;
+        }
+        case 'COST_CATEGORY': {
+          const fresh = await this.accountingApi.getCostCategory(cid, entityId);
+          this.applyCostCategoryForAlter(fresh);
+          break;
+        }
+        case 'COST_CENTRE': {
+          const fresh = await this.accountingApi.getCostCentre(cid, entityId);
+          this.applyCostCentreForAlter(fresh);
+          break;
+        }
+        case 'CURRENCY': {
+          const fresh = await this.accountingApi.getCurrency(cid, entityId);
+          this.applyCurrencyForAlter(fresh);
+          break;
+        }
+        case 'VOUCHER_TYPE': {
+          const fresh = await this.accountingApi.getVoucherType(cid, entityId);
+          this.applyVoucherTypeForAlter(fresh);
+          break;
+        }
+        case 'UOM': {
+          const fresh = await this.inventoryApi.getUom(cid, entityId);
+          this.applyUomForAlter(fresh);
+          break;
+        }
+        case 'GODOWN': {
+          const fresh = await this.inventoryApi.getGodown(cid, entityId);
+          this.applyGodownForAlter(fresh);
+          break;
+        }
+        case 'STOCK_GROUP': {
+          const fresh = await this.inventoryApi.getStockGroup(cid, entityId);
+          this.applyStockGroupForAlter(fresh);
+          break;
+        }
+        case 'STOCK_CATEGORY': {
+          const fresh = await this.inventoryApi.getStockCategory(cid, entityId);
+          this.applyStockCategoryForAlter(fresh);
+          break;
+        }
+        case 'STOCK_ITEM': {
+          const fresh = await this.inventoryApi.getStockItem(cid, entityId);
+          this.applyStockItemForAlter(fresh);
+          break;
+        }
+      }
+    } catch {
+      // Fallback to already-hydrated store cache if offline or cache-only unit test
+    } finally {
+      this.loadingAlter.set(false);
+    }
+  }
+
+  private hydrateFromCacheForAlter(kind: SecondaryMasterKind, entityId: string): void {
+    switch (kind) {
+      case 'GROUP': {
+        const g = this.coaStore.groups().find((item) => item.id === entityId);
+        if (g) this.applyGroupForAlter(g);
+        return;
+      }
+      case 'LEDGER': {
+        const l = this.coaStore.ledgers().find((item) => item.id === entityId);
+        if (l) this.applyLedgerForAlter(l);
+        return;
+      }
+      case 'COST_CATEGORY': {
+        const cc = this.coaStore.costCategories().find((item) => item.id === entityId);
+        if (cc) this.applyCostCategoryForAlter(cc);
+        return;
+      }
+      case 'COST_CENTRE': {
+        const cc = this.coaStore.costCentres().find((item) => item.id === entityId);
+        if (cc) this.applyCostCentreForAlter(cc);
+        return;
+      }
+      case 'CURRENCY': {
+        const cur = this.coaStore.currencies().find((item) => item.id === entityId);
+        if (cur) this.applyCurrencyForAlter(cur);
+        return;
+      }
+      case 'VOUCHER_TYPE': {
+        const vt = this.coaStore.voucherTypes().find((item) => item.id === entityId);
+        if (vt) this.applyVoucherTypeForAlter(vt);
+        return;
+      }
+      case 'UOM': {
+        const u = this.inventoryStore.uoms().find((item) => item.id === entityId);
+        if (u) this.applyUomForAlter(u);
+        return;
+      }
+      case 'GODOWN': {
+        const gd = this.inventoryStore.godowns().find((item) => item.id === entityId);
+        if (gd) this.applyGodownForAlter(gd);
+        return;
+      }
+      case 'STOCK_GROUP': {
+        const sg = this.inventoryStore.stockGroups().find((item) => item.id === entityId);
+        if (sg) this.applyStockGroupForAlter(sg);
+        return;
+      }
+      case 'STOCK_CATEGORY': {
+        const sc = this.inventoryStore.stockCategories().find((item) => item.id === entityId);
+        if (sc) this.applyStockCategoryForAlter(sc);
+        return;
+      }
+      case 'STOCK_ITEM': {
+        const si = this.inventoryStore.stockItems().find((item) => item.id === entityId);
+        if (si) this.applyStockItemForAlter(si);
+        return;
+      }
+    }
+  }
+
+  private applyGroupForAlter(g: AccountGroup): void {
+    this.alterOriginalGroup = g;
+    this.alterVersionNo = g.versionNo;
+    this.alterIsSystem.set(Boolean(g.isSystemGroup));
+    this.groupName = g.name;
+    this.groupAlias = g.aliasCode ?? '';
+    this.groupParentId.set(g.parentGroupId ?? null);
+    this.groupNature = g.nature;
+    this.groupBehavesLikeSubledger = Boolean(g.behavesLikeSubledger);
+    this.groupNetBalances = Boolean(g.netDebitCreditForReporting);
+  }
+
+  private applyLedgerForAlter(l: Ledger): void {
+    this.alterOriginalLedger = l;
+    this.alterVersionNo = l.versionNo;
+    this.alterIsSystem.set(Boolean(l.isSystemLedger));
+    this.ledgerName = l.name;
+    this.ledgerAlias = l.aliasCode ?? '';
+    this.ledgerGroupId.set(l.groupId);
+    this.ledgerOpeningBalance = l.openingBalance || '0.00';
+    this.ledgerOpeningSide = l.openingSide;
+    this.ledgerBillWise = Boolean(l.maintainBalancesBillByBill);
+    this.ledgerStateCode.set(l.stateCode ?? this.companyContext.activeCompany()?.stateCode ?? '33');
+    this.ledgerRegType = l.partyRegistrationType ?? 'REGULAR';
+    this.ledgerGstin.set(l.gstin ?? '');
+    this.ledgerPan = l.panPlainMasked ?? l.panMasked ?? '';
+    this.ledgerDeducteeType = l.tdsDeducteeType ?? '';
+    this.ledgerTaxType.set(l.taxType === 'NONE' ? 'GST' : l.taxType);
+    this.ledgerDutyHead = l.dutyHead ?? 'CGST';
+    this.ledgerTdsNatureCode = l.tdsNatureCode ?? '194J';
+    if (l.taxType === 'TDS' || l.taxType === 'TCS') {
+      this.ensureLiveTdsNatures();
+    }
+  }
+
+  private applyCostCategoryForAlter(cc: CostCategory): void {
+    this.alterOriginalCostCategory = cc;
+    this.alterVersionNo = cc.versionNo;
+    this.alterIsSystem.set(Boolean(cc.isPrimaryCategory));
+    this.costCategoryName = cc.name;
+    this.costCategoryAllocateRevenue = Boolean(cc.allocateRevenueItems);
+    this.costCategoryAllocateNonRevenue = Boolean(cc.allocateNonRevenueItems);
+  }
+
+  private applyCostCentreForAlter(cc: CostCentre): void {
+    this.alterOriginalCostCentre = cc;
+    this.alterVersionNo = cc.versionNo;
+    this.alterIsSystem.set(false);
+    this.costCentreName = cc.name;
+    this.costCentreAlias = cc.aliasCode ?? '';
+    this.costCentreCategoryId.set(cc.costCategoryId);
+    this.costCentreParentId.set(cc.parentCostCentreId ?? null);
+  }
+
+  private applyCurrencyForAlter(cur: CurrencyMaster): void {
+    this.alterOriginalCurrency = cur;
+    this.alterVersionNo = cur.versionNo;
+    this.alterIsSystem.set(Boolean(cur.isBaseCurrency));
+    this.currencyIsoCode = cur.isoCode;
+    this.currencySymbol = cur.symbol;
+    this.currencyFormalName = cur.formalName;
+    this.currencyDecimalPlaces = cur.decimalPlaces;
+  }
+
+  private applyVoucherTypeForAlter(vt: VoucherTypeMaster): void {
+    this.alterOriginalVoucherType = vt;
+    this.alterVersionNo = vt.versionNo;
+    this.alterIsSystem.set(Boolean(vt.isSystemVoucherType));
+    this.voucherTypeName = vt.name;
+    this.voucherTypeAbbreviation = vt.abbreviation;
+    this.voucherTypeCategory = vt.baseCategory;
+    this.voucherTypeDefaultMode = vt.defaultEntryMode;
+    this.voucherTypeNumbering = vt.numberingMethod;
+    this.voucherTypePreventDuplicates = Boolean(vt.preventDuplicateNumbers);
+    this.voucherTypeUseEffectiveDates = Boolean(vt.useEffectiveDates);
+    this.voucherTypeAllowNarrationPerLedger = Boolean(vt.allowNarrationPerLedger);
+    this.voucherTypeIsManufacturingJournal = Boolean(vt.isManufacturingJournal);
+  }
+
+  private applyUomForAlter(u: UomMaster): void {
+    this.alterOriginalUom = u;
+    this.alterVersionNo = u.versionNo;
+    this.alterIsSystem.set(false);
+    this.uomType = u.uomType;
+    this.uomSymbol = u.symbol;
+    this.uomFormalName = u.formalName ?? '';
+    this.uomGstUqcCode = u.gstUqcCode ?? 'NOS';
+    this.uomDecimalPlaces = u.decimalPlaces;
+    this.uomFirstId = u.firstUomId ?? '';
+    this.uomConversionFactor = u.conversionFactor ?? '10';
+    this.uomSecondId = u.secondUomId ?? '';
+  }
+
+  private applyGodownForAlter(gd: GodownMaster): void {
+    this.alterOriginalGodown = gd;
+    this.alterVersionNo = gd.versionNo;
+    this.alterIsSystem.set(Boolean(gd.isSystemGodown));
+    this.godownName = gd.name;
+    this.godownAlias = gd.aliasCode ?? '';
+    this.godownParentId.set(gd.parentGodownId ?? null);
+  }
+
+  private applyStockGroupForAlter(sg: StockGroupMaster): void {
+    this.alterOriginalStockGroup = sg;
+    this.alterVersionNo = sg.versionNo;
+    this.alterIsSystem.set(false);
+    this.stockGroupName = sg.name;
+    this.stockGroupParentId.set(sg.parentStockGroupId ?? null);
+    this.stockGroupAddQuantities = Boolean(sg.shouldQuantitiesOfItemsBeAdded);
+    this.stockGroupHsn = sg.hsnSacCode ?? '';
+    this.stockGroupGstRate = sg.gstRatePct ?? '';
+  }
+
+  private applyStockCategoryForAlter(sc: StockCategoryMaster): void {
+    this.alterOriginalStockCategory = sc;
+    this.alterVersionNo = sc.versionNo;
+    this.alterIsSystem.set(false);
+    this.stockCategoryName = sc.name;
+    this.stockCategoryAlias = sc.aliasCode ?? '';
+    this.stockCategoryParentId.set(sc.parentStockCategoryId ?? null);
+  }
+
+  private applyStockItemForAlter(si: StockItemMaster): void {
+    this.alterOriginalStockItem = si;
+    this.alterVersionNo = si.versionNo;
+    this.alterIsSystem.set(false);
+    this.stockItemName = si.name;
+    this.stockItemPartNo = si.partNo ?? '';
+    this.stockItemCostingMethod = si.costingMethod;
+    this.stockItemGroupId.set(si.stockGroupId ?? null);
+    this.stockItemBaseUomId.set(si.baseUomId);
+    this.stockItemHsn = si.hsnSacCode ?? '';
+    this.stockItemGstRate = si.gstRatePct ?? '';
+    this.stockItemBatches = Boolean(si.maintainInBatches);
+  }
+
+  private ensureStoreForKind(kind: SecondaryMasterKind): void {
     if (
       kind === 'UOM' ||
       kind === 'GODOWN' ||
       kind === 'STOCK_GROUP' ||
+      kind === 'STOCK_CATEGORY' ||
       kind === 'STOCK_ITEM'
     ) {
       void this.inventoryStore.ensureLoaded();
     } else {
       void this.coaStore.ensureAccountingMastersLoaded();
     }
+  }
+
+  private hydrateCreateDefaults(session: SecondaryMasterSession): void {
+    const { kind, initialName } = session;
+    this.ensureStoreForKind(kind);
 
     if (kind === 'GROUP') {
       this.groupName = initialName;
       this.groupAlias = '';
-      this.groupParentId.set(session?.defaultParentGroupId ?? null);
+      this.groupParentId.set(session.defaultParentGroupId ?? null);
       this.groupNature = 'ASSETS';
       this.groupBehavesLikeSubledger = false;
       this.groupNetBalances = false;
@@ -1552,7 +2474,7 @@ export class SecondaryMasterModalComponent {
       this.ledgerName = initialName;
       this.ledgerAlias = '';
       const defaultGrp =
-        session?.defaultGroupId ??
+        session.defaultGroupId ??
         this.coaStore.groups().find((g) => g.name === 'Sundry Debtors')?.id ??
         this.coaStore.groups()[0]?.id ??
         null;
@@ -1571,26 +2493,49 @@ export class SecondaryMasterModalComponent {
       return;
     }
 
+    if (kind === 'COST_CATEGORY') {
+      this.costCategoryName = initialName;
+      this.costCategoryAllocateRevenue = true;
+      this.costCategoryAllocateNonRevenue = false;
+      return;
+    }
+
     if (kind === 'COST_CENTRE') {
-      void this.coaStore.loadCostCentresAndCategories();
+      if (this.coaStore.costCategories().length === 0) {
+        void this.coaStore.loadCostCentresAndCategories();
+      }
       this.costCentreName = initialName;
       this.costCentreAlias = '';
       this.costCentreCategoryId.set(
-        session?.defaultCostCategoryId ?? this.coaStore.costCategories()[0]?.id ?? null,
+        session.defaultCostCategoryId ?? this.coaStore.costCategories()[0]?.id ?? null,
       );
       this.costCentreParentId.set(null);
       return;
     }
 
+    if (kind === 'VOUCHER_TYPE') {
+      this.voucherTypeName = initialName;
+      this.voucherTypeAbbreviation = initialName.trim().slice(0, 6);
+      this.voucherTypeCategory = 'SALES';
+      this.voucherTypeDefaultMode = 'ITEM_INVOICE';
+      this.voucherTypeNumbering = 'AUTOMATIC_RETAIN_NUMBERS';
+      this.voucherTypePreventDuplicates = true;
+      this.voucherTypeUseEffectiveDates = false;
+      this.voucherTypeAllowNarrationPerLedger = false;
+      this.voucherTypeIsManufacturingJournal = false;
+      return;
+    }
+
     if (kind === 'UOM') {
+      const simples = this.simpleUomsList();
       this.uomType = 'SIMPLE';
       this.uomSymbol = initialName.trim() || 'NOS';
       this.uomFormalName = '';
       this.uomGstUqcCode = 'NOS';
       this.uomDecimalPlaces = 0;
-      this.uomFirstId = this.inventoryStore.uoms()[0]?.id ?? '';
+      this.uomFirstId = simples[0]?.id ?? '';
       this.uomConversionFactor = '10';
-      this.uomSecondId = this.inventoryStore.uoms()[0]?.id ?? '';
+      this.uomSecondId = simples[1]?.id ?? simples[0]?.id ?? '';
       return;
     }
 
@@ -1610,13 +2555,20 @@ export class SecondaryMasterModalComponent {
       return;
     }
 
+    if (kind === 'STOCK_CATEGORY') {
+      this.stockCategoryName = initialName;
+      this.stockCategoryAlias = '';
+      this.stockCategoryParentId.set(null);
+      return;
+    }
+
     if (kind === 'STOCK_ITEM') {
       this.stockItemName = initialName;
       this.stockItemPartNo = '';
       this.stockItemCostingMethod = 'AVG_COST';
-      this.stockItemGroupId.set(session?.defaultStockGroupId ?? null);
+      this.stockItemGroupId.set(session.defaultStockGroupId ?? null);
       this.stockItemBaseUomId.set(
-        session?.defaultBaseUomId ?? this.inventoryStore.uoms()[0]?.id ?? null,
+        session.defaultBaseUomId ?? this.inventoryStore.uoms()[0]?.id ?? null,
       );
       this.stockItemHsn = '';
       this.stockItemGstRate = '';
@@ -1624,9 +2576,9 @@ export class SecondaryMasterModalComponent {
       return;
     }
 
-    this.currencyIsoCode = initialName.slice(0, 3).toUpperCase();
+    this.currencyIsoCode = initialName.trim().slice(0, 3).toUpperCase();
     this.currencySymbol = '$';
-    this.currencyFormalName = initialName.length > 3 ? initialName : '';
+    this.currencyFormalName = '';
     this.currencyDecimalPlaces = 2;
   }
 }

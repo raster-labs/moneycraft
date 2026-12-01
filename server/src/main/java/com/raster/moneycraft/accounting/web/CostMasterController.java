@@ -41,10 +41,11 @@ public class CostMasterController {
 
     @GetMapping("/cost-categories")
     public List<CostMasterDtos.CostCategoryResponse> listCostCategories(
-        @PathVariable("companyId") UUID companyId
+        @PathVariable("companyId") UUID companyId,
+        @RequestParam(value = "includeInactive", required = false, defaultValue = "false") boolean includeInactive
     ) {
         MoneyCraftPrincipal principal = rbacGuard.requireAuthenticatedPrincipal();
-        return costCentreService.listCostCategories(principal, companyId);
+        return costCentreService.listCostCategories(principal, companyId, includeInactive);
     }
 
     @PostMapping("/cost-categories")
@@ -59,6 +60,19 @@ public class CostMasterController {
             .created(URI.create("/api/v1/companies/" + companyId + "/cost-categories/" + created.id()))
             .eTag("\"v" + created.versionNo() + "\"")
             .body(created);
+    }
+
+    @GetMapping("/cost-categories/{categoryId}")
+    public ResponseEntity<CostMasterDtos.CostCategoryResponse> getCostCategory(
+        @PathVariable("companyId") UUID companyId,
+        @PathVariable("categoryId") UUID categoryId
+    ) {
+        MoneyCraftPrincipal principal = rbacGuard.requireAuthenticatedPrincipal();
+        CostMasterDtos.CostCategoryResponse category =
+            costCentreService.getCostCategory(principal, companyId, categoryId);
+        return ResponseEntity.ok()
+            .eTag("\"v" + category.versionNo() + "\"")
+            .body(category);
     }
 
     @PutMapping("/cost-categories/{categoryId}")
@@ -76,13 +90,24 @@ public class CostMasterController {
             .body(updated);
     }
 
+    @DeleteMapping("/cost-categories/{categoryId}")
+    public ResponseEntity<Void> deleteCostCategory(
+        @PathVariable("companyId") UUID companyId,
+        @PathVariable("categoryId") UUID categoryId
+    ) {
+        MoneyCraftPrincipal actor = rbacGuard.requireAuthenticatedPrincipal();
+        costCentreService.deleteCostCategory(actor, companyId, categoryId);
+        return ResponseEntity.noContent().build();
+    }
+
     @GetMapping("/cost-centres")
     public List<CostMasterDtos.CostCentreResponse> listCostCentres(
         @PathVariable("companyId") UUID companyId,
-        @RequestParam(value = "categoryId", required = false) UUID categoryId
+        @RequestParam(value = "categoryId", required = false) UUID categoryId,
+        @RequestParam(value = "includeInactive", required = false, defaultValue = "false") boolean includeInactive
     ) {
         MoneyCraftPrincipal principal = rbacGuard.requireAuthenticatedPrincipal();
-        return costCentreService.listCostCentres(principal, companyId, categoryId);
+        return costCentreService.listCostCentres(principal, companyId, categoryId, includeInactive);
     }
 
     @PostMapping("/cost-centres")

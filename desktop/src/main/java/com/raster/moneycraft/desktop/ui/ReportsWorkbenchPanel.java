@@ -46,6 +46,8 @@ public final class ReportsWorkbenchPanel extends JPanel {
     private final Supplier<DesktopSessionCoordinator> coordinatorSupplier;
 
     private String currentRoute = "REPORT:BALANCE_SHEET";
+    private String editLogEntityType;
+    private UUID editLogEntityId;
 
     public ReportsWorkbenchPanel(
         BrandSwingTheme theme,
@@ -744,12 +746,21 @@ public final class ReportsWorkbenchPanel extends JPanel {
                 null
             );
         } else if ("AUDIT:EDIT_LOG".equals(route)) {
-            UUID targetEntityId = coordinator.activeVoucherId()
-                .orElse(UUID.fromString("fb3a3957-f63e-4cd7-9b12-64eb27b7e1b5"));
+            String resolvedType = editLogEntityType != null && !editLogEntityType.isBlank()
+                ? editLogEntityType
+                : "VOUCHER";
+            UUID targetEntityId = editLogEntityId != null
+                ? editLogEntityId
+                : coordinator.activeVoucherId().orElse(null);
+            if (targetEntityId == null) {
+                tableModel.setRowCount(0);
+                statusBannerLabel.setText("Select a master or voucher to inspect its MCA Edit Log [Alt+Q]");
+                return;
+            }
             DesktopApiClient.deliverOnEdtIfCurrent(
                 epochGuard,
                 snap,
-                api.getEditLogVersions(companyId, "VOUCHER", targetEntityId),
+                api.getEditLogVersions(companyId, resolvedType, targetEntityId),
                 this::populateEditLogVersions,
                 err -> statusBannerLabel.setText("Failed loading MCA Edit Log: " + err.getMessage()),
                 null
@@ -962,6 +973,19 @@ public final class ReportsWorkbenchPanel extends JPanel {
             safeAmountText(query.closingRate()),
             safeAmountText(query.closingValue())
         });
+    }
+
+    public void setEditLogTarget(String entityType, UUID entityId) {
+        this.editLogEntityType = entityType;
+        this.editLogEntityId = entityId;
+    }
+
+    public String editLogEntityType() {
+        return editLogEntityType;
+    }
+
+    public UUID editLogEntityId() {
+        return editLogEntityId;
     }
 
     public void populateEditLogVersions(JsonNode versionsNode) {

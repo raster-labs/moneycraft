@@ -4,6 +4,7 @@ import {
   DestroyRef,
   ElementRef,
   OnInit,
+  computed,
   effect,
   inject,
   input,
@@ -12,12 +13,19 @@ import {
 } from '@angular/core';
 import { FormsModule } from '@angular/forms';
 import { ActivatedRoute, RouterLink } from '@angular/router';
+import { extractApiErrorMessage } from '../../core/http/problem-details.interceptor';
 import { ShortcutCommandRegistry } from '../../core/keyboard/shortcut-command.registry';
 import { CodeBadgeComponent } from '../../shared/components/code-badge/code-badge.component';
-import { TypeaheadSelectComponent } from '../../shared/components/typeahead-select/typeahead-select.component';
+import {
+  TypeaheadOption,
+  TypeaheadSelectComponent,
+} from '../../shared/components/typeahead-select/typeahead-select.component';
 import { GridCellNavDirective } from '../../shared/directives/grid-cell-nav.directive';
 import { CompanyContextStore } from '../../state/company-context.store';
+import { EditorDraftCoordinatorService } from '../../state/editor-draft-coordinator.service';
 import { NavigationStackStore } from '../../state/navigation-stack.store';
+import { SecondaryMasterModalService } from '../masters/secondary-master-modal.service';
+import { EditLogModalService } from '../statutory/edit-log-modal.service';
 import { StockCategoryMaster, StockGroupMaster } from './inventory.models';
 import { InventoryStore } from './inventory.store';
 
@@ -107,23 +115,56 @@ import { InventoryStore } from './inventory.store';
       <!-- Right Creation / Alteration Form -->
       <section class="mc-card mc-inv-form-card" aria-label="Stock Group or Category Form">
         <header class="mc-inv-card-head">
-          <span>
+          <span data-testid="sg-form-heading">
             @if (activeTab() === 'GROUPS') {
               {{ editingGroupId() ? 'Stock Group Alteration' : 'Stock Group Creation' }}
             } @else {
               {{ editingCategoryId() ? 'Stock Category Alteration' : 'Stock Category Creation' }}
             }
           </span>
-          @if (!embeddedOverlay()) {
-            <a routerLink="/app/masters" class="mc-btn">Masters Hub</a>
-          }
+          <div class="mc-inv-head-btns">
+            @if (hasEditingEntity()) {
+              <button
+                type="button"
+                class="mc-btn"
+                data-testid="sg-edit-log-btn"
+                (click)="openActiveEditLog()"
+              >
+                Edit Log (<span class="mc-key-alt">Q</span>)
+              </button>
+            }
+            @if (!embeddedOverlay()) {
+              <a routerLink="/app/masters" class="mc-btn">Masters Hub</a>
+            }
+          </div>
         </header>
 
         @if (errorMsg(); as err) {
-          <div class="mc-inv-banner mc-inv-banner-err" role="alert">{{ err }}</div>
+          <div class="mc-inv-banner mc-inv-banner-err" data-testid="sg-error" role="alert">{{ err }}</div>
         }
         @if (savedMsg(); as ok) {
-          <div class="mc-inv-banner mc-inv-banner-ok" role="status">{{ ok }}</div>
+          <div class="mc-inv-banner mc-inv-banner-ok" data-testid="sg-status" role="status">{{ ok }}</div>
+        }
+        @if (confirmDeleteOpen()) {
+          <div class="mc-inv-confirm-bar" data-testid="sg-delete-confirm" role="alertdialog">
+            <span>
+              Delete {{ activeTab() === 'GROUPS' ? 'Stock Group' : 'Stock Category' }}
+              <strong>{{ activeTab() === 'GROUPS' ? groupName : categoryName }}</strong>?
+            </span>
+            <div class="mc-inv-head-btns">
+              <button
+                type="button"
+                class="mc-btn mc-btn-danger"
+                data-testid="sg-confirm-delete-yes"
+                (click)="confirmDeleteActive()"
+              >
+                Confirm Delete
+              </button>
+              <button type="button" class="mc-btn" (click)="confirmDeleteOpen.set(false)">
+                Cancel
+              </button>
+            </div>
+          </div>
         }
 
         @if (activeTab() === 'GROUPS') {
@@ -139,6 +180,7 @@ import { InventoryStore } from './inventory.store';
                   class="mc-input"
                   mcGridCellNav
                   [(ngModel)]="groupName"
+                  (ngModelChange)="markDirty()"
                   required
                 />
               </div>
@@ -151,6 +193,7 @@ import { InventoryStore } from './inventory.store';
                   class="mc-input mc-code"
                   mcGridCellNav
                   [(ngModel)]="groupAlias"
+                  (ngModelChange)="markDirty()"
                 />
               </div>
             </div>
@@ -161,10 +204,11 @@ import { InventoryStore } from './inventory.store';
                 <mc-typeahead-select
                   inputId="sg-under"
                   listTitle="List of Stock Groups"
-                  [options]="inventoryStore.parentStockGroupOptions()"
+                  [options]="availableParentGroupOptions()"
                   [selectedId]="parentStockGroupId() ?? '__PRIMARY__'"
                   [allowInlineCreate]="false"
-                  (optionSelected)="parentStockGroupId.set($event.id === '__PRIMARY__' ? null : $event.id)"
+                  (optionSelected)="parentStockGroupId.set($event.id === '__PRIMARY__' ? null : $event.id); markDirty()"
+                  (alterRequested)="openParentGroupAlter($event)"
                 />
               </div>
               <label class="mc-inv-check-card">
@@ -172,6 +216,7 @@ import { InventoryStore } from './inventory.store';
                   type="checkbox"
                   name="shouldQuantitiesOfItemsBeAdded"
                   [(ngModel)]="shouldQuantitiesOfItemsBeAdded"
+                  (ngModelChange)="markDirty()"
                 />
                 <span>Should quantities of items be added</span>
               </label>
@@ -187,6 +232,7 @@ import { InventoryStore } from './inventory.store';
                   class="mc-input mc-code"
                   mcGridCellNav
                   [(ngModel)]="hsnSacCode"
+                  (ngModelChange)="markDirty()"
                   placeholder="9018"
                 />
               </div>
@@ -199,6 +245,7 @@ import { InventoryStore } from './inventory.store';
                   class="mc-input mc-amount"
                   mcGridCellNav
                   [(ngModel)]="gstRatePct"
+                  (ngModelChange)="markDirty()"
                   placeholder="12"
                 />
               </div>
@@ -211,13 +258,28 @@ import { InventoryStore } from './inventory.store';
                   class="mc-input mc-amount"
                   mcGridCellNav
                   [(ngModel)]="cessRatePct"
+                  (ngModelChange)="markDirty()"
                   placeholder="0"
                 />
               </div>
             </div>
 
             <footer class="mc-inv-footer">
-              <span class="mc-inv-hint">6-Tier GST Inheritance: Stock Group feeds child Stock Items</span>
+              <div>
+                @if (editingGroupId()) {
+                  <button
+                    type="button"
+                    class="mc-btn mc-btn-danger"
+                    data-testid="delete-stock-group-btn"
+                    [disabled]="saving() || companyContext.quarantined()"
+                    (click)="requestDeleteActive()"
+                  >
+                    <span class="mc-key-alt">D</span>: Delete
+                  </button>
+                } @else {
+                  <span class="mc-inv-hint">6-Tier GST Inheritance: Stock Group feeds child Stock Items</span>
+                }
+              </div>
               <button
                 type="button"
                 class="mc-btn mc-btn-primary"
@@ -242,6 +304,7 @@ import { InventoryStore } from './inventory.store';
                   class="mc-input"
                   mcGridCellNav
                   [(ngModel)]="categoryName"
+                  (ngModelChange)="markDirty()"
                   required
                 />
               </div>
@@ -254,6 +317,7 @@ import { InventoryStore } from './inventory.store';
                   class="mc-input mc-code"
                   mcGridCellNav
                   [(ngModel)]="categoryAlias"
+                  (ngModelChange)="markDirty()"
                 />
               </div>
             </div>
@@ -263,18 +327,34 @@ import { InventoryStore } from './inventory.store';
               <mc-typeahead-select
                 inputId="sc-under"
                 listTitle="List of Stock Categories"
-                [options]="inventoryStore.parentStockCategoryOptions()"
+                [options]="availableParentCategoryOptions()"
                 [selectedId]="parentStockCategoryId() ?? '__PRIMARY__'"
                 [allowInlineCreate]="false"
-                (optionSelected)="parentStockCategoryId.set($event.id === '__PRIMARY__' ? null : $event.id)"
+                (optionSelected)="parentStockCategoryId.set($event.id === '__PRIMARY__' ? null : $event.id); markDirty()"
+                (alterRequested)="openParentCategoryAlter($event)"
               />
             </div>
 
             <footer class="mc-inv-footer">
-              <span class="mc-inv-hint">Parallel Stock Category reporting dimension</span>
+              <div>
+                @if (editingCategoryId()) {
+                  <button
+                    type="button"
+                    class="mc-btn mc-btn-danger"
+                    data-testid="delete-stock-category-btn"
+                    [disabled]="saving() || companyContext.quarantined()"
+                    (click)="requestDeleteActive()"
+                  >
+                    <span class="mc-key-alt">D</span>: Delete
+                  </button>
+                } @else {
+                  <span class="mc-inv-hint">Parallel Stock Category reporting dimension</span>
+                }
+              </div>
               <button
                 type="button"
                 class="mc-btn mc-btn-primary"
+                data-testid="stock-category-save-btn"
                 [disabled]="saving() || companyContext.quarantined()"
                 (click)="saveActiveForm()"
               >
@@ -308,6 +388,12 @@ import { InventoryStore } from './inventory.store';
       justify-content: space-between;
       align-items: center;
       font-weight: 700;
+      gap: var(--mc-space-2);
+    }
+
+    .mc-inv-head-btns {
+      display: flex;
+      align-items: center;
       gap: var(--mc-space-2);
     }
 
@@ -391,6 +477,20 @@ import { InventoryStore } from './inventory.store';
       border: 1px solid var(--mc-color-teal-100);
     }
 
+    .mc-inv-confirm-bar {
+      margin: var(--mc-space-3) var(--mc-space-4) 0;
+      padding: var(--mc-space-2) var(--mc-space-3);
+      background: #fff5f5;
+      border: 1px solid var(--mc-color-danger-600);
+      border-radius: var(--mc-radius-xs);
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      font-size: var(--mc-font-size-xs);
+      font-weight: 600;
+      color: #8f1d1d;
+    }
+
     .mc-inv-form {
       padding: var(--mc-space-4);
       display: flex;
@@ -445,6 +545,9 @@ export class StockGroupWorkbenchComponent implements OnInit {
   readonly companyContext = inject(CompanyContextStore);
   private readonly route = inject(ActivatedRoute);
   private readonly shortcutRegistry = inject(ShortcutCommandRegistry);
+  private readonly secondaryModal = inject(SecondaryMasterModalService);
+  private readonly editLogModal = inject(EditLogModalService);
+  private readonly draftCoordinator = inject(EditorDraftCoordinatorService);
   private readonly navStack = inject(NavigationStackStore);
   private readonly destroyRef = inject(DestroyRef);
 
@@ -456,6 +559,7 @@ export class StockGroupWorkbenchComponent implements OnInit {
   readonly editingVersionNo = signal<number>(1);
   readonly parentStockGroupId = signal<string | null>(null);
   readonly parentStockCategoryId = signal<string | null>(null);
+  readonly confirmDeleteOpen = signal<boolean>(false);
   readonly saving = signal<boolean>(false);
   readonly errorMsg = signal<string | null>(null);
   readonly savedMsg = signal<string | null>(null);
@@ -470,6 +574,52 @@ export class StockGroupWorkbenchComponent implements OnInit {
   categoryName = '';
   categoryAlias = '';
 
+  readonly hasEditingEntity = computed(() =>
+    this.activeTab() === 'GROUPS'
+      ? Boolean(this.editingGroupId())
+      : Boolean(this.editingCategoryId()),
+  );
+
+  readonly availableParentGroupOptions = computed<readonly TypeaheadOption[]>(() => {
+    const editingId = this.editingGroupId();
+    if (!editingId) return this.inventoryStore.parentStockGroupOptions();
+    const all = this.inventoryStore.stockGroups();
+    const excluded = new Set<string>([editingId]);
+    let added = true;
+    while (added) {
+      added = false;
+      for (const item of all) {
+        if (item.parentStockGroupId && excluded.has(item.parentStockGroupId) && !excluded.has(item.id)) {
+          excluded.add(item.id);
+          added = true;
+        }
+      }
+    }
+    return this.inventoryStore.parentStockGroupOptions().filter((o) => !excluded.has(o.id));
+  });
+
+  readonly availableParentCategoryOptions = computed<readonly TypeaheadOption[]>(() => {
+    const editingId = this.editingCategoryId();
+    if (!editingId) return this.inventoryStore.parentStockCategoryOptions();
+    const all = this.inventoryStore.stockCategories();
+    const excluded = new Set<string>([editingId]);
+    let added = true;
+    while (added) {
+      added = false;
+      for (const item of all) {
+        if (
+          item.parentStockCategoryId &&
+          excluded.has(item.parentStockCategoryId) &&
+          !excluded.has(item.id)
+        ) {
+          excluded.add(item.id);
+          added = true;
+        }
+      }
+    }
+    return this.inventoryStore.parentStockCategoryOptions().filter((o) => !excluded.has(o.id));
+  });
+
   constructor() {
     effect(() => {
       const cid = this.companyContext.activeCompany()?.id;
@@ -477,21 +627,129 @@ export class StockGroupWorkbenchComponent implements OnInit {
     });
   }
 
-  ngOnInit(): void {
-    void this.inventoryStore.ensureLoaded();
-    if (this.route.snapshot.queryParamMap.get('tab') === 'categories') {
+  async ngOnInit(): Promise<void> {
+    const scope = this.embeddedOverlay() ? 'MODAL' : 'SCREEN';
+    const isTop = (): boolean =>
+      !this.secondaryModal.isOpen() &&
+      !this.editLogModal.isOpen() &&
+      (!this.navStack.hasOverlays() || this.embeddedOverlay());
+
+    const disposers = [
+      this.shortcutRegistry.bindHandler(
+        'screen.accept',
+        scope,
+        () => {
+          void this.saveActiveForm();
+        },
+        isTop,
+      ),
+      this.shortcutRegistry.bindHandler(
+        'register.deleteVoucher',
+        scope,
+        () => {
+          this.requestDeleteActive();
+        },
+        () => isTop() && this.hasEditingEntity(),
+      ),
+      this.shortcutRegistry.bindHandler(
+        'audit.editLog',
+        scope,
+        () => {
+          this.openActiveEditLog();
+        },
+        () => isTop() && this.hasEditingEntity(),
+      ),
+      this.draftCoordinator.registerAsyncDraftSaver(async () => {
+        await this.saveActiveForm();
+        return !this.errorMsg();
+      }),
+    ];
+
+    let initialized = false;
+    const qpSub = this.route.queryParamMap.subscribe((qpm) => {
+      if (!initialized) return;
+      this.applyRouteParams(qpm.get('mode'), qpm.get('tab'), qpm.get('id'));
+    });
+
+    this.destroyRef.onDestroy(() => {
+      qpSub.unsubscribe();
+      for (const d of disposers) d();
+      this.companyContext.setHasUnsavedDraft(false);
+    });
+
+    await this.inventoryStore.ensureLoaded();
+    initialized = true;
+    const qpm = this.route.snapshot.queryParamMap;
+    this.applyRouteParams(qpm.get('mode'), qpm.get('tab'), qpm.get('id'));
+  }
+
+  private applyRouteParams(mode: string | null, tab: string | null, id: string | null): void {
+    if (tab === 'categories') {
       this.activeTab.set('CATEGORIES');
+      const cats = this.inventoryStore.stockCategories();
+      if (id) {
+        const found = cats.find((c) => c.id === id);
+        if (found) {
+          this.selectCategory(found);
+          return;
+        }
+      }
+      if (mode === 'alter' && cats.length > 0) {
+        this.selectCategory(cats[0]);
+        return;
+      }
+      this.resetToCreate();
+      return;
     }
 
-    const dispose = this.shortcutRegistry.bindHandler(
-      'screen.accept',
-      'SCREEN',
-      () => {
-        void this.saveActiveForm();
-      },
-      () => !this.navStack.hasOverlays() || this.embeddedOverlay(),
-    );
-    this.destroyRef.onDestroy(dispose);
+    this.activeTab.set('GROUPS');
+    const grps = this.inventoryStore.stockGroups();
+    if (id) {
+      const found = grps.find((g) => g.id === id);
+      if (found) {
+        this.selectGroup(found);
+        return;
+      }
+    }
+    if (mode === 'alter' && grps.length > 0) {
+      this.selectGroup(grps[0]);
+      return;
+    }
+    this.resetToCreate();
+  }
+
+  markDirty(): void {
+    this.companyContext.setHasUnsavedDraft(true);
+  }
+
+  openParentGroupAlter(opt: TypeaheadOption): void {
+    if (opt.id === '__PRIMARY__') return;
+    void this.secondaryModal.openAlter('STOCK_GROUP', opt.id);
+  }
+
+  openParentCategoryAlter(opt: TypeaheadOption): void {
+    if (opt.id === '__PRIMARY__') return;
+    void this.secondaryModal.openAlter('STOCK_CATEGORY', opt.id);
+  }
+
+  openActiveEditLog(): void {
+    if (this.activeTab() === 'GROUPS') {
+      const id = this.editingGroupId();
+      if (!id) return;
+      this.editLogModal.open({
+        entityType: 'STOCK_GROUP',
+        entityId: id,
+        entityLabel: this.groupName,
+      });
+    } else {
+      const id = this.editingCategoryId();
+      if (!id) return;
+      this.editLogModal.open({
+        entityType: 'STOCK_CATEGORY',
+        entityId: id,
+        entityLabel: this.categoryName,
+      });
+    }
   }
 
   switchTab(tab: 'GROUPS' | 'CATEGORIES'): void {
@@ -503,6 +761,7 @@ export class StockGroupWorkbenchComponent implements OnInit {
     this.editingGroupId.set(null);
     this.editingCategoryId.set(null);
     this.editingVersionNo.set(1);
+    this.confirmDeleteOpen.set(false);
     this.groupName = '';
     this.groupAlias = '';
     this.parentStockGroupId.set(null);
@@ -514,6 +773,7 @@ export class StockGroupWorkbenchComponent implements OnInit {
     this.categoryAlias = '';
     this.parentStockCategoryId.set(null);
     this.errorMsg.set(null);
+    this.companyContext.setHasUnsavedDraft(false);
     queueMicrotask(() => this.nameInputRef()?.nativeElement.focus());
   }
 
@@ -521,6 +781,7 @@ export class StockGroupWorkbenchComponent implements OnInit {
     this.activeTab.set('GROUPS');
     this.editingGroupId.set(sg.id);
     this.editingVersionNo.set(sg.versionNo);
+    this.confirmDeleteOpen.set(false);
     this.groupName = sg.name;
     this.groupAlias = sg.aliasCode ?? '';
     this.parentStockGroupId.set(sg.parentStockGroupId);
@@ -530,17 +791,55 @@ export class StockGroupWorkbenchComponent implements OnInit {
     this.cessRatePct = sg.cessRatePct ?? '';
     this.errorMsg.set(null);
     this.savedMsg.set(null);
+    this.companyContext.setHasUnsavedDraft(false);
   }
 
   selectCategory(sc: StockCategoryMaster): void {
     this.activeTab.set('CATEGORIES');
     this.editingCategoryId.set(sc.id);
     this.editingVersionNo.set(sc.versionNo);
+    this.confirmDeleteOpen.set(false);
     this.categoryName = sc.name;
     this.categoryAlias = sc.aliasCode ?? '';
     this.parentStockCategoryId.set(sc.parentStockCategoryId);
     this.errorMsg.set(null);
     this.savedMsg.set(null);
+    this.companyContext.setHasUnsavedDraft(false);
+  }
+
+  requestDeleteActive(): void {
+    if (!this.hasEditingEntity() || this.saving()) return;
+    this.confirmDeleteOpen.set(true);
+  }
+
+  async confirmDeleteActive(): Promise<void> {
+    this.confirmDeleteOpen.set(false);
+    if (this.saving()) return;
+    this.saving.set(true);
+    this.errorMsg.set(null);
+    this.savedMsg.set(null);
+
+    try {
+      if (this.activeTab() === 'GROUPS') {
+        const id = this.editingGroupId();
+        if (!id) return;
+        const label = this.groupName;
+        await this.inventoryStore.deleteStockGroup(id);
+        this.resetToCreate();
+        this.savedMsg.set(`Deleted Stock Group "${label}".`);
+      } else {
+        const id = this.editingCategoryId();
+        if (!id) return;
+        const label = this.categoryName;
+        await this.inventoryStore.deleteStockCategory(id);
+        this.resetToCreate();
+        this.savedMsg.set(`Deleted Stock Category "${label}".`);
+      }
+    } catch (err: unknown) {
+      this.errorMsg.set(extractApiErrorMessage(err, 'Unable to delete master.'));
+    } finally {
+      this.saving.set(false);
+    }
   }
 
   async saveActiveForm(): Promise<void> {
@@ -556,6 +855,11 @@ export class StockGroupWorkbenchComponent implements OnInit {
           this.errorMsg.set('Stock Group Name is required.');
           return;
         }
+        const id = this.editingGroupId();
+        if (id && this.parentStockGroupId() === id) {
+          this.errorMsg.set('A Stock Group cannot be its own parent.');
+          return;
+        }
         const payload = {
           name: cleanName,
           aliasCode: this.groupAlias.trim() || null,
@@ -565,7 +869,6 @@ export class StockGroupWorkbenchComponent implements OnInit {
           gstRatePct: this.gstRatePct.trim() || null,
           cessRatePct: this.cessRatePct.trim() || null,
         };
-        const id = this.editingGroupId();
         if (id) {
           const updated = await this.inventoryStore.updateStockGroup(
             id,
@@ -585,12 +888,16 @@ export class StockGroupWorkbenchComponent implements OnInit {
           this.errorMsg.set('Stock Category Name is required.');
           return;
         }
+        const id = this.editingCategoryId();
+        if (id && this.parentStockCategoryId() === id) {
+          this.errorMsg.set('A Stock Category cannot be its own parent.');
+          return;
+        }
         const payload = {
           name: cleanName,
           aliasCode: this.categoryAlias.trim() || null,
           parentStockCategoryId: this.parentStockCategoryId(),
         };
-        const id = this.editingCategoryId();
         if (id) {
           const updated = await this.inventoryStore.updateStockCategory(
             id,
@@ -605,8 +912,9 @@ export class StockGroupWorkbenchComponent implements OnInit {
           this.savedMsg.set(`Created Stock Category "${created.name}".`);
         }
       }
+      this.companyContext.setHasUnsavedDraft(false);
     } catch (err: unknown) {
-      this.errorMsg.set(err instanceof Error ? err.message : 'Unable to save master.');
+      this.errorMsg.set(extractApiErrorMessage(err, 'Unable to save master.'));
     } finally {
       this.saving.set(false);
     }

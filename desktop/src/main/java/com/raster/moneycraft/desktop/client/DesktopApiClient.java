@@ -11,6 +11,7 @@ import com.raster.moneycraft.desktop.client.dto.CreateCompanyCommand;
 import com.raster.moneycraft.desktop.client.dto.CreateLedgerCommand;
 import com.raster.moneycraft.desktop.client.dto.CursorPageDto;
 import com.raster.moneycraft.desktop.client.dto.LedgerDto;
+import com.raster.moneycraft.desktop.client.dto.MasterDtos;
 import com.raster.moneycraft.desktop.client.dto.ProfitAndLossReportDto;
 import com.raster.moneycraft.desktop.client.dto.SystemStatusDto;
 import com.raster.moneycraft.desktop.client.dto.TrialBalanceReportDto;
@@ -309,6 +310,16 @@ public final class DesktopApiClient implements AutoCloseable {
         String cursor,
         Integer limit
     ) {
+        return listLedgers(companyId, query, cursor, limit, false);
+    }
+
+    public CompletableFuture<CursorPageDto<LedgerDto>> listLedgers(
+        UUID companyId,
+        String query,
+        String cursor,
+        Integer limit,
+        boolean includeInactive
+    ) {
         Objects.requireNonNull(companyId, "companyId must not be null");
         Map<String, String> params = new LinkedHashMap<>();
         if (query != null && !query.isBlank()) {
@@ -319,6 +330,9 @@ public final class DesktopApiClient implements AutoCloseable {
         }
         if (limit != null) {
             params.put("limit", limit.toString());
+        }
+        if (includeInactive) {
+            params.put("includeInactive", "true");
         }
         return sendGetJson(
             buildPathWithQuery("/api/v1/companies/" + companyId + "/ledgers", params),
@@ -887,6 +901,39 @@ public final class DesktopApiClient implements AutoCloseable {
         });
     }
 
+    public CompletableFuture<CursorPageDto<MasterDtos.AccountGroupDto>> listAccountGroupsTyped(
+        UUID companyId,
+        String query,
+        Integer limit
+    ) {
+        Objects.requireNonNull(companyId, "companyId must not be null");
+        Map<String, String> params = new LinkedHashMap<>();
+        if (query != null && !query.isBlank()) {
+            params.put("q", query);
+        }
+        if (limit != null) {
+            params.put("limit", limit.toString());
+        }
+        return sendGetJson(
+            buildPathWithQuery("/api/v1/companies/" + companyId + "/account-groups", params),
+            true,
+            new TypeReference<>() {
+            }
+        );
+    }
+
+    public CompletableFuture<VersionedResponse<MasterDtos.AccountGroupDto>> getAccountGroup(
+        UUID companyId,
+        UUID groupId
+    ) {
+        Objects.requireNonNull(companyId, "companyId must not be null");
+        Objects.requireNonNull(groupId, "groupId must not be null");
+        return sendGetVersioned(
+            "/api/v1/companies/" + companyId + "/account-groups/" + groupId,
+            MasterDtos.AccountGroupDto.class
+        );
+    }
+
     public CompletableFuture<VersionedResponse<JsonNode>> createAccountGroup(
         UUID companyId,
         Map<String, Object> command,
@@ -900,6 +947,22 @@ public final class DesktopApiClient implements AutoCloseable {
             resolved, "group.create", "POST",
             "/api/v1/companies/" + companyId + "/account-groups",
             command, key, null, JsonNode.class
+        );
+    }
+
+    public CompletableFuture<VersionedResponse<MasterDtos.AccountGroupDto>> createAccountGroup(
+        UUID companyId,
+        MasterDtos.UpsertAccountGroupCommand command,
+        UUID intentionId
+    ) {
+        Objects.requireNonNull(companyId, "companyId must not be null");
+        Objects.requireNonNull(command, "command must not be null");
+        UUID resolved = intentionId == null ? UUID.randomUUID() : intentionId;
+        String key = canonicalizer.deriveIdempotencyKey("group.create", resolved, command);
+        return sendMutationJson(
+            resolved, "group.create", "POST",
+            "/api/v1/companies/" + companyId + "/account-groups",
+            command, key, null, MasterDtos.AccountGroupDto.class
         );
     }
 
@@ -922,6 +985,31 @@ public final class DesktopApiClient implements AutoCloseable {
         );
     }
 
+    public CompletableFuture<VersionedResponse<MasterDtos.AccountGroupDto>> updateAccountGroup(
+        UUID companyId,
+        UUID groupId,
+        MasterDtos.UpsertAccountGroupCommand command,
+        String ifMatchEtag,
+        UUID intentionId
+    ) {
+        Objects.requireNonNull(companyId, "companyId must not be null");
+        Objects.requireNonNull(groupId, "groupId must not be null");
+        Objects.requireNonNull(command, "command must not be null");
+        UUID resolved = intentionId == null ? UUID.randomUUID() : intentionId;
+        String key = canonicalizer.deriveIdempotencyKey("group.update", resolved, command);
+        return sendMutationJson(
+            resolved, "group.update", "PUT",
+            "/api/v1/companies/" + companyId + "/account-groups/" + groupId,
+            command, key, ifMatchEtag, MasterDtos.AccountGroupDto.class
+        );
+    }
+
+    public CompletableFuture<Void> deleteAccountGroup(UUID companyId, UUID groupId) {
+        Objects.requireNonNull(companyId, "companyId must not be null");
+        Objects.requireNonNull(groupId, "groupId must not be null");
+        return sendDelete("/api/v1/companies/" + companyId + "/account-groups/" + groupId);
+    }
+
     public CompletableFuture<List<LedgerDto>> typeaheadLedgers(UUID companyId, String query, Integer limit) {
         Objects.requireNonNull(companyId, "companyId must not be null");
         Map<String, String> params = new LinkedHashMap<>();
@@ -942,12 +1030,10 @@ public final class DesktopApiClient implements AutoCloseable {
     public CompletableFuture<VersionedResponse<LedgerDto>> getLedger(UUID companyId, UUID ledgerId) {
         Objects.requireNonNull(companyId, "companyId must not be null");
         Objects.requireNonNull(ledgerId, "ledgerId must not be null");
-        return CompletableFuture.supplyAsync(() -> {
-            recordOffEdtExecution();
-            URI uri = resolvePath("/api/v1/companies/" + companyId + "/ledgers/" + ledgerId);
-            HttpRequest req = baseRequest(uri, true).GET().build();
-            return executeJsonVersioned(req, LedgerDto.class);
-        }, ioExecutor);
+        return sendGetVersioned(
+            "/api/v1/companies/" + companyId + "/ledgers/" + ledgerId,
+            LedgerDto.class
+        );
     }
 
     public CompletableFuture<VersionedResponse<LedgerDto>> updateLedger(
@@ -969,10 +1055,51 @@ public final class DesktopApiClient implements AutoCloseable {
         );
     }
 
-    public CompletableFuture<JsonNode> listCurrencies(UUID companyId) {
+    public CompletableFuture<Void> deleteLedger(UUID companyId, UUID ledgerId) {
         Objects.requireNonNull(companyId, "companyId must not be null");
-        return sendGetJson("/api/v1/companies/" + companyId + "/currencies", true, new TypeReference<>() {
-        });
+        Objects.requireNonNull(ledgerId, "ledgerId must not be null");
+        return sendDelete("/api/v1/companies/" + companyId + "/ledgers/" + ledgerId);
+    }
+
+    public CompletableFuture<JsonNode> listCurrencies(UUID companyId) {
+        return listCurrencies(companyId, false);
+    }
+
+    public CompletableFuture<JsonNode> listCurrencies(UUID companyId, boolean includeInactive) {
+        Objects.requireNonNull(companyId, "companyId must not be null");
+        Map<String, String> params = includeInactive ? Map.of("includeInactive", "true") : Map.of();
+        return sendGetJson(
+            buildPathWithQuery("/api/v1/companies/" + companyId + "/currencies", params),
+            true,
+            new TypeReference<>() {
+            }
+        );
+    }
+
+    public CompletableFuture<List<MasterDtos.CurrencyDto>> listCurrenciesTyped(
+        UUID companyId,
+        boolean includeInactive
+    ) {
+        Objects.requireNonNull(companyId, "companyId must not be null");
+        Map<String, String> params = includeInactive ? Map.of("includeInactive", "true") : Map.of();
+        return sendGetJson(
+            buildPathWithQuery("/api/v1/companies/" + companyId + "/currencies", params),
+            true,
+            new TypeReference<>() {
+            }
+        );
+    }
+
+    public CompletableFuture<VersionedResponse<MasterDtos.CurrencyDto>> getCurrency(
+        UUID companyId,
+        UUID currencyId
+    ) {
+        Objects.requireNonNull(companyId, "companyId must not be null");
+        Objects.requireNonNull(currencyId, "currencyId must not be null");
+        return sendGetVersioned(
+            "/api/v1/companies/" + companyId + "/currencies/" + currencyId,
+            MasterDtos.CurrencyDto.class
+        );
     }
 
     public CompletableFuture<VersionedResponse<JsonNode>> createCurrency(
@@ -991,7 +1118,59 @@ public final class DesktopApiClient implements AutoCloseable {
         );
     }
 
+    public CompletableFuture<VersionedResponse<MasterDtos.CurrencyDto>> createCurrency(
+        UUID companyId,
+        MasterDtos.UpsertCurrencyCommand command,
+        UUID intentionId
+    ) {
+        Objects.requireNonNull(companyId, "companyId must not be null");
+        Objects.requireNonNull(command, "command must not be null");
+        UUID resolved = intentionId == null ? UUID.randomUUID() : intentionId;
+        String key = canonicalizer.deriveIdempotencyKey("currency.create", resolved, command);
+        return sendMutationJson(
+            resolved, "currency.create", "POST",
+            "/api/v1/companies/" + companyId + "/currencies",
+            command, key, null, MasterDtos.CurrencyDto.class
+        );
+    }
+
+    public CompletableFuture<VersionedResponse<MasterDtos.CurrencyDto>> updateCurrency(
+        UUID companyId,
+        UUID currencyId,
+        MasterDtos.UpsertCurrencyCommand command,
+        String ifMatchEtag,
+        UUID intentionId
+    ) {
+        Objects.requireNonNull(companyId, "companyId must not be null");
+        Objects.requireNonNull(currencyId, "currencyId must not be null");
+        Objects.requireNonNull(command, "command must not be null");
+        UUID resolved = intentionId == null ? UUID.randomUUID() : intentionId;
+        String key = canonicalizer.deriveIdempotencyKey("currency.update", resolved, command);
+        return sendMutationJson(
+            resolved, "currency.update", "PUT",
+            "/api/v1/companies/" + companyId + "/currencies/" + currencyId,
+            command, key, ifMatchEtag, MasterDtos.CurrencyDto.class
+        );
+    }
+
+    public CompletableFuture<Void> deleteCurrency(UUID companyId, UUID currencyId) {
+        Objects.requireNonNull(companyId, "companyId must not be null");
+        Objects.requireNonNull(currencyId, "currencyId must not be null");
+        return sendDelete("/api/v1/companies/" + companyId + "/currencies/" + currencyId);
+    }
+
     public CompletableFuture<JsonNode> listForexRates(UUID companyId, UUID currencyId) {
+        Objects.requireNonNull(companyId, "companyId must not be null");
+        Objects.requireNonNull(currencyId, "currencyId must not be null");
+        return sendGetJson(
+            "/api/v1/companies/" + companyId + "/currencies/" + currencyId + "/rates",
+            true,
+            new TypeReference<>() {
+            }
+        );
+    }
+
+    public CompletableFuture<List<MasterDtos.ForexRateDto>> listForexRatesTyped(UUID companyId, UUID currencyId) {
         Objects.requireNonNull(companyId, "companyId must not be null");
         Objects.requireNonNull(currencyId, "currencyId must not be null");
         return sendGetJson(
@@ -1020,10 +1199,70 @@ public final class DesktopApiClient implements AutoCloseable {
         );
     }
 
-    public CompletableFuture<JsonNode> listCostCategories(UUID companyId) {
+    public CompletableFuture<VersionedResponse<MasterDtos.ForexRateDto>> upsertForexRate(
+        UUID companyId,
+        UUID currencyId,
+        MasterDtos.UpsertForexRateCommand command,
+        UUID intentionId
+    ) {
         Objects.requireNonNull(companyId, "companyId must not be null");
-        return sendGetJson("/api/v1/companies/" + companyId + "/cost-categories", true, new TypeReference<>() {
-        });
+        Objects.requireNonNull(currencyId, "currencyId must not be null");
+        Objects.requireNonNull(command, "command must not be null");
+        UUID resolved = intentionId == null ? UUID.randomUUID() : intentionId;
+        String key = canonicalizer.deriveIdempotencyKey("forex.upsert", resolved, command);
+        return sendMutationJson(
+            resolved, "forex.upsert", "POST",
+            "/api/v1/companies/" + companyId + "/currencies/" + currencyId + "/rates",
+            command, key, null, MasterDtos.ForexRateDto.class
+        );
+    }
+
+    public CompletableFuture<Void> deleteForexRate(UUID companyId, UUID currencyId, UUID rateId) {
+        Objects.requireNonNull(companyId, "companyId must not be null");
+        Objects.requireNonNull(currencyId, "currencyId must not be null");
+        Objects.requireNonNull(rateId, "rateId must not be null");
+        return sendDelete("/api/v1/companies/" + companyId + "/currencies/" + currencyId + "/rates/" + rateId);
+    }
+
+    public CompletableFuture<JsonNode> listCostCategories(UUID companyId) {
+        return listCostCategories(companyId, false);
+    }
+
+    public CompletableFuture<JsonNode> listCostCategories(UUID companyId, boolean includeInactive) {
+        Objects.requireNonNull(companyId, "companyId must not be null");
+        Map<String, String> params = includeInactive ? Map.of("includeInactive", "true") : Map.of();
+        return sendGetJson(
+            buildPathWithQuery("/api/v1/companies/" + companyId + "/cost-categories", params),
+            true,
+            new TypeReference<>() {
+            }
+        );
+    }
+
+    public CompletableFuture<List<MasterDtos.CostCategoryDto>> listCostCategoriesTyped(
+        UUID companyId,
+        boolean includeInactive
+    ) {
+        Objects.requireNonNull(companyId, "companyId must not be null");
+        Map<String, String> params = includeInactive ? Map.of("includeInactive", "true") : Map.of();
+        return sendGetJson(
+            buildPathWithQuery("/api/v1/companies/" + companyId + "/cost-categories", params),
+            true,
+            new TypeReference<>() {
+            }
+        );
+    }
+
+    public CompletableFuture<VersionedResponse<MasterDtos.CostCategoryDto>> getCostCategory(
+        UUID companyId,
+        UUID categoryId
+    ) {
+        Objects.requireNonNull(companyId, "companyId must not be null");
+        Objects.requireNonNull(categoryId, "categoryId must not be null");
+        return sendGetVersioned(
+            "/api/v1/companies/" + companyId + "/cost-categories/" + categoryId,
+            MasterDtos.CostCategoryDto.class
+        );
     }
 
     public CompletableFuture<VersionedResponse<JsonNode>> createCostCategory(
@@ -1042,10 +1281,99 @@ public final class DesktopApiClient implements AutoCloseable {
         );
     }
 
-    public CompletableFuture<JsonNode> listCostCentres(UUID companyId) {
+    public CompletableFuture<VersionedResponse<MasterDtos.CostCategoryDto>> createCostCategory(
+        UUID companyId,
+        MasterDtos.UpsertCostCategoryCommand command,
+        UUID intentionId
+    ) {
         Objects.requireNonNull(companyId, "companyId must not be null");
-        return sendGetJson("/api/v1/companies/" + companyId + "/cost-centres", true, new TypeReference<>() {
-        });
+        Objects.requireNonNull(command, "command must not be null");
+        UUID resolved = intentionId == null ? UUID.randomUUID() : intentionId;
+        String key = canonicalizer.deriveIdempotencyKey("costCategory.create", resolved, command);
+        return sendMutationJson(
+            resolved, "costCategory.create", "POST",
+            "/api/v1/companies/" + companyId + "/cost-categories",
+            command, key, null, MasterDtos.CostCategoryDto.class
+        );
+    }
+
+    public CompletableFuture<VersionedResponse<MasterDtos.CostCategoryDto>> updateCostCategory(
+        UUID companyId,
+        UUID categoryId,
+        MasterDtos.UpsertCostCategoryCommand command,
+        String ifMatchEtag,
+        UUID intentionId
+    ) {
+        Objects.requireNonNull(companyId, "companyId must not be null");
+        Objects.requireNonNull(categoryId, "categoryId must not be null");
+        Objects.requireNonNull(command, "command must not be null");
+        UUID resolved = intentionId == null ? UUID.randomUUID() : intentionId;
+        String key = canonicalizer.deriveIdempotencyKey("costCategory.update", resolved, command);
+        return sendMutationJson(
+            resolved, "costCategory.update", "PUT",
+            "/api/v1/companies/" + companyId + "/cost-categories/" + categoryId,
+            command, key, ifMatchEtag, MasterDtos.CostCategoryDto.class
+        );
+    }
+
+    public CompletableFuture<Void> deleteCostCategory(UUID companyId, UUID categoryId) {
+        Objects.requireNonNull(companyId, "companyId must not be null");
+        Objects.requireNonNull(categoryId, "categoryId must not be null");
+        return sendDelete("/api/v1/companies/" + companyId + "/cost-categories/" + categoryId);
+    }
+
+    public CompletableFuture<JsonNode> listCostCentres(UUID companyId) {
+        return listCostCentres(companyId, null, false);
+    }
+
+    public CompletableFuture<JsonNode> listCostCentres(UUID companyId, UUID categoryId, boolean includeInactive) {
+        Objects.requireNonNull(companyId, "companyId must not be null");
+        Map<String, String> params = new LinkedHashMap<>();
+        if (categoryId != null) {
+            params.put("categoryId", categoryId.toString());
+        }
+        if (includeInactive) {
+            params.put("includeInactive", "true");
+        }
+        return sendGetJson(
+            buildPathWithQuery("/api/v1/companies/" + companyId + "/cost-centres", params),
+            true,
+            new TypeReference<>() {
+            }
+        );
+    }
+
+    public CompletableFuture<List<MasterDtos.CostCentreDto>> listCostCentresTyped(
+        UUID companyId,
+        UUID categoryId,
+        boolean includeInactive
+    ) {
+        Objects.requireNonNull(companyId, "companyId must not be null");
+        Map<String, String> params = new LinkedHashMap<>();
+        if (categoryId != null) {
+            params.put("categoryId", categoryId.toString());
+        }
+        if (includeInactive) {
+            params.put("includeInactive", "true");
+        }
+        return sendGetJson(
+            buildPathWithQuery("/api/v1/companies/" + companyId + "/cost-centres", params),
+            true,
+            new TypeReference<>() {
+            }
+        );
+    }
+
+    public CompletableFuture<VersionedResponse<MasterDtos.CostCentreDto>> getCostCentre(
+        UUID companyId,
+        UUID centreId
+    ) {
+        Objects.requireNonNull(companyId, "companyId must not be null");
+        Objects.requireNonNull(centreId, "centreId must not be null");
+        return sendGetVersioned(
+            "/api/v1/companies/" + companyId + "/cost-centres/" + centreId,
+            MasterDtos.CostCentreDto.class
+        );
     }
 
     public CompletableFuture<VersionedResponse<JsonNode>> createCostCentre(
@@ -1064,10 +1392,86 @@ public final class DesktopApiClient implements AutoCloseable {
         );
     }
 
-    public CompletableFuture<JsonNode> listVoucherTypes(UUID companyId) {
+    public CompletableFuture<VersionedResponse<MasterDtos.CostCentreDto>> createCostCentre(
+        UUID companyId,
+        MasterDtos.UpsertCostCentreCommand command,
+        UUID intentionId
+    ) {
         Objects.requireNonNull(companyId, "companyId must not be null");
-        return sendGetJson("/api/v1/companies/" + companyId + "/voucher-types", true, new TypeReference<>() {
-        });
+        Objects.requireNonNull(command, "command must not be null");
+        UUID resolved = intentionId == null ? UUID.randomUUID() : intentionId;
+        String key = canonicalizer.deriveIdempotencyKey("costCentre.create", resolved, command);
+        return sendMutationJson(
+            resolved, "costCentre.create", "POST",
+            "/api/v1/companies/" + companyId + "/cost-centres",
+            command, key, null, MasterDtos.CostCentreDto.class
+        );
+    }
+
+    public CompletableFuture<VersionedResponse<MasterDtos.CostCentreDto>> updateCostCentre(
+        UUID companyId,
+        UUID centreId,
+        MasterDtos.UpsertCostCentreCommand command,
+        String ifMatchEtag,
+        UUID intentionId
+    ) {
+        Objects.requireNonNull(companyId, "companyId must not be null");
+        Objects.requireNonNull(centreId, "centreId must not be null");
+        Objects.requireNonNull(command, "command must not be null");
+        UUID resolved = intentionId == null ? UUID.randomUUID() : intentionId;
+        String key = canonicalizer.deriveIdempotencyKey("costCentre.update", resolved, command);
+        return sendMutationJson(
+            resolved, "costCentre.update", "PUT",
+            "/api/v1/companies/" + companyId + "/cost-centres/" + centreId,
+            command, key, ifMatchEtag, MasterDtos.CostCentreDto.class
+        );
+    }
+
+    public CompletableFuture<Void> deleteCostCentre(UUID companyId, UUID centreId) {
+        Objects.requireNonNull(companyId, "companyId must not be null");
+        Objects.requireNonNull(centreId, "centreId must not be null");
+        return sendDelete("/api/v1/companies/" + companyId + "/cost-centres/" + centreId);
+    }
+
+    public CompletableFuture<JsonNode> listVoucherTypes(UUID companyId) {
+        return listVoucherTypes(companyId, false);
+    }
+
+    public CompletableFuture<JsonNode> listVoucherTypes(UUID companyId, boolean includeInactive) {
+        Objects.requireNonNull(companyId, "companyId must not be null");
+        Map<String, String> params = includeInactive ? Map.of("includeInactive", "true") : Map.of();
+        return sendGetJson(
+            buildPathWithQuery("/api/v1/companies/" + companyId + "/voucher-types", params),
+            true,
+            new TypeReference<>() {
+            }
+        );
+    }
+
+    public CompletableFuture<List<MasterDtos.VoucherTypeDto>> listVoucherTypesTyped(
+        UUID companyId,
+        boolean includeInactive
+    ) {
+        Objects.requireNonNull(companyId, "companyId must not be null");
+        Map<String, String> params = includeInactive ? Map.of("includeInactive", "true") : Map.of();
+        return sendGetJson(
+            buildPathWithQuery("/api/v1/companies/" + companyId + "/voucher-types", params),
+            true,
+            new TypeReference<>() {
+            }
+        );
+    }
+
+    public CompletableFuture<VersionedResponse<MasterDtos.VoucherTypeDto>> getVoucherType(
+        UUID companyId,
+        UUID voucherTypeId
+    ) {
+        Objects.requireNonNull(companyId, "companyId must not be null");
+        Objects.requireNonNull(voucherTypeId, "voucherTypeId must not be null");
+        return sendGetVersioned(
+            "/api/v1/companies/" + companyId + "/voucher-types/" + voucherTypeId,
+            MasterDtos.VoucherTypeDto.class
+        );
     }
 
     public CompletableFuture<VersionedResponse<JsonNode>> createVoucherType(
@@ -1086,14 +1490,123 @@ public final class DesktopApiClient implements AutoCloseable {
         );
     }
 
+    public CompletableFuture<VersionedResponse<MasterDtos.VoucherTypeDto>> createVoucherType(
+        UUID companyId,
+        MasterDtos.UpsertVoucherTypeCommand command,
+        UUID intentionId
+    ) {
+        Objects.requireNonNull(companyId, "companyId must not be null");
+        Objects.requireNonNull(command, "command must not be null");
+        UUID resolved = intentionId == null ? UUID.randomUUID() : intentionId;
+        String key = canonicalizer.deriveIdempotencyKey("voucherType.create", resolved, command);
+        return sendMutationJson(
+            resolved, "voucherType.create", "POST",
+            "/api/v1/companies/" + companyId + "/voucher-types",
+            command, key, null, MasterDtos.VoucherTypeDto.class
+        );
+    }
+
+    public CompletableFuture<VersionedResponse<MasterDtos.VoucherTypeDto>> updateVoucherType(
+        UUID companyId,
+        UUID voucherTypeId,
+        MasterDtos.UpsertVoucherTypeCommand command,
+        String ifMatchEtag,
+        UUID intentionId
+    ) {
+        Objects.requireNonNull(companyId, "companyId must not be null");
+        Objects.requireNonNull(voucherTypeId, "voucherTypeId must not be null");
+        Objects.requireNonNull(command, "command must not be null");
+        UUID resolved = intentionId == null ? UUID.randomUUID() : intentionId;
+        String key = canonicalizer.deriveIdempotencyKey("voucherType.update", resolved, command);
+        return sendMutationJson(
+            resolved, "voucherType.update", "PUT",
+            "/api/v1/companies/" + companyId + "/voucher-types/" + voucherTypeId,
+            command, key, ifMatchEtag, MasterDtos.VoucherTypeDto.class
+        );
+    }
+
+    public CompletableFuture<Void> deleteVoucherType(UUID companyId, UUID voucherTypeId) {
+        Objects.requireNonNull(companyId, "companyId must not be null");
+        Objects.requireNonNull(voucherTypeId, "voucherTypeId must not be null");
+        return sendDelete("/api/v1/companies/" + companyId + "/voucher-types/" + voucherTypeId);
+    }
+
+    public CompletableFuture<List<MasterDtos.NumberSeriesDto>> listVoucherTypeNumberSeries(
+        UUID companyId,
+        UUID voucherTypeId,
+        UUID fiscalYearId,
+        UUID gstRegistrationId
+    ) {
+        Objects.requireNonNull(companyId, "companyId must not be null");
+        Objects.requireNonNull(voucherTypeId, "voucherTypeId must not be null");
+        Map<String, String> params = new LinkedHashMap<>();
+        if (fiscalYearId != null) {
+            params.put("fiscalYearId", fiscalYearId.toString());
+        }
+        if (gstRegistrationId != null) {
+            params.put("gstRegistrationId", gstRegistrationId.toString());
+        }
+        return sendGetJson(
+            buildPathWithQuery("/api/v1/companies/" + companyId + "/voucher-types/" + voucherTypeId + "/number-series", params),
+            true,
+            new TypeReference<>() {
+            }
+        );
+    }
+
+    public CompletableFuture<VersionedResponse<MasterDtos.NumberSeriesDto>> upsertVoucherTypeNumberSeries(
+        UUID companyId,
+        UUID voucherTypeId,
+        MasterDtos.UpsertNumberSeriesCommand command,
+        String ifMatchEtag,
+        UUID intentionId
+    ) {
+        Objects.requireNonNull(companyId, "companyId must not be null");
+        Objects.requireNonNull(voucherTypeId, "voucherTypeId must not be null");
+        Objects.requireNonNull(command, "command must not be null");
+        UUID resolved = intentionId == null ? UUID.randomUUID() : intentionId;
+        String key = canonicalizer.deriveIdempotencyKey("voucherType.numberSeries.upsert", resolved, command);
+        return sendMutationJson(
+            resolved, "voucherType.numberSeries.upsert", "PUT",
+            "/api/v1/companies/" + companyId + "/voucher-types/" + voucherTypeId + "/number-series",
+            command, key, ifMatchEtag, MasterDtos.NumberSeriesDto.class
+        );
+    }
+
     // =========================================================================
     // Domain 5: Inventory Masters, Batches, Price Lists & BOM
     // =========================================================================
 
     public CompletableFuture<JsonNode> listUoms(UUID companyId) {
+        return listUoms(companyId, false);
+    }
+
+    public CompletableFuture<JsonNode> listUoms(UUID companyId, boolean includeInactive) {
         Objects.requireNonNull(companyId, "companyId must not be null");
-        return sendGetJson("/api/v1/companies/" + companyId + "/uoms", true, new TypeReference<>() {
-        });
+        Map<String, String> params = includeInactive ? Map.of("includeInactive", "true") : Map.of();
+        return sendGetJson(
+            buildPathWithQuery("/api/v1/companies/" + companyId + "/uoms", params),
+            true,
+            new TypeReference<>() {
+            }
+        );
+    }
+
+    public CompletableFuture<List<MasterDtos.UomDto>> listUomsTyped(UUID companyId, boolean includeInactive) {
+        Objects.requireNonNull(companyId, "companyId must not be null");
+        Map<String, String> params = includeInactive ? Map.of("includeInactive", "true") : Map.of();
+        return sendGetJson(
+            buildPathWithQuery("/api/v1/companies/" + companyId + "/uoms", params),
+            true,
+            new TypeReference<>() {
+            }
+        );
+    }
+
+    public CompletableFuture<VersionedResponse<MasterDtos.UomDto>> getUom(UUID companyId, UUID uomId) {
+        Objects.requireNonNull(companyId, "companyId must not be null");
+        Objects.requireNonNull(uomId, "uomId must not be null");
+        return sendGetVersioned("/api/v1/companies/" + companyId + "/uoms/" + uomId, MasterDtos.UomDto.class);
     }
 
     public CompletableFuture<VersionedResponse<JsonNode>> createUom(
@@ -1112,10 +1625,77 @@ public final class DesktopApiClient implements AutoCloseable {
         );
     }
 
-    public CompletableFuture<JsonNode> listGodowns(UUID companyId) {
+    public CompletableFuture<VersionedResponse<MasterDtos.UomDto>> createUom(
+        UUID companyId,
+        MasterDtos.UpsertUomCommand command,
+        UUID intentionId
+    ) {
         Objects.requireNonNull(companyId, "companyId must not be null");
-        return sendGetJson("/api/v1/companies/" + companyId + "/godowns", true, new TypeReference<>() {
-        });
+        Objects.requireNonNull(command, "command must not be null");
+        UUID resolved = intentionId == null ? UUID.randomUUID() : intentionId;
+        String key = canonicalizer.deriveIdempotencyKey("uom.create", resolved, command);
+        return sendMutationJson(
+            resolved, "uom.create", "POST",
+            "/api/v1/companies/" + companyId + "/uoms",
+            command, key, null, MasterDtos.UomDto.class
+        );
+    }
+
+    public CompletableFuture<VersionedResponse<MasterDtos.UomDto>> updateUom(
+        UUID companyId,
+        UUID uomId,
+        MasterDtos.UpsertUomCommand command,
+        String ifMatchEtag,
+        UUID intentionId
+    ) {
+        Objects.requireNonNull(companyId, "companyId must not be null");
+        Objects.requireNonNull(uomId, "uomId must not be null");
+        Objects.requireNonNull(command, "command must not be null");
+        UUID resolved = intentionId == null ? UUID.randomUUID() : intentionId;
+        String key = canonicalizer.deriveIdempotencyKey("uom.update", resolved, command);
+        return sendMutationJson(
+            resolved, "uom.update", "PUT",
+            "/api/v1/companies/" + companyId + "/uoms/" + uomId,
+            command, key, ifMatchEtag, MasterDtos.UomDto.class
+        );
+    }
+
+    public CompletableFuture<Void> deleteUom(UUID companyId, UUID uomId) {
+        Objects.requireNonNull(companyId, "companyId must not be null");
+        Objects.requireNonNull(uomId, "uomId must not be null");
+        return sendDelete("/api/v1/companies/" + companyId + "/uoms/" + uomId);
+    }
+
+    public CompletableFuture<JsonNode> listGodowns(UUID companyId) {
+        return listGodowns(companyId, false);
+    }
+
+    public CompletableFuture<JsonNode> listGodowns(UUID companyId, boolean includeInactive) {
+        Objects.requireNonNull(companyId, "companyId must not be null");
+        Map<String, String> params = includeInactive ? Map.of("includeInactive", "true") : Map.of();
+        return sendGetJson(
+            buildPathWithQuery("/api/v1/companies/" + companyId + "/godowns", params),
+            true,
+            new TypeReference<>() {
+            }
+        );
+    }
+
+    public CompletableFuture<List<MasterDtos.GodownDto>> listGodownsTyped(UUID companyId, boolean includeInactive) {
+        Objects.requireNonNull(companyId, "companyId must not be null");
+        Map<String, String> params = includeInactive ? Map.of("includeInactive", "true") : Map.of();
+        return sendGetJson(
+            buildPathWithQuery("/api/v1/companies/" + companyId + "/godowns", params),
+            true,
+            new TypeReference<>() {
+            }
+        );
+    }
+
+    public CompletableFuture<VersionedResponse<MasterDtos.GodownDto>> getGodown(UUID companyId, UUID godownId) {
+        Objects.requireNonNull(companyId, "companyId must not be null");
+        Objects.requireNonNull(godownId, "godownId must not be null");
+        return sendGetVersioned("/api/v1/companies/" + companyId + "/godowns/" + godownId, MasterDtos.GodownDto.class);
     }
 
     public CompletableFuture<VersionedResponse<JsonNode>> createGodown(
@@ -1134,10 +1714,86 @@ public final class DesktopApiClient implements AutoCloseable {
         );
     }
 
-    public CompletableFuture<JsonNode> listStockGroups(UUID companyId) {
+    public CompletableFuture<VersionedResponse<MasterDtos.GodownDto>> createGodown(
+        UUID companyId,
+        MasterDtos.UpsertGodownCommand command,
+        UUID intentionId
+    ) {
         Objects.requireNonNull(companyId, "companyId must not be null");
-        return sendGetJson("/api/v1/companies/" + companyId + "/stock-groups", true, new TypeReference<>() {
-        });
+        Objects.requireNonNull(command, "command must not be null");
+        UUID resolved = intentionId == null ? UUID.randomUUID() : intentionId;
+        String key = canonicalizer.deriveIdempotencyKey("godown.create", resolved, command);
+        return sendMutationJson(
+            resolved, "godown.create", "POST",
+            "/api/v1/companies/" + companyId + "/godowns",
+            command, key, null, MasterDtos.GodownDto.class
+        );
+    }
+
+    public CompletableFuture<VersionedResponse<MasterDtos.GodownDto>> updateGodown(
+        UUID companyId,
+        UUID godownId,
+        MasterDtos.UpsertGodownCommand command,
+        String ifMatchEtag,
+        UUID intentionId
+    ) {
+        Objects.requireNonNull(companyId, "companyId must not be null");
+        Objects.requireNonNull(godownId, "godownId must not be null");
+        Objects.requireNonNull(command, "command must not be null");
+        UUID resolved = intentionId == null ? UUID.randomUUID() : intentionId;
+        String key = canonicalizer.deriveIdempotencyKey("godown.update", resolved, command);
+        return sendMutationJson(
+            resolved, "godown.update", "PUT",
+            "/api/v1/companies/" + companyId + "/godowns/" + godownId,
+            command, key, ifMatchEtag, MasterDtos.GodownDto.class
+        );
+    }
+
+    public CompletableFuture<Void> deleteGodown(UUID companyId, UUID godownId) {
+        Objects.requireNonNull(companyId, "companyId must not be null");
+        Objects.requireNonNull(godownId, "godownId must not be null");
+        return sendDelete("/api/v1/companies/" + companyId + "/godowns/" + godownId);
+    }
+
+    public CompletableFuture<JsonNode> listStockGroups(UUID companyId) {
+        return listStockGroups(companyId, false);
+    }
+
+    public CompletableFuture<JsonNode> listStockGroups(UUID companyId, boolean includeInactive) {
+        Objects.requireNonNull(companyId, "companyId must not be null");
+        Map<String, String> params = includeInactive ? Map.of("includeInactive", "true") : Map.of();
+        return sendGetJson(
+            buildPathWithQuery("/api/v1/companies/" + companyId + "/stock-groups", params),
+            true,
+            new TypeReference<>() {
+            }
+        );
+    }
+
+    public CompletableFuture<List<MasterDtos.StockGroupDto>> listStockGroupsTyped(
+        UUID companyId,
+        boolean includeInactive
+    ) {
+        Objects.requireNonNull(companyId, "companyId must not be null");
+        Map<String, String> params = includeInactive ? Map.of("includeInactive", "true") : Map.of();
+        return sendGetJson(
+            buildPathWithQuery("/api/v1/companies/" + companyId + "/stock-groups", params),
+            true,
+            new TypeReference<>() {
+            }
+        );
+    }
+
+    public CompletableFuture<VersionedResponse<MasterDtos.StockGroupDto>> getStockGroup(
+        UUID companyId,
+        UUID stockGroupId
+    ) {
+        Objects.requireNonNull(companyId, "companyId must not be null");
+        Objects.requireNonNull(stockGroupId, "stockGroupId must not be null");
+        return sendGetVersioned(
+            "/api/v1/companies/" + companyId + "/stock-groups/" + stockGroupId,
+            MasterDtos.StockGroupDto.class
+        );
     }
 
     public CompletableFuture<VersionedResponse<JsonNode>> createStockGroup(
@@ -1156,10 +1812,86 @@ public final class DesktopApiClient implements AutoCloseable {
         );
     }
 
-    public CompletableFuture<JsonNode> listStockCategories(UUID companyId) {
+    public CompletableFuture<VersionedResponse<MasterDtos.StockGroupDto>> createStockGroup(
+        UUID companyId,
+        MasterDtos.UpsertStockGroupCommand command,
+        UUID intentionId
+    ) {
         Objects.requireNonNull(companyId, "companyId must not be null");
-        return sendGetJson("/api/v1/companies/" + companyId + "/stock-categories", true, new TypeReference<>() {
-        });
+        Objects.requireNonNull(command, "command must not be null");
+        UUID resolved = intentionId == null ? UUID.randomUUID() : intentionId;
+        String key = canonicalizer.deriveIdempotencyKey("stockGroup.create", resolved, command);
+        return sendMutationJson(
+            resolved, "stockGroup.create", "POST",
+            "/api/v1/companies/" + companyId + "/stock-groups",
+            command, key, null, MasterDtos.StockGroupDto.class
+        );
+    }
+
+    public CompletableFuture<VersionedResponse<MasterDtos.StockGroupDto>> updateStockGroup(
+        UUID companyId,
+        UUID stockGroupId,
+        MasterDtos.UpsertStockGroupCommand command,
+        String ifMatchEtag,
+        UUID intentionId
+    ) {
+        Objects.requireNonNull(companyId, "companyId must not be null");
+        Objects.requireNonNull(stockGroupId, "stockGroupId must not be null");
+        Objects.requireNonNull(command, "command must not be null");
+        UUID resolved = intentionId == null ? UUID.randomUUID() : intentionId;
+        String key = canonicalizer.deriveIdempotencyKey("stockGroup.update", resolved, command);
+        return sendMutationJson(
+            resolved, "stockGroup.update", "PUT",
+            "/api/v1/companies/" + companyId + "/stock-groups/" + stockGroupId,
+            command, key, ifMatchEtag, MasterDtos.StockGroupDto.class
+        );
+    }
+
+    public CompletableFuture<Void> deleteStockGroup(UUID companyId, UUID stockGroupId) {
+        Objects.requireNonNull(companyId, "companyId must not be null");
+        Objects.requireNonNull(stockGroupId, "stockGroupId must not be null");
+        return sendDelete("/api/v1/companies/" + companyId + "/stock-groups/" + stockGroupId);
+    }
+
+    public CompletableFuture<JsonNode> listStockCategories(UUID companyId) {
+        return listStockCategories(companyId, false);
+    }
+
+    public CompletableFuture<JsonNode> listStockCategories(UUID companyId, boolean includeInactive) {
+        Objects.requireNonNull(companyId, "companyId must not be null");
+        Map<String, String> params = includeInactive ? Map.of("includeInactive", "true") : Map.of();
+        return sendGetJson(
+            buildPathWithQuery("/api/v1/companies/" + companyId + "/stock-categories", params),
+            true,
+            new TypeReference<>() {
+            }
+        );
+    }
+
+    public CompletableFuture<List<MasterDtos.StockCategoryDto>> listStockCategoriesTyped(
+        UUID companyId,
+        boolean includeInactive
+    ) {
+        Objects.requireNonNull(companyId, "companyId must not be null");
+        Map<String, String> params = includeInactive ? Map.of("includeInactive", "true") : Map.of();
+        return sendGetJson(
+            buildPathWithQuery("/api/v1/companies/" + companyId + "/stock-categories", params),
+            true,
+            new TypeReference<>() {
+            }
+        );
+    }
+
+    public CompletableFuture<VersionedResponse<MasterDtos.StockCategoryDto>> getStockCategory(
+        UUID companyId,
+        UUID stockCategoryId
+    ) {
+        Objects.requireNonNull(companyId, "companyId must not be null");
+        Objects.requireNonNull(stockCategoryId, "stockCategoryId must not be null");
+        return sendGetVersioned(
+            "/api/v1/companies/" + companyId + "/stock-categories/" + stockCategoryId,
+            MasterDtos.StockCategoryDto.class
+        );
     }
 
     public CompletableFuture<VersionedResponse<JsonNode>> createStockCategory(
@@ -1178,14 +1910,69 @@ public final class DesktopApiClient implements AutoCloseable {
         );
     }
 
+    public CompletableFuture<VersionedResponse<MasterDtos.StockCategoryDto>> createStockCategory(
+        UUID companyId,
+        MasterDtos.UpsertStockCategoryCommand command,
+        UUID intentionId
+    ) {
+        Objects.requireNonNull(companyId, "companyId must not be null");
+        Objects.requireNonNull(command, "command must not be null");
+        UUID resolved = intentionId == null ? UUID.randomUUID() : intentionId;
+        String key = canonicalizer.deriveIdempotencyKey("stockCategory.create", resolved, command);
+        return sendMutationJson(
+            resolved, "stockCategory.create", "POST",
+            "/api/v1/companies/" + companyId + "/stock-categories",
+            command, key, null, MasterDtos.StockCategoryDto.class
+        );
+    }
+
+    public CompletableFuture<VersionedResponse<MasterDtos.StockCategoryDto>> updateStockCategory(
+        UUID companyId,
+        UUID stockCategoryId,
+        MasterDtos.UpsertStockCategoryCommand command,
+        String ifMatchEtag,
+        UUID intentionId
+    ) {
+        Objects.requireNonNull(companyId, "companyId must not be null");
+        Objects.requireNonNull(stockCategoryId, "stockCategoryId must not be null");
+        Objects.requireNonNull(command, "command must not be null");
+        UUID resolved = intentionId == null ? UUID.randomUUID() : intentionId;
+        String key = canonicalizer.deriveIdempotencyKey("stockCategory.update", resolved, command);
+        return sendMutationJson(
+            resolved, "stockCategory.update", "PUT",
+            "/api/v1/companies/" + companyId + "/stock-categories/" + stockCategoryId,
+            command, key, ifMatchEtag, MasterDtos.StockCategoryDto.class
+        );
+    }
+
+    public CompletableFuture<Void> deleteStockCategory(UUID companyId, UUID stockCategoryId) {
+        Objects.requireNonNull(companyId, "companyId must not be null");
+        Objects.requireNonNull(stockCategoryId, "stockCategoryId must not be null");
+        return sendDelete("/api/v1/companies/" + companyId + "/stock-categories/" + stockCategoryId);
+    }
+
     public CompletableFuture<JsonNode> listStockItems(
         UUID companyId,
         String query,
         String cursor,
         Integer limit
     ) {
+        return listStockItems(companyId, null, query, cursor, limit, false);
+    }
+
+    public CompletableFuture<JsonNode> listStockItems(
+        UUID companyId,
+        UUID stockGroupId,
+        String query,
+        String cursor,
+        Integer limit,
+        boolean includeInactive
+    ) {
         Objects.requireNonNull(companyId, "companyId must not be null");
         Map<String, String> params = new LinkedHashMap<>();
+        if (stockGroupId != null) {
+            params.put("stockGroupId", stockGroupId.toString());
+        }
         if (query != null && !query.isBlank()) {
             params.put("q", query);
         }
@@ -1195,11 +1982,51 @@ public final class DesktopApiClient implements AutoCloseable {
         if (limit != null) {
             params.put("limit", limit.toString());
         }
+        if (includeInactive) {
+            params.put("includeInactive", "true");
+        }
         return sendGetJson(
             buildPathWithQuery("/api/v1/companies/" + companyId + "/stock-items", params),
             true,
             new TypeReference<>() {
             }
+        );
+    }
+
+    public CompletableFuture<List<MasterDtos.StockItemDto>> listStockItemsTyped(
+        UUID companyId,
+        UUID stockGroupId,
+        String query,
+        boolean includeInactive
+    ) {
+        Objects.requireNonNull(companyId, "companyId must not be null");
+        Map<String, String> params = new LinkedHashMap<>();
+        if (stockGroupId != null) {
+            params.put("stockGroupId", stockGroupId.toString());
+        }
+        if (query != null && !query.isBlank()) {
+            params.put("q", query);
+        }
+        if (includeInactive) {
+            params.put("includeInactive", "true");
+        }
+        return sendGetJson(
+            buildPathWithQuery("/api/v1/companies/" + companyId + "/stock-items", params),
+            true,
+            new TypeReference<>() {
+            }
+        );
+    }
+
+    public CompletableFuture<VersionedResponse<MasterDtos.StockItemDto>> getStockItem(
+        UUID companyId,
+        UUID stockItemId
+    ) {
+        Objects.requireNonNull(companyId, "companyId must not be null");
+        Objects.requireNonNull(stockItemId, "stockItemId must not be null");
+        return sendGetVersioned(
+            "/api/v1/companies/" + companyId + "/stock-items/" + stockItemId,
+            MasterDtos.StockItemDto.class
         );
     }
 
@@ -1236,6 +2063,47 @@ public final class DesktopApiClient implements AutoCloseable {
         );
     }
 
+    public CompletableFuture<VersionedResponse<MasterDtos.StockItemDto>> createStockItem(
+        UUID companyId,
+        MasterDtos.UpsertStockItemCommand command,
+        UUID intentionId
+    ) {
+        Objects.requireNonNull(companyId, "companyId must not be null");
+        Objects.requireNonNull(command, "command must not be null");
+        UUID resolved = intentionId == null ? UUID.randomUUID() : intentionId;
+        String key = canonicalizer.deriveIdempotencyKey("stockItem.create", resolved, command);
+        return sendMutationJson(
+            resolved, "stockItem.create", "POST",
+            "/api/v1/companies/" + companyId + "/stock-items",
+            command, key, null, MasterDtos.StockItemDto.class
+        );
+    }
+
+    public CompletableFuture<VersionedResponse<MasterDtos.StockItemDto>> updateStockItem(
+        UUID companyId,
+        UUID stockItemId,
+        MasterDtos.UpsertStockItemCommand command,
+        String ifMatchEtag,
+        UUID intentionId
+    ) {
+        Objects.requireNonNull(companyId, "companyId must not be null");
+        Objects.requireNonNull(stockItemId, "stockItemId must not be null");
+        Objects.requireNonNull(command, "command must not be null");
+        UUID resolved = intentionId == null ? UUID.randomUUID() : intentionId;
+        String key = canonicalizer.deriveIdempotencyKey("stockItem.update", resolved, command);
+        return sendMutationJson(
+            resolved, "stockItem.update", "PUT",
+            "/api/v1/companies/" + companyId + "/stock-items/" + stockItemId,
+            command, key, ifMatchEtag, MasterDtos.StockItemDto.class
+        );
+    }
+
+    public CompletableFuture<Void> deleteStockItem(UUID companyId, UUID stockItemId) {
+        Objects.requireNonNull(companyId, "companyId must not be null");
+        Objects.requireNonNull(stockItemId, "stockItemId must not be null");
+        return sendDelete("/api/v1/companies/" + companyId + "/stock-items/" + stockItemId);
+    }
+
     public CompletableFuture<JsonNode> listStockItemBatches(UUID companyId, UUID stockItemId) {
         Objects.requireNonNull(companyId, "companyId must not be null");
         Objects.requireNonNull(stockItemId, "stockItemId must not be null");
@@ -1248,31 +2116,95 @@ public final class DesktopApiClient implements AutoCloseable {
     }
 
     public CompletableFuture<JsonNode> listPriceLists(UUID companyId) {
+        return listPriceLists(companyId, false);
+    }
+
+    public CompletableFuture<JsonNode> listPriceLists(UUID companyId, boolean includeInactive) {
         Objects.requireNonNull(companyId, "companyId must not be null");
-        return sendGetJson("/api/v1/companies/" + companyId + "/price-lists", true, new TypeReference<>() {
-        });
+        Map<String, String> params = includeInactive ? Map.of("includeInactive", "true") : Map.of();
+        return sendGetJson(
+            buildPathWithQuery("/api/v1/companies/" + companyId + "/price-lists", params),
+            true,
+            new TypeReference<>() {
+            }
+        );
+    }
+
+    public CompletableFuture<List<MasterDtos.PriceListDto>> listPriceListsTyped(
+        UUID companyId,
+        boolean includeInactive
+    ) {
+        Objects.requireNonNull(companyId, "companyId must not be null");
+        Map<String, String> params = includeInactive ? Map.of("includeInactive", "true") : Map.of();
+        return sendGetJson(
+            buildPathWithQuery("/api/v1/companies/" + companyId + "/price-lists", params),
+            true,
+            new TypeReference<>() {
+            }
+        );
+    }
+
+    public CompletableFuture<VersionedResponse<MasterDtos.PriceListDto>> getPriceList(
+        UUID companyId,
+        UUID priceListId
+    ) {
+        Objects.requireNonNull(companyId, "companyId must not be null");
+        Objects.requireNonNull(priceListId, "priceListId must not be null");
+        return sendGetVersioned(
+            "/api/v1/companies/" + companyId + "/price-lists/" + priceListId,
+            MasterDtos.PriceListDto.class
+        );
     }
 
     public CompletableFuture<JsonNode> lookupPriceListRate(
         UUID companyId,
-        String priceLevel,
+        String priceLevelName,
         UUID stockItemId,
-        LocalDate effectiveDate,
-        BigDecimal quantity
+        LocalDate asOfDate,
+        BigDecimal qty
     ) {
         Objects.requireNonNull(companyId, "companyId must not be null");
         Map<String, String> params = new LinkedHashMap<>();
-        if (priceLevel != null && !priceLevel.isBlank()) {
-            params.put("priceLevel", priceLevel);
+        if (priceLevelName != null && !priceLevelName.isBlank()) {
+            params.put("priceLevelName", priceLevelName);
         }
         if (stockItemId != null) {
             params.put("stockItemId", stockItemId.toString());
         }
-        if (effectiveDate != null) {
-            params.put("effectiveDate", effectiveDate.toString());
+        if (asOfDate != null) {
+            params.put("asOfDate", asOfDate.toString());
         }
-        if (quantity != null) {
-            params.put("quantity", quantity.toPlainString());
+        if (qty != null) {
+            params.put("qty", qty.toPlainString());
+        }
+        return sendGetJson(
+            buildPathWithQuery("/api/v1/companies/" + companyId + "/price-lists/lookup", params),
+            true,
+            new TypeReference<>() {
+            }
+        );
+    }
+
+    public CompletableFuture<MasterDtos.PriceLookupDto> lookupPriceListRateTyped(
+        UUID companyId,
+        String priceLevelName,
+        UUID stockItemId,
+        LocalDate asOfDate,
+        BigDecimal qty
+    ) {
+        Objects.requireNonNull(companyId, "companyId must not be null");
+        Map<String, String> params = new LinkedHashMap<>();
+        if (priceLevelName != null && !priceLevelName.isBlank()) {
+            params.put("priceLevelName", priceLevelName);
+        }
+        if (stockItemId != null) {
+            params.put("stockItemId", stockItemId.toString());
+        }
+        if (asOfDate != null) {
+            params.put("asOfDate", asOfDate.toString());
+        }
+        if (qty != null) {
+            params.put("qty", qty.toPlainString());
         }
         return sendGetJson(
             buildPathWithQuery("/api/v1/companies/" + companyId + "/price-lists/lookup", params),
@@ -1298,10 +2230,93 @@ public final class DesktopApiClient implements AutoCloseable {
         );
     }
 
-    public CompletableFuture<JsonNode> listBoms(UUID companyId) {
+    public CompletableFuture<VersionedResponse<MasterDtos.PriceListDto>> createPriceList(
+        UUID companyId,
+        MasterDtos.UpsertPriceListCommand command,
+        UUID intentionId
+    ) {
         Objects.requireNonNull(companyId, "companyId must not be null");
-        return sendGetJson("/api/v1/companies/" + companyId + "/boms", true, new TypeReference<>() {
-        });
+        Objects.requireNonNull(command, "command must not be null");
+        UUID resolved = intentionId == null ? UUID.randomUUID() : intentionId;
+        String key = canonicalizer.deriveIdempotencyKey("priceList.create", resolved, command);
+        return sendMutationJson(
+            resolved, "priceList.create", "POST",
+            "/api/v1/companies/" + companyId + "/price-lists",
+            command, key, null, MasterDtos.PriceListDto.class
+        );
+    }
+
+    public CompletableFuture<VersionedResponse<MasterDtos.PriceListDto>> updatePriceList(
+        UUID companyId,
+        UUID priceListId,
+        MasterDtos.UpsertPriceListCommand command,
+        String ifMatchEtag,
+        UUID intentionId
+    ) {
+        Objects.requireNonNull(companyId, "companyId must not be null");
+        Objects.requireNonNull(priceListId, "priceListId must not be null");
+        Objects.requireNonNull(command, "command must not be null");
+        UUID resolved = intentionId == null ? UUID.randomUUID() : intentionId;
+        String key = canonicalizer.deriveIdempotencyKey("priceList.update", resolved, command);
+        return sendMutationJson(
+            resolved, "priceList.update", "PUT",
+            "/api/v1/companies/" + companyId + "/price-lists/" + priceListId,
+            command, key, ifMatchEtag, MasterDtos.PriceListDto.class
+        );
+    }
+
+    public CompletableFuture<Void> deletePriceList(UUID companyId, UUID priceListId) {
+        Objects.requireNonNull(companyId, "companyId must not be null");
+        Objects.requireNonNull(priceListId, "priceListId must not be null");
+        return sendDelete("/api/v1/companies/" + companyId + "/price-lists/" + priceListId);
+    }
+
+    public CompletableFuture<JsonNode> listBoms(UUID companyId) {
+        return listBoms(companyId, null, false);
+    }
+
+    public CompletableFuture<JsonNode> listBoms(UUID companyId, UUID stockItemId, boolean includeInactive) {
+        Objects.requireNonNull(companyId, "companyId must not be null");
+        Map<String, String> params = new LinkedHashMap<>();
+        if (stockItemId != null) {
+            params.put("stockItemId", stockItemId.toString());
+        }
+        if (includeInactive) {
+            params.put("includeInactive", "true");
+        }
+        return sendGetJson(
+            buildPathWithQuery("/api/v1/companies/" + companyId + "/boms", params),
+            true,
+            new TypeReference<>() {
+            }
+        );
+    }
+
+    public CompletableFuture<List<MasterDtos.BomDto>> listBomsTyped(
+        UUID companyId,
+        UUID stockItemId,
+        boolean includeInactive
+    ) {
+        Objects.requireNonNull(companyId, "companyId must not be null");
+        Map<String, String> params = new LinkedHashMap<>();
+        if (stockItemId != null) {
+            params.put("stockItemId", stockItemId.toString());
+        }
+        if (includeInactive) {
+            params.put("includeInactive", "true");
+        }
+        return sendGetJson(
+            buildPathWithQuery("/api/v1/companies/" + companyId + "/boms", params),
+            true,
+            new TypeReference<>() {
+            }
+        );
+    }
+
+    public CompletableFuture<VersionedResponse<MasterDtos.BomDto>> getBom(UUID companyId, UUID bomId) {
+        Objects.requireNonNull(companyId, "companyId must not be null");
+        Objects.requireNonNull(bomId, "bomId must not be null");
+        return sendGetVersioned("/api/v1/companies/" + companyId + "/boms/" + bomId, MasterDtos.BomDto.class);
     }
 
     public CompletableFuture<VersionedResponse<JsonNode>> createBom(
@@ -1318,6 +2333,47 @@ public final class DesktopApiClient implements AutoCloseable {
             "/api/v1/companies/" + companyId + "/boms",
             command, key, null, JsonNode.class
         );
+    }
+
+    public CompletableFuture<VersionedResponse<MasterDtos.BomDto>> createBom(
+        UUID companyId,
+        MasterDtos.UpsertBomCommand command,
+        UUID intentionId
+    ) {
+        Objects.requireNonNull(companyId, "companyId must not be null");
+        Objects.requireNonNull(command, "command must not be null");
+        UUID resolved = intentionId == null ? UUID.randomUUID() : intentionId;
+        String key = canonicalizer.deriveIdempotencyKey("bom.create", resolved, command);
+        return sendMutationJson(
+            resolved, "bom.create", "POST",
+            "/api/v1/companies/" + companyId + "/boms",
+            command, key, null, MasterDtos.BomDto.class
+        );
+    }
+
+    public CompletableFuture<VersionedResponse<MasterDtos.BomDto>> updateBom(
+        UUID companyId,
+        UUID bomId,
+        MasterDtos.UpsertBomCommand command,
+        String ifMatchEtag,
+        UUID intentionId
+    ) {
+        Objects.requireNonNull(companyId, "companyId must not be null");
+        Objects.requireNonNull(bomId, "bomId must not be null");
+        Objects.requireNonNull(command, "command must not be null");
+        UUID resolved = intentionId == null ? UUID.randomUUID() : intentionId;
+        String key = canonicalizer.deriveIdempotencyKey("bom.update", resolved, command);
+        return sendMutationJson(
+            resolved, "bom.update", "PUT",
+            "/api/v1/companies/" + companyId + "/boms/" + bomId,
+            command, key, ifMatchEtag, MasterDtos.BomDto.class
+        );
+    }
+
+    public CompletableFuture<Void> deleteBom(UUID companyId, UUID bomId) {
+        Objects.requireNonNull(companyId, "companyId must not be null");
+        Objects.requireNonNull(bomId, "bomId must not be null");
+        return sendDelete("/api/v1/companies/" + companyId + "/boms/" + bomId);
     }
 
     public CompletableFuture<JsonNode> listOpenOrders(UUID companyId, String orderType) {
@@ -1633,6 +2689,22 @@ public final class DesktopApiClient implements AutoCloseable {
         );
     }
 
+    public CompletableFuture<List<MasterDtos.EditLogVersionDto>> getEditLogVersionsTyped(
+        UUID companyId,
+        String entityType,
+        UUID entityId
+    ) {
+        Objects.requireNonNull(companyId, "companyId must not be null");
+        Objects.requireNonNull(entityType, "entityType must not be null");
+        Objects.requireNonNull(entityId, "entityId must not be null");
+        return sendGetJson(
+            "/api/v1/companies/" + companyId + "/edit-log/" + entityType + "/" + entityId + "/versions",
+            true,
+            new TypeReference<>() {
+            }
+        );
+    }
+
     // =========================================================================
     // Domain 8: Statutory GST (Multi-GSTIN, GSTR-1/2B/3B/9, IMS, e-Inv) & TDS
     // =========================================================================
@@ -1644,9 +2716,44 @@ public final class DesktopApiClient implements AutoCloseable {
     }
 
     public CompletableFuture<JsonNode> listGstRegistrations(UUID companyId) {
+        return listGstRegistrations(companyId, false);
+    }
+
+    public CompletableFuture<JsonNode> listGstRegistrations(UUID companyId, boolean includeInactive) {
         Objects.requireNonNull(companyId, "companyId must not be null");
-        return sendGetJson("/api/v1/companies/" + companyId + "/gst/registrations", true, new TypeReference<>() {
-        });
+        Map<String, String> params = includeInactive ? Map.of("includeInactive", "true") : Map.of();
+        return sendGetJson(
+            buildPathWithQuery("/api/v1/companies/" + companyId + "/gst/registrations", params),
+            true,
+            new TypeReference<>() {
+            }
+        );
+    }
+
+    public CompletableFuture<List<MasterDtos.GstRegistrationDto>> listGstRegistrationsTyped(
+        UUID companyId,
+        boolean includeInactive
+    ) {
+        Objects.requireNonNull(companyId, "companyId must not be null");
+        Map<String, String> params = includeInactive ? Map.of("includeInactive", "true") : Map.of();
+        return sendGetJson(
+            buildPathWithQuery("/api/v1/companies/" + companyId + "/gst/registrations", params),
+            true,
+            new TypeReference<>() {
+            }
+        );
+    }
+
+    public CompletableFuture<VersionedResponse<MasterDtos.GstRegistrationDto>> getGstRegistration(
+        UUID companyId,
+        UUID registrationId
+    ) {
+        Objects.requireNonNull(companyId, "companyId must not be null");
+        Objects.requireNonNull(registrationId, "registrationId must not be null");
+        return sendGetVersioned(
+            "/api/v1/companies/" + companyId + "/gst/registrations/" + registrationId,
+            MasterDtos.GstRegistrationDto.class
+        );
     }
 
     public CompletableFuture<VersionedResponse<JsonNode>> createGstRegistration(
@@ -1663,6 +2770,47 @@ public final class DesktopApiClient implements AutoCloseable {
             "/api/v1/companies/" + companyId + "/gst/registrations",
             command, key, null, JsonNode.class
         );
+    }
+
+    public CompletableFuture<VersionedResponse<MasterDtos.GstRegistrationDto>> createGstRegistration(
+        UUID companyId,
+        MasterDtos.UpsertGstRegistrationCommand command,
+        UUID intentionId
+    ) {
+        Objects.requireNonNull(companyId, "companyId must not be null");
+        Objects.requireNonNull(command, "command must not be null");
+        UUID resolved = intentionId == null ? UUID.randomUUID() : intentionId;
+        String key = canonicalizer.deriveIdempotencyKey("gst.registration.create", resolved, command);
+        return sendMutationJson(
+            resolved, "gst.registration.create", "POST",
+            "/api/v1/companies/" + companyId + "/gst/registrations",
+            command, key, null, MasterDtos.GstRegistrationDto.class
+        );
+    }
+
+    public CompletableFuture<VersionedResponse<MasterDtos.GstRegistrationDto>> updateGstRegistration(
+        UUID companyId,
+        UUID registrationId,
+        MasterDtos.UpsertGstRegistrationCommand command,
+        String ifMatchEtag,
+        UUID intentionId
+    ) {
+        Objects.requireNonNull(companyId, "companyId must not be null");
+        Objects.requireNonNull(registrationId, "registrationId must not be null");
+        Objects.requireNonNull(command, "command must not be null");
+        UUID resolved = intentionId == null ? UUID.randomUUID() : intentionId;
+        String key = canonicalizer.deriveIdempotencyKey("gst.registration.update", resolved, command);
+        return sendMutationJson(
+            resolved, "gst.registration.update", "PUT",
+            "/api/v1/companies/" + companyId + "/gst/registrations/" + registrationId,
+            command, key, ifMatchEtag, MasterDtos.GstRegistrationDto.class
+        );
+    }
+
+    public CompletableFuture<Void> deleteGstRegistration(UUID companyId, UUID registrationId) {
+        Objects.requireNonNull(companyId, "companyId must not be null");
+        Objects.requireNonNull(registrationId, "registrationId must not be null");
+        return sendDelete("/api/v1/companies/" + companyId + "/gst/registrations/" + registrationId);
     }
 
     public CompletableFuture<VersionedResponse<JsonNode>> computeGstPreview(
@@ -1847,9 +2995,85 @@ public final class DesktopApiClient implements AutoCloseable {
     }
 
     public CompletableFuture<JsonNode> listTdsNatures(UUID companyId) {
+        return listTdsNatures(companyId, false);
+    }
+
+    public CompletableFuture<JsonNode> listTdsNatures(UUID companyId, boolean includeInactive) {
         Objects.requireNonNull(companyId, "companyId must not be null");
-        return sendGetJson("/api/v1/companies/" + companyId + "/tds/natures", true, new TypeReference<>() {
-        });
+        Map<String, String> params = includeInactive ? Map.of("includeInactive", "true") : Map.of();
+        return sendGetJson(
+            buildPathWithQuery("/api/v1/companies/" + companyId + "/tds/natures", params),
+            true,
+            new TypeReference<>() {
+            }
+        );
+    }
+
+    public CompletableFuture<List<MasterDtos.TdsNatureDto>> listTdsNaturesTyped(
+        UUID companyId,
+        boolean includeInactive
+    ) {
+        Objects.requireNonNull(companyId, "companyId must not be null");
+        Map<String, String> params = includeInactive ? Map.of("includeInactive", "true") : Map.of();
+        return sendGetJson(
+            buildPathWithQuery("/api/v1/companies/" + companyId + "/tds/natures", params),
+            true,
+            new TypeReference<>() {
+            }
+        );
+    }
+
+    public CompletableFuture<VersionedResponse<MasterDtos.TdsNatureDto>> getTdsNature(
+        UUID companyId,
+        UUID natureId
+    ) {
+        Objects.requireNonNull(companyId, "companyId must not be null");
+        Objects.requireNonNull(natureId, "natureId must not be null");
+        return sendGetVersioned(
+            "/api/v1/companies/" + companyId + "/tds/natures/" + natureId,
+            MasterDtos.TdsNatureDto.class
+        );
+    }
+
+    public CompletableFuture<VersionedResponse<MasterDtos.TdsNatureDto>> createTdsNature(
+        UUID companyId,
+        MasterDtos.UpsertTdsNatureCommand command,
+        UUID intentionId
+    ) {
+        Objects.requireNonNull(companyId, "companyId must not be null");
+        Objects.requireNonNull(command, "command must not be null");
+        UUID resolved = intentionId == null ? UUID.randomUUID() : intentionId;
+        String key = canonicalizer.deriveIdempotencyKey("tds.nature.create", resolved, command);
+        return sendMutationJson(
+            resolved, "tds.nature.create", "POST",
+            "/api/v1/companies/" + companyId + "/tds/natures",
+            command, key, null, MasterDtos.TdsNatureDto.class
+        );
+    }
+
+    public CompletableFuture<VersionedResponse<MasterDtos.TdsNatureDto>> updateTdsNature(
+        UUID companyId,
+        UUID natureId,
+        MasterDtos.UpsertTdsNatureCommand command,
+        String ifMatchEtag,
+        UUID intentionId
+    ) {
+        Objects.requireNonNull(companyId, "companyId must not be null");
+        Objects.requireNonNull(natureId, "natureId must not be null");
+        Objects.requireNonNull(command, "command must not be null");
+        UUID resolved = intentionId == null ? UUID.randomUUID() : intentionId;
+        String key = canonicalizer.deriveIdempotencyKey("tds.nature.update", resolved, command);
+        return sendMutationJson(
+            resolved, "tds.nature.update", "PUT",
+            "/api/v1/companies/" + companyId + "/tds/natures/" + natureId,
+            command, key, ifMatchEtag, MasterDtos.TdsNatureDto.class
+        );
+    }
+
+    public CompletableFuture<Void> deleteTdsNature(UUID companyId, UUID natureId) {
+        Objects.requireNonNull(companyId, "companyId must not be null");
+        Objects.requireNonNull(natureId, "natureId must not be null");
+        return sendDelete("/api/v1/companies/" + companyId + "/tds/natures/" + natureId);
     }
 
     public CompletableFuture<VersionedResponse<JsonNode>> recordTdsChallan(
@@ -2363,6 +3587,42 @@ public final class DesktopApiClient implements AutoCloseable {
                 throw new IllegalStateException("Interrupted while streaming PDF output.", ex);
             } catch (IOException ex) {
                 throw new IllegalStateException("Transport failure while streaming PDF output: " + ex.getMessage(), ex);
+            }
+        }, ioExecutor);
+    }
+
+    private <T> CompletableFuture<VersionedResponse<T>> sendGetVersioned(String path, Class<T> responseType) {
+        return CompletableFuture.supplyAsync(() -> {
+            recordOffEdtExecution();
+            URI uri = resolvePath(path);
+            HttpRequest req = baseRequest(uri, true).GET().build();
+            return executeJsonVersioned(req, responseType);
+        }, ioExecutor);
+    }
+
+    private CompletableFuture<Void> sendDelete(String path) {
+        return CompletableFuture.supplyAsync(() -> {
+            recordOffEdtExecution();
+            URI uri = resolvePath(path);
+            HttpRequest request = baseRequest(uri, true).DELETE().build();
+            try {
+                HttpResponse<String> response = httpClient.send(
+                    request,
+                    HttpResponse.BodyHandlers.ofString(StandardCharsets.UTF_8)
+                );
+                if (response.statusCode() >= 400) {
+                    throw parseProblemException(
+                        response.statusCode(),
+                        response.body(),
+                        response.headers().firstValue("ETag").orElse(null)
+                    );
+                }
+                return null;
+            } catch (InterruptedException ex) {
+                Thread.currentThread().interrupt();
+                throw new IllegalStateException("Interrupted during API delete.", ex);
+            } catch (IOException ex) {
+                throw new IllegalStateException("Network delete failure: " + ex.getMessage(), ex);
             }
         }, ioExecutor);
     }

@@ -678,9 +678,13 @@ class DesktopScreenByScreenWorkflowParityProofTest {
                 );
 
                 // Exercise Master Create/Save [Ctrl+A] workflow on each Master screen
+                populateSampleInputForMasterScreen(frame.mastersWorkbenchPanel(), spec.swingGatewayLeafOrView());
                 frame.mastersWorkbenchPanel().submitActiveMasterCreateOrAlter();
                 waitForEdtTasks();
-                assertTrue(frame.mastersTableModel().getRowCount() >= 1);
+                assertTrue(
+                    frame.mastersTableModel().getRowCount() >= 1,
+                    "Expected at least 1 row on Master screen " + spec.screenId() + " (" + spec.swingGatewayLeafOrView() + ")"
+                );
 
                 BufferedImage snap = frame.renderSnapshotImage(1280, 800);
                 assertEquals(1280, snap.getWidth());
@@ -817,6 +821,8 @@ class DesktopScreenByScreenWorkflowParityProofTest {
             frame.mastersWorkbenchPanel().activateRoute("MASTER:UOM");
             frame.showView(MoneyCraftDesktopFrame.VIEW_MASTERS);
             waitForEdtTasks();
+            frame.mastersWorkbenchPanel().uomSymbolField().setText("PCS");
+            frame.mastersWorkbenchPanel().uomFormalNameField().setText("Pieces");
             recordedApiPaths.clear();
             fireKeyStroke(shell, KeyStroke.getKeyStroke(KeyEvent.VK_A, InputEvent.CTRL_DOWN_MASK));
             waitForEdtTasks();
@@ -1122,7 +1128,324 @@ class DesktopScreenByScreenWorkflowParityProofTest {
                  {"versionNo":3,"alterId":3,"operation":"CANCEL","voucherNumber":"1","cancelled":true,"amount":"0.00","narration":"v3"}]
                 """;
         }
+        if (path.endsWith("/account-groups")) {
+            UUID grpId = UUID.fromString("11111111-1111-4111-8111-111111111101");
+            if ("POST".equals(method)) {
+                return """
+                    {"id":"%s","name":"South Sundry Debtors","aliasCode":"SSD","parentGroupId":"%s",
+                     "parentGroupName":"Current Assets","nature":"ASSETS","isSystemGroup":false,
+                     "behavesLikeSubledger":false,"netDebitCreditForReporting":true,"usedForCalculation":false,
+                     "affectsGrossProfit":false,"versionNo":1}
+                    """.formatted(UUID.randomUUID(), grpId);
+            }
+            return """
+                {"items":[{"id":"%s","name":"Sundry Debtors","aliasCode":"SD","parentGroupId":null,
+                  "parentGroupName":"Current Assets","nature":"ASSETS","isSystemGroup":true,
+                  "behavesLikeSubledger":false,"netDebitCreditForReporting":true,"usedForCalculation":false,
+                  "affectsGrossProfit":false,"versionNo":1}],
+                 "nextCursor":null,"hasMore":false}
+                """.formatted(grpId);
+        }
+        if (path.contains("/currencies/") && path.endsWith("/rates")) {
+            UUID currId = UUID.fromString("11111111-1111-4111-8111-111111111102");
+            if ("POST".equals(method)) {
+                return """
+                    {"id":"%s","currencyId":"%s","isoCode":"USD","effectiveDate":"2026-04-15",
+                     "standardRate":"84.250000","sellingRate":"84.500000","buyingRate":"84.000000","versionNo":1}
+                    """.formatted(UUID.randomUUID(), currId);
+            }
+            return """
+                [{"id":"%s","currencyId":"%s","isoCode":"USD","effectiveDate":"2026-04-01",
+                  "standardRate":"83.500000","sellingRate":"83.800000","buyingRate":"83.200000","versionNo":1}]
+                """.formatted(UUID.randomUUID(), currId);
+        }
+        if (path.endsWith("/currencies")) {
+            UUID currId = UUID.fromString("11111111-1111-4111-8111-111111111102");
+            if ("POST".equals(method)) {
+                return """
+                    {"id":"%s","isoCode":"EUR","symbol":"\\u20AC","formalName":"Euro","decimalPlaces":2,
+                     "decimalSymbol":"Cents","suffixSymbolToAmount":false,"addSpaceBetweenAmountAndSymbol":true,
+                     "showAmountInMillions":false,"isBaseCurrency":false,"active":true,"versionNo":1}
+                    """.formatted(UUID.randomUUID());
+            }
+            return """
+                [{"id":"%s","isoCode":"USD","symbol":"$","formalName":"US Dollar","decimalPlaces":2,
+                  "decimalSymbol":"Cents","suffixSymbolToAmount":false,"addSpaceBetweenAmountAndSymbol":true,
+                  "showAmountInMillions":false,"isBaseCurrency":false,"active":true,"versionNo":1}]
+                """.formatted(currId);
+        }
+        if (path.endsWith("/cost-categories")) {
+            UUID catId = UUID.fromString("11111111-1111-4111-8111-111111111103");
+            if ("POST".equals(method)) {
+                return """
+                    {"id":"%s","name":"Branches","allocateRevenueItems":true,"allocateNonRevenueItems":false,
+                     "isPrimaryCategory":false,"active":true,"versionNo":1}
+                    """.formatted(UUID.randomUUID());
+            }
+            return """
+                [{"id":"%s","name":"Primary Cost Category","allocateRevenueItems":true,"allocateNonRevenueItems":false,
+                  "isPrimaryCategory":true,"active":true,"versionNo":1}]
+                """.formatted(catId);
+        }
+        if (path.endsWith("/cost-centres")) {
+            UUID catId = UUID.fromString("11111111-1111-4111-8111-111111111103");
+            if ("POST".equals(method)) {
+                return """
+                    {"id":"%s","categoryId":"%s","categoryName":"Primary Cost Category",
+                     "parentCostCentreId":null,"name":"Chennai Unit","aliasCode":"CHN","active":true,"versionNo":1}
+                    """.formatted(UUID.randomUUID(), catId);
+            }
+            return """
+                [{"id":"%s","categoryId":"%s","categoryName":"Primary Cost Category",
+                  "parentCostCentreId":null,"name":"Head Office","aliasCode":"HO","active":true,"versionNo":1}]
+                """.formatted(UUID.randomUUID(), catId);
+        }
+        if (path.endsWith("/voucher-types")) {
+            if ("POST".equals(method)) {
+                return """
+                    {"id":"%s","name":"Export Sales","abbreviation":"EXS","parentVoucherType":"SALES","category":"SALES",
+                     "isSystemType":false,"numberingMethod":"AUTOMATIC_RETAIN_NUMBERS","preventDuplicates":true,
+                     "postsAccountingEntries":true,"movesInventory":true,
+                     "defaultEntryMode":"ITEM_INVOICE","allowZeroValued":false,"isOptionalByDefault":false,
+                     "useEffectiveDates":false,"allowNarrationPerLedger":false,"printAfterSave":false,
+                     "isManufacturingJournal":false,"approvalPolicy":"SINGLE_STEP","active":true,"versionNo":1}
+                    """.formatted(UUID.randomUUID());
+            }
+            return """
+                [{"id":"%s","name":"Sales","abbreviation":"SLS","parentVoucherType":"SALES","category":"SALES",
+                  "isSystemType":true,"numberingMethod":"AUTOMATIC_RETAIN_NUMBERS","preventDuplicates":true,
+                  "postsAccountingEntries":true,"movesInventory":true,
+                  "defaultEntryMode":"ITEM_INVOICE","allowZeroValued":false,"isOptionalByDefault":false,
+                  "useEffectiveDates":false,"allowNarrationPerLedger":false,"printAfterSave":false,
+                  "isManufacturingJournal":false,"approvalPolicy":"SINGLE_STEP","active":true,"versionNo":1}]
+                """.formatted(UUID.randomUUID());
+        }
+        if (path.endsWith("/uoms")) {
+            UUID uomId = UUID.fromString("11111111-1111-4111-8111-111111111104");
+            if ("POST".equals(method)) {
+                return """
+                    {"id":"%s","uomType":"SIMPLE","symbol":"PCS","formalName":"Pieces","gstUqcCode":"PCS-PIECES",
+                     "decimalPlaces":0,"firstUomId":null,"secondUomId":null,"conversionFactor":null,"active":true,"versionNo":1}
+                    """.formatted(UUID.randomUUID());
+            }
+            return """
+                [{"id":"%s","uomType":"SIMPLE","symbol":"NOS","formalName":"Numbers","gstUqcCode":"NOS-NUMBERS",
+                  "decimalPlaces":0,"firstUomId":null,"secondUomId":null,"conversionFactor":null,"active":true,"versionNo":1}]
+                """.formatted(uomId);
+        }
+        if (path.endsWith("/godowns")) {
+            UUID gdnId = UUID.fromString("11111111-1111-4111-8111-111111111105");
+            if ("POST".equals(method)) {
+                return """
+                    {"id":"%s","name":"South Depot","aliasCode":"SD","parentGodownId":null,"address":"Chennai",
+                     "allowStorageOfMaterials":true,"ourStockWithThirdParty":false,"thirdPartyStockWithUs":false,
+                     "isSystemGodown":false,"active":true,"versionNo":1}
+                    """.formatted(UUID.randomUUID());
+            }
+            return """
+                [{"id":"%s","name":"Main Location","aliasCode":"MAIN","parentGodownId":null,"address":"HQ",
+                  "allowStorageOfMaterials":true,"ourStockWithThirdParty":false,"thirdPartyStockWithUs":false,
+                  "isSystemGodown":true,"active":true,"versionNo":1}]
+                """.formatted(gdnId);
+        }
+        if (path.endsWith("/stock-groups")) {
+            UUID sgId = UUID.fromString("11111111-1111-4111-8111-111111111106");
+            if ("POST".equals(method)) {
+                return """
+                    {"id":"%s","name":"Components","aliasCode":"CMP","parentStockGroupId":null,"shouldQuantitiesOfItemsBeAdded":true,
+                     "hsnSacCode":"8471","gstRatePct":"18.00","cessRatePct":"0.00",
+                     "active":true,"versionNo":1}
+                    """.formatted(UUID.randomUUID());
+            }
+            return """
+                [{"id":"%s","name":"Finished Goods","aliasCode":"FG","parentStockGroupId":null,"shouldQuantitiesOfItemsBeAdded":true,
+                  "hsnSacCode":"8471","gstRatePct":"18.00","cessRatePct":"0.00",
+                  "active":true,"versionNo":1}]
+                """.formatted(sgId);
+        }
+        if (path.endsWith("/stock-categories")) {
+            UUID scId = UUID.fromString("11111111-1111-4111-8111-111111111107");
+            if ("POST".equals(method)) {
+                return """
+                    {"id":"%s","name":"Industrial","aliasCode":"IND","parentStockCategoryId":null,"active":true,"versionNo":1}
+                    """.formatted(UUID.randomUUID());
+            }
+            return """
+                [{"id":"%s","name":"Standard","aliasCode":"STD","parentStockCategoryId":null,"active":true,"versionNo":1}]
+                """.formatted(scId);
+        }
+        if (path.endsWith("/stock-items")) {
+            UUID itemId = UUID.fromString("11111111-1111-4111-8111-111111111108");
+            UUID sgId = UUID.fromString("11111111-1111-4111-8111-111111111106");
+            UUID uomId = UUID.fromString("11111111-1111-4111-8111-111111111104");
+            if ("POST".equals(method)) {
+                return """
+                    {"id":"%s","name":"Servo Motor","aliasCode":"SM-01","partNo":"PART-SM01","description":"Motor",
+                     "stockGroupId":"%s","stockGroupName":"Finished Goods","stockCategoryId":null,
+                     "baseUomId":"%s","baseUomSymbol":"NOS","alternateUomId":null,"conversionNumerator":null,
+                     "conversionDenominator":null,"costingMethod":"FIFO","marketValuationMethod":"LAST_SALE_PRICE",
+                     "maintainInBatches":false,"trackDateOfMfg":false,"useExpiryDates":false,
+                     "gstApplicability":"APPLICABLE","hsnSacCode":"8501",
+                     "gstRatePct":"18.00","cessRatePct":"0.00","isTobaccoMrpItem":false,"mrpPerUnit":null,
+                     "openingQty":"10.000","openingRate":"500.00","openingValue":"5000.00","openingGodownId":null,
+                     "active":true,"versionNo":1}
+                    """.formatted(UUID.randomUUID(), sgId, uomId);
+            }
+            return """
+                [{"id":"%s","name":"Precision Gear","aliasCode":"PG-01","partNo":"PART-PG01","description":"Gear",
+                  "stockGroupId":"%s","stockGroupName":"Finished Goods","stockCategoryId":null,
+                  "baseUomId":"%s","baseUomSymbol":"NOS","alternateUomId":null,"conversionNumerator":null,
+                  "conversionDenominator":null,"costingMethod":"FIFO","marketValuationMethod":"LAST_SALE_PRICE",
+                  "maintainInBatches":false,"trackDateOfMfg":false,"useExpiryDates":false,
+                  "gstApplicability":"APPLICABLE","hsnSacCode":"8483",
+                  "gstRatePct":"18.00","cessRatePct":"0.00","isTobaccoMrpItem":false,"mrpPerUnit":null,
+                  "openingQty":"5.000","openingRate":"120.00","openingValue":"600.00","openingGodownId":null,
+                  "active":true,"versionNo":1}]
+                """.formatted(itemId, sgId, uomId);
+        }
+        if (path.endsWith("/price-lists")) {
+            UUID itemId = UUID.fromString("11111111-1111-4111-8111-111111111108");
+            if ("POST".equals(method)) {
+                return """
+                    {"id":"%s","priceLevelName":"Wholesale","effectiveFrom":"2026-04-01","currencyCode":"INR",
+                     "tiers":[{"id":"%s","stockItemId":"%s","stockItemName":"Precision Gear","fromQty":"0.000","lessThanQty":"100.000","rate":"450.00","discountPct":"5.00"}],
+                     "active":true,"versionNo":1}
+                    """.formatted(UUID.randomUUID(), UUID.randomUUID(), itemId);
+            }
+            return """
+                [{"id":"%s","priceLevelName":"Retail","effectiveFrom":"2026-04-01","currencyCode":"INR",
+                  "tiers":[{"id":"%s","stockItemId":"%s","stockItemName":"Precision Gear","fromQty":"0.000","lessThanQty":"50.000","rate":"500.00","discountPct":"0.00"}],
+                  "active":true,"versionNo":1}]
+                """.formatted(UUID.randomUUID(), UUID.randomUUID(), itemId);
+        }
+        if (path.endsWith("/boms")) {
+            UUID itemId = UUID.fromString("11111111-1111-4111-8111-111111111108");
+            if ("POST".equals(method)) {
+                return """
+                    {"id":"%s","stockItemId":"%s","stockItemName":"Precision Gear","bomName":"Assembly BOM","unitOfManufacture":"1.000",
+                     "components":[{"lineNo":1,"componentItemId":"%s","componentItemName":"Precision Gear","godownId":null,"quantity":"2.000",
+                      "componentType":"RAW_MATERIAL","costAllocationPct":"100.00"}],
+                     "additionalCostRules":[],"active":true,"versionNo":1}
+                    """.formatted(UUID.randomUUID(), itemId, itemId);
+            }
+            return """
+                [{"id":"%s","stockItemId":"%s","stockItemName":"Precision Gear","bomName":"Standard BOM","unitOfManufacture":"1.000",
+                  "components":[{"lineNo":1,"componentItemId":"%s","componentItemName":"Precision Gear","godownId":null,"quantity":"1.000",
+                   "componentType":"RAW_MATERIAL","costAllocationPct":"100.00"}],
+                  "additionalCostRules":[],"active":true,"versionNo":1}]
+                """.formatted(UUID.randomUUID(), itemId, itemId);
+        }
+        if (path.endsWith("/gst/registrations")) {
+            if ("POST".equals(method)) {
+                return """
+                    {"id":"%s","registrationName":"TN Primary GSTIN","gstin":"33AABCU9603R1ZM","stateCode":"33",
+                     "stateName":"Tamil Nadu","registrationType":"REGULAR","effectiveFrom":"2026-04-01",
+                     "effectiveTo":null,"periodicity":"MONTHLY","isDefault":true,"active":true,"versionNo":1}
+                    """.formatted(UUID.randomUUID());
+            }
+            return """
+                [{"id":"%s","registrationName":"KA Branch GSTIN","gstin":"29AABCU9603R1Z9","stateCode":"29",
+                  "stateName":"Karnataka","registrationType":"REGULAR","effectiveFrom":"2026-04-01",
+                  "effectiveTo":null,"periodicity":"MONTHLY","isDefault":true,"active":true,"versionNo":1}]
+                """.formatted(UUID.randomUUID());
+        }
+        if (path.endsWith("/tds/natures")) {
+            if ("POST".equals(method)) {
+                return """
+                    {"id":"%s","sectionCode":"194J","paymentCode":"94J","name":"Fees for Professional Services",
+                     "description":"Professional Fees","rateIndividualHufPct":"10.00","rateOtherDeducteePct":"10.00",
+                     "noPanHigherRatePct":"20.00","singleBillThreshold":"30000.00","annualAggregateThreshold":"30000.00",
+                     "isTcs":false,"effectiveFrom":"2026-04-01","active":true,"versionNo":1}
+                    """.formatted(UUID.randomUUID());
+            }
+            return """
+                [{"id":"%s","sectionCode":"194C","paymentCode":"94C","name":"Payment to Contractors",
+                  "description":"Contractors","rateIndividualHufPct":"1.00","rateOtherDeducteePct":"2.00",
+                  "noPanHigherRatePct":"20.00","singleBillThreshold":"30000.00","annualAggregateThreshold":"100000.00",
+                  "isTcs":false,"effectiveFrom":"2026-04-01","active":true,"versionNo":1}]
+                """.formatted(UUID.randomUUID());
+        }
         return "{\"status\":\"ACTIVE\",\"intact\":true,\"widgetFifoClosingValue\":\"1340.00\"}";
+    }
+
+    private static void populateSampleInputForMasterScreen(MastersWorkbenchPanel panel, String route) {
+        switch (route) {
+            case "MASTER:GROUP" -> panel.groupNameField().setText("South Sundry Debtors");
+            case "MASTER:LEDGER" -> {
+                panel.ledgerNameField().setText("Acme Customer TN");
+                if (!panel.ledgerGroupCombo().options().isEmpty()) {
+                    panel.ledgerGroupCombo().setSelectedById(panel.ledgerGroupCombo().options().get(0).id());
+                }
+            }
+            case "MASTER:CURRENCY" -> {
+                panel.currencyIsoField().setText("EUR");
+                panel.currencySymbolField().setText("\u20AC");
+                panel.currencyFormalNameField().setText("Euro");
+            }
+            case "MASTER:FOREX_RATES" -> {
+                if (!panel.forexCurrencyCombo().options().isEmpty()) {
+                    panel.forexCurrencyCombo().setSelectedById(panel.forexCurrencyCombo().options().get(0).id());
+                }
+                panel.forexDateField().setText("2026-04-15");
+                panel.forexStdRateField().setText("84.25");
+                panel.forexSellingRateField().setText("84.50");
+                panel.forexBuyingRateField().setText("84.00");
+            }
+            case "MASTER:COST_CATEGORY" -> panel.costCategoryNameField().setText("Branches");
+            case "MASTER:COST_CENTRE" -> {
+                panel.costCentreNameField().setText("Chennai Unit");
+                if (!panel.costCentreCategoryCombo().options().isEmpty()) {
+                    panel.costCentreCategoryCombo().setSelectedById(panel.costCentreCategoryCombo().options().get(0).id());
+                }
+            }
+            case "MASTER:VOUCHER_TYPE" -> {
+                panel.voucherTypeNameField().setText("Export Sales");
+                panel.voucherTypeAbbrField().setText("EXS");
+            }
+            case "MASTER:UOM" -> {
+                panel.uomSymbolField().setText("PCS");
+                panel.uomFormalNameField().setText("Pieces");
+            }
+            case "MASTER:GODOWN" -> panel.godownNameField().setText("South Depot");
+            case "MASTER:STOCK_GROUP" -> panel.stockGroupNameField().setText("Components");
+            case "MASTER:STOCK_CATEGORY" -> panel.stockCatNameField().setText("Industrial");
+            case "MASTER:STOCK_ITEM" -> {
+                panel.stockItemNameField().setText("Servo Motor");
+                if (!panel.stockItemGroupCombo().options().isEmpty()) {
+                    panel.stockItemGroupCombo().setSelectedById(panel.stockItemGroupCombo().options().get(0).id());
+                }
+                if (!panel.stockItemBaseUomCombo().options().isEmpty()) {
+                    panel.stockItemBaseUomCombo().setSelectedById(panel.stockItemBaseUomCombo().options().get(0).id());
+                }
+            }
+            case "MASTER:PRICE_LIST" -> {
+                panel.priceListLevelField().setText("Wholesale");
+                panel.priceListEffFromField().setText("2026-04-01");
+            }
+            case "MASTER:BOM" -> {
+                panel.bomNameField().setText("Assembly BOM");
+                if (!panel.bomFinishedItemCombo().options().isEmpty()) {
+                    panel.bomFinishedItemCombo().setSelectedById(panel.bomFinishedItemCombo().options().get(0).id());
+                }
+            }
+            case "STATUTORY:GST_REGISTRATIONS" -> {
+                panel.gstRegNameField().setText("TN Primary GSTIN");
+                panel.gstRegGstinField().setText("33AABCU9603R1ZM");
+            }
+            case "STATUTORY:TDS_NATURE" -> {
+                panel.tdsSectionField().setText("194J");
+                panel.tdsPaymentCodeField().setText("94J");
+                panel.tdsNameField().setText("Fees for Professional Services");
+                panel.tdsRateIndField().setText("10.00");
+                panel.tdsRateOtherField().setText("10.00");
+                panel.tdsRateNoPanField().setText("20.00");
+                panel.tdsSingleThreshField().setText("30000.00");
+                panel.tdsAnnualThreshField().setText("30000.00");
+            }
+            default -> {
+                // MASTER:COA_TREE is read-only explorer view
+            }
+        }
     }
 
     private MoneyCraftDesktopFrame buildTestFrame() {

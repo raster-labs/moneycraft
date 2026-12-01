@@ -72,6 +72,7 @@ import { Gstr3bDashboardComponent } from '../features/statutory/gstr3b-dashboard
 import { Gstr9DashboardComponent } from '../features/statutory/gstr9-dashboard.component';
 import { ImsWorkbenchComponent } from '../features/statutory/ims-workbench.component';
 import { Tds26qWorkbenchComponent } from '../features/statutory/tds-26q-workbench.component';
+import { TdsNatureWorkbenchComponent } from '../features/statutory/tds-nature-workbench.component';
 import { ApprovalQueueComponent } from '../features/vouchers/approval-queue.component';
 import { DayBookComponent } from '../features/vouchers/day-book.component';
 import { VoucherGridComponent } from '../features/vouchers/voucher-grid.component';
@@ -244,6 +245,7 @@ const COMMANDS_MENU_ROWS: readonly CommandsMenuRowView[] = INITIAL_BROWSER_MODAL
     ImsWorkbenchComponent,
     EinvoiceWorkbenchComponent,
     Tds26qWorkbenchComponent,
+    TdsNatureWorkbenchComponent,
     GstRegistrationWorkbenchComponent,
     BalanceSheetComponent,
     ProfitAndLossComponent,
@@ -883,11 +885,17 @@ const COMMANDS_MENU_ROWS: readonly CommandsMenuRowView[] = INITIAL_BROWSER_MODAL
                   @case ('/statutory/tds-26q') {
                     <mc-tds-26q-workbench />
                   }
+                  @case ('/app/statutory/tds-natures') {
+                    <mc-tds-nature-workbench [embeddedOverlay]="true" />
+                  }
+                  @case ('/statutory/tds-natures') {
+                    <mc-tds-nature-workbench [embeddedOverlay]="true" />
+                  }
                   @case ('/app/statutory/gst-registrations') {
-                    <mc-gst-registration-workbench />
+                    <mc-gst-registration-workbench [embeddedOverlay]="true" />
                   }
                   @case ('/statutory/gst-registrations') {
-                    <mc-gst-registration-workbench />
+                    <mc-gst-registration-workbench [embeddedOverlay]="true" />
                   }
                   @default {
                     @if (extractVoucherIdFromRoute(frame.route); as overlayVoucherId) {

@@ -2,22 +2,30 @@ import {
   ChangeDetectionStrategy,
   Component,
   DestroyRef,
+  ElementRef,
   OnInit,
   computed,
   inject,
   input,
   signal,
+  viewChild,
 } from '@angular/core';
 import { FormsModule } from '@angular/forms';
 import { ActivatedRoute, RouterLink } from '@angular/router';
+import { extractApiErrorMessage } from '../../core/http/problem-details.interceptor';
 import { ShortcutCommandRegistry } from '../../core/keyboard/shortcut-command.registry';
 import { AmountCellComponent } from '../../shared/components/amount-cell/amount-cell.component';
 import { CodeBadgeComponent } from '../../shared/components/code-badge/code-badge.component';
-import { TypeaheadSelectComponent } from '../../shared/components/typeahead-select/typeahead-select.component';
+import {
+  TypeaheadOption,
+  TypeaheadSelectComponent,
+} from '../../shared/components/typeahead-select/typeahead-select.component';
 import { GridCellNavDirective } from '../../shared/directives/grid-cell-nav.directive';
 import { CompanyContextStore } from '../../state/company-context.store';
+import { EditorDraftCoordinatorService } from '../../state/editor-draft-coordinator.service';
+import { EditLogModalService } from '../statutory/edit-log-modal.service';
 import { ChartOfAccountsStore } from './chart-of-accounts.store';
-import { CurrencyMaster } from './masters.models';
+import { CurrencyMaster, ForexRate } from './masters.models';
 import { SecondaryMasterModalService } from './secondary-master-modal.service';
 
 @Component({
@@ -64,10 +72,10 @@ import { SecondaryMasterModalService } from './secondary-master-modal.service';
       </div>
 
       @if (statusMessage(); as msg) {
-        <div class="mc-cur-status" role="status">{{ msg }}</div>
+        <div class="mc-cur-status" data-testid="currency-status" role="status">{{ msg }}</div>
       }
       @if (formError(); as err) {
-        <div class="mc-field-error mc-cur-err" role="alert">{{ err }}</div>
+        <div class="mc-field-error mc-cur-err" data-testid="currency-error" role="alert">{{ err }}</div>
       }
 
       @if (activeTab() === 'currency') {
@@ -78,17 +86,51 @@ import { SecondaryMasterModalService } from './secondary-master-modal.service';
             (ngSubmit)="saveCurrency()"
           >
             <div class="mc-cur-card-head">
-              <strong>{{ editingCurrency() ? 'Currency Alteration' : 'Currency Creation' }}</strong>
-              @if (editingCurrency()?.isBaseCurrency) {
-                <span class="mc-badge mc-badge-jade">Base Company Currency</span>
-              }
-              <button type="button" class="mc-btn" (click)="startCreateCurrency()">+ New</button>
+              <strong data-testid="currency-form-heading">
+                {{ editingCurrency() ? 'Currency Alteration' : 'Currency Creation' }}
+              </strong>
+              <div class="mc-cur-head-actions">
+                @if (editingCurrency()?.isBaseCurrency) {
+                  <span class="mc-badge mc-badge-jade">Base Company Currency</span>
+                }
+                @if (editingCurrency(); as edCur) {
+                  <button
+                    type="button"
+                    class="mc-btn"
+                    data-testid="currency-edit-log-btn"
+                    (click)="openCurrencyEditLog(edCur)"
+                  >
+                    Edit Log (<span class="mc-key-alt">Q</span>)
+                  </button>
+                }
+                <button type="button" class="mc-btn" (click)="startCreateCurrency()">+ New</button>
+              </div>
             </div>
+
+            @if (confirmDeleteOpen() && editingCurrency(); as delCur) {
+              <div class="mc-cur-confirm-bar" data-testid="currency-delete-confirm" role="alertdialog">
+                <span>Delete currency <strong>{{ delCur.isoCode }}</strong>?</span>
+                <div class="mc-cur-head-actions">
+                  <button
+                    type="button"
+                    class="mc-btn mc-btn-danger"
+                    data-testid="currency-confirm-delete-yes"
+                    (click)="confirmDeleteCurrency()"
+                  >
+                    Confirm Delete
+                  </button>
+                  <button type="button" class="mc-btn" (click)="confirmDeleteOpen.set(false)">
+                    Cancel
+                  </button>
+                </div>
+              </div>
+            }
 
             <div class="mc-cur-grid-3">
               <div>
                 <label class="mc-field-label" for="cur-iso">ISO Code (3 Letters)</label>
                 <input
+                  #isoInput
                   id="cur-iso"
                   type="text"
                   maxlength="3"
@@ -97,6 +139,7 @@ import { SecondaryMasterModalService } from './secondary-master-modal.service';
                   mcGridCellNav
                   [readOnly]="Boolean(editingCurrency()?.isBaseCurrency)"
                   [(ngModel)]="formIsoCode"
+                  (ngModelChange)="markDirty()"
                   placeholder="USD"
                   required
                 />
@@ -110,6 +153,7 @@ import { SecondaryMasterModalService } from './secondary-master-modal.service';
                   class="mc-input"
                   mcGridCellNav
                   [(ngModel)]="formSymbol"
+                  (ngModelChange)="markDirty()"
                   placeholder="$"
                   required
                 />
@@ -123,6 +167,7 @@ import { SecondaryMasterModalService } from './secondary-master-modal.service';
                   class="mc-input"
                   mcGridCellNav
                   [(ngModel)]="formFormalName"
+                  (ngModelChange)="markDirty()"
                   placeholder="US Dollar"
                   required
                 />
@@ -141,6 +186,7 @@ import { SecondaryMasterModalService } from './secondary-master-modal.service';
                   class="mc-input"
                   mcGridCellNav
                   [(ngModel)]="formDecimalPlaces"
+                  (ngModelChange)="markDirty()"
                 />
               </div>
               <div>
@@ -154,6 +200,7 @@ import { SecondaryMasterModalService } from './secondary-master-modal.service';
                   class="mc-input"
                   mcGridCellNav
                   [(ngModel)]="formDecimalSymbol"
+                  (ngModelChange)="markDirty()"
                   placeholder="cents / paise"
                 />
               </div>
@@ -161,24 +208,54 @@ import { SecondaryMasterModalService } from './secondary-master-modal.service';
 
             <div class="mc-cur-toggles">
               <label class="mc-cur-toggle">
-                <input type="checkbox" name="millions" [(ngModel)]="formShowInMillions" />
+                <input
+                  type="checkbox"
+                  name="millions"
+                  [(ngModel)]="formShowInMillions"
+                  (ngModelChange)="markDirty()"
+                />
                 <span>Show amounts in millions (instead of lakhs/crores)</span>
               </label>
               <label class="mc-cur-toggle">
-                <input type="checkbox" name="suffix" [(ngModel)]="formSuffixSymbol" />
+                <input
+                  type="checkbox"
+                  name="suffix"
+                  [(ngModel)]="formSuffixSymbol"
+                  (ngModelChange)="markDirty()"
+                />
                 <span>Suffix symbol to amount</span>
               </label>
               <label class="mc-cur-toggle">
-                <input type="checkbox" name="space" [(ngModel)]="formSpaceBetween" />
+                <input
+                  type="checkbox"
+                  name="space"
+                  [(ngModel)]="formSpaceBetween"
+                  (ngModelChange)="markDirty()"
+                />
                 <span>Add space between amount and symbol</span>
               </label>
             </div>
 
             <div class="mc-cur-footer">
-              <span>Enter = Next Field</span>
+              <div>
+                @if (editingCurrency(); as edCur) {
+                  <button
+                    type="button"
+                    class="mc-btn mc-btn-danger"
+                    data-testid="delete-currency-btn"
+                    [disabled]="edCur.isBaseCurrency || saving() || companyContext.quarantined()"
+                    (click)="requestDeleteCurrency()"
+                  >
+                    <span class="mc-key-alt">D</span>: Delete
+                  </button>
+                } @else {
+                  <span>Enter = Next Field</span>
+                }
+              </div>
               <button
                 type="button"
                 class="mc-btn mc-btn-primary"
+                data-testid="accept-currency-btn"
                 [disabled]="saving() || companyContext.quarantined()"
                 (click)="saveCurrency()"
               >
@@ -234,6 +311,7 @@ import { SecondaryMasterModalService } from './secondary-master-modal.service';
                   [allowInlineCreate]="true"
                   (optionSelected)="onRateCurrencySelected($event.id)"
                   (createRequested)="openInlineCurrencyCreator($event)"
+                  (alterRequested)="openInlineCurrencyAlter($event)"
                 />
               </div>
 
@@ -246,6 +324,7 @@ import { SecondaryMasterModalService } from './secondary-master-modal.service';
                   class="mc-input"
                   mcGridCellNav
                   [(ngModel)]="rateEffectiveDate"
+                  (ngModelChange)="markDirty()"
                   required
                 />
               </div>
@@ -260,6 +339,7 @@ import { SecondaryMasterModalService } from './secondary-master-modal.service';
                   [scale]="4"
                   [currencySymbol]="companyContext.currencySymbol()"
                   [(ngModel)]="rateStandard"
+                  (ngModelChange)="markDirty()"
                 />
               </div>
               <div>
@@ -270,6 +350,7 @@ import { SecondaryMasterModalService } from './secondary-master-modal.service';
                   [scale]="4"
                   [currencySymbol]="companyContext.currencySymbol()"
                   [(ngModel)]="rateSelling"
+                  (ngModelChange)="markDirty()"
                 />
               </div>
               <div>
@@ -280,6 +361,7 @@ import { SecondaryMasterModalService } from './secondary-master-modal.service';
                   [scale]="4"
                   [currencySymbol]="companyContext.currencySymbol()"
                   [(ngModel)]="rateBuying"
+                  (ngModelChange)="markDirty()"
                 />
               </div>
             </div>
@@ -306,6 +388,7 @@ import { SecondaryMasterModalService } from './secondary-master-modal.service';
                   <th class="mc-col-right">Std Rate</th>
                   <th class="mc-col-right">Selling</th>
                   <th class="mc-col-right">Buying</th>
+                  <th></th>
                 </tr>
               </thead>
               <tbody>
@@ -315,10 +398,21 @@ import { SecondaryMasterModalService } from './secondary-master-modal.service';
                     <td class="mc-amount">{{ fx.standardRate }}</td>
                     <td class="mc-amount">{{ fx.sellingRate ?? '—' }}</td>
                     <td class="mc-amount">{{ fx.buyingRate ?? '—' }}</td>
+                    <td>
+                      <button
+                        type="button"
+                        class="mc-btn mc-btn-danger"
+                        [attr.data-testid]="'delete-fx-rate-' + fx.id"
+                        [disabled]="saving() || companyContext.quarantined()"
+                        (click)="deleteForexRate(fx)"
+                      >
+                        &times;
+                      </button>
+                    </td>
                   </tr>
                 } @empty {
                   <tr>
-                    <td colspan="4" class="mc-cur-empty">No rates recorded for selected currency.</td>
+                    <td colspan="5" class="mc-cur-empty">No rates recorded for selected currency.</td>
                   </tr>
                 }
               </tbody>
@@ -354,8 +448,10 @@ import { SecondaryMasterModalService } from './secondary-master-modal.service';
       color: var(--mc-color-slate-600);
     }
 
-    .mc-cur-tabs {
+    .mc-cur-tabs,
+    .mc-cur-head-actions {
       display: flex;
+      align-items: center;
       gap: var(--mc-space-2);
     }
 
@@ -372,6 +468,19 @@ import { SecondaryMasterModalService } from './secondary-master-modal.service';
       padding: var(--mc-space-2);
       background: var(--mc-color-danger-50);
       border-left: 3px solid var(--mc-color-danger-600);
+    }
+
+    .mc-cur-confirm-bar {
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      padding: var(--mc-space-2) var(--mc-space-3);
+      background: #fff5f5;
+      border: 1px solid var(--mc-color-danger-600);
+      border-radius: var(--mc-radius-xs);
+      font-size: var(--mc-font-size-xs);
+      font-weight: 600;
+      color: #8f1d1d;
     }
 
     .mc-cur-split {
@@ -400,6 +509,8 @@ import { SecondaryMasterModalService } from './secondary-master-modal.service';
       align-items: center;
       padding-bottom: var(--mc-space-2);
       border-bottom: var(--mc-border-subtle);
+      flex-wrap: wrap;
+      gap: var(--mc-space-2);
     }
 
     .mc-cur-grid-2 {
@@ -489,20 +600,24 @@ export class CurrencyWorkbenchComponent implements OnInit {
 
   private readonly shortcutRegistry = inject(ShortcutCommandRegistry);
   private readonly secondaryMasterModal = inject(SecondaryMasterModalService);
+  private readonly editLogModal = inject(EditLogModalService);
+  private readonly draftCoordinator = inject(EditorDraftCoordinatorService);
   private readonly route = inject(ActivatedRoute);
   private readonly destroyRef = inject(DestroyRef);
 
   readonly embeddedOverlay = input<boolean>(false);
+  private readonly isoInputRef = viewChild<ElementRef<HTMLInputElement>>('isoInput');
 
   readonly activeTab = signal<'currency' | 'rates'>('currency');
   readonly editingCurrency = signal<CurrencyMaster | null>(null);
+  readonly confirmDeleteOpen = signal<boolean>(false);
   readonly saving = signal<boolean>(false);
   readonly statusMessage = signal<string | null>(null);
   readonly formError = signal<string | null>(null);
 
-  formIsoCode = 'USD';
-  formSymbol = '$';
-  formFormalName = 'US Dollar';
+  formIsoCode = '';
+  formSymbol = '';
+  formFormalName = '';
   formDecimalPlaces = 2;
   formDecimalSymbol = 'cents';
   formShowInMillions = true;
@@ -523,34 +638,105 @@ export class CurrencyWorkbenchComponent implements OnInit {
 
   async ngOnInit(): Promise<void> {
     const scope = this.embeddedOverlay() ? 'MODAL' : 'SCREEN';
-    const disposeAccept = this.shortcutRegistry.bindHandler(
-      'screen.accept',
-      scope,
-      () => {
+    const isTop = (): boolean => !this.secondaryMasterModal.isOpen() && !this.editLogModal.isOpen();
+    const disposers = [
+      this.shortcutRegistry.bindHandler(
+        'screen.accept',
+        scope,
+        () => {
+          if (this.activeTab() === 'rates') {
+            void this.saveForexRate();
+          } else {
+            void this.saveCurrency();
+          }
+        },
+        isTop,
+      ),
+      this.shortcutRegistry.bindHandler(
+        'register.deleteVoucher',
+        scope,
+        () => {
+          this.requestDeleteCurrency();
+        },
+        () =>
+          isTop() &&
+          this.activeTab() === 'currency' &&
+          Boolean(this.editingCurrency() && !this.editingCurrency()!.isBaseCurrency),
+      ),
+      this.shortcutRegistry.bindHandler(
+        'audit.editLog',
+        scope,
+        () => {
+          const cur = this.editingCurrency();
+          if (cur) this.openCurrencyEditLog(cur);
+        },
+        () => isTop() && Boolean(this.editingCurrency()),
+      ),
+      this.draftCoordinator.registerAsyncDraftSaver(async () => {
         if (this.activeTab() === 'rates') {
-          void this.saveForexRate();
+          await this.saveForexRate();
         } else {
-          void this.saveCurrency();
+          await this.saveCurrency();
         }
-      },
-      () => !this.secondaryMasterModal.isOpen(),
-    );
-    this.destroyRef.onDestroy(disposeAccept);
+        return !this.formError();
+      }),
+    ];
 
-    const tab = this.route.snapshot.queryParamMap.get('tab');
-    if (tab === 'rates') {
-      this.activeTab.set('rates');
-    }
+    let initialized = false;
+    const qpSub = this.route.queryParamMap.subscribe((qpm) => {
+      if (!initialized) return;
+      this.applyRouteParams(qpm.get('mode'), qpm.get('tab'), qpm.get('id'));
+    });
+
+    this.destroyRef.onDestroy(() => {
+      qpSub.unsubscribe();
+      for (const d of disposers) d();
+      this.companyContext.setHasUnsavedDraft(false);
+    });
 
     this.rateEffectiveDate = this.companyContext.workingDate();
     const list = await this.coaStore.loadCurrencies().catch(() => []);
     const firstNonBase = list.find((c) => !c.isBaseCurrency) ?? list[0];
     if (firstNonBase) {
       this.selectedRateCurrencyId.set(firstNonBase.id);
-      if (this.activeTab() === 'rates') {
-        void this.coaStore.loadForexRates(firstNonBase.id).catch(() => []);
+    }
+
+    initialized = true;
+    const qpm = this.route.snapshot.queryParamMap;
+    this.applyRouteParams(qpm.get('mode'), qpm.get('tab'), qpm.get('id'));
+  }
+
+  private applyRouteParams(mode: string | null, tab: string | null, id: string | null): void {
+    if (tab === 'rates') {
+      this.openRatesTab();
+      return;
+    }
+    this.activeTab.set('currency');
+    const list = this.coaStore.currencies();
+    if (id) {
+      const found = list.find((c) => c.id === id);
+      if (found) {
+        this.selectCurrencyForAlter(found);
+        return;
       }
     }
+    if (mode === 'alter' && list.length > 0) {
+      this.selectCurrencyForAlter(list[0]);
+      return;
+    }
+    this.startCreateCurrency();
+  }
+
+  markDirty(): void {
+    this.companyContext.setHasUnsavedDraft(true);
+  }
+
+  openCurrencyEditLog(cur: CurrencyMaster): void {
+    this.editLogModal.open({
+      entityType: 'CURRENCY',
+      entityId: cur.id,
+      entityLabel: `${cur.isoCode} — ${cur.formalName}`,
+    });
   }
 
   openRatesTab(): void {
@@ -576,8 +762,13 @@ export class CurrencyWorkbenchComponent implements OnInit {
     });
   }
 
+  openInlineCurrencyAlter(opt: TypeaheadOption): void {
+    void this.secondaryMasterModal.openAlter('CURRENCY', opt.id);
+  }
+
   startCreateCurrency(): void {
     this.editingCurrency.set(null);
+    this.confirmDeleteOpen.set(false);
     this.formError.set(null);
     this.formIsoCode = '';
     this.formSymbol = '';
@@ -587,10 +778,15 @@ export class CurrencyWorkbenchComponent implements OnInit {
     this.formShowInMillions = true;
     this.formSuffixSymbol = false;
     this.formSpaceBetween = true;
+    this.companyContext.setHasUnsavedDraft(false);
+    queueMicrotask(() => {
+      this.isoInputRef()?.nativeElement.focus();
+    });
   }
 
   selectCurrencyForAlter(cur: CurrencyMaster): void {
     this.editingCurrency.set(cur);
+    this.confirmDeleteOpen.set(false);
     this.formError.set(null);
     this.formIsoCode = cur.isoCode;
     this.formSymbol = cur.symbol;
@@ -600,6 +796,45 @@ export class CurrencyWorkbenchComponent implements OnInit {
     this.formShowInMillions = cur.showAmountInMillions;
     this.formSuffixSymbol = cur.suffixSymbolToAmount;
     this.formSpaceBetween = cur.addSpaceBetweenAmountAndSymbol;
+    this.companyContext.setHasUnsavedDraft(false);
+  }
+
+  requestDeleteCurrency(): void {
+    const ed = this.editingCurrency();
+    if (!ed || ed.isBaseCurrency || this.saving()) return;
+    this.confirmDeleteOpen.set(true);
+  }
+
+  async confirmDeleteCurrency(): Promise<void> {
+    const ed = this.editingCurrency();
+    if (!ed || ed.isBaseCurrency || this.saving()) return;
+    this.confirmDeleteOpen.set(false);
+    this.saving.set(true);
+    this.formError.set(null);
+    try {
+      await this.coaStore.deleteCurrency(ed.id, ed.versionNo);
+      this.startCreateCurrency();
+      this.statusMessage.set(`Deleted currency ${ed.isoCode}.`);
+    } catch (err: unknown) {
+      this.formError.set(extractApiErrorMessage(err, 'Unable to delete Currency.'));
+    } finally {
+      this.saving.set(false);
+    }
+  }
+
+  async deleteForexRate(fx: ForexRate): Promise<void> {
+    const cid = this.selectedRateCurrencyId();
+    if (!cid || this.saving()) return;
+    this.saving.set(true);
+    this.formError.set(null);
+    try {
+      await this.coaStore.deleteForexRate(cid, fx.id);
+      this.statusMessage.set(`Deleted exchange rate for ${fx.effectiveDate}.`);
+    } catch (err: unknown) {
+      this.formError.set(extractApiErrorMessage(err, 'Unable to delete Forex Rate.'));
+    } finally {
+      this.saving.set(false);
+    }
   }
 
   async saveCurrency(): Promise<void> {
@@ -634,8 +869,9 @@ export class CurrencyWorkbenchComponent implements OnInit {
         this.startCreateCurrency();
         this.statusMessage.set(`Created currency ${created.isoCode} (${created.formalName}).`);
       }
+      this.companyContext.setHasUnsavedDraft(false);
     } catch (err: unknown) {
-      this.formError.set(err instanceof Error ? err.message : 'Failed to save Currency.');
+      this.formError.set(extractApiErrorMessage(err, 'Failed to save Currency.'));
     } finally {
       this.saving.set(false);
     }
@@ -658,8 +894,9 @@ export class CurrencyWorkbenchComponent implements OnInit {
         buyingRate: this.rateBuying || null,
       });
       this.statusMessage.set(`Saved exchange rate for ${this.rateEffectiveDate}.`);
+      this.companyContext.setHasUnsavedDraft(false);
     } catch (err: unknown) {
-      this.formError.set(err instanceof Error ? err.message : 'Failed to save Forex Rate.');
+      this.formError.set(extractApiErrorMessage(err, 'Failed to save Forex Rate.'));
     } finally {
       this.saving.set(false);
     }

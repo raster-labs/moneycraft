@@ -46,9 +46,12 @@ public class InventoryMasterController {
     // -------------------------------------------------------------------------
 
     @GetMapping("/uoms")
-    public List<InventoryMasterDtos.UomDto> listUoms(@PathVariable("companyId") UUID companyId) {
+    public List<InventoryMasterDtos.UomDto> listUoms(
+        @PathVariable("companyId") UUID companyId,
+        @RequestParam(value = "includeInactive", required = false, defaultValue = "false") boolean includeInactive
+    ) {
         MoneyCraftPrincipal principal = rbacGuard.requireAuthenticatedPrincipal();
-        return inventoryMasterService.listUoms(principal, companyId);
+        return inventoryMasterService.listUoms(principal, companyId, includeInactive);
     }
 
     @PostMapping("/uoms")
@@ -103,9 +106,12 @@ public class InventoryMasterController {
     // -------------------------------------------------------------------------
 
     @GetMapping("/godowns")
-    public List<InventoryMasterDtos.GodownDto> listGodowns(@PathVariable("companyId") UUID companyId) {
+    public List<InventoryMasterDtos.GodownDto> listGodowns(
+        @PathVariable("companyId") UUID companyId,
+        @RequestParam(value = "includeInactive", required = false, defaultValue = "false") boolean includeInactive
+    ) {
         MoneyCraftPrincipal principal = rbacGuard.requireAuthenticatedPrincipal();
-        return inventoryMasterService.listGodowns(principal, companyId);
+        return inventoryMasterService.listGodowns(principal, companyId, includeInactive);
     }
 
     @PostMapping("/godowns")
@@ -160,9 +166,12 @@ public class InventoryMasterController {
     // -------------------------------------------------------------------------
 
     @GetMapping("/stock-groups")
-    public List<InventoryMasterDtos.StockGroupDto> listStockGroups(@PathVariable("companyId") UUID companyId) {
+    public List<InventoryMasterDtos.StockGroupDto> listStockGroups(
+        @PathVariable("companyId") UUID companyId,
+        @RequestParam(value = "includeInactive", required = false, defaultValue = "false") boolean includeInactive
+    ) {
         MoneyCraftPrincipal principal = rbacGuard.requireAuthenticatedPrincipal();
-        return inventoryMasterService.listStockGroups(principal, companyId);
+        return inventoryMasterService.listStockGroups(principal, companyId, includeInactive);
     }
 
     @PostMapping("/stock-groups")
@@ -215,9 +224,12 @@ public class InventoryMasterController {
     }
 
     @GetMapping("/stock-categories")
-    public List<InventoryMasterDtos.StockCategoryDto> listStockCategories(@PathVariable("companyId") UUID companyId) {
+    public List<InventoryMasterDtos.StockCategoryDto> listStockCategories(
+        @PathVariable("companyId") UUID companyId,
+        @RequestParam(value = "includeInactive", required = false, defaultValue = "false") boolean includeInactive
+    ) {
         MoneyCraftPrincipal principal = rbacGuard.requireAuthenticatedPrincipal();
-        return inventoryMasterService.listStockCategories(principal, companyId);
+        return inventoryMasterService.listStockCategories(principal, companyId, includeInactive);
     }
 
     @PostMapping("/stock-categories")
@@ -279,10 +291,11 @@ public class InventoryMasterController {
     public List<InventoryMasterDtos.StockItemDto> listStockItems(
         @PathVariable("companyId") UUID companyId,
         @RequestParam(value = "stockGroupId", required = false) UUID stockGroupId,
-        @RequestParam(value = "q", required = false) String q
+        @RequestParam(value = "q", required = false) String q,
+        @RequestParam(value = "includeInactive", required = false, defaultValue = "false") boolean includeInactive
     ) {
         MoneyCraftPrincipal principal = rbacGuard.requireAuthenticatedPrincipal();
-        return inventoryMasterService.listStockItems(principal, companyId, stockGroupId, q);
+        return inventoryMasterService.listStockItems(principal, companyId, stockGroupId, q, includeInactive);
     }
 
     @GetMapping("/stock-items/typeahead")
@@ -361,9 +374,12 @@ public class InventoryMasterController {
     // -------------------------------------------------------------------------
 
     @GetMapping("/price-lists")
-    public List<InventoryMasterDtos.PriceListDto> listPriceLists(@PathVariable("companyId") UUID companyId) {
+    public List<InventoryMasterDtos.PriceListDto> listPriceLists(
+        @PathVariable("companyId") UUID companyId,
+        @RequestParam(value = "includeInactive", required = false, defaultValue = "false") boolean includeInactive
+    ) {
         MoneyCraftPrincipal principal = rbacGuard.requireAuthenticatedPrincipal();
-        return inventoryMasterService.listPriceLists(principal, companyId);
+        return inventoryMasterService.listPriceLists(principal, companyId, includeInactive);
     }
 
     @GetMapping("/price-lists/lookup")
@@ -415,6 +431,16 @@ public class InventoryMasterController {
         return ResponseEntity.ok().eTag("\"v" + updated.versionNo() + "\"").body(updated);
     }
 
+    @DeleteMapping("/price-lists/{priceListId}")
+    public ResponseEntity<Void> deletePriceList(
+        @PathVariable("companyId") UUID companyId,
+        @PathVariable("priceListId") UUID priceListId
+    ) {
+        MoneyCraftPrincipal actor = rbacGuard.requireAuthenticatedPrincipal();
+        inventoryMasterService.deletePriceList(actor, companyId, priceListId);
+        return ResponseEntity.noContent().build();
+    }
+
     // -------------------------------------------------------------------------
     // 6. Bills of Materials (/boms)
     // -------------------------------------------------------------------------
@@ -422,10 +448,11 @@ public class InventoryMasterController {
     @GetMapping("/boms")
     public List<InventoryMasterDtos.BomDto> listBoms(
         @PathVariable("companyId") UUID companyId,
-        @RequestParam(value = "stockItemId", required = false) UUID stockItemId
+        @RequestParam(value = "stockItemId", required = false) UUID stockItemId,
+        @RequestParam(value = "includeInactive", required = false, defaultValue = "false") boolean includeInactive
     ) {
         MoneyCraftPrincipal principal = rbacGuard.requireAuthenticatedPrincipal();
-        return inventoryMasterService.listBoms(principal, companyId, stockItemId);
+        return inventoryMasterService.listBoms(principal, companyId, stockItemId, includeInactive);
     }
 
     @PostMapping("/boms")
@@ -463,5 +490,15 @@ public class InventoryMasterController {
             actor, companyId, bomId, ifMatch, payload
         );
         return ResponseEntity.ok().eTag("\"v" + updated.versionNo() + "\"").body(updated);
+    }
+
+    @DeleteMapping("/boms/{bomId}")
+    public ResponseEntity<Void> deleteBom(
+        @PathVariable("companyId") UUID companyId,
+        @PathVariable("bomId") UUID bomId
+    ) {
+        MoneyCraftPrincipal actor = rbacGuard.requireAuthenticatedPrincipal();
+        inventoryMasterService.deleteBom(actor, companyId, bomId);
+        return ResponseEntity.noContent().build();
     }
 }

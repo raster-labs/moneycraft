@@ -19,6 +19,7 @@ export type GstSupplyNature = 'INTRA_STATE' | 'INTER_STATE' | 'SEZ' | 'EXPORT' |
 export interface GstRegistrationMaster {
   readonly id: string;
   readonly companyId?: string;
+  readonly registrationName?: string | null;
   readonly gstin: string;
   readonly stateCode: string;
   readonly stateName?: string | null;
@@ -31,14 +32,19 @@ export interface GstRegistrationMaster {
   readonly lutValidTo?: string | null;
   readonly eInvoiceApplicable: boolean;
   readonly eInvoiceEffectiveFrom?: string | null;
+  readonly einvoiceBillFromPlace?: string | null;
   readonly eWayBillApplicable: boolean;
+  readonly ewayBillApplicableFrom?: string | null;
   readonly eWayBillThreshold?: string | null;
+  readonly defaultGstRatePct?: string | null;
+  readonly defaultHsnSacCode?: string | null;
   readonly isPrimary: boolean;
   readonly active?: boolean;
   readonly versionNo: number;
 }
 
 export interface UpsertGstRegistrationRequest {
+  readonly registrationName?: string | null;
   readonly gstin: string;
   readonly stateCode: string;
   readonly stateName?: string | null;
@@ -51,8 +57,12 @@ export interface UpsertGstRegistrationRequest {
   readonly lutValidTo?: string | null;
   readonly eInvoiceApplicable: boolean;
   readonly eInvoiceEffectiveFrom?: string | null;
+  readonly einvoiceBillFromPlace?: string | null;
   readonly eWayBillApplicable: boolean;
+  readonly ewayBillApplicableFrom?: string | null;
   readonly eWayBillThreshold?: string | null;
+  readonly defaultGstRatePct?: string | null;
+  readonly defaultHsnSacCode?: string | null;
   readonly isPrimary: boolean;
   readonly active?: boolean;
   readonly versionNo?: number;
@@ -412,12 +422,35 @@ export interface TdsNatureDto {
   readonly id?: string;
   readonly sectionCode: string;
   readonly paymentCode?: string;
+  readonly name?: string;
   readonly description: string;
   readonly singleBillThreshold: string;
   readonly annualAggregateThreshold: string;
   readonly rateIndividualHufPct: string;
   readonly rateOtherDeducteePct: string;
   readonly noPanHigherRatePct: string;
+  readonly isTcs?: boolean;
+  readonly effectiveFrom?: string | null;
+  readonly active?: boolean;
+  readonly masterSeqId?: number;
+  readonly alterId?: number;
+  readonly versionNo?: number;
+}
+
+export interface UpsertTdsNatureRequest {
+  readonly sectionCode: string;
+  readonly paymentCode?: string | null;
+  readonly name: string;
+  readonly description?: string | null;
+  readonly rateIndividualHufPct: string;
+  readonly rateOtherDeducteePct: string;
+  readonly noPanHigherRatePct: string;
+  readonly singleBillThreshold: string;
+  readonly annualAggregateThreshold: string;
+  readonly isTcs: boolean;
+  readonly effectiveFrom: string;
+  readonly active?: boolean;
+  readonly versionNo?: number;
 }
 
 export interface CreateTdsChallanRequest {
@@ -486,7 +519,15 @@ export type EditLogEntityType =
   | 'STOCK_CATEGORY'
   | 'GODOWN'
   | 'UOM'
-  | 'COST_CENTRE';
+  | 'VOUCHER_TYPE'
+  | 'COST_CENTRE'
+  | 'GST_REGISTRATION'
+  | 'COMPANY'
+  | 'CURRENCY'
+  | 'COST_CATEGORY'
+  | 'PRICE_LIST'
+  | 'BOM'
+  | 'TDS_NATURE';
 
 export type EditLogOperation = 'CREATE' | 'ALTER' | 'CANCEL' | 'DELETE' | 'MIGRATE_IN';
 

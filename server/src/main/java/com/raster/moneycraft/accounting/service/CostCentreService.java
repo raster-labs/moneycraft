@@ -56,12 +56,30 @@ public class CostCentreService {
         MoneyCraftPrincipal principal,
         UUID companyId
     ) {
+        return listCostCategories(principal, companyId, false);
+    }
+
+    public List<CostMasterDtos.CostCategoryResponse> listCostCategories(
+        MoneyCraftPrincipal principal,
+        UUID companyId,
+        boolean includeInactive
+    ) {
         rbacGuard.requireCompanyAccess(principal, companyId);
+        String where = includeInactive ? "cat.company_id = ?" : "cat.company_id = ? AND cat.active = true";
         return businessJdbcTemplate.query(
-            categorySelectSql("cat.company_id = ?") + " ORDER BY cat.is_primary_category DESC, lower(cat.name) ASC",
+            categorySelectSql(where) + " ORDER BY cat.is_primary_category DESC, lower(cat.name) ASC",
             this::mapCategoryRow,
             companyId
         );
+    }
+
+    public CostMasterDtos.CostCategoryResponse getCostCategory(
+        MoneyCraftPrincipal principal,
+        UUID companyId,
+        UUID categoryId
+    ) {
+        rbacGuard.requireCompanyAccess(principal, companyId);
+        return requireCategoryById(companyId, categoryId);
     }
 
     public CostMasterDtos.CostCategoryResponse createCostCategory(
@@ -122,6 +140,21 @@ public class CostCentreService {
             );
 
             CostMasterDtos.CostCategoryResponse created = requireCategoryById(companyId, categoryId);
+            editLogSnapshotService.recordVersion(
+                companyId,
+                "COST_CATEGORY",
+                categoryId,
+                created.masterSeqId(),
+                created.alterId(),
+                created.versionNo(),
+                "CREATE",
+                actor.principalId(),
+                actor.username(),
+                created.name(),
+                null,
+                null,
+                created
+            );
             auditChainService.appendCompanyEvent(
                 companyId,
                 actor.principalId(),
@@ -174,6 +207,23 @@ public class CostCentreService {
                 "cost category"
             );
 
+            if (before.isPrimaryCategory() && !before.name().equalsIgnoreCase(name)) {
+                throw new MoneyCraftException(
+                    HttpStatus.CONFLICT,
+                    "MC-ACC-PRIMARY-COST-CATEGORY-PROTECTED",
+                    "Primary Cost Category Protected",
+                    "Primary Cost Category cannot be renamed."
+                );
+            }
+            if (before.isPrimaryCategory() && !active) {
+                throw new MoneyCraftException(
+                    HttpStatus.CONFLICT,
+                    "MC-ACC-PRIMARY-COST-CATEGORY-PROTECTED",
+                    "Primary Cost Category Protected",
+                    "Primary Cost Category cannot be deactivated."
+                );
+            }
+
             Integer dup = businessJdbcTemplate.queryForObject(
                 "SELECT COUNT(*) FROM mc_cost_category WHERE company_id = ? AND lower(name) = lower(?) AND id <> ?",
                 Integer.class,
@@ -214,6 +264,21 @@ public class CostCentreService {
             );
 
             CostMasterDtos.CostCategoryResponse after = requireCategoryById(companyId, categoryId);
+            editLogSnapshotService.recordVersion(
+                companyId,
+                "COST_CATEGORY",
+                categoryId,
+                after.masterSeqId(),
+                after.alterId(),
+                after.versionNo(),
+                "ALTER",
+                actor.principalId(),
+                actor.username(),
+                after.name(),
+                null,
+                before,
+                after
+            );
             auditChainService.appendCompanyEvent(
                 companyId,
                 actor.principalId(),
@@ -229,15 +294,106 @@ public class CostCentreService {
         });
     }
 
+    public void deleteCostCategory(
+        MoneyCraftPrincipal actor,
+        UUID companyId,
+        UUID categoryId
+    ) {
+        authorityGuard.assertWritable();
+        CompanyMasterSequenceHelper.requireMasterWriteRole(rbacGuard, actor, companyId);
+
+        businessTxTemplate.executeWithoutResult(tx -> {
+            CompanyMasterSequenceHelper.AllocatedMasterSeq seq =
+                sequenceHelper.allocateForAlterOrDelete(companyId, false);
+
+            CostMasterDtos.CostCategoryResponse before = lockCategoryById(companyId, categoryId);
+            if (before.isPrimaryCategory()) {
+                throw new MoneyCraftException(
+                    HttpStatus.CONFLICT,
+                    "MC-ACC-PRIMARY-COST-CATEGORY-PROTECTED",
+                    "Primary Cost Category Protected",
+                    "Primary Cost Category cannot be deleted."
+                );
+            }
+
+            Long refCount = businessJdbcTemplate.queryForObject(
+                """
+                SELECT (
+                    (SELECT COUNT(*) FROM mc_cost_centre WHERE company_id = ? AND cost_category_id = ?)
+                    + (SELECT COUNT(*) FROM mc_cost_allocation WHERE company_id = ? AND cost_category_id = ?)
+                )
+                """,
+                Long.class,
+                companyId, categoryId,
+                companyId, categoryId
+            );
+            if (refCount != null && refCount > 0L) {
+                throw new MoneyCraftException(
+                    HttpStatus.CONFLICT,
+                    "MC-ACC-COST-CATEGORY-IN-USE",
+                    "Cost Category Referenced by Cost Centres or Allocations",
+                    "Cost category '" + before.name()
+                        + "' cannot be deleted while cost centres or voucher allocations reference it."
+                );
+            }
+
+            businessJdbcTemplate.update(
+                "DELETE FROM mc_cost_category WHERE company_id = ? AND id = ?",
+                companyId,
+                categoryId
+            );
+
+            long deleteVersion = before.versionNo() + 1L;
+            editLogSnapshotService.recordVersion(
+                companyId,
+                "COST_CATEGORY",
+                categoryId,
+                before.masterSeqId(),
+                seq.alterId(),
+                deleteVersion,
+                "DELETE",
+                actor.principalId(),
+                actor.username(),
+                before.name(),
+                null,
+                before,
+                before
+            );
+            auditChainService.appendCompanyEvent(
+                companyId,
+                actor.principalId(),
+                actor.kind(),
+                "COST_CATEGORY_DELETE",
+                "COST_CATEGORY",
+                categoryId.toString(),
+                "SUCCESS",
+                null,
+                Map.of("name", before.name(), "deletedVersionNo", deleteVersion)
+            );
+        });
+    }
+
     public List<CostMasterDtos.CostCentreResponse> listCostCentres(
         MoneyCraftPrincipal principal,
         UUID companyId,
         UUID categoryId
     ) {
+        return listCostCentres(principal, companyId, categoryId, false);
+    }
+
+    public List<CostMasterDtos.CostCentreResponse> listCostCentres(
+        MoneyCraftPrincipal principal,
+        UUID companyId,
+        UUID categoryId,
+        boolean includeInactive
+    ) {
         rbacGuard.requireCompanyAccess(principal, companyId);
         List<Object> params = new ArrayList<>();
         StringBuilder where = new StringBuilder("cc.company_id = ?");
         params.add(companyId);
+        if (!includeInactive) {
+            where.append(" AND cc.active = true");
+        }
         if (categoryId != null) {
             where.append(" AND cc.cost_category_id = ?");
             params.add(categoryId);

@@ -3,6 +3,7 @@ import {
   Component,
   DestroyRef,
   OnInit,
+  computed,
   inject,
   signal,
 } from '@angular/core';
@@ -55,6 +56,14 @@ import { StatutoryService } from './statutory.service';
           <button type="button" class="mc-btn" (click)="toggleNaturesPanel()">
             Section Rates
           </button>
+
+          <a
+            routerLink="/app/statutory/tds-natures"
+            class="mc-btn"
+            data-testid="tds-manage-natures-link"
+          >
+            Manage TDS Natures
+          </a>
 
           <button
             type="button"
@@ -258,11 +267,11 @@ import { StatutoryService } from './statutory.service';
                     [ngModel]="challanSection()"
                     (ngModelChange)="challanSection.set($event)"
                   >
-                    <option value="194J">194J — Professional / Technical Fees</option>
-                    <option value="194C">194C — Contractor Payments</option>
-                    <option value="194H">194H — Commission / Brokerage</option>
-                    <option value="194I">194I — Rent</option>
-                    <option value="194Q">194Q — Purchase of Goods</option>
+                    @for (opt of challanSectionOptions(); track opt.sectionCode) {
+                      <option [value]="opt.sectionCode">
+                        {{ opt.sectionCode }} — {{ opt.label }}
+                      </option>
+                    }
                   </select>
                 </div>
 
@@ -584,6 +593,31 @@ export class Tds26qWorkbenchComponent implements OnInit {
   readonly challanModalOpen = signal<boolean>(false);
   readonly challanSection = signal<string>('194J');
   readonly challanBsrCode = signal<string>('0510308');
+
+  readonly challanSectionOptions = computed<
+    readonly { readonly sectionCode: string; readonly label: string }[]
+  >(() => {
+    const cid = this.companyContext.activeCompany()?.id;
+    const live =
+      this.natures().length > 0
+        ? this.natures()
+        : this.statutoryService.cachedTdsNaturesFor(cid);
+    if (live.length > 0) {
+      return live
+        .filter((n) => n.active !== false)
+        .map((n) => ({
+          sectionCode: n.sectionCode,
+          label: n.name || n.description || n.sectionCode,
+        }));
+    }
+    return [
+      { sectionCode: '194J', label: 'Professional / Technical Fees' },
+      { sectionCode: '194C', label: 'Contractor Payments' },
+      { sectionCode: '194H', label: 'Commission / Brokerage' },
+      { sectionCode: '194I', label: 'Rent' },
+      { sectionCode: '194Q', label: 'Purchase of Goods' },
+    ];
+  });
   readonly challanSerialNo = signal<string>('00412');
   readonly challanDate = signal<string>('2025-05-07');
   readonly challanTdsAmount = signal<string>('');

@@ -163,6 +163,7 @@ export interface EditableBatchAllocationRow {
                           [allowInlineCreate]="true"
                           (optionSelected)="onGodownSelected(idx, $event)"
                           (createRequested)="openInlineGodownCreate(idx, $event)"
+                          (alterRequested)="openInlineGodownAlter(idx, $event)"
                         />
                       </td>
 
@@ -698,6 +699,16 @@ export class GodownBatchPopoverComponent {
           this.rows.set(list);
         }
       },
+    });
+  }
+
+  openInlineGodownAlter(idx: number, opt: TypeaheadOption): void {
+    void this.secondaryModal.openAlter('GODOWN', opt.id, (saved) => {
+      const list = [...this.rows()];
+      if (list[idx]) {
+        list[idx] = { ...list[idx], godownId: saved.id, godownName: saved.name };
+        this.rows.set(list);
+      }
     });
   }
 

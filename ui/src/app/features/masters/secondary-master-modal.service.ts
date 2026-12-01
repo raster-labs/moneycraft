@@ -4,12 +4,17 @@ import { NavigationStackStore } from '../../state/navigation-stack.store';
 export type SecondaryMasterKind =
   | 'GROUP'
   | 'LEDGER'
+  | 'COST_CATEGORY'
   | 'COST_CENTRE'
   | 'CURRENCY'
+  | 'VOUCHER_TYPE'
   | 'UOM'
   | 'GODOWN'
   | 'STOCK_GROUP'
+  | 'STOCK_CATEGORY'
   | 'STOCK_ITEM';
+
+export type SecondaryMasterMode = 'CREATE' | 'ALTER';
 
 export const SECONDARY_MASTER_ROUTE_TOKEN = '__secondary_master__';
 
@@ -17,10 +22,13 @@ export interface SecondaryCreatedMaster {
   readonly id: string;
   readonly name: string;
   readonly kind: SecondaryMasterKind;
+  readonly mode?: SecondaryMasterMode;
 }
 
 export interface OpenSecondaryMasterRequest {
   readonly kind: SecondaryMasterKind;
+  readonly mode?: SecondaryMasterMode;
+  readonly entityId?: string | null;
   readonly initialName?: string;
   readonly defaultGroupId?: string | null;
   readonly defaultParentGroupId?: string | null;
@@ -28,12 +36,15 @@ export interface OpenSecondaryMasterRequest {
   readonly defaultStockGroupId?: string | null;
   readonly defaultBaseUomId?: string | null;
   readonly onCreated?: (created: SecondaryCreatedMaster) => void;
+  readonly onSaved?: (saved: SecondaryCreatedMaster) => void;
 }
 
 export interface SecondaryMasterSession {
   readonly sessionId: string;
   readonly navFrameId: string;
   readonly kind: SecondaryMasterKind;
+  readonly mode: SecondaryMasterMode;
+  readonly entityId: string | null;
   readonly title: string;
   readonly initialName: string;
   readonly defaultGroupId: string | null;
@@ -42,27 +53,35 @@ export interface SecondaryMasterSession {
   readonly defaultStockGroupId: string | null;
   readonly defaultBaseUomId: string | null;
   readonly onCreated?: (created: SecondaryCreatedMaster) => void;
+  readonly onSaved?: (saved: SecondaryCreatedMaster) => void;
   readonly resolve: (result: SecondaryCreatedMaster | null) => void;
 }
 
-function titleForKind(kind: SecondaryMasterKind): string {
+function titleForKind(kind: SecondaryMasterKind, mode: SecondaryMasterMode): string {
+  const action = mode === 'ALTER' ? 'Alteration' : 'Creation';
   switch (kind) {
     case 'GROUP':
-      return 'Group Creation (Secondary)';
+      return `Group ${action} (Secondary)`;
     case 'LEDGER':
-      return 'Ledger Creation (Secondary)';
+      return `Ledger ${action} (Secondary)`;
+    case 'COST_CATEGORY':
+      return `Cost Category ${action} (Secondary)`;
     case 'COST_CENTRE':
-      return 'Cost Centre Creation (Secondary)';
+      return `Cost Centre ${action} (Secondary)`;
     case 'CURRENCY':
-      return 'Currency Creation (Secondary)';
+      return `Currency ${action} (Secondary)`;
+    case 'VOUCHER_TYPE':
+      return `Voucher Type ${action} (Secondary)`;
     case 'UOM':
-      return 'Unit Creation (Secondary)';
+      return `Unit ${action} (Secondary)`;
     case 'GODOWN':
-      return 'Godown Creation (Secondary)';
+      return `Godown ${action} (Secondary)`;
     case 'STOCK_GROUP':
-      return 'Stock Group Creation (Secondary)';
+      return `Stock Group ${action} (Secondary)`;
+    case 'STOCK_CATEGORY':
+      return `Stock Category ${action} (Secondary)`;
     case 'STOCK_ITEM':
-      return 'Stock Item Creation (Secondary)';
+      return `Stock Item ${action} (Secondary)`;
   }
 }
 
@@ -96,11 +115,16 @@ export class SecondaryMasterModalService {
   }
 
   open(request: OpenSecondaryMasterRequest): Promise<SecondaryCreatedMaster | null> {
-    const title = titleForKind(request.kind);
+    const mode: SecondaryMasterMode = request.mode ?? 'CREATE';
+    const title = titleForKind(request.kind, mode);
     const frame = this.navStack.push({
       title,
       route: SECONDARY_MASTER_ROUTE_TOKEN,
-      params: { kind: request.kind },
+      params: {
+        kind: request.kind,
+        mode,
+        ...(request.entityId ? { entityId: request.entityId } : {}),
+      },
     });
 
     if (!frame) {
@@ -112,6 +136,8 @@ export class SecondaryMasterModalService {
         sessionId: `sec-master-${this.nextSessionCounter++}`,
         navFrameId: frame.id,
         kind: request.kind,
+        mode,
+        entityId: request.entityId ?? null,
         title,
         initialName: request.initialName ?? '',
         defaultGroupId: request.defaultGroupId ?? null,
@@ -120,24 +146,40 @@ export class SecondaryMasterModalService {
         defaultStockGroupId: request.defaultStockGroupId ?? null,
         defaultBaseUomId: request.defaultBaseUomId ?? null,
         onCreated: request.onCreated,
+        onSaved: request.onSaved,
         resolve,
       };
       this.sessionsSignal.set([...this.sessionsSignal(), session]);
     });
   }
 
-  completeActiveSession(created: SecondaryCreatedMaster): void {
+  openAlter(
+    kind: SecondaryMasterKind,
+    entityId: string,
+    onSaved?: (saved: SecondaryCreatedMaster) => void,
+  ): Promise<SecondaryCreatedMaster | null> {
+    return this.open({
+      kind,
+      mode: 'ALTER',
+      entityId,
+      onSaved,
+    });
+  }
+
+  completeActiveSession(saved: SecondaryCreatedMaster): void {
     const top = this.activeSession();
     if (!top) {
       return;
     }
+    const result: SecondaryCreatedMaster = { ...saved, mode: saved.mode ?? top.mode };
     this.sessionsSignal.set(this.sessionsSignal().filter((s) => s.sessionId !== top.sessionId));
 
     if (this.navStack.topFrame()?.id === top.navFrameId) {
       this.navStack.pop();
     }
-    top.onCreated?.(created);
-    top.resolve(created);
+    top.onCreated?.(result);
+    top.onSaved?.(result);
+    top.resolve(result);
   }
 
   cancelActiveSession(): void {

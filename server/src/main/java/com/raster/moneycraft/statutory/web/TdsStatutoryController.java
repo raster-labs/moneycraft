@@ -12,16 +12,19 @@ import java.util.UUID;
 import org.springframework.http.HttpHeaders;
 import org.springframework.http.MediaType;
 import org.springframework.http.ResponseEntity;
+import org.springframework.web.bind.annotation.DeleteMapping;
 import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.PathVariable;
 import org.springframework.web.bind.annotation.PostMapping;
+import org.springframework.web.bind.annotation.PutMapping;
 import org.springframework.web.bind.annotation.RequestBody;
+import org.springframework.web.bind.annotation.RequestHeader;
 import org.springframework.web.bind.annotation.RequestMapping;
 import org.springframework.web.bind.annotation.RequestParam;
 import org.springframework.web.bind.annotation.RestController;
 
 /**
- * REST endpoints for TDS Natures (194C, 194J, 194H, 194I, 194Q, 206C),
+ * REST endpoints for TDS Natures (194C, 194J, 194H, 194I, 194Q, 206C & custom sections),
  * Challan ITNS 281 recording, Quarterly Form 26Q return, and Protean FVU 1.2 export.
  */
 @RestController
@@ -42,9 +45,65 @@ public class TdsStatutoryController {
     }
 
     @GetMapping("/natures")
-    public List<StatutoryDtos.TdsNatureDto> listTdsNatures(@PathVariable UUID companyId) {
+    public List<StatutoryDtos.TdsNatureDto> listTdsNatures(
+        @PathVariable UUID companyId,
+        @RequestParam(name = "includeInactive", required = false, defaultValue = "false") boolean includeInactive
+    ) {
         MoneyCraftPrincipal principal = rbacAuthorizationService.requireAuthenticatedPrincipal();
-        return tdsAndEditLogService.listTdsNatures(principal, companyId);
+        return tdsAndEditLogService.listTdsNatures(principal, companyId, includeInactive);
+    }
+
+    @PostMapping("/natures")
+    public ResponseEntity<StatutoryDtos.TdsNatureDto> createTdsNature(
+        @PathVariable UUID companyId,
+        @RequestBody StatutoryDtos.UpsertTdsNatureRequest payload
+    ) {
+        MoneyCraftPrincipal actor = rbacAuthorizationService.requireAuthenticatedPrincipal();
+        StatutoryDtos.TdsNatureDto created =
+            tdsAndEditLogService.createTdsNature(actor, companyId, payload);
+        return ResponseEntity
+            .created(URI.create("/api/v1/companies/" + companyId + "/tds/natures/" + created.id()))
+            .eTag("\"v" + created.versionNo() + "\"")
+            .body(created);
+    }
+
+    @GetMapping("/natures/{natureId:[0-9a-fA-F-]{36}}")
+    public ResponseEntity<StatutoryDtos.TdsNatureDto> getTdsNature(
+        @PathVariable UUID companyId,
+        @PathVariable UUID natureId
+    ) {
+        MoneyCraftPrincipal principal = rbacAuthorizationService.requireAuthenticatedPrincipal();
+        StatutoryDtos.TdsNatureDto dto =
+            tdsAndEditLogService.getTdsNature(principal, companyId, natureId);
+        return ResponseEntity.ok()
+            .eTag("\"v" + dto.versionNo() + "\"")
+            .body(dto);
+    }
+
+    @PutMapping("/natures/{natureId:[0-9a-fA-F-]{36}}")
+    public ResponseEntity<StatutoryDtos.TdsNatureDto> updateTdsNature(
+        @PathVariable UUID companyId,
+        @PathVariable UUID natureId,
+        @RequestHeader(name = "If-Match", required = false) String ifMatchHeader,
+        @RequestBody StatutoryDtos.UpsertTdsNatureRequest payload
+    ) {
+        MoneyCraftPrincipal actor = rbacAuthorizationService.requireAuthenticatedPrincipal();
+        StatutoryDtos.TdsNatureDto updated = tdsAndEditLogService.updateTdsNature(
+            actor, companyId, natureId, ifMatchHeader, payload
+        );
+        return ResponseEntity.ok()
+            .eTag("\"v" + updated.versionNo() + "\"")
+            .body(updated);
+    }
+
+    @DeleteMapping("/natures/{natureId:[0-9a-fA-F-]{36}}")
+    public ResponseEntity<Void> deleteTdsNature(
+        @PathVariable UUID companyId,
+        @PathVariable UUID natureId
+    ) {
+        MoneyCraftPrincipal actor = rbacAuthorizationService.requireAuthenticatedPrincipal();
+        tdsAndEditLogService.deleteTdsNature(actor, companyId, natureId);
+        return ResponseEntity.noContent().build();
     }
 
     @PostMapping("/challans")

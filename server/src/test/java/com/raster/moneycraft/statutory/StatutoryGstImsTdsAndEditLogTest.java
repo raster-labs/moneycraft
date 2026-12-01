@@ -445,7 +445,38 @@ class StatutoryGstImsTdsAndEditLogTest {
             purchLedgerId
         );
 
-        // Tobacco Deemed MRP Item (28% GST, HSN 24022090, no default mrpPerUnit so missing MRP triggers 422)
+        // Wave 2 GAP-W2-SRV-006: Tobacco Deemed MRP Item without positive MRP MUST be rejected at master save
+        MvcResult missingMasterMrpRes = mockMvc.perform(
+            authedMutate(
+                MockMvcRequestBuilders.post("/api/v1/companies/" + labCompanyId + "/stock-items")
+                    .contentType(MediaType.APPLICATION_JSON)
+                    .content(
+                        """
+                        {
+                          "name": "Classic Virginia Missing MRP",
+                          "baseUomId": "%s",
+                          "gstApplicability": "APPLICABLE",
+                          "gstSupplyType": "GOODS",
+                          "hsnSacCode": "24022090",
+                          "gstRatePct": "28.00",
+                          "isTobaccoMrpItem": true,
+                          "mrpPerUnit": null,
+                          "defaultSalesLedgerId": "%s",
+                          "defaultPurchaseLedgerId": "%s"
+                        }
+                        """.formatted(uomPackId, salesLedgerId, purchLedgerId)
+                    ),
+                "si-tobacco-missing-mrp"
+            )
+        )
+            .andExpect(MockMvcResultMatchers.status().isUnprocessableEntity())
+            .andReturn();
+        Assertions.assertThat(
+            objectMapper.readTree(missingMasterMrpRes.getResponse().getContentAsByteArray())
+                .get("errorCode").asString()
+        ).isEqualTo("MC-TAX-MRP-REQUIRED");
+
+        // Tobacco Deemed MRP Item (28% GST, HSN 24022090, valid positive MRP)
         UUID tobaccoItemId = createTaxStockItem(
             labCompanyId,
             "Classic Virginia 20s",
@@ -454,9 +485,18 @@ class StatutoryGstImsTdsAndEditLogTest {
             "24022090",
             "28.00",
             true,
-            null,
+            "280.00",
             salesLedgerId,
             purchLedgerId
+        );
+
+        // Simulate legacy imported tobacco item with NULL master MRP to verify compute-preview guard too
+        TenantContextHolder.runWithCompany(labCompanyId, () ->
+            businessJdbcTemplate.update(
+                "UPDATE mc_stock_item SET mrp_per_unit = NULL WHERE company_id = ? AND id = ?",
+                labCompanyId,
+                tobaccoItemId
+            )
         );
 
         // 1. Golden Vector A: Missing MRP on Tobacco item -> 422 MC-TAX-MRP-REQUIRED

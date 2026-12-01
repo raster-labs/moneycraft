@@ -600,6 +600,23 @@ export class ChartOfAccountsStore {
     return updated;
   }
 
+  async deleteCurrency(
+    currencyId: string,
+    versionNo?: number,
+    companyId?: string,
+  ): Promise<void> {
+    const cid = this.requireCompanyId(companyId);
+    const existing = this.currenciesSignal().find((c) => c.id === currencyId);
+    if (existing?.isBaseCurrency) {
+      throw new Error('Base currency cannot be deleted.');
+    }
+    await this.api.deleteCurrency(cid, currencyId, versionNo ?? existing?.versionNo);
+    this.currenciesSignal.set(this.currenciesSignal().filter((c) => c.id !== currencyId));
+    const nextRates = new Map(this.forexRatesMapSignal());
+    nextRates.delete(currencyId);
+    this.forexRatesMapSignal.set(nextRates);
+  }
+
   async addForexRate(
     currencyId: string,
     payload: CreateForexRatePayload,
@@ -612,6 +629,22 @@ export class ChartOfAccountsStore {
     next.set(currencyId, [created, ...existing]);
     this.forexRatesMapSignal.set(next);
     return created;
+  }
+
+  async deleteForexRate(
+    currencyId: string,
+    rateId: string,
+    companyId?: string,
+  ): Promise<void> {
+    const cid = this.requireCompanyId(companyId);
+    await this.api.deleteForexRate(cid, currencyId, rateId);
+    const existing = this.forexRatesMapSignal().get(currencyId) ?? [];
+    const next = new Map(this.forexRatesMapSignal());
+    next.set(
+      currencyId,
+      existing.filter((r) => r.id !== rateId),
+    );
+    this.forexRatesMapSignal.set(next);
   }
 
   async createCostCategory(
@@ -642,6 +675,20 @@ export class ChartOfAccountsStore {
       this.costCategoriesSignal().map((c) => (c.id === categoryId ? updated : c)),
     );
     return updated;
+  }
+
+  async deleteCostCategory(
+    categoryId: string,
+    versionNo?: number,
+    companyId?: string,
+  ): Promise<void> {
+    const cid = this.requireCompanyId(companyId);
+    const existing = this.costCategoriesSignal().find((c) => c.id === categoryId);
+    if (existing?.isPrimaryCategory) {
+      throw new Error('Primary Cost Category cannot be deleted.');
+    }
+    await this.api.deleteCostCategory(cid, categoryId, versionNo ?? existing?.versionNo);
+    this.costCategoriesSignal.set(this.costCategoriesSignal().filter((c) => c.id !== categoryId));
   }
 
   async createCostCentre(
@@ -713,6 +760,20 @@ export class ChartOfAccountsStore {
       this.voucherTypesSignal().map((v) => (v.id === voucherTypeId ? updated : v)),
     );
     return updated;
+  }
+
+  async deleteVoucherType(
+    voucherTypeId: string,
+    versionNo?: number,
+    companyId?: string,
+  ): Promise<void> {
+    const cid = this.requireCompanyId(companyId);
+    const existing = this.voucherTypesSignal().find((v) => v.id === voucherTypeId);
+    if (existing?.isSystemVoucherType) {
+      throw new Error('Predefined system voucher types cannot be deleted.');
+    }
+    await this.api.deleteVoucherType(cid, voucherTypeId, versionNo ?? existing?.versionNo);
+    this.voucherTypesSignal.set(this.voucherTypesSignal().filter((v) => v.id !== voucherTypeId));
   }
 
   formatSignedBalance(drStr: string, crStr: string): {

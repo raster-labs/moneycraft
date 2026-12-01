@@ -59,11 +59,18 @@ export class InventoryService {
   // 1. Units of Measure (`/uoms`)
   // ---------------------------------------------------------------------------
 
-  async listUoms(companyId: string): Promise<readonly UomMaster[]> {
+  async listUoms(
+    companyId: string,
+    options?: { readonly includeInactive?: boolean },
+  ): Promise<readonly UomMaster[]> {
+    let params = new HttpParams();
+    if (options?.includeInactive !== undefined) {
+      params = params.set('includeInactive', String(options.includeInactive));
+    }
     const body = await firstValueFrom(
       this.http.get<CursorPage<UomMaster> | readonly UomMaster[]>(
         this.companyUrl(companyId, '/uoms'),
-        { withCredentials: true },
+        { params, withCredentials: true },
       ),
     );
     return unwrapList(body);
@@ -420,6 +427,15 @@ export class InventoryService {
     );
   }
 
+  async deletePriceList(companyId: string, priceListId: string): Promise<void> {
+    await firstValueFrom(
+      this.http.delete<void>(
+        this.companyUrl(companyId, `/price-lists/${encodeURIComponent(priceListId)}`),
+        { withCredentials: true },
+      ),
+    );
+  }
+
   async lookupPrice(
     companyId: string,
     priceLevelName: string,
@@ -486,6 +502,15 @@ export class InventoryService {
         this.companyUrl(companyId, `/boms/${encodeURIComponent(bomId)}`),
         payload,
         { headers: ifMatchHeader(versionNo ?? payload.versionNo), withCredentials: true },
+      ),
+    );
+  }
+
+  async deleteBom(companyId: string, bomId: string): Promise<void> {
+    await firstValueFrom(
+      this.http.delete<void>(
+        this.companyUrl(companyId, `/boms/${encodeURIComponent(bomId)}`),
+        { withCredentials: true },
       ),
     );
   }

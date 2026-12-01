@@ -1,6 +1,6 @@
 import { DOCUMENT } from '@angular/common';
 import { HttpClient, HttpParams } from '@angular/common/http';
-import { Injectable, inject } from '@angular/core';
+import { Injectable, inject, signal } from '@angular/core';
 import { firstValueFrom } from 'rxjs';
 import { RuntimeConfigService } from '../../core/http/runtime-config.service';
 import { ExactDecimal } from '../../core/money/exact-decimal';
@@ -35,6 +35,7 @@ import {
   TdsQuarter,
   UncertainTransactionDto,
   UpsertGstRegistrationRequest,
+  UpsertTdsNatureRequest,
 } from './statutory.models';
 
 function ifMatchHeader(versionNo?: number): Readonly<Record<string, string>> {
@@ -66,6 +67,47 @@ function safeDecimalWire(val: unknown, fallback = '0.00'): string {
     return ExactDecimal.parse(String(val), 2, 'HALF_UP').toWireString(2);
   }
   return fallback;
+}
+
+function normalizeGstRegistration(raw: Record<string, unknown>): GstRegistrationMaster {
+  const periodicity = String(
+    raw['gstr1Periodicity'] ?? raw['periodicity'] ?? 'MONTHLY',
+  ).toUpperCase() as 'MONTHLY' | 'QUARTERLY';
+  return {
+    id: String(raw['id'] ?? ''),
+    companyId: raw['companyId'] ? String(raw['companyId']) : undefined,
+    registrationName: (raw['registrationName'] as string | null | undefined) ?? null,
+    gstin: String(raw['gstin'] ?? ''),
+    stateCode: String(raw['stateCode'] ?? ''),
+    stateName: (raw['stateName'] as string | null | undefined) ?? null,
+    registrationType: String(raw['registrationType'] ?? 'REGULAR') as GstRegistrationMaster['registrationType'],
+    effectiveFrom: String(raw['effectiveFrom'] ?? ''),
+    effectiveTo: (raw['effectiveTo'] as string | null | undefined) ?? null,
+    gstr1Periodicity: periodicity,
+    lutBondNumber:
+      (raw['lutBondNumber'] as string | null | undefined) ??
+      (raw['lutBondNo'] as string | null | undefined) ??
+      null,
+    lutValidFrom: (raw['lutValidFrom'] as string | null | undefined) ?? null,
+    lutValidTo: (raw['lutValidTo'] as string | null | undefined) ?? null,
+    eInvoiceApplicable: Boolean(raw['eInvoiceApplicable'] ?? raw['einvoiceApplicable']),
+    eInvoiceEffectiveFrom:
+      (raw['eInvoiceEffectiveFrom'] as string | null | undefined) ??
+      (raw['einvoiceApplicableFrom'] as string | null | undefined) ??
+      null,
+    einvoiceBillFromPlace: (raw['einvoiceBillFromPlace'] as string | null | undefined) ?? null,
+    eWayBillApplicable: Boolean(raw['eWayBillApplicable'] ?? raw['ewayBillApplicable']),
+    ewayBillApplicableFrom: (raw['ewayBillApplicableFrom'] as string | null | undefined) ?? null,
+    eWayBillThreshold:
+      (raw['eWayBillThreshold'] as string | null | undefined) ??
+      (raw['ewayBillThresholdOverride'] as string | null | undefined) ??
+      null,
+    defaultGstRatePct: (raw['defaultGstRatePct'] as string | null | undefined) ?? null,
+    defaultHsnSacCode: (raw['defaultHsnSacCode'] as string | null | undefined) ?? null,
+    isPrimary: Boolean(raw['isPrimary'] ?? raw['isDefault']),
+    active: raw['active'] === undefined ? true : Boolean(raw['active']),
+    versionNo: Number(raw['versionNo'] ?? 1),
+  };
 }
 
 function normalizeTaxBucket(raw: unknown): Gstr3bTaxBucketDto {
@@ -191,6 +233,22 @@ export class StatutoryService {
   /** Tracks the last triggered client download for deterministic unit-test inspection. */
   lastDownloadedFilename: string | null = null;
 
+  private readonly cachedTdsNaturesCompanyId = signal<string | null>(null);
+  private readonly cachedTdsNaturesSignal = signal<readonly TdsNatureDto[]>([]);
+  readonly cachedTdsNatures = this.cachedTdsNaturesSignal.asReadonly();
+
+  cachedTdsNaturesFor(companyId: string | null | undefined): readonly TdsNatureDto[] {
+    if (!companyId || this.cachedTdsNaturesCompanyId() !== companyId) {
+      return [];
+    }
+    return this.cachedTdsNaturesSignal();
+  }
+
+  clearTdsNaturesCache(): void {
+    this.cachedTdsNaturesCompanyId.set(null);
+    this.cachedTdsNaturesSignal.set([]);
+  }
+
   private companyUrl(companyId: string, suffix: string): string {
     return this.runtimeConfig.url(`/companies/${encodeURIComponent(companyId)}${suffix}`);
   }
@@ -225,39 +283,48 @@ export class StatutoryService {
   // 1. Multi-GSTIN & Statutory Rule Packs
   // ---------------------------------------------------------------------------
 
-  async listGstRegistrations(companyId: string): Promise<readonly GstRegistrationMaster[]> {
+  async listGstRegistrations(
+    companyId: string,
+    options?: { readonly includeInactive?: boolean },
+  ): Promise<readonly GstRegistrationMaster[]> {
+    let params = new HttpParams();
+    if (options?.includeInactive !== undefined) {
+      params = params.set('includeInactive', String(options.includeInactive));
+    }
     const body = await firstValueFrom(
-      this.http.get<CursorPage<GstRegistrationMaster> | readonly GstRegistrationMaster[]>(
+      this.http.get<CursorPage<Record<string, unknown>> | readonly Record<string, unknown>[]>(
         this.companyUrl(companyId, '/gst/registrations'),
-        { withCredentials: true },
+        { params, withCredentials: true },
       ),
     );
-    return unwrapList(body);
+    return unwrapList(body).map((item) => normalizeGstRegistration(item));
   }
 
   async getGstRegistration(
     companyId: string,
     registrationId: string,
   ): Promise<GstRegistrationMaster> {
-    return firstValueFrom(
-      this.http.get<GstRegistrationMaster>(
+    const raw = await firstValueFrom(
+      this.http.get<Record<string, unknown>>(
         this.companyUrl(companyId, `/gst/registrations/${encodeURIComponent(registrationId)}`),
         { withCredentials: true },
       ),
     );
+    return normalizeGstRegistration(raw);
   }
 
   async createGstRegistration(
     companyId: string,
     payload: UpsertGstRegistrationRequest,
   ): Promise<GstRegistrationMaster> {
-    return firstValueFrom(
-      this.http.post<GstRegistrationMaster>(
+    const raw = await firstValueFrom(
+      this.http.post<Record<string, unknown>>(
         this.companyUrl(companyId, '/gst/registrations'),
         payload,
         { withCredentials: true },
       ),
     );
+    return normalizeGstRegistration(raw);
   }
 
   async updateGstRegistration(
@@ -266,11 +333,25 @@ export class StatutoryService {
     payload: UpsertGstRegistrationRequest,
     versionNo?: number,
   ): Promise<GstRegistrationMaster> {
-    return firstValueFrom(
-      this.http.put<GstRegistrationMaster>(
+    const raw = await firstValueFrom(
+      this.http.put<Record<string, unknown>>(
         this.companyUrl(companyId, `/gst/registrations/${encodeURIComponent(registrationId)}`),
         payload,
         { headers: ifMatchHeader(versionNo ?? payload.versionNo), withCredentials: true },
+      ),
+    );
+    return normalizeGstRegistration(raw);
+  }
+
+  async deleteGstRegistration(
+    companyId: string,
+    registrationId: string,
+    versionNo?: number,
+  ): Promise<void> {
+    await firstValueFrom(
+      this.http.delete<void>(
+        this.companyUrl(companyId, `/gst/registrations/${encodeURIComponent(registrationId)}`),
+        { headers: ifMatchHeader(versionNo), withCredentials: true },
       ),
     );
   }
@@ -677,14 +758,92 @@ export class StatutoryService {
     return blob;
   }
 
-  async listTdsNatures(companyId: string): Promise<readonly TdsNatureDto[]> {
+  async listTdsNatures(
+    companyId: string,
+    options?: { readonly includeInactive?: boolean },
+  ): Promise<readonly TdsNatureDto[]> {
+    let params = new HttpParams();
+    if (options?.includeInactive !== undefined) {
+      params = params.set('includeInactive', String(options.includeInactive));
+    }
     const body = await firstValueFrom(
       this.http.get<CursorPage<TdsNatureDto> | readonly TdsNatureDto[]>(
         this.companyUrl(companyId, '/tds/natures'),
+        { params, withCredentials: true },
+      ),
+    );
+    const list = unwrapList(body);
+    this.cachedTdsNaturesCompanyId.set(companyId);
+    this.cachedTdsNaturesSignal.set(list);
+    return list;
+  }
+
+  async getTdsNature(companyId: string, natureId: string): Promise<TdsNatureDto> {
+    return firstValueFrom(
+      this.http.get<TdsNatureDto>(
+        this.companyUrl(companyId, `/tds/natures/${encodeURIComponent(natureId)}`),
         { withCredentials: true },
       ),
     );
-    return unwrapList(body);
+  }
+
+  async createTdsNature(
+    companyId: string,
+    payload: UpsertTdsNatureRequest,
+  ): Promise<TdsNatureDto> {
+    const created = await firstValueFrom(
+      this.http.post<TdsNatureDto>(this.companyUrl(companyId, '/tds/natures'), payload, {
+        withCredentials: true,
+      }),
+    );
+    if (this.cachedTdsNaturesCompanyId() === companyId) {
+      this.cachedTdsNaturesSignal.set([...this.cachedTdsNaturesSignal(), created]);
+    } else {
+      this.cachedTdsNaturesCompanyId.set(companyId);
+      this.cachedTdsNaturesSignal.set([created]);
+    }
+    return created;
+  }
+
+  async updateTdsNature(
+    companyId: string,
+    natureId: string,
+    payload: UpsertTdsNatureRequest,
+    versionNo?: number,
+  ): Promise<TdsNatureDto> {
+    const v = versionNo ?? payload.versionNo;
+    const body = v !== undefined ? { ...payload, versionNo: v } : payload;
+    const updated = await firstValueFrom(
+      this.http.put<TdsNatureDto>(
+        this.companyUrl(companyId, `/tds/natures/${encodeURIComponent(natureId)}`),
+        body,
+        { headers: ifMatchHeader(v), withCredentials: true },
+      ),
+    );
+    if (this.cachedTdsNaturesCompanyId() === companyId) {
+      this.cachedTdsNaturesSignal.set(
+        this.cachedTdsNaturesSignal().map((item) => (item.id === natureId ? updated : item)),
+      );
+    }
+    return updated;
+  }
+
+  async deleteTdsNature(
+    companyId: string,
+    natureId: string,
+    versionNo?: number,
+  ): Promise<void> {
+    await firstValueFrom(
+      this.http.delete<void>(
+        this.companyUrl(companyId, `/tds/natures/${encodeURIComponent(natureId)}`),
+        { headers: ifMatchHeader(versionNo), withCredentials: true },
+      ),
+    );
+    if (this.cachedTdsNaturesCompanyId() === companyId) {
+      this.cachedTdsNaturesSignal.set(
+        this.cachedTdsNaturesSignal().filter((item) => item.id !== natureId),
+      );
+    }
   }
 
   async createTdsChallan(

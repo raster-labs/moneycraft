@@ -1342,6 +1342,11 @@ paths:
           in: query
           schema:
             type: string
+        - name: includeInactive
+          in: query
+          schema:
+            type: boolean
+            default: false
       responses:
         '200':
           description: Cursor page of ledgers
@@ -1467,6 +1472,11 @@ paths:
       tags: [Currencies]
       parameters:
         - $ref: '#/components/parameters/CompanyIdPath'
+        - name: includeInactive
+          in: query
+          schema:
+            type: boolean
+            default: false
       responses:
         '200':
           description: Company currencies
@@ -1541,6 +1551,22 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/CurrencyResponse'
+    delete:
+      operationId: deleteCurrency
+      tags: [Currencies]
+      summary: Delete non-base, unreferenced currency
+      parameters:
+        - $ref: '#/components/parameters/CompanyIdPath'
+        - name: currencyId
+          in: path
+          required: true
+          schema:
+            type: string
+            format: uuid
+        - $ref: '#/components/parameters/RequiredIdempotencyKey'
+      responses:
+        '204':
+          description: Currency deleted
 
   /companies/{companyId}/currencies/{currencyId}/rates:
     get:
@@ -1595,12 +1621,41 @@ paths:
               schema:
                 $ref: '#/components/schemas/ForexRateResponse'
 
+  /companies/{companyId}/currencies/{currencyId}/rates/{rateId}:
+    delete:
+      operationId: deleteForexRate
+      tags: [Currencies]
+      summary: Delete date-effective forex rate
+      parameters:
+        - $ref: '#/components/parameters/CompanyIdPath'
+        - name: currencyId
+          in: path
+          required: true
+          schema:
+            type: string
+            format: uuid
+        - name: rateId
+          in: path
+          required: true
+          schema:
+            type: string
+            format: uuid
+        - $ref: '#/components/parameters/RequiredIdempotencyKey'
+      responses:
+        '204':
+          description: Forex rate deleted
+
   /companies/{companyId}/cost-categories:
     get:
       operationId: listCostCategories
       tags: [CostCentres]
       parameters:
         - $ref: '#/components/parameters/CompanyIdPath'
+        - name: includeInactive
+          in: query
+          schema:
+            type: boolean
+            default: false
       responses:
         '200':
           description: Cost categories
@@ -1631,6 +1686,24 @@ paths:
                 $ref: '#/components/schemas/CostCategoryResponse'
 
   /companies/{companyId}/cost-categories/{categoryId}:
+    get:
+      operationId: getCostCategory
+      tags: [CostCentres]
+      parameters:
+        - $ref: '#/components/parameters/CompanyIdPath'
+        - name: categoryId
+          in: path
+          required: true
+          schema:
+            type: string
+            format: uuid
+      responses:
+        '200':
+          description: Cost category details
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/CostCategoryResponse'
     put:
       operationId: updateCostCategory
       tags: [CostCentres]
@@ -1657,6 +1730,22 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/CostCategoryResponse'
+    delete:
+      operationId: deleteCostCategory
+      tags: [CostCentres]
+      summary: Delete non-primary, unreferenced cost category
+      parameters:
+        - $ref: '#/components/parameters/CompanyIdPath'
+        - name: categoryId
+          in: path
+          required: true
+          schema:
+            type: string
+            format: uuid
+        - $ref: '#/components/parameters/RequiredIdempotencyKey'
+      responses:
+        '204':
+          description: Cost category deleted
 
   /companies/{companyId}/cost-centres:
     get:
@@ -1669,6 +1758,11 @@ paths:
           schema:
             type: string
             format: uuid
+        - name: includeInactive
+          in: query
+          schema:
+            type: boolean
+            default: false
       responses:
         '200':
           description: Cost centres
@@ -1765,6 +1859,11 @@ paths:
       tags: [VoucherTypes]
       parameters:
         - $ref: '#/components/parameters/CompanyIdPath'
+        - name: includeInactive
+          in: query
+          schema:
+            type: boolean
+            default: false
       responses:
         '200':
           description: 24 predefined + custom voucher types
@@ -1839,6 +1938,86 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/VoucherTypeResponse'
+    delete:
+      operationId: deleteVoucherType
+      tags: [VoucherTypes]
+      summary: Delete custom unreferenced voucher type (system voucher types protected)
+      parameters:
+        - $ref: '#/components/parameters/CompanyIdPath'
+        - name: voucherTypeId
+          in: path
+          required: true
+          schema:
+            type: string
+            format: uuid
+        - $ref: '#/components/parameters/RequiredIdempotencyKey'
+      responses:
+        '204':
+          description: Voucher type deleted
+
+  /companies/{companyId}/voucher-types/{voucherTypeId}/number-series:
+    get:
+      operationId: listVoucherTypeNumberSeries
+      tags: [VoucherTypes]
+      summary: List voucher number series configurations for a voucher type
+      parameters:
+        - $ref: '#/components/parameters/CompanyIdPath'
+        - name: voucherTypeId
+          in: path
+          required: true
+          schema:
+            type: string
+            format: uuid
+        - name: fiscalYearId
+          in: query
+          schema:
+            type: string
+            format: uuid
+        - name: gstRegistrationId
+          in: query
+          schema:
+            type: string
+            format: uuid
+      responses:
+        '200':
+          description: Configured number series
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  $ref: '#/components/schemas/NumberSeriesResponse'
+    put:
+      operationId: upsertVoucherTypeNumberSeries
+      tags: [VoucherTypes]
+      summary: Upsert prefix, suffix, starting number, zero-padding, and restart periodicity for a voucher type series
+      parameters:
+        - $ref: '#/components/parameters/CompanyIdPath'
+        - name: voucherTypeId
+          in: path
+          required: true
+          schema:
+            type: string
+            format: uuid
+        - $ref: '#/components/parameters/RequiredIdempotencyKey'
+        - name: If-Match
+          in: header
+          required: false
+          schema:
+            type: string
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/UpsertNumberSeriesRequest'
+      responses:
+        '200':
+          description: Configured number series
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/NumberSeriesResponse'
 
   /companies/{companyId}/ledgers/{ledgerId}/open-bills:
     get:
@@ -2215,6 +2394,12 @@ paths:
       operationId: listUoms
       tags: [InventoryMasters]
       summary: List Units of Measure (Simple & Compound)
+      parameters:
+        - name: includeInactive
+          in: query
+          schema:
+            type: boolean
+            default: false
       responses:
         '200':
           description: UOM list
@@ -2294,6 +2479,12 @@ paths:
       operationId: listGodowns
       tags: [InventoryMasters]
       summary: List hierarchical Godowns / Locations
+      parameters:
+        - name: includeInactive
+          in: query
+          schema:
+            type: boolean
+            default: false
       responses:
         '200':
           description: Godowns list
@@ -2373,6 +2564,12 @@ paths:
       operationId: listStockGroups
       tags: [InventoryMasters]
       summary: List hierarchical Stock Groups
+      parameters:
+        - name: includeInactive
+          in: query
+          schema:
+            type: boolean
+            default: false
       responses:
         '200':
           description: Stock Groups list
@@ -2452,6 +2649,12 @@ paths:
       operationId: listStockCategories
       tags: [InventoryMasters]
       summary: List Stock Categories
+      parameters:
+        - name: includeInactive
+          in: query
+          schema:
+            type: boolean
+            default: false
       responses:
         '200':
           description: Stock Categories list
@@ -2541,6 +2744,11 @@ paths:
           in: query
           schema:
             type: string
+        - name: includeInactive
+          in: query
+          schema:
+            type: boolean
+            default: false
       responses:
         '200':
           description: Stock Items list
@@ -2684,6 +2892,12 @@ paths:
       operationId: listPriceLists
       tags: [InventoryMasters]
       summary: List Price Lists & staggered slabs
+      parameters:
+        - name: includeInactive
+          in: query
+          schema:
+            type: boolean
+            default: false
       responses:
         '200':
           description: Price Lists
@@ -2784,6 +2998,13 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/PriceListDto'
+    delete:
+      operationId: deletePriceList
+      tags: [InventoryMasters]
+      summary: Delete Price List
+      responses:
+        '204':
+          description: Deleted
 
   /companies/{companyId}/boms:
     parameters:
@@ -2798,6 +3019,11 @@ paths:
           schema:
             type: string
             format: uuid
+        - name: includeInactive
+          in: query
+          schema:
+            type: boolean
+            default: false
       responses:
         '200':
           description: BOM list
@@ -2862,6 +3088,13 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/BomDto'
+    delete:
+      operationId: deleteBom
+      tags: [InventoryMasters]
+      summary: Delete BOM
+      responses:
+        '204':
+          description: Deleted
 
   /companies/{companyId}/orders/open:
     parameters:
@@ -3061,6 +3294,12 @@ paths:
       operationId: listGstRegistrations
       tags: [StatutoryGst]
       summary: List Multi-GSTIN registrations
+      parameters:
+        - name: includeInactive
+          in: query
+          schema:
+            type: boolean
+            default: false
       responses:
         '200':
           description: GST registrations
@@ -3131,6 +3370,13 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/GstRegistrationDto'
+    delete:
+      operationId: deleteGstRegistration
+      tags: [StatutoryGst]
+      summary: Delete non-default, unreferenced Multi-GSTIN registration
+      responses:
+        '204':
+          description: Deleted
 
   /companies/{companyId}/gst/compute-preview:
     parameters:
@@ -3531,7 +3777,13 @@ paths:
     get:
       operationId: listTdsNatures
       tags: [StatutoryTds]
-      summary: List TDS/TCS natures (194C, 194J, 194H, 194I, 194Q, 206C)
+      summary: List TDS/TCS natures (194C, 194J, 194H, 194I, 194Q, 206C and custom)
+      parameters:
+        - name: includeInactive
+          in: query
+          schema:
+            type: boolean
+            default: false
       responses:
         '200':
           description: TDS natures
@@ -3541,6 +3793,74 @@ paths:
                 type: array
                 items:
                   $ref: '#/components/schemas/TdsNatureDto'
+    post:
+      operationId: createTdsNature
+      tags: [StatutoryTds]
+      summary: Create TDS/TCS Nature of Payment with exact BigDecimal rates and thresholds
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/UpsertTdsNatureRequest'
+      responses:
+        '201':
+          description: Created TDS nature
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/TdsNatureDto'
+
+  /companies/{companyId}/tds/natures/{natureId}:
+    parameters:
+      - $ref: '#/components/parameters/CompanyIdParam'
+      - name: natureId
+        in: path
+        required: true
+        schema:
+          type: string
+          format: uuid
+    get:
+      operationId: getTdsNature
+      tags: [StatutoryTds]
+      summary: Get TDS/TCS Nature of Payment by ID
+      responses:
+        '200':
+          description: TDS nature detail
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/TdsNatureDto'
+    put:
+      operationId: updateTdsNature
+      tags: [StatutoryTds]
+      summary: Alter TDS/TCS Nature of Payment (requires If-Match ETag)
+      parameters:
+        - name: If-Match
+          in: header
+          required: true
+          schema:
+            type: string
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/UpsertTdsNatureRequest'
+      responses:
+        '200':
+          description: Updated TDS nature
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/TdsNatureDto'
+    delete:
+      operationId: deleteTdsNature
+      tags: [StatutoryTds]
+      summary: Delete unreferenced TDS/TCS Nature of Payment (409 if referenced)
+      responses:
+        '204':
+          description: Deleted
 
   /companies/{companyId}/tds/challans:
     parameters:
@@ -3623,6 +3943,24 @@ paths:
         required: true
         schema:
           type: string
+          enum:
+            - VOUCHER
+            - LEDGER
+            - ACCOUNT_GROUP
+            - STOCK_ITEM
+            - STOCK_GROUP
+            - STOCK_CATEGORY
+            - GODOWN
+            - UOM
+            - COST_CENTRE
+            - COST_CATEGORY
+            - CURRENCY
+            - PRICE_LIST
+            - BOM
+            - VOUCHER_TYPE
+            - COMPANY
+            - GST_REGISTRATION
+            - TDS_NATURE
       - name: entityId
         in: path
         required: true
@@ -6609,10 +6947,18 @@ components:
           type: [string, 'null']
         gstRatePct:
           type: [string, 'null']
+        cessRatePct:
+          type: [string, 'null']
         hsnSacCode:
           type: [string, 'null']
         appropriateFor:
           type: string
+        appropriationBasis:
+          type: [string, 'null']
+        roundingMethod:
+          type: [string, 'null']
+        roundingLimit:
+          type: [string, 'null']
         partyRegistrationType:
           type: string
         countryCode:
@@ -6623,6 +6969,10 @@ components:
           type: [string, 'null']
         pincode:
           type: [string, 'null']
+        mailingName:
+          type: [string, 'null']
+        mailingAddress:
+          type: [string, 'null']
         gstin:
           type: [string, 'null']
         panMasked:
@@ -6632,6 +6982,20 @@ components:
         tdsNatureCode:
           type: [string, 'null']
         tdsDeducteeType:
+          type: [string, 'null']
+        lowerTdsApplicable:
+          type: boolean
+        lowerTdsCertificateNo:
+          type: [string, 'null']
+        lowerTdsRatePct:
+          type: [string, 'null']
+        lowerTdsValidFrom:
+          type: [string, 'null']
+          format: date
+        lowerTdsValidTo:
+          type: [string, 'null']
+          format: date
+        msmeRegistrationType:
           type: [string, 'null']
         msmeUdyamNo:
           type: [string, 'null']
@@ -6693,12 +7057,18 @@ components:
           type: [string, 'null']
         gstRatePct:
           type: [string, 'null']
+        cessRatePct:
+          type: [string, 'null']
         hsnSacCode:
           type: [string, 'null']
         appropriateFor:
           type: string
         appropriationBasis:
-          type: string
+          type: [string, 'null']
+        roundingMethod:
+          type: [string, 'null']
+        roundingLimit:
+          type: [string, 'null']
         partyRegistrationType:
           type: string
         countryCode:
@@ -6708,6 +7078,10 @@ components:
         stateName:
           type: [string, 'null']
         pincode:
+          type: [string, 'null']
+        mailingName:
+          type: [string, 'null']
+        mailingAddress:
           type: [string, 'null']
         gstin:
           type: [string, 'null']
@@ -6719,12 +7093,29 @@ components:
           type: [string, 'null']
         tdsDeducteeType:
           type: [string, 'null']
+        lowerTdsApplicable:
+          type: boolean
+        lowerTdsCertificateNo:
+          type: [string, 'null']
+        lowerTdsRatePct:
+          type: [string, 'null']
+        lowerTdsValidFrom:
+          type: [string, 'null']
+          format: date
+        lowerTdsValidTo:
+          type: [string, 'null']
+          format: date
+        msmeRegistrationType:
+          type: [string, 'null']
         msmeUdyamNo:
           type: [string, 'null']
         bankDetails:
           oneOf:
             - $ref: '#/components/schemas/BankDetailsDto'
             - type: 'null'
+        clearBankDetails:
+          type: boolean
+          description: Set true to explicitly clear stored bank credentials; omitting bankDetails or sending a masked accountNumber preserves existing encrypted credentials.
         active:
           type: boolean
         versionNo:
@@ -7035,15 +7426,22 @@ components:
           type: string
         numberingMethod:
           type: string
+          enum: [AUTOMATIC_RETAIN_NUMBERS, AUTOMATIC_RENUMBER, AUTOMATIC_MANUAL_OVERRIDE, MULTI_USER_AUTO, MANUAL, NONE]
         approvalPolicy:
           type: string
         preventDuplicates:
+          type: boolean
+        useEffectiveDates:
           type: boolean
         allowZeroValued:
           type: boolean
         isOptionalByDefault:
           type: boolean
+        allowNarrationPerLedger:
+          type: boolean
         printAfterSave:
+          type: boolean
+        isManufacturingJournal:
           type: boolean
         shortcutKey:
           type: [string, 'null']
@@ -7084,15 +7482,22 @@ components:
           type: [string, 'null']
         numberingMethod:
           type: [string, 'null']
+          enum: [AUTOMATIC_RETAIN_NUMBERS, AUTOMATIC_RENUMBER, AUTOMATIC_MANUAL_OVERRIDE, MULTI_USER_AUTO, MANUAL, NONE, null]
         approvalPolicy:
           type: [string, 'null']
         preventDuplicates:
+          type: boolean
+        useEffectiveDates:
           type: boolean
         allowZeroValued:
           type: boolean
         isOptionalByDefault:
           type: boolean
+        allowNarrationPerLedger:
+          type: boolean
         printAfterSave:
+          type: boolean
+        isManufacturingJournal:
           type: boolean
         shortcutKey:
           type: [string, 'null']
@@ -7100,6 +7505,79 @@ components:
           type: boolean
         versionNo:
           type: integer
+          format: int64
+
+    NumberSeriesResponse:
+      type: object
+      required: [id, companyId, voucherTypeId, seriesName, prefix, suffix, startingNumber, nextNumber, minWidth, prefillWithZero, restartPeriodicity, previewExample, versionNo]
+      properties:
+        id:
+          type: string
+          format: uuid
+        companyId:
+          type: string
+          format: uuid
+        voucherTypeId:
+          type: string
+          format: uuid
+        fiscalYearId:
+          type: [string, 'null']
+          format: uuid
+        gstRegistrationId:
+          type: [string, 'null']
+          format: uuid
+        seriesName:
+          type: string
+        prefix:
+          type: string
+        suffix:
+          type: string
+        startingNumber:
+          type: integer
+          format: int64
+        nextNumber:
+          type: integer
+          format: int64
+        minWidth:
+          type: integer
+        prefillWithZero:
+          type: boolean
+        restartPeriodicity:
+          type: string
+          enum: [YEARLY, MONTHLY, WEEKLY, DAILY, NEVER]
+        previewExample:
+          type: string
+        versionNo:
+          type: integer
+          format: int64
+
+    UpsertNumberSeriesRequest:
+      type: object
+      properties:
+        fiscalYearId:
+          type: [string, 'null']
+          format: uuid
+        gstRegistrationId:
+          type: [string, 'null']
+          format: uuid
+        seriesName:
+          type: [string, 'null']
+        prefix:
+          type: [string, 'null']
+        suffix:
+          type: [string, 'null']
+        startingNumber:
+          type: [integer, 'null']
+          format: int64
+        minWidth:
+          type: [integer, 'null']
+        prefillWithZero:
+          type: [boolean, 'null']
+        restartPeriodicity:
+          type: [string, 'null']
+          enum: [YEARLY, MONTHLY, WEEKLY, DAILY, NEVER, null]
+        versionNo:
+          type: [integer, 'null']
           format: int64
 
     BillAllocationDto:
@@ -8134,14 +8612,20 @@ components:
 
     PriceListDto:
       type: object
-      required: [id, priceLevelName, effectiveFrom, tiers, versionNo]
+      required: [id, priceLevelName, effectiveFrom, tiers, active, masterSeqId, alterId, versionNo]
       properties:
         id:
+          type: string
+          format: uuid
+        companyId:
           type: string
           format: uuid
         priceLevelName:
           type: string
         effectiveFrom:
+          type: string
+          format: date
+        applicableFrom:
           type: string
           format: date
         currencyCode:
@@ -8150,9 +8634,23 @@ components:
           type: array
           items:
             $ref: '#/components/schemas/PriceTierDto'
+        active:
+          type: boolean
+        masterSeqId:
+          type: integer
+          format: int64
+        alterId:
+          type: integer
+          format: int64
         versionNo:
           type: integer
           format: int64
+        createdAt:
+          type: string
+          format: date-time
+        updatedAt:
+          type: string
+          format: date-time
 
     PriceLookupResponse:
       type: object
@@ -8218,25 +8716,48 @@ components:
 
     BomDto:
       type: object
-      required: [id, stockItemId, bomName, unitOfManufacture, components, versionNo]
+      required: [id, stockItemId, bomName, unitOfManufacture, components, active, masterSeqId, alterId, versionNo]
       properties:
         id:
+          type: string
+          format: uuid
+        companyId:
           type: string
           format: uuid
         stockItemId:
           type: string
           format: uuid
+        stockItemName:
+          type: [string, 'null']
         bomName:
           type: string
         unitOfManufacture:
           type: string
+        additionalCostRules:
+          type: array
+          items:
+            type: object
         components:
           type: array
           items:
             $ref: '#/components/schemas/BomComponentDto'
+        active:
+          type: boolean
+        masterSeqId:
+          type: integer
+          format: int64
+        alterId:
+          type: integer
+          format: int64
         versionNo:
           type: integer
           format: int64
+        createdAt:
+          type: string
+          format: date-time
+        updatedAt:
+          type: string
+          format: date-time
 
     OpenOrderLineDto:
       type: object
@@ -8447,6 +8968,9 @@ components:
         effectiveFrom:
           type: string
           format: date
+        effectiveTo:
+          type: [string, 'null']
+          format: date
         periodicity:
           type: string
         einvoiceApplicable:
@@ -8457,6 +8981,12 @@ components:
           type: boolean
         active:
           type: boolean
+        masterSeqId:
+          type: integer
+          format: int64
+        alterId:
+          type: integer
+          format: int64
         versionNo:
           type: integer
           format: int64
@@ -8477,6 +9007,9 @@ components:
           type: string
         effectiveFrom:
           type: string
+          format: date
+        effectiveTo:
+          type: [string, 'null']
           format: date
         periodicity:
           type: string
@@ -8805,7 +9338,7 @@ components:
 
     TdsNatureDto:
       type: object
-      required: [id, sectionCode, paymentCode, name, rateIndividualHufPct, rateOtherDeducteePct, noPanHigherRatePct]
+      required: [id, sectionCode, paymentCode, name, rateIndividualHufPct, rateOtherDeducteePct, noPanHigherRatePct, isTcs, effectiveFrom, active, masterSeqId, alterId, versionNo]
       properties:
         id:
           type: string
@@ -8817,7 +9350,7 @@ components:
         name:
           type: string
         description:
-          type: string
+          type: [string, 'null']
         singleBillThreshold:
           type: string
         annualAggregateThreshold:
@@ -8828,6 +9361,55 @@ components:
           type: string
         noPanHigherRatePct:
           type: string
+        isTcs:
+          type: boolean
+        effectiveFrom:
+          type: string
+          format: date
+        active:
+          type: boolean
+        masterSeqId:
+          type: integer
+          format: int64
+        alterId:
+          type: integer
+          format: int64
+        versionNo:
+          type: integer
+          format: int64
+
+    UpsertTdsNatureRequest:
+      type: object
+      required: [sectionCode, name]
+      properties:
+        sectionCode:
+          type: string
+        paymentCode:
+          type: [string, 'null']
+        name:
+          type: string
+        description:
+          type: [string, 'null']
+        rateIndividualHufPct:
+          type: [string, 'null']
+        rateOtherDeducteePct:
+          type: [string, 'null']
+        noPanHigherRatePct:
+          type: [string, 'null']
+        singleBillThreshold:
+          type: [string, 'null']
+        annualAggregateThreshold:
+          type: [string, 'null']
+        isTcs:
+          type: [boolean, 'null']
+        effectiveFrom:
+          type: [string, 'null']
+          format: date
+        active:
+          type: [boolean, 'null']
+        versionNo:
+          type: [integer, 'null']
+          format: int64
 
     CreateTdsChallanRequest:
       type: object

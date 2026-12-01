@@ -12,6 +12,7 @@ import {
 } from '@angular/core';
 import { FormsModule } from '@angular/forms';
 import { ActivatedRoute, RouterLink } from '@angular/router';
+import { extractApiErrorMessage } from '../../core/http/problem-details.interceptor';
 import { ShortcutCommandRegistry } from '../../core/keyboard/shortcut-command.registry';
 import {
   TypeaheadOption,
@@ -19,6 +20,7 @@ import {
 } from '../../shared/components/typeahead-select/typeahead-select.component';
 import { GridCellNavDirective } from '../../shared/directives/grid-cell-nav.directive';
 import { CompanyContextStore } from '../../state/company-context.store';
+import { EditorDraftCoordinatorService } from '../../state/editor-draft-coordinator.service';
 import { NavigationStackStore } from '../../state/navigation-stack.store';
 import { ChartOfAccountsStore } from './chart-of-accounts.store';
 import {
@@ -126,6 +128,7 @@ import { SecondaryMasterModalService } from './secondary-master-modal.service';
               [allowInlineCreate]="true"
               (optionSelected)="onParentSelected($event)"
               (createRequested)="openInlineParentCreator($event)"
+              (alterRequested)="openInlineParentAlter($event)"
             />
           </div>
 
@@ -516,6 +519,7 @@ export class GroupWorkbenchComponent implements OnInit {
   private readonly shortcutRegistry = inject(ShortcutCommandRegistry);
   private readonly secondaryMasterModal = inject(SecondaryMasterModalService);
   private readonly editLogModal = inject(EditLogModalService);
+  private readonly draftCoordinator = inject(EditorDraftCoordinatorService);
   private readonly navStack = inject(NavigationStackStore);
   private readonly route = inject(ActivatedRoute);
   private readonly destroyRef = inject(DestroyRef);
@@ -612,16 +616,33 @@ export class GroupWorkbenchComponent implements OnInit {
           if (s.nature) this.formNature.set(s.nature);
         },
       ),
+      this.draftCoordinator.registerAsyncDraftSaver(async () => {
+        await this.saveGroup();
+        return !this.formError();
+      }),
     ];
 
+    let initialized = false;
+    const qpSub = this.route.queryParamMap.subscribe((qpm) => {
+      if (!initialized) return;
+      this.applyRouteParams(qpm.get('id'), qpm.get('mode'));
+    });
+
     this.destroyRef.onDestroy(() => {
+      qpSub.unsubscribe();
       for (const d of disposers) d();
       this.companyContext.setHasUnsavedDraft(false);
     });
 
     await this.coaStore.ensureAccountingMastersLoaded();
+    initialized = true;
+    this.applyRouteParams(
+      this.initialGroupId() ?? this.route.snapshot.queryParamMap.get('id'),
+      this.route.snapshot.queryParamMap.get('mode'),
+    );
+  }
 
-    const targetId = this.initialGroupId() ?? this.route.snapshot.queryParamMap.get('id');
+  private applyRouteParams(targetId: string | null, mode: string | null): void {
     if (targetId) {
       const found = this.coaStore.groups().find((g) => g.id === targetId);
       if (found) {
@@ -630,7 +651,6 @@ export class GroupWorkbenchComponent implements OnInit {
       }
     }
 
-    const mode = this.route.snapshot.queryParamMap.get('mode');
     if (mode === 'alter' && this.coaStore.groups().length > 0) {
       this.selectGroupForAlter(this.coaStore.groups()[0]);
       return;
@@ -681,6 +701,13 @@ export class GroupWorkbenchComponent implements OnInit {
       onCreated: (created) => {
         this.onParentSelected({ id: created.id, label: created.name });
       },
+    });
+  }
+
+  openInlineParentAlter(opt: TypeaheadOption): void {
+    if (opt.id === '__PRIMARY__') return;
+    void this.secondaryMasterModal.openAlter('GROUP', opt.id, (saved) => {
+      this.onParentSelected({ id: saved.id, label: saved.name });
     });
   }
 
@@ -765,7 +792,7 @@ export class GroupWorkbenchComponent implements OnInit {
       }
       this.companyContext.setHasUnsavedDraft(false);
     } catch (err: unknown) {
-      this.formError.set(err instanceof Error ? err.message : 'Failed to save Account Group.');
+      this.formError.set(extractApiErrorMessage(err, 'Failed to save Account Group.'));
     } finally {
       this.saving.set(false);
     }
@@ -782,7 +809,7 @@ export class GroupWorkbenchComponent implements OnInit {
       this.statusMessage.set(`Deleted custom group "${current.name}".`);
       this.startCreateGroup();
     } catch (err: unknown) {
-      this.formError.set(err instanceof Error ? err.message : 'Unable to delete Account Group.');
+      this.formError.set(extractApiErrorMessage(err, 'Unable to delete Account Group.'));
     }
   }
 }

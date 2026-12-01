@@ -4,6 +4,7 @@ import com.raster.moneycraft.accounting.service.CompanyMasterSequenceHelper;
 import com.raster.moneycraft.foundation.audit.AuditChainService;
 import com.raster.moneycraft.foundation.audit.EditLogSnapshotService;
 import com.raster.moneycraft.foundation.authority.AuthorityGuard;
+import com.raster.moneycraft.foundation.company.CompanyService;
 import com.raster.moneycraft.foundation.crypto.ExactMoneyValidator;
 import com.raster.moneycraft.foundation.error.MoneyCraftException;
 import com.raster.moneycraft.foundation.security.MoneyCraftPrincipal;
@@ -197,27 +198,36 @@ public class StatRulePackAndGstMasterService {
     }
 
     // -------------------------------------------------------------------------
-    // Multi-GSTIN Registrations (`GET|POST|PUT /gst/registrations`)
+    // Multi-GSTIN Registrations (`GET|POST|PUT|DELETE /gst/registrations`)
     // -------------------------------------------------------------------------
 
     public List<StatutoryDtos.GstRegistrationDto> listGstRegistrations(
         MoneyCraftPrincipal principal,
         UUID companyId
     ) {
+        return listGstRegistrations(principal, companyId, false);
+    }
+
+    public List<StatutoryDtos.GstRegistrationDto> listGstRegistrations(
+        MoneyCraftPrincipal principal,
+        UUID companyId,
+        boolean includeInactive
+    ) {
         rbacGuard.requireCompanyAccess(principal, companyId);
         int scale = sequenceHelper.readCompanyCurrencyMeta(companyId).currencyScale();
+        String activeClause = includeInactive ? "" : " AND active = true";
         return businessJdbcTemplate.query(
             """
             SELECT id, company_id, registration_name, state_code, state_name, registration_type,
-                   gstin, effective_from, periodicity, einvoice_applicable, einvoice_applicable_from,
+                   gstin, effective_from, effective_to, periodicity, einvoice_applicable, einvoice_applicable_from,
                    einvoice_bill_from_place, eway_bill_applicable, eway_bill_applicable_from,
                    eway_bill_threshold_override, default_gst_rate_pct, default_hsn_sac_code,
                    lut_bond_no, lut_valid_from, lut_valid_to, is_default, active,
                    master_seq_id, alter_id, version_no
               FROM mc_gst_registration
-             WHERE company_id = ?
+             WHERE company_id = ?%s
              ORDER BY is_default DESC, state_code ASC, gstin ASC
-            """,
+            """.formatted(activeClause),
             (rs, rowNum) -> mapGstRegistrationDto(rs, scale),
             companyId
         );
@@ -244,7 +254,7 @@ public class StatRulePackAndGstMasterService {
         return businessTxTemplate.execute(tx -> {
             CompanyMasterSequenceHelper.AllocatedMasterSeq seq =
                 sequenceHelper.allocateForCreate(companyId, true);
-            NormalizedGstRegSpec spec = validateAndNormalizeGstReg(request, seq.currencyScale());
+            NormalizedGstRegSpec spec = validateAndNormalizeGstReg(request, seq.currencyScale(), null);
 
             Long dupCount = businessJdbcTemplate.queryForObject(
                 "SELECT COUNT(*) FROM mc_gst_registration WHERE company_id = ? AND gstin = ?",
@@ -279,14 +289,14 @@ public class StatRulePackAndGstMasterService {
                 """
                 INSERT INTO mc_gst_registration (
                     id, company_id, registration_name, state_code, state_name, registration_type,
-                    gstin, effective_from, periodicity, einvoice_applicable, einvoice_applicable_from,
+                    gstin, effective_from, effective_to, periodicity, einvoice_applicable, einvoice_applicable_from,
                     einvoice_bill_from_place, eway_bill_applicable, eway_bill_applicable_from,
                     eway_bill_threshold_override, default_gst_rate_pct, default_hsn_sac_code,
                     lut_bond_no, lut_valid_from, lut_valid_to, is_default, active,
                     master_seq_id, alter_id, version_no
                 ) VALUES (
                     ?, ?, ?, ?, ?, ?,
-                    ?, ?, ?, ?, ?,
+                    ?, ?, ?, ?, ?, ?,
                     ?, ?, ?,
                     ?, ?, ?,
                     ?, ?, ?, ?, ?,
@@ -301,6 +311,7 @@ public class StatRulePackAndGstMasterService {
                 spec.registrationType(),
                 spec.gstin(),
                 spec.effectiveFrom(),
+                spec.effectiveTo(),
                 spec.periodicity(),
                 spec.einvoiceApplicable(),
                 spec.einvoiceApplicableFrom(),
@@ -397,7 +408,7 @@ public class StatRulePackAndGstMasterService {
 
             StatutoryDtos.GstRegistrationDto beforeSnapshot =
                 requireGstRegistrationById(companyId, registrationId, seq.currencyScale());
-            NormalizedGstRegSpec spec = validateAndNormalizeGstReg(request, seq.currencyScale());
+            NormalizedGstRegSpec spec = validateAndNormalizeGstReg(request, seq.currencyScale(), beforeSnapshot);
 
             Long dupCount = businessJdbcTemplate.queryForObject(
                 "SELECT COUNT(*) FROM mc_gst_registration WHERE company_id = ? AND gstin = ? AND id <> ?",
@@ -413,6 +424,27 @@ public class StatRulePackAndGstMasterService {
                     "Duplicate GSTIN Registration",
                     "GSTIN '" + spec.gstin() + "' is already assigned to another registration."
                 );
+            }
+
+            if (beforeSnapshot.isDefault() && (!spec.isDefault() || !spec.active())) {
+                Long otherActiveDefaults = businessJdbcTemplate.queryForObject(
+                    """
+                    SELECT COUNT(*) FROM mc_gst_registration
+                     WHERE company_id = ? AND id <> ? AND is_default = true AND active = true
+                    """,
+                    Long.class,
+                    companyId,
+                    registrationId
+                );
+                if (otherActiveDefaults == null || otherActiveDefaults == 0L) {
+                    throw new MoneyCraftException(
+                        HttpStatus.CONFLICT,
+                        "MC-STAT-GST-REG-SOLE-DEFAULT",
+                        "Sole Default GST Registration Protected",
+                        "Cannot unset default or deactivate the sole default active GST registration. "
+                            + "Designate another active GST registration as default first."
+                    );
+                }
             }
 
             if (spec.isDefault()) {
@@ -436,6 +468,7 @@ public class StatRulePackAndGstMasterService {
                        registration_type = ?,
                        gstin = ?,
                        effective_from = ?,
+                       effective_to = ?,
                        periodicity = ?,
                        einvoice_applicable = ?,
                        einvoice_applicable_from = ?,
@@ -461,6 +494,7 @@ public class StatRulePackAndGstMasterService {
                 spec.registrationType(),
                 spec.gstin(),
                 spec.effectiveFrom(),
+                spec.effectiveTo(),
                 spec.periodicity(),
                 spec.einvoiceApplicable(),
                 spec.einvoiceApplicableFrom(),
@@ -514,6 +548,118 @@ public class StatRulePackAndGstMasterService {
                 )
             );
             return afterSnapshot;
+        });
+    }
+
+    public void deleteGstRegistration(
+        MoneyCraftPrincipal actor,
+        UUID companyId,
+        UUID registrationId
+    ) {
+        authorityGuard.assertWritable();
+        CompanyMasterSequenceHelper.requireMasterWriteRole(rbacGuard, actor, companyId);
+
+        businessTxTemplate.executeWithoutResult(tx -> {
+            CompanyMasterSequenceHelper.AllocatedMasterSeq seq =
+                sequenceHelper.allocateForAlterOrDelete(companyId, true);
+
+            List<UUID> locked = businessJdbcTemplate.query(
+                "SELECT id FROM mc_gst_registration WHERE company_id = ? AND id = ? FOR UPDATE",
+                (rs, rowNum) -> rs.getObject("id", UUID.class),
+                companyId,
+                registrationId
+            );
+            if (locked.isEmpty()) {
+                throw new MoneyCraftException(
+                    HttpStatus.NOT_FOUND,
+                    "MC-STAT-GST-REG-NOT-FOUND",
+                    "GST Registration Not Found",
+                    "GST registration " + registrationId + " does not exist."
+                );
+            }
+
+            StatutoryDtos.GstRegistrationDto before =
+                requireGstRegistrationById(companyId, registrationId, seq.currencyScale());
+
+            Long totalRegs = businessJdbcTemplate.queryForObject(
+                "SELECT COUNT(*) FROM mc_gst_registration WHERE company_id = ?",
+                Long.class,
+                companyId
+            );
+            if (before.isDefault() || totalRegs == null || totalRegs <= 1L) {
+                throw new MoneyCraftException(
+                    HttpStatus.CONFLICT,
+                    "MC-STAT-GST-REG-DEFAULT-PROTECTED",
+                    "Default or Sole GST Registration Protected",
+                    "Cannot delete the default or sole GST registration. Designate another active registration as default first."
+                );
+            }
+
+            Long refCount = businessJdbcTemplate.queryForObject(
+                """
+                SELECT (
+                    (SELECT COUNT(*) FROM mc_journal WHERE company_id = ? AND company_gstin_id = ?)
+                    + (SELECT COUNT(*) FROM mc_number_series WHERE company_id = ? AND gst_registration_id = ?)
+                    + (SELECT COUNT(*) FROM mc_tax_allocation WHERE company_id = ? AND gst_registration_id = ?)
+                    + (SELECT COUNT(*) FROM mc_ims_inward_invoice WHERE company_id = ? AND gst_registration_id = ?)
+                    + (SELECT COUNT(*) FROM mc_einvoice_irn WHERE company_id = ? AND gst_registration_id = ?)
+                    + (SELECT COUNT(*) FROM mc_eway_bill WHERE company_id = ? AND gst_registration_id = ?)
+                    + (SELECT COUNT(*) FROM mc_connector_session WHERE company_id = ? AND gst_registration_id = ?)
+                )
+                """,
+                Long.class,
+                companyId, registrationId,
+                companyId, registrationId,
+                companyId, registrationId,
+                companyId, registrationId,
+                companyId, registrationId,
+                companyId, registrationId,
+                companyId, registrationId
+            );
+            if (refCount != null && refCount > 0L) {
+                throw new MoneyCraftException(
+                    HttpStatus.CONFLICT,
+                    "MC-STAT-GST-REG-IN-USE",
+                    "GST Registration Referenced by Vouchers or Statutory Records",
+                    "GST registration '" + before.gstin()
+                        + "' cannot be deleted because vouchers, number series, IMS, or e-Invoice records reference it."
+                );
+            }
+
+            businessJdbcTemplate.update(
+                "DELETE FROM mc_gst_registration WHERE company_id = ? AND id = ?",
+                companyId,
+                registrationId
+            );
+
+            long deleteVersion = before.versionNo() + 1L;
+            editLogSnapshotService.recordVersion(
+                companyId,
+                "GST_REGISTRATION",
+                registrationId,
+                before.masterSeqId(),
+                seq.alterId(),
+                deleteVersion,
+                "DELETE",
+                actor.principalId(),
+                actor.username(),
+                before.gstin(),
+                null,
+                before,
+                before
+            );
+
+            auditChainService.appendCompanyEvent(
+                companyId,
+                actor.principalId(),
+                actor.kind(),
+                "GST_REGISTRATION_DELETE",
+                "GST_REGISTRATION",
+                registrationId.toString(),
+                "SUCCESS",
+                null,
+                Map.of("gstin", before.gstin(), "deletedVersionNo", deleteVersion)
+            );
         });
     }
 
@@ -601,36 +747,53 @@ public class StatRulePackAndGstMasterService {
     }
 
     public List<StatutoryDtos.TdsNatureDto> loadCompanyTdsNatureDtos(UUID companyId, int scale) {
+        return loadCompanyTdsNatureDtos(companyId, scale, false);
+    }
+
+    public List<StatutoryDtos.TdsNatureDto> loadCompanyTdsNatureDtos(
+        UUID companyId,
+        int scale,
+        boolean includeInactive
+    ) {
+        String activeClause = includeInactive ? "" : " AND active = true";
         return businessJdbcTemplate.query(
             """
-            SELECT id, section_code, payment_code, name, rate_individual_huf_pct,
+            SELECT id, section_code, payment_code, name, description, rate_individual_huf_pct,
                    rate_other_pct, no_pan_rate_pct, single_bill_threshold,
-                   annual_aggregate_threshold, is_tcs, effective_from, active
+                   annual_aggregate_threshold, is_tcs, effective_from, active,
+                   master_seq_id, alter_id, version_no
               FROM mc_tds_nature
-             WHERE company_id = ?
-             ORDER BY section_code ASC, payment_code ASC
-            """,
-            (rs, rowNum) -> new StatutoryDtos.TdsNatureDto(
-                rs.getObject("id", UUID.class),
-                rs.getString("section_code"),
-                rs.getString("payment_code"),
-                rs.getString("name"),
-                rs.getString("name"),
-                ExactMoneyValidator.formatExactScale(
-                    rs.getBigDecimal("single_bill_threshold").setScale(scale, RoundingMode.HALF_UP),
-                    scale
-                ),
-                ExactMoneyValidator.formatExactScale(
-                    rs.getBigDecimal("annual_aggregate_threshold").setScale(scale, RoundingMode.HALF_UP),
-                    scale
-                ),
-                formatRate2(rs.getBigDecimal("rate_individual_huf_pct")),
-                formatRate2(rs.getBigDecimal("rate_other_pct")),
-                formatRate2(rs.getBigDecimal("no_pan_rate_pct")),
-                rs.getBoolean("is_tcs"),
-                rs.getObject("effective_from", LocalDate.class),
-                rs.getBoolean("active")
-            ),
+             WHERE company_id = ?%s
+             ORDER BY section_code ASC, payment_code ASC, effective_from DESC
+            """.formatted(activeClause),
+            (rs, rowNum) -> {
+                String name = rs.getString("name");
+                String desc = rs.getString("description");
+                return new StatutoryDtos.TdsNatureDto(
+                    rs.getObject("id", UUID.class),
+                    rs.getString("section_code"),
+                    rs.getString("payment_code"),
+                    name,
+                    desc == null || desc.isBlank() ? name : desc,
+                    ExactMoneyValidator.formatExactScale(
+                        rs.getBigDecimal("single_bill_threshold").setScale(scale, RoundingMode.HALF_UP),
+                        scale
+                    ),
+                    ExactMoneyValidator.formatExactScale(
+                        rs.getBigDecimal("annual_aggregate_threshold").setScale(scale, RoundingMode.HALF_UP),
+                        scale
+                    ),
+                    formatRate2(rs.getBigDecimal("rate_individual_huf_pct")),
+                    formatRate2(rs.getBigDecimal("rate_other_pct")),
+                    formatRate2(rs.getBigDecimal("no_pan_rate_pct")),
+                    rs.getBoolean("is_tcs"),
+                    rs.getObject("effective_from", LocalDate.class),
+                    rs.getBoolean("active"),
+                    rs.getLong("master_seq_id"),
+                    rs.getLong("alter_id"),
+                    rs.getLong("version_no")
+                );
+            },
             companyId
         );
     }
@@ -647,7 +810,7 @@ public class StatRulePackAndGstMasterService {
         List<StatutoryDtos.GstRegistrationDto> rows = businessJdbcTemplate.query(
             """
             SELECT id, company_id, registration_name, state_code, state_name, registration_type,
-                   gstin, effective_from, periodicity, einvoice_applicable, einvoice_applicable_from,
+                   gstin, effective_from, effective_to, periodicity, einvoice_applicable, einvoice_applicable_from,
                    einvoice_bill_from_place, eway_bill_applicable, eway_bill_applicable_from,
                    eway_bill_threshold_override, default_gst_rate_pct, default_hsn_sac_code,
                    lut_bond_no, lut_valid_from, lut_valid_to, is_default, active,
@@ -684,17 +847,19 @@ public class StatRulePackAndGstMasterService {
         boolean ewbApp = rs.getBoolean("eway_bill_applicable");
         String lut = rs.getString("lut_bond_no");
         boolean isDef = rs.getBoolean("is_default");
+        String stateCode = rs.getString("state_code");
+        String stateName = resolveEffectiveStateName(stateCode, rs.getString("state_name"));
 
         return new StatutoryDtos.GstRegistrationDto(
             rs.getObject("id", UUID.class),
             rs.getObject("company_id", UUID.class),
             rs.getString("registration_name"),
-            rs.getString("state_code"),
-            rs.getString("state_name"),
+            stateCode,
+            stateName,
             rs.getString("registration_type"),
             rs.getString("gstin"),
             rs.getObject("effective_from", LocalDate.class),
-            null,
+            rs.getObject("effective_to", LocalDate.class),
             dbPeriodicity,
             uiPeriodicity,
             einvApp,
@@ -722,13 +887,14 @@ public class StatRulePackAndGstMasterService {
         );
     }
 
-    private record NormalizedGstRegSpec(
+    record NormalizedGstRegSpec(
         String registrationName,
         String stateCode,
         String stateName,
         String registrationType,
         String gstin,
         LocalDate effectiveFrom,
+        LocalDate effectiveTo,
         String periodicity,
         boolean einvoiceApplicable,
         LocalDate einvoiceApplicableFrom,
@@ -746,9 +912,10 @@ public class StatRulePackAndGstMasterService {
     ) {
     }
 
-    private NormalizedGstRegSpec validateAndNormalizeGstReg(
+    static NormalizedGstRegSpec validateAndNormalizeGstReg(
         StatutoryDtos.UpsertGstRegistrationRequest req,
-        int scale
+        int scale,
+        StatutoryDtos.GstRegistrationDto existing
     ) {
         if (req == null) {
             throw new MoneyCraftException(
@@ -766,9 +933,7 @@ public class StatRulePackAndGstMasterService {
         String stateCode = rawStateCode.isEmpty()
             ? gstin.substring(0, 2)
             : (rawStateCode.length() == 1 ? "0" + rawStateCode : rawStateCode);
-        String stateName = (req.stateName() == null || req.stateName().isBlank())
-            ? "State " + stateCode
-            : req.stateName().trim();
+        String stateName = resolveEffectiveStateName(stateCode, req.stateName());
         String regName = (req.registrationName() == null || req.registrationName().isBlank())
             ? stateName + " (" + gstin + ")"
             : req.registrationName().trim();
@@ -788,7 +953,20 @@ public class StatRulePackAndGstMasterService {
             );
         }
 
-        LocalDate effectiveFrom = req.effectiveFrom() != null ? req.effectiveFrom() : LocalDate.of(2025, 4, 1);
+        LocalDate effectiveFrom = req.effectiveFrom() != null
+            ? req.effectiveFrom()
+            : (existing != null && existing.effectiveFrom() != null
+                ? existing.effectiveFrom()
+                : LocalDate.of(2025, 4, 1));
+        LocalDate effectiveTo = req.effectiveTo();
+        if (effectiveTo != null && effectiveTo.isBefore(effectiveFrom)) {
+            throw new MoneyCraftException(
+                HttpStatus.UNPROCESSABLE_ENTITY,
+                "MC-STAT-GST-EFFECTIVE-DATES-INVALID",
+                "Invalid Effective Date Range",
+                "effectiveTo cannot be earlier than effectiveFrom."
+            );
+        }
 
         String rawPeriodicity = (req.periodicity() == null || req.periodicity().isBlank())
             ? "MONTHLY"
@@ -833,6 +1011,10 @@ public class StatRulePackAndGstMasterService {
             );
         }
 
+        boolean isDefault = req.isDefault() != null
+            ? req.isDefault()
+            : (existing != null && existing.isDefault());
+
         return new NormalizedGstRegSpec(
             regName,
             stateCode,
@@ -840,6 +1022,7 @@ public class StatRulePackAndGstMasterService {
             regType,
             gstin,
             effectiveFrom,
+            effectiveTo,
             rawPeriodicity,
             Boolean.TRUE.equals(req.einvoiceApplicable()),
             req.einvoiceApplicableFrom(),
@@ -852,9 +1035,18 @@ public class StatRulePackAndGstMasterService {
             trimOrNull(req.lutBondNo(), 64),
             req.lutValidFrom(),
             req.lutValidTo(),
-            Boolean.TRUE.equals(req.isDefault()),
+            isDefault,
             req.active() == null || req.active()
         );
+    }
+
+    private static String resolveEffectiveStateName(String stateCode, String rawStateName) {
+        if (rawStateName != null && !rawStateName.isBlank()
+            && !rawStateName.startsWith("State-")
+            && !rawStateName.startsWith("State ")) {
+            return rawStateName.trim();
+        }
+        return CompanyService.resolveDefaultStateName(stateCode);
     }
 
     private RulePackConfig mapRulePackRow(ResultSet rs, int rowNum) throws SQLException {

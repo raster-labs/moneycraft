@@ -368,6 +368,13 @@ const STATUTORY_CHILD_ROUTES: Routes = [
       ),
   },
   {
+    path: 'tds-natures',
+    loadComponent: () =>
+      import('./features/statutory/tds-nature-workbench.component').then(
+        (m) => m.TdsNatureWorkbenchComponent,
+      ),
+  },
+  {
     path: 'gst-registrations',
     loadComponent: () =>
       import('./features/statutory/gst-registration-workbench.component').then(

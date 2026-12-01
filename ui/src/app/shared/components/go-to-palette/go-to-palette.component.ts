@@ -81,6 +81,7 @@ export const GOTO_DESTINATIONS: readonly GoToDestination[] = [
   { id: 'stat-ims', group: 'Statutory & Admin', title: 'IMS Reconciliation Workbench', route: '/app/statutory/ims' },
   { id: 'stat-einvoice', group: 'Statutory & Admin', title: 'e-Invoice & e-Way Bill Exchange', route: '/app/statutory/einvoice' },
   { id: 'stat-tds-26q', group: 'Statutory & Admin', title: 'TDS Form 26Q & ITNS 281 Challans', route: '/app/statutory/tds-26q' },
+  { id: 'stat-tds-natures', group: 'Statutory & Admin', title: 'TDS / TCS Nature of Payment Masters', route: '/app/statutory/tds-natures' },
   { id: 'stat-gst-reg', group: 'Statutory & Admin', title: 'GST Registrations (Multi-GSTIN)', route: '/app/statutory/gst-registrations' },
   { id: 'exg-migrate-1800', group: 'Statutory & Admin', title: 'Migrate Legacy .1800 Snapshot (Parity Proof)', route: '/app/exchange/migrate-1800' },
   { id: 'exg-spreadsheet', group: 'Statutory & Admin', title: 'Guided Columnar Spreadsheet Import Wizard', route: '/app/exchange/spreadsheet-import' },

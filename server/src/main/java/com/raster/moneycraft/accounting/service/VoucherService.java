@@ -677,11 +677,11 @@ public class VoucherService {
                     ? beforeSnapshot.companyGstinId()
                     : (statBridge != null ? statBridge.resolveDefaultCompanyGstinId(companyId, effectiveDate) : null));
 
-            // Retain existing voucher_number unless MANUAL updated or previously unnumbered
+            // Retain existing voucher_number unless MANUAL / AUTOMATIC_MANUAL_OVERRIDE updated or previously unnumbered
             String resolvedNumber = existing.voucherNumber();
             Long resolvedSeqNo = existing.voucherSeqNo();
             UUID resolvedSeriesId = existing.numberSeriesId();
-            if ("MANUAL".equals(vt.numberingMethod())
+            if (("MANUAL".equals(vt.numberingMethod()) || "AUTOMATIC_MANUAL_OVERRIDE".equals(vt.numberingMethod()))
                 && request.voucherNumber() != null
                 && !request.voucherNumber().isBlank()) {
                 resolvedNumber = request.voucherNumber().trim();

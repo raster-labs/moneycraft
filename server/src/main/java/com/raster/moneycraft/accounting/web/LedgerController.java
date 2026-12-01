@@ -47,10 +47,11 @@ public class LedgerController {
         @RequestParam(value = "limit", required = false) Integer limit,
         @RequestParam(value = "q", required = false) String q,
         @RequestParam(value = "groupId", required = false) UUID groupId,
-        @RequestParam(value = "taxType", required = false) String taxType
+        @RequestParam(value = "taxType", required = false) String taxType,
+        @RequestParam(value = "includeInactive", required = false, defaultValue = "false") boolean includeInactive
     ) {
         MoneyCraftPrincipal principal = rbacGuard.requireAuthenticatedPrincipal();
-        return ledgerService.listLedgers(principal, companyId, cursor, limit, q, groupId, taxType);
+        return ledgerService.listLedgers(principal, companyId, cursor, limit, q, groupId, taxType, includeInactive);
     }
 
     @GetMapping("/typeahead")

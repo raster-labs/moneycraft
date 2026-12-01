@@ -18,6 +18,7 @@ import org.springframework.format.annotation.DateTimeFormat;
 import org.springframework.http.HttpHeaders;
 import org.springframework.http.MediaType;
 import org.springframework.http.ResponseEntity;
+import org.springframework.web.bind.annotation.DeleteMapping;
 import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.PathVariable;
 import org.springframework.web.bind.annotation.PostMapping;
@@ -76,9 +77,12 @@ public class GstStatutoryController {
     }
 
     @GetMapping("/gst/registrations")
-    public List<StatutoryDtos.GstRegistrationDto> listGstRegistrations(@PathVariable UUID companyId) {
+    public List<StatutoryDtos.GstRegistrationDto> listGstRegistrations(
+        @PathVariable UUID companyId,
+        @RequestParam(name = "includeInactive", required = false, defaultValue = "false") boolean includeInactive
+    ) {
         MoneyCraftPrincipal principal = rbacAuthorizationService.requireAuthenticatedPrincipal();
-        return gstMasterService.listGstRegistrations(principal, companyId);
+        return gstMasterService.listGstRegistrations(principal, companyId, includeInactive);
     }
 
     @PostMapping("/gst/registrations")
@@ -126,6 +130,16 @@ public class GstStatutoryController {
         return ResponseEntity.ok()
             .eTag("v" + updated.versionNo())
             .body(updated);
+    }
+
+    @DeleteMapping("/gst/registrations/{registrationId:[0-9a-fA-F-]{36}}")
+    public ResponseEntity<Void> deleteGstRegistration(
+        @PathVariable UUID companyId,
+        @PathVariable UUID registrationId
+    ) {
+        MoneyCraftPrincipal actor = rbacAuthorizationService.requireAuthenticatedPrincipal();
+        gstMasterService.deleteGstRegistration(actor, companyId, registrationId);
+        return ResponseEntity.noContent().build();
     }
 
     // -------------------------------------------------------------------------

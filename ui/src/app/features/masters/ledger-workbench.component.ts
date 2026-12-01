@@ -12,6 +12,7 @@ import {
 } from '@angular/core';
 import { FormsModule } from '@angular/forms';
 import { ActivatedRoute, RouterLink } from '@angular/router';
+import { extractApiErrorMessage } from '../../core/http/problem-details.interceptor';
 import { ShortcutCommandRegistry } from '../../core/keyboard/shortcut-command.registry';
 import { IndianCurrencyPipe } from '../../core/money/indian-currency.pipe';
 import { INDIAN_GST_STATES, validateGstin } from '../../core/validation/gstin-validator';
@@ -23,7 +24,10 @@ import {
 } from '../../shared/components/typeahead-select/typeahead-select.component';
 import { GridCellNavDirective } from '../../shared/directives/grid-cell-nav.directive';
 import { CompanyContextStore } from '../../state/company-context.store';
+import { EditorDraftCoordinatorService } from '../../state/editor-draft-coordinator.service';
 import { NavigationStackStore } from '../../state/navigation-stack.store';
+import { EditLogModalService } from '../statutory/edit-log-modal.service';
+import { StatutoryService } from '../statutory/statutory.service';
 import { ChartOfAccountsStore } from './chart-of-accounts.store';
 import {
   AppropriateForType,
@@ -41,7 +45,6 @@ import {
   TDS_NATURE_SECTIONS,
   resolveGroupLineageFlags,
 } from './masters.models';
-import { EditLogModalService } from '../statutory/edit-log-modal.service';
 import { SecondaryMasterModalService } from './secondary-master-modal.service';
 
 @Component({
@@ -142,6 +145,7 @@ import { SecondaryMasterModalService } from './secondary-master-modal.service';
               [allowInlineCreate]="true"
               (optionSelected)="onGroupSelected($event)"
               (createRequested)="openInlineGroupCreator($event)"
+              (alterRequested)="openInlineGroupAlter($event)"
             />
           </div>
         </div>
@@ -287,7 +291,7 @@ import { SecondaryMasterModalService } from './secondary-master-modal.service';
                         <mc-typeahead-select
                           inputId="ledger-duty-tds-nature"
                           listTitle="List of TDS Natures"
-                          [options]="tdsNatureOptions"
+                          [options]="tdsNatureOptions()"
                           [selectedId]="formTdsNatureCode()"
                           [allowInlineCreate]="false"
                           (optionSelected)="formTdsNatureCode.set($event.id); markDirty()"
@@ -384,6 +388,23 @@ import { SecondaryMasterModalService } from './secondary-master-modal.service';
                       />
                     </div>
                     <div>
+                      <label class="mc-field-label" for="ledger-cessrate">Cess Rate (%)</label>
+                      <input
+                        id="ledger-cessrate"
+                        type="text"
+                        name="cessRatePct"
+                        class="mc-input mc-amount"
+                        data-testid="ledger-cess-rate"
+                        mcGridCellNav
+                        [ngModel]="formCessRatePct()"
+                        (ngModelChange)="formCessRatePct.set($event); markDirty()"
+                        placeholder="0.00"
+                      />
+                    </div>
+                  </div>
+
+                  <div class="mc-led-grid-3">
+                    <div>
                       <label class="mc-field-label" for="ledger-rounding">Rounding Method</label>
                       <select
                         id="ledger-rounding"
@@ -399,6 +420,39 @@ import { SecondaryMasterModalService } from './secondary-master-modal.service';
                         <option value="DOWNWARD">Downward Rounding</option>
                       </select>
                     </div>
+                    @if (formRoundingMethod() !== 'NONE') {
+                      <div>
+                        <label class="mc-field-label" for="ledger-rounding-limit">Rounding Limit</label>
+                        <input
+                          id="ledger-rounding-limit"
+                          type="text"
+                          name="roundingLimit"
+                          class="mc-input mc-amount"
+                          data-testid="ledger-rounding-limit"
+                          mcGridCellNav
+                          [ngModel]="formRoundingLimit()"
+                          (ngModelChange)="formRoundingLimit.set($event); markDirty()"
+                          placeholder="1.00"
+                        />
+                      </div>
+                    }
+                    @if (formAppropriateFor() !== 'NONE') {
+                      <div>
+                        <label class="mc-field-label" for="ledger-app-basis">Apportionment Basis</label>
+                        <select
+                          id="ledger-app-basis"
+                          name="appropriationBasis"
+                          class="mc-select"
+                          data-testid="ledger-app-basis"
+                          mcGridCellNav
+                          [ngModel]="formAppropriationBasis() ?? 'BY_VALUE'"
+                          (ngModelChange)="formAppropriationBasis.set($event); markDirty()"
+                        >
+                          <option value="BY_VALUE">By Value</option>
+                          <option value="BY_QTY">By Quantity</option>
+                        </select>
+                      </div>
+                    }
                   </div>
 
                   <div class="mc-led-tds-row">
@@ -407,7 +461,7 @@ import { SecondaryMasterModalService } from './secondary-master-modal.service';
                         type="checkbox"
                         name="tdsApplicable"
                         [ngModel]="formTdsApplicable()"
-                        (ngModelChange)="formTdsApplicable.set($event); markDirty()"
+                        (ngModelChange)="onTdsApplicableChange($event)"
                       />
                       <span>Is TDS Applicable?</span>
                     </label>
@@ -420,7 +474,7 @@ import { SecondaryMasterModalService } from './secondary-master-modal.service';
                         <mc-typeahead-select
                           inputId="ledger-exp-tds-nature"
                           listTitle="List of TDS Natures"
-                          [options]="tdsNatureOptions"
+                          [options]="tdsNatureOptions()"
                           [selectedId]="formTdsNatureCode()"
                           [allowInlineCreate]="false"
                           (optionSelected)="formTdsNatureCode.set($event.id); markDirty()"
@@ -435,6 +489,12 @@ import { SecondaryMasterModalService } from './secondary-master-modal.service';
               @if (lineage().isBankAccount) {
                 <div class="mc-led-conditional-box" data-testid="bank-details-section">
                   <div class="mc-led-subhead">Bank Account Details</div>
+                  @if (editingLedger()?.bankAccountMasked; as maskedAcct) {
+                    <div class="mc-bank-masked-hint" data-testid="bank-masked-indicator">
+                      Stored Account: <mc-code-badge [code]="maskedAcct" />
+                      <span>(leave A/c No. blank to preserve encrypted account)</span>
+                    </div>
+                  }
                   <div class="mc-led-grid-2">
                     <div>
                       <label class="mc-field-label" for="bank-holder">A/c Holder's Name</label>
@@ -444,6 +504,7 @@ import { SecondaryMasterModalService } from './secondary-master-modal.service';
                         name="bankAccountHolder"
                         class="mc-input"
                         mcGridCellNav
+                        [disabled]="formClearBankDetails()"
                         [ngModel]="formBankHolder()"
                         (ngModelChange)="formBankHolder.set($event); markDirty()"
                       />
@@ -456,12 +517,14 @@ import { SecondaryMasterModalService } from './secondary-master-modal.service';
                         name="bankAccountNumber"
                         class="mc-input mc-code"
                         mcGridCellNav
+                        [disabled]="formClearBankDetails()"
+                        [placeholder]="editingLedger()?.bankAccountMasked ? 'Leave blank to keep stored account' : 'Enter bank account number'"
                         [ngModel]="formBankAccountNo()"
                         (ngModelChange)="formBankAccountNo.set($event); markDirty()"
                       />
                     </div>
                   </div>
-                  <div class="mc-led-grid-3">
+                  <div class="mc-led-grid-2">
                     <div>
                       <label class="mc-field-label" for="bank-ifsc">IFS Code</label>
                       <input
@@ -470,6 +533,7 @@ import { SecondaryMasterModalService } from './secondary-master-modal.service';
                         name="bankIfscCode"
                         class="mc-input mc-code"
                         mcGridCellNav
+                        [disabled]="formClearBankDetails()"
                         [ngModel]="formBankIfsc()"
                         (ngModelChange)="formBankIfsc.set($event.toUpperCase()); markDirty()"
                         placeholder="HDFC0000123"
@@ -483,23 +547,54 @@ import { SecondaryMasterModalService } from './secondary-master-modal.service';
                         name="bankName"
                         class="mc-input"
                         mcGridCellNav
+                        [disabled]="formClearBankDetails()"
                         [ngModel]="formBankName()"
                         (ngModelChange)="formBankName.set($event); markDirty()"
                       />
                     </div>
+                  </div>
+                  <div class="mc-led-grid-2">
                     <div>
-                      <label class="mc-field-label" for="bank-branch">Branch / UPI ID</label>
+                      <label class="mc-field-label" for="bank-branch">Branch</label>
                       <input
                         id="bank-branch"
                         type="text"
                         name="bankBranch"
                         class="mc-input"
                         mcGridCellNav
+                        [disabled]="formClearBankDetails()"
                         [ngModel]="formBankBranch()"
                         (ngModelChange)="formBankBranch.set($event); markDirty()"
                       />
                     </div>
+                    <div>
+                      <label class="mc-field-label" for="bank-upi">UPI ID</label>
+                      <input
+                        id="bank-upi"
+                        type="text"
+                        name="upiId"
+                        class="mc-input mc-code"
+                        data-testid="ledger-upi-input"
+                        mcGridCellNav
+                        [disabled]="formClearBankDetails()"
+                        [ngModel]="formUpiId()"
+                        (ngModelChange)="formUpiId.set($event); markDirty()"
+                        placeholder="business@okhdfcbank"
+                      />
+                    </div>
                   </div>
+                  @if (editingLedger()?.bankAccountMasked) {
+                    <label class="mc-led-toggle">
+                      <input
+                        type="checkbox"
+                        name="clearBankDetails"
+                        data-testid="ledger-clear-bank-checkbox"
+                        [ngModel]="formClearBankDetails()"
+                        (ngModelChange)="formClearBankDetails.set($event); markDirty()"
+                      />
+                      <span>Clear stored bank details on save</span>
+                    </label>
+                  }
                 </div>
               }
             </div>
@@ -660,6 +755,126 @@ import { SecondaryMasterModalService } from './secondary-master-modal.service';
                     }
                   </select>
                 </div>
+              </div>
+
+              <!-- Currency, MSME / UDYAM & Lower/Zero TDS Certificate -->
+              <div class="mc-led-grid-3">
+                <div>
+                  <label class="mc-field-label" for="ledger-currency">Currency of Ledger</label>
+                  <select
+                    id="ledger-currency"
+                    name="currencyCode"
+                    class="mc-select mc-code"
+                    data-testid="ledger-currency-select"
+                    mcGridCellNav
+                    [ngModel]="formCurrencyCode()"
+                    (ngModelChange)="formCurrencyCode.set($event); markDirty()"
+                  >
+                    @for (code of availableCurrencyCodes(); track code) {
+                      <option [value]="code">{{ code }}</option>
+                    }
+                  </select>
+                </div>
+                <div>
+                  <label class="mc-field-label" for="ledger-msme-type">MSME Type</label>
+                  <select
+                    id="ledger-msme-type"
+                    name="msmeRegistrationType"
+                    class="mc-select"
+                    data-testid="ledger-msme-type"
+                    mcGridCellNav
+                    [ngModel]="formMsmeRegType()"
+                    (ngModelChange)="formMsmeRegType.set($event); markDirty()"
+                  >
+                    <option value="">Not Applicable</option>
+                    <option value="MICRO">Micro Enterprise</option>
+                    <option value="SMALL">Small Enterprise</option>
+                    <option value="MEDIUM">Medium Enterprise</option>
+                  </select>
+                </div>
+                <div>
+                  <label class="mc-field-label" for="ledger-udyam">UDYAM Reg. No.</label>
+                  <input
+                    id="ledger-udyam"
+                    type="text"
+                    name="msmeUdyamNo"
+                    class="mc-input mc-code"
+                    data-testid="ledger-msme-udyam"
+                    mcGridCellNav
+                    [ngModel]="formMsmeUdyamNo()"
+                    (ngModelChange)="formMsmeUdyamNo.set($event.toUpperCase()); markDirty()"
+                    placeholder="UDYAM-TN-02-0012345"
+                  />
+                </div>
+              </div>
+
+              <div class="mc-led-conditional-box">
+                <label class="mc-led-toggle">
+                  <input
+                    type="checkbox"
+                    name="lowerTdsApplicable"
+                    data-testid="ledger-lower-tds-toggle"
+                    [ngModel]="formLowerTdsApplicable()"
+                    (ngModelChange)="formLowerTdsApplicable.set($event); markDirty()"
+                  />
+                  <span>Use Lower / Zero Deduction TDS Certificate (Sec 197)</span>
+                </label>
+                @if (formLowerTdsApplicable()) {
+                  <div class="mc-led-grid-2">
+                    <div>
+                      <label class="mc-field-label" for="ledger-ltds-cert">Certificate No.</label>
+                      <input
+                        id="ledger-ltds-cert"
+                        type="text"
+                        name="lowerTdsCertificateNo"
+                        class="mc-input mc-code"
+                        mcGridCellNav
+                        [ngModel]="formLowerTdsCertNo()"
+                        (ngModelChange)="formLowerTdsCertNo.set($event.toUpperCase()); markDirty()"
+                        placeholder="197-CERT-2025"
+                      />
+                    </div>
+                    <div>
+                      <label class="mc-field-label" for="ledger-ltds-rate">Lower Rate (%)</label>
+                      <input
+                        id="ledger-ltds-rate"
+                        type="text"
+                        name="lowerTdsRatePct"
+                        class="mc-input mc-amount"
+                        mcGridCellNav
+                        [ngModel]="formLowerTdsRatePct()"
+                        (ngModelChange)="formLowerTdsRatePct.set($event); markDirty()"
+                        placeholder="1.00"
+                      />
+                    </div>
+                  </div>
+                  <div class="mc-led-grid-2">
+                    <div>
+                      <label class="mc-field-label" for="ledger-ltds-from">Valid From</label>
+                      <input
+                        id="ledger-ltds-from"
+                        type="date"
+                        name="lowerTdsValidFrom"
+                        class="mc-input"
+                        mcGridCellNav
+                        [ngModel]="formLowerTdsValidFrom()"
+                        (ngModelChange)="formLowerTdsValidFrom.set($event); markDirty()"
+                      />
+                    </div>
+                    <div>
+                      <label class="mc-field-label" for="ledger-ltds-to">Valid To</label>
+                      <input
+                        id="ledger-ltds-to"
+                        type="date"
+                        name="lowerTdsValidTo"
+                        class="mc-input"
+                        mcGridCellNav
+                        [ngModel]="formLowerTdsValidTo()"
+                        (ngModelChange)="formLowerTdsValidTo.set($event); markDirty()"
+                      />
+                    </div>
+                  </div>
+                }
               </div>
             </div>
           </div>
@@ -956,6 +1171,13 @@ import { SecondaryMasterModalService } from './secondary-master-modal.service';
       color: var(--mc-color-success-700);
     }
 
+    .mc-bank-masked-hint {
+      font-size: var(--mc-font-size-xs);
+      color: var(--mc-color-slate-600);
+      font-weight: 500;
+      margin-top: 2px;
+    }
+
     .mc-led-opening-bar {
       padding: var(--mc-space-3);
       background: var(--mc-color-teal-50);
@@ -1104,6 +1326,8 @@ export class LedgerWorkbenchComponent implements OnInit {
   private readonly shortcutRegistry = inject(ShortcutCommandRegistry);
   private readonly secondaryMasterModal = inject(SecondaryMasterModalService);
   private readonly editLogModal = inject(EditLogModalService);
+  private readonly statutoryService = inject(StatutoryService);
+  private readonly draftCoordinator = inject(EditorDraftCoordinatorService);
   private readonly navStack = inject(NavigationStackStore);
   private readonly route = inject(ActivatedRoute);
   private readonly destroyRef = inject(DestroyRef);
@@ -1120,12 +1344,37 @@ export class LedgerWorkbenchComponent implements OnInit {
     codeBadge: st.code,
   }));
 
-  readonly tdsNatureOptions: readonly TypeaheadOption[] = TDS_NATURE_SECTIONS.map((s) => ({
-    id: s.section,
-    label: s.name,
-    secondaryLabel: `${s.rateWithPanPct}%`,
-    codeBadge: s.paymentCode,
-  }));
+  readonly tdsNatureOptions = computed<readonly TypeaheadOption[]>(() => {
+    const cid = this.companyContext.activeCompany()?.id;
+    const live = this.statutoryService.cachedTdsNaturesFor(cid);
+    if (live.length > 0) {
+      return live
+        .filter((n) => n.active !== false)
+        .map((n) => ({
+          id: n.sectionCode,
+          label: `${n.name || n.description} (${n.sectionCode})`,
+          secondaryLabel: `${n.rateOtherDeducteePct}%`,
+          codeBadge: n.paymentCode ?? n.sectionCode,
+        }));
+    }
+    return TDS_NATURE_SECTIONS.map((s) => ({
+      id: s.section,
+      label: s.name,
+      secondaryLabel: `${s.rateWithPanPct}%`,
+      codeBadge: s.paymentCode,
+    }));
+  });
+
+  readonly availableCurrencyCodes = computed<readonly string[]>(() => {
+    const base = this.companyContext.activeCompany()?.baseCurrencyCode ?? 'INR';
+    const set = new Set<string>([base]);
+    for (const c of this.coaStore.currencies()) {
+      if (c.isoCode) set.add(c.isoCode);
+    }
+    const current = this.formCurrencyCode();
+    if (current) set.add(current);
+    return Array.from(set);
+  });
 
   readonly deducteeTypes = TDS_DEDUCTEE_TYPES;
 
@@ -1139,6 +1388,7 @@ export class LedgerWorkbenchComponent implements OnInit {
   readonly formName = signal<string>('');
   readonly formAlias = signal<string>('');
   readonly formGroupId = signal<string | null>(null);
+  readonly formCurrencyCode = signal<string>('INR');
 
   readonly formBillWise = signal<boolean>(false);
   readonly formCreditDays = signal<number | null>(null);
@@ -1155,19 +1405,28 @@ export class LedgerWorkbenchComponent implements OnInit {
   readonly formGstSupplyType = signal<GstSupplyType>('GOODS');
   readonly formHsnSac = signal<string>('');
   readonly formGstRatePct = signal<string>('');
+  readonly formCessRatePct = signal<string>('');
   readonly formAppropriateFor = signal<AppropriateForType>('NONE');
   readonly formAppropriationBasis = signal<AppropriationBasis | null>(null);
   readonly formRoundingMethod = signal<LedgerRoundingMethod>('NONE');
+  readonly formRoundingLimit = signal<string>('1.00');
 
   readonly formTdsApplicable = signal<boolean>(false);
   readonly formTdsNatureCode = signal<string | null>('194J');
   readonly formTdsDeducteeType = signal<string>('');
+  readonly formLowerTdsApplicable = signal<boolean>(false);
+  readonly formLowerTdsCertNo = signal<string>('');
+  readonly formLowerTdsRatePct = signal<string>('');
+  readonly formLowerTdsValidFrom = signal<string>('');
+  readonly formLowerTdsValidTo = signal<string>('');
 
   readonly formBankHolder = signal<string>('');
   readonly formBankAccountNo = signal<string>('');
   readonly formBankIfsc = signal<string>('');
   readonly formBankName = signal<string>('');
   readonly formBankBranch = signal<string>('');
+  readonly formUpiId = signal<string>('');
+  readonly formClearBankDetails = signal<boolean>(false);
 
   readonly formMailingName = signal<string>('');
   readonly formMailingAddress = signal<string>('');
@@ -1177,6 +1436,8 @@ export class LedgerWorkbenchComponent implements OnInit {
   readonly formPartyRegType = signal<PartyRegistrationType>('UNKNOWN');
   readonly formGstin = signal<string>('');
   readonly formPan = signal<string>('');
+  readonly formMsmeRegType = signal<string>('');
+  readonly formMsmeUdyamNo = signal<string>('');
 
   readonly formOpeningBalance = signal<string>('0.00');
   readonly formOpeningSide = signal<BalanceSide>('DR');
@@ -1257,16 +1518,33 @@ export class LedgerWorkbenchComponent implements OnInit {
           }
         },
       ),
+      this.draftCoordinator.registerAsyncDraftSaver(async () => {
+        await this.saveLedger();
+        return !this.formError();
+      }),
     ];
 
+    let initialized = false;
+    const qpSub = this.route.queryParamMap.subscribe((qpm) => {
+      if (!initialized) return;
+      this.applyRouteParams(qpm.get('id'), qpm.get('mode'));
+    });
+
     this.destroyRef.onDestroy(() => {
+      qpSub.unsubscribe();
       for (const d of disposers) d();
       this.companyContext.setHasUnsavedDraft(false);
     });
 
     await this.coaStore.ensureAccountingMastersLoaded();
+    initialized = true;
+    this.applyRouteParams(
+      this.initialLedgerId() ?? this.route.snapshot.queryParamMap.get('id'),
+      this.route.snapshot.queryParamMap.get('mode'),
+    );
+  }
 
-    const targetId = this.initialLedgerId() ?? this.route.snapshot.queryParamMap.get('id');
+  private applyRouteParams(targetId: string | null, mode: string | null): void {
     if (targetId) {
       const found = this.coaStore.ledgers().find((l) => l.id === targetId);
       if (found) {
@@ -1275,13 +1553,28 @@ export class LedgerWorkbenchComponent implements OnInit {
       }
     }
 
-    const mode = this.route.snapshot.queryParamMap.get('mode');
     if (mode === 'alter' && this.coaStore.ledgers().length > 0) {
       this.selectLedgerForAlter(this.coaStore.ledgers()[0]);
       return;
     }
 
     this.startCreateLedger();
+  }
+
+  private ensureLiveTdsNatures(): void {
+    const cid = this.companyContext.activeCompany()?.id;
+    if (!cid || this.statutoryService.cachedTdsNaturesFor(cid).length > 0) {
+      return;
+    }
+    void this.statutoryService.listTdsNatures(cid).catch(() => undefined);
+  }
+
+  onTdsApplicableChange(enabled: boolean): void {
+    this.formTdsApplicable.set(enabled);
+    if (enabled) {
+      this.ensureLiveTdsNatures();
+    }
+    this.markDirty();
   }
 
   openLedgerEditLog(ledger: Ledger): void {
@@ -1351,8 +1644,10 @@ export class LedgerWorkbenchComponent implements OnInit {
       this.formDutyHead.set('CGST');
     } else if (next === 'TDS') {
       this.formDutyHead.set('TDS_SEC');
+      this.ensureLiveTdsNatures();
     } else if (next === 'TCS') {
       this.formDutyHead.set('TCS_SEC');
+      this.ensureLiveTdsNatures();
     } else {
       this.formDutyHead.set('OTHERS');
     }
@@ -1397,6 +1692,13 @@ export class LedgerWorkbenchComponent implements OnInit {
     });
   }
 
+  openInlineGroupAlter(opt: TypeaheadOption): void {
+    if (opt.id === '__PRIMARY__') return;
+    void this.secondaryMasterModal.openAlter('GROUP', opt.id, (saved) => {
+      this.formGroupId.set(saved.id);
+    });
+  }
+
   startCreateLedger(): void {
     this.editingLedger.set(null);
     this.formError.set(null);
@@ -1408,6 +1710,7 @@ export class LedgerWorkbenchComponent implements OnInit {
       this.coaStore.groups()[0] ??
       null;
     this.formGroupId.set(defaultGroup?.id ?? null);
+    this.formCurrencyCode.set(this.companyContext.activeCompany()?.baseCurrencyCode ?? 'INR');
 
     const flags = resolveGroupLineageFlags(defaultGroup?.id ?? null, this.coaStore.groups());
     this.formBillWise.set(flags.isPartyGroup);
@@ -1422,17 +1725,26 @@ export class LedgerWorkbenchComponent implements OnInit {
     this.formGstSupplyType.set('GOODS');
     this.formHsnSac.set('');
     this.formGstRatePct.set('');
+    this.formCessRatePct.set('');
     this.formAppropriateFor.set('NONE');
     this.formAppropriationBasis.set(null);
     this.formRoundingMethod.set('NONE');
+    this.formRoundingLimit.set('1.00');
     this.formTdsApplicable.set(false);
     this.formTdsNatureCode.set('194J');
     this.formTdsDeducteeType.set('');
+    this.formLowerTdsApplicable.set(false);
+    this.formLowerTdsCertNo.set('');
+    this.formLowerTdsRatePct.set('');
+    this.formLowerTdsValidFrom.set('');
+    this.formLowerTdsValidTo.set('');
     this.formBankHolder.set('');
     this.formBankAccountNo.set('');
     this.formBankIfsc.set('');
     this.formBankName.set('');
     this.formBankBranch.set('');
+    this.formUpiId.set('');
+    this.formClearBankDetails.set(false);
     this.formMailingName.set('');
     this.formMailingAddress.set('');
     this.formCountryCode.set(this.companyContext.activeCompany()?.countryCode ?? 'IN');
@@ -1441,6 +1753,8 @@ export class LedgerWorkbenchComponent implements OnInit {
     this.formPartyRegType.set(flags.isPartyGroup ? 'REGULAR' : 'UNKNOWN');
     this.formGstin.set('');
     this.formPan.set('');
+    this.formMsmeRegType.set('');
+    this.formMsmeUdyamNo.set('');
     this.formOpeningBalance.set('0.00');
     this.formOpeningSide.set(flags.defaultOpeningSide);
     this.companyContext.setHasUnsavedDraft(false);
@@ -1456,6 +1770,9 @@ export class LedgerWorkbenchComponent implements OnInit {
     this.formName.set(led.name);
     this.formAlias.set(led.aliasCode ?? '');
     this.formGroupId.set(led.groupId);
+    this.formCurrencyCode.set(
+      led.currencyCode || this.companyContext.activeCompany()?.baseCurrencyCode || 'INR',
+    );
     this.formBillWise.set(led.maintainBalancesBillByBill);
     this.formCreditDays.set(led.defaultCreditPeriodDays);
     this.formCheckCreditDays.set(led.checkCreditDaysDuringVoucher);
@@ -1468,17 +1785,29 @@ export class LedgerWorkbenchComponent implements OnInit {
     this.formGstSupplyType.set(led.gstSupplyType ?? 'GOODS');
     this.formHsnSac.set(led.hsnSacCode ?? '');
     this.formGstRatePct.set(led.gstRatePct ?? '');
+    this.formCessRatePct.set(led.cessRatePct ?? '');
     this.formAppropriateFor.set(led.appropriateFor);
     this.formAppropriationBasis.set(led.appropriationBasis);
     this.formRoundingMethod.set(led.roundingMethod);
+    this.formRoundingLimit.set(led.roundingLimit ?? '1.00');
     this.formTdsApplicable.set(led.tdsApplicable);
     this.formTdsNatureCode.set(led.tdsNatureCode ?? '194J');
     this.formTdsDeducteeType.set(led.tdsDeducteeType ?? '');
+    this.formLowerTdsApplicable.set(Boolean(led.lowerTdsApplicable));
+    this.formLowerTdsCertNo.set(led.lowerTdsCertificateNo ?? '');
+    this.formLowerTdsRatePct.set(led.lowerTdsRatePct ?? '');
+    this.formLowerTdsValidFrom.set(led.lowerTdsValidFrom ?? '');
+    this.formLowerTdsValidTo.set(led.lowerTdsValidTo ?? '');
+    if (led.tdsApplicable || led.taxType === 'TDS' || led.taxType === 'TCS') {
+      this.ensureLiveTdsNatures();
+    }
     this.formBankHolder.set(led.bankAccountHolder ?? '');
     this.formBankAccountNo.set('');
     this.formBankIfsc.set(led.bankIfscCode ?? '');
     this.formBankName.set(led.bankName ?? '');
     this.formBankBranch.set(led.bankBranch ?? '');
+    this.formUpiId.set(led.upiId ?? '');
+    this.formClearBankDetails.set(false);
     this.formMailingName.set(led.mailingName ?? led.name);
     this.formMailingAddress.set(led.mailingAddress ?? '');
     this.formCountryCode.set(led.countryCode || 'IN');
@@ -1489,6 +1818,8 @@ export class LedgerWorkbenchComponent implements OnInit {
     this.formPartyRegType.set(led.partyRegistrationType);
     this.formGstin.set(led.gstin ?? '');
     this.formPan.set('');
+    this.formMsmeRegType.set(led.msmeRegistrationType ?? '');
+    this.formMsmeUdyamNo.set(led.msmeUdyamNo ?? '');
     this.formOpeningBalance.set(led.openingBalance || '0.00');
     this.formOpeningSide.set(led.openingSide);
     this.companyContext.setHasUnsavedDraft(false);
@@ -1520,6 +1851,8 @@ export class LedgerWorkbenchComponent implements OnInit {
     }
 
     const flags = this.lineage();
+    const billWiseAllowed =
+      flags.isPartyGroup || this.companyContext.f12Config().billWiseForNonTradingAccounts;
     const taxType = this.formTaxType();
     const dutyHead =
       taxType === 'NONE'
@@ -1534,8 +1867,17 @@ export class LedgerWorkbenchComponent implements OnInit {
 
     const stateObj = INDIAN_GST_STATES.find((s) => s.code === this.formStateCode());
     const creditLimitClean =
-      flags.isPartyGroup && !/^0+(\.0+)?$/.test(this.formCreditLimit().trim())
+      billWiseAllowed &&
+      this.formBillWise() &&
+      !/^0+(\.0+)?$/.test(this.formCreditLimit().trim())
         ? this.formCreditLimit().trim()
+        : null;
+
+    const clearBank = flags.isBankAccount && this.formClearBankDetails();
+    const typedAcctNo = this.formBankAccountNo().trim();
+    const bankAccountNumberToSend =
+      !clearBank && flags.isBankAccount && typedAcctNo.length > 0 && !typedAcctNo.includes('*')
+        ? typedAcctNo
         : null;
 
     const payload: CreateOrUpdateLedgerPayload = {
@@ -1544,10 +1886,15 @@ export class LedgerWorkbenchComponent implements OnInit {
       groupId,
       openingBalance: this.formOpeningBalance() || '0.00',
       openingSide: this.formOpeningSide(),
-      currencyCode: this.companyContext.activeCompany()?.baseCurrencyCode ?? 'INR',
-      maintainBalancesBillByBill: flags.isPartyGroup ? this.formBillWise() : false,
-      defaultCreditPeriodDays: flags.isPartyGroup ? this.formCreditDays() : null,
-      checkCreditDaysDuringVoucher: flags.isPartyGroup ? this.formCheckCreditDays() : false,
+      currencyCode:
+        this.formCurrencyCode().trim() ||
+        this.companyContext.activeCompany()?.baseCurrencyCode ||
+        'INR',
+      maintainBalancesBillByBill: billWiseAllowed ? this.formBillWise() : false,
+      defaultCreditPeriodDays:
+        billWiseAllowed && this.formBillWise() ? this.formCreditDays() : null,
+      checkCreditDaysDuringVoucher:
+        billWiseAllowed && this.formBillWise() ? this.formCheckCreditDays() : false,
       creditLimit: creditLimitClean,
       inventoryValuesAffected: this.formInventoryAffected(),
       costCentresApplicable: this.formCostCentresApplicable(),
@@ -1558,11 +1905,15 @@ export class LedgerWorkbenchComponent implements OnInit {
         this.formGstApplicability() === 'APPLICABLE' ? this.formGstSupplyType() : null,
       hsnSacCode: this.formHsnSac().trim() || null,
       gstRatePct: this.formGstRatePct().trim() || null,
-      cessRatePct: null,
+      cessRatePct: this.formCessRatePct().trim() || null,
       appropriateFor: this.formAppropriateFor(),
-      appropriationBasis: this.formAppropriationBasis(),
+      appropriationBasis:
+        this.formAppropriateFor() === 'NONE' ? null : this.formAppropriationBasis(),
       roundingMethod: this.formRoundingMethod(),
-      roundingLimit: this.formRoundingMethod() === 'NONE' ? null : '1.00',
+      roundingLimit:
+        this.formRoundingMethod() === 'NONE'
+          ? null
+          : this.formRoundingLimit().trim() || '1.00',
       partyRegistrationType: flags.isPartyGroup ? this.formPartyRegType() : 'UNKNOWN',
       gstin: cleanGstin || null,
       countryCode: this.formCountryCode().trim() || 'IN',
@@ -1572,20 +1923,35 @@ export class LedgerWorkbenchComponent implements OnInit {
       mailingName: (this.formMailingName() || name).trim(),
       mailingAddress: this.formMailingAddress().trim() || null,
       pan: this.formPan().trim() || null,
-      msmeRegistrationType: null,
-      msmeUdyamNo: null,
+      msmeRegistrationType: this.formMsmeRegType().trim() || null,
+      msmeUdyamNo: this.formMsmeUdyamNo().trim() || null,
       tdsApplicable: this.formTdsApplicable() || taxType === 'TDS',
       tdsNatureCode:
         this.formTdsApplicable() || taxType === 'TDS' || taxType === 'TCS'
           ? this.formTdsNatureCode()
           : null,
       tdsDeducteeType: this.formTdsDeducteeType() || null,
-      bankAccountHolder: flags.isBankAccount ? this.formBankHolder().trim() || null : null,
-      bankAccountNumber: flags.isBankAccount ? this.formBankAccountNo().trim() || null : null,
-      bankIfscCode: flags.isBankAccount ? this.formBankIfsc().trim() || null : null,
-      bankName: flags.isBankAccount ? this.formBankName().trim() || null : null,
-      bankBranch: flags.isBankAccount ? this.formBankBranch().trim() || null : null,
-      upiId: null,
+      lowerTdsApplicable: this.formLowerTdsApplicable(),
+      lowerTdsCertificateNo: this.formLowerTdsApplicable()
+        ? this.formLowerTdsCertNo().trim() || null
+        : null,
+      lowerTdsRatePct: this.formLowerTdsApplicable()
+        ? this.formLowerTdsRatePct().trim() || null
+        : null,
+      lowerTdsValidFrom: this.formLowerTdsApplicable()
+        ? this.formLowerTdsValidFrom().trim() || null
+        : null,
+      lowerTdsValidTo: this.formLowerTdsApplicable()
+        ? this.formLowerTdsValidTo().trim() || null
+        : null,
+      clearBankDetails: clearBank || undefined,
+      bankAccountHolder:
+        !clearBank && flags.isBankAccount ? this.formBankHolder().trim() || null : null,
+      bankAccountNumber: bankAccountNumberToSend,
+      bankIfscCode: !clearBank && flags.isBankAccount ? this.formBankIfsc().trim() || null : null,
+      bankName: !clearBank && flags.isBankAccount ? this.formBankName().trim() || null : null,
+      bankBranch: !clearBank && flags.isBankAccount ? this.formBankBranch().trim() || null : null,
+      upiId: !clearBank && flags.isBankAccount ? this.formUpiId().trim() || null : null,
       active: true,
     };
 
@@ -1603,7 +1969,7 @@ export class LedgerWorkbenchComponent implements OnInit {
       }
       this.companyContext.setHasUnsavedDraft(false);
     } catch (err: unknown) {
-      this.formError.set(err instanceof Error ? err.message : 'Failed to save Ledger.');
+      this.formError.set(extractApiErrorMessage(err, 'Failed to save Ledger.'));
     } finally {
       this.saving.set(false);
     }
@@ -1620,7 +1986,7 @@ export class LedgerWorkbenchComponent implements OnInit {
       this.statusMessage.set(`Deleted ledger "${current.name}".`);
       this.startCreateLedger();
     } catch (err: unknown) {
-      this.formError.set(err instanceof Error ? err.message : 'Unable to delete Ledger.');
+      this.formError.set(extractApiErrorMessage(err, 'Unable to delete Ledger.'));
     }
   }
 }

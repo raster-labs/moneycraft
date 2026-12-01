@@ -17,10 +17,30 @@ public final class GatewayCascadeTree {
     private final List<MenuNode> rootItems;
     private final Deque<MenuLevelFrame> stack = new ArrayDeque<>();
     private int selectedIndex;
+    private boolean showMoreMasters;
+    private boolean showInactiveMasters;
 
     public GatewayCascadeTree() {
         this.rootItems = buildGatewayRootItems();
         resetToRoot();
+    }
+
+    public boolean isShowMoreMasters() {
+        return showMoreMasters;
+    }
+
+    public boolean isShowInactiveMasters() {
+        return showInactiveMasters;
+    }
+
+    public boolean toggleShowMoreMasters() {
+        this.showMoreMasters = !this.showMoreMasters;
+        return this.showMoreMasters;
+    }
+
+    public boolean toggleShowInactiveMasters() {
+        this.showInactiveMasters = !this.showInactiveMasters;
+        return this.showInactiveMasters;
     }
 
     public void resetToRoot() {
@@ -127,9 +147,9 @@ public final class GatewayCascadeTree {
                 MenuNode.leaf('G', "Group", masterPrefix + "GROUP"),
                 MenuNode.leaf('L', "Ledger", masterPrefix + "LEDGER"),
                 MenuNode.leaf('C', "Currency", masterPrefix + "CURRENCY"),
-                MenuNode.leaf('F', "Forex Rates", masterPrefix + "FOREX_RATES"),
-                MenuNode.leaf('O', "Cost Category", masterPrefix + "COST_CATEGORY"),
-                MenuNode.leaf('E', "Cost Centre", masterPrefix + "COST_CENTRE"),
+                MenuNode.leaf('R', "Rates of Exchange", masterPrefix + "FOREX_RATES"),
+                MenuNode.leaf('Y', "Cost Category", masterPrefix + "COST_CATEGORY"),
+                MenuNode.leaf('O', "Cost Centre", masterPrefix + "COST_CENTRE"),
                 MenuNode.leaf('V', "Voucher Type", masterPrefix + "VOUCHER_TYPE")
             )),
             MenuNode.branch('I', "Inventory Masters", List.of(
@@ -137,7 +157,7 @@ public final class GatewayCascadeTree {
                 MenuNode.leaf('C', "Stock Category", masterPrefix + "STOCK_CATEGORY"),
                 MenuNode.leaf('I', "Stock Item", masterPrefix + "STOCK_ITEM"),
                 MenuNode.leaf('U', "Unit (UOM)", masterPrefix + "UOM"),
-                MenuNode.leaf('L', "Godown / Location", masterPrefix + "GODOWN"),
+                MenuNode.leaf('D', "Godown / Location", masterPrefix + "GODOWN"),
                 MenuNode.leaf('P', "Price Levels & Price List", masterPrefix + "PRICE_LIST"),
                 MenuNode.leaf('B', "Bill of Materials (BOM)", masterPrefix + "BOM")
             )),
@@ -151,8 +171,14 @@ public final class GatewayCascadeTree {
     }
 
     private static List<MenuNode> buildGatewayRootItems() {
-        List<MenuNode> createChildren = buildMasterCategoryChildren("MASTER_CREATE:", "STATUTORY_CREATE:");
-        List<MenuNode> alterChildren = buildMasterCategoryChildren("MASTER_ALTER:", "STATUTORY_ALTER:");
+        List<MenuNode> createChildren = new ArrayList<>(buildMasterCategoryChildren("MASTER_CREATE:", "STATUTORY_CREATE:"));
+        createChildren.add(MenuNode.leaf('M', "Show More (Advanced Masters)", "GATEWAY_TOGGLE:SHOW_MORE"));
+        createChildren.add(MenuNode.leaf('X', "Show Inactive (Inactive Masters / F11 Features)", "GATEWAY_TOGGLE:SHOW_INACTIVE"));
+
+        List<MenuNode> alterChildren = new ArrayList<>(buildMasterCategoryChildren("MASTER_ALTER:", "STATUTORY_ALTER:"));
+        alterChildren.add(MenuNode.leaf('M', "Show More (Advanced Masters)", "GATEWAY_TOGGLE:SHOW_MORE"));
+        alterChildren.add(MenuNode.leaf('X', "Show Inactive (Inactive Masters / F11 Features)", "GATEWAY_TOGGLE:SHOW_INACTIVE"));
+
         List<MenuNode> exploreChildren = buildMasterCategoryChildren("MASTER:", "STATUTORY:");
 
         List<MenuNode> statutoryReportsChildren = List.of(

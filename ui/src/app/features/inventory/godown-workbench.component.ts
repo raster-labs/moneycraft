@@ -4,6 +4,7 @@ import {
   DestroyRef,
   ElementRef,
   OnInit,
+  computed,
   effect,
   inject,
   input,
@@ -11,13 +12,20 @@ import {
   viewChild,
 } from '@angular/core';
 import { FormsModule } from '@angular/forms';
-import { RouterLink } from '@angular/router';
+import { ActivatedRoute, RouterLink } from '@angular/router';
+import { extractApiErrorMessage } from '../../core/http/problem-details.interceptor';
 import { ShortcutCommandRegistry } from '../../core/keyboard/shortcut-command.registry';
 import { CodeBadgeComponent } from '../../shared/components/code-badge/code-badge.component';
-import { TypeaheadSelectComponent } from '../../shared/components/typeahead-select/typeahead-select.component';
+import {
+  TypeaheadOption,
+  TypeaheadSelectComponent,
+} from '../../shared/components/typeahead-select/typeahead-select.component';
 import { GridCellNavDirective } from '../../shared/directives/grid-cell-nav.directive';
 import { CompanyContextStore } from '../../state/company-context.store';
+import { EditorDraftCoordinatorService } from '../../state/editor-draft-coordinator.service';
 import { NavigationStackStore } from '../../state/navigation-stack.store';
+import { SecondaryMasterModalService } from '../masters/secondary-master-modal.service';
+import { EditLogModalService } from '../statutory/edit-log-modal.service';
 import { GodownMaster } from './inventory.models';
 import { InventoryStore } from './inventory.store';
 
@@ -71,17 +79,49 @@ import { InventoryStore } from './inventory.store';
       <!-- Right Creation / Alteration Form -->
       <section class="mc-card mc-inv-form-card" aria-label="Godown Creation / Alteration">
         <header class="mc-inv-card-head">
-          <span>{{ editingId() ? 'Godown Alteration' : 'Godown Creation' }}</span>
-          @if (!embeddedOverlay()) {
-            <a routerLink="/app/masters" class="mc-btn">Masters Hub</a>
-          }
+          <span data-testid="godown-form-heading">
+            {{ editingId() ? 'Godown Alteration' : 'Godown Creation' }}
+          </span>
+          <div class="mc-inv-btns">
+            @if (editingId()) {
+              <button
+                type="button"
+                class="mc-btn"
+                data-testid="godown-edit-log-btn"
+                (click)="openEditLog()"
+              >
+                Edit Log (<span class="mc-key-alt">Q</span>)
+              </button>
+            }
+            @if (!embeddedOverlay()) {
+              <a routerLink="/app/masters" class="mc-btn">Masters Hub</a>
+            }
+          </div>
         </header>
 
         @if (errorMsg(); as err) {
-          <div class="mc-inv-banner mc-inv-banner-err" role="alert">{{ err }}</div>
+          <div class="mc-inv-banner mc-inv-banner-err" data-testid="godown-error" role="alert">{{ err }}</div>
         }
         @if (savedMsg(); as ok) {
-          <div class="mc-inv-banner mc-inv-banner-ok" role="status">{{ ok }}</div>
+          <div class="mc-inv-banner mc-inv-banner-ok" data-testid="godown-status" role="status">{{ ok }}</div>
+        }
+        @if (confirmDeleteOpen() && editingId() && !editingIsSystem()) {
+          <div class="mc-inv-confirm-bar" data-testid="godown-delete-confirm" role="alertdialog">
+            <span>Delete Godown <strong>{{ name }}</strong>?</span>
+            <div class="mc-inv-btns">
+              <button
+                type="button"
+                class="mc-btn mc-btn-danger"
+                data-testid="godown-confirm-delete-yes"
+                (click)="confirmDelete()"
+              >
+                Confirm Delete
+              </button>
+              <button type="button" class="mc-btn" (click)="confirmDeleteOpen.set(false)">
+                Cancel
+              </button>
+            </div>
+          </div>
         }
 
         <form class="mc-inv-form" data-mc-nav-container (ngSubmit)="saveGodown()">
@@ -94,8 +134,11 @@ import { InventoryStore } from './inventory.store';
                 type="text"
                 name="name"
                 class="mc-input"
+                data-testid="godown-name-input"
                 mcGridCellNav
+                [readOnly]="editingIsSystem()"
                 [(ngModel)]="name"
+                (ngModelChange)="markDirty()"
                 required
               />
             </div>
@@ -109,6 +152,7 @@ import { InventoryStore } from './inventory.store';
                 class="mc-input mc-code"
                 mcGridCellNav
                 [(ngModel)]="aliasCode"
+                (ngModelChange)="markDirty()"
               />
             </div>
           </div>
@@ -119,10 +163,11 @@ import { InventoryStore } from './inventory.store';
               <mc-typeahead-select
                 inputId="gd-under"
                 listTitle="List of Godowns"
-                [options]="inventoryStore.parentGodownOptions()"
+                [options]="availableParentGodownOptions()"
                 [selectedId]="parentGodownId() ?? '__PRIMARY__'"
                 [allowInlineCreate]="false"
-                (optionSelected)="parentGodownId.set($event.id === '__PRIMARY__' ? null : $event.id)"
+                (optionSelected)="parentGodownId.set($event.id === '__PRIMARY__' ? null : $event.id); markDirty()"
+                (alterRequested)="openParentGodownAlter($event)"
               />
             </div>
 
@@ -135,6 +180,7 @@ import { InventoryStore } from './inventory.store';
                 class="mc-input"
                 mcGridCellNav
                 [(ngModel)]="address"
+                (ngModelChange)="markDirty()"
                 placeholder="Warehouse / Bin physical address"
               />
             </div>
@@ -146,6 +192,7 @@ import { InventoryStore } from './inventory.store';
                 type="checkbox"
                 name="allowStorageOfMaterials"
                 [(ngModel)]="allowStorageOfMaterials"
+                (ngModelChange)="markDirty()"
               />
               <span>Allow storage of materials</span>
             </label>
@@ -154,6 +201,7 @@ import { InventoryStore } from './inventory.store';
                 type="checkbox"
                 name="ourStockWithThirdParty"
                 [(ngModel)]="ourStockWithThirdParty"
+                (ngModelChange)="markDirty()"
               />
               <span>Our stock with third party (Job Work Out)</span>
             </label>
@@ -162,6 +210,7 @@ import { InventoryStore } from './inventory.store';
                 type="checkbox"
                 name="thirdPartyStockWithUs"
                 [(ngModel)]="thirdPartyStockWithUs"
+                (ngModelChange)="markDirty()"
               />
               <span>Third party stock with us (Job Work In)</span>
             </label>
@@ -169,17 +218,18 @@ import { InventoryStore } from './inventory.store';
 
           <footer class="mc-inv-footer">
             <span class="mc-inv-hint">
-              Protected <strong>Main Location</strong> cannot be deleted.
+              Protected <strong>Main Location</strong> name &amp; active status cannot be modified or deleted.
             </span>
             <div class="mc-inv-btns">
-              @if (editingId() && !editingIsSystem()) {
+              @if (editingId()) {
                 <button
                   type="button"
-                  class="mc-btn"
-                  [disabled]="saving() || companyContext.quarantined()"
-                  (click)="deleteCurrent()"
+                  class="mc-btn mc-btn-danger"
+                  data-testid="delete-godown-btn"
+                  [disabled]="editingIsSystem() || saving() || companyContext.quarantined()"
+                  (click)="requestDelete()"
                 >
-                  Delete
+                  <span class="mc-key-alt">D</span>: Delete
                 </button>
               }
               <button
@@ -280,6 +330,20 @@ import { InventoryStore } from './inventory.store';
       border: 1px solid var(--mc-color-teal-100);
     }
 
+    .mc-inv-confirm-bar {
+      margin: var(--mc-space-3) var(--mc-space-4) 0;
+      padding: var(--mc-space-2) var(--mc-space-3);
+      background: #fff5f5;
+      border: 1px solid var(--mc-color-danger-600);
+      border-radius: var(--mc-radius-xs);
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      font-size: var(--mc-font-size-xs);
+      font-weight: 600;
+      color: #8f1d1d;
+    }
+
     .mc-inv-form {
       padding: var(--mc-space-4);
       display: flex;
@@ -336,7 +400,11 @@ export class GodownWorkbenchComponent implements OnInit {
 
   readonly inventoryStore = inject(InventoryStore);
   readonly companyContext = inject(CompanyContextStore);
+  private readonly route = inject(ActivatedRoute);
   private readonly shortcutRegistry = inject(ShortcutCommandRegistry);
+  private readonly secondaryModal = inject(SecondaryMasterModalService);
+  private readonly editLogModal = inject(EditLogModalService);
+  private readonly draftCoordinator = inject(EditorDraftCoordinatorService);
   private readonly navStack = inject(NavigationStackStore);
   private readonly destroyRef = inject(DestroyRef);
 
@@ -345,6 +413,7 @@ export class GodownWorkbenchComponent implements OnInit {
   readonly editingId = signal<string | null>(null);
   readonly editingVersionNo = signal<number>(1);
   readonly editingIsSystem = signal<boolean>(false);
+  readonly confirmDeleteOpen = signal<boolean>(false);
   readonly parentGodownId = signal<string | null>(null);
   readonly saving = signal<boolean>(false);
   readonly errorMsg = signal<string | null>(null);
@@ -357,6 +426,24 @@ export class GodownWorkbenchComponent implements OnInit {
   ourStockWithThirdParty = false;
   thirdPartyStockWithUs = false;
 
+  readonly availableParentGodownOptions = computed<readonly TypeaheadOption[]>(() => {
+    const editingId = this.editingId();
+    if (!editingId) return this.inventoryStore.parentGodownOptions();
+    const all = this.inventoryStore.godowns();
+    const excluded = new Set<string>([editingId]);
+    let added = true;
+    while (added) {
+      added = false;
+      for (const g of all) {
+        if (g.parentGodownId && excluded.has(g.parentGodownId) && !excluded.has(g.id)) {
+          excluded.add(g.id);
+          added = true;
+        }
+      }
+    }
+    return this.inventoryStore.parentGodownOptions().filter((o) => !excluded.has(o.id));
+  });
+
   constructor() {
     effect(() => {
       const cid = this.companyContext.activeCompany()?.id;
@@ -364,23 +451,101 @@ export class GodownWorkbenchComponent implements OnInit {
     });
   }
 
-  ngOnInit(): void {
-    void this.inventoryStore.ensureLoaded();
-    const dispose = this.shortcutRegistry.bindHandler(
-      'screen.accept',
-      'SCREEN',
-      () => {
-        void this.saveGodown();
-      },
-      () => !this.navStack.hasOverlays() || this.embeddedOverlay(),
-    );
-    this.destroyRef.onDestroy(dispose);
+  async ngOnInit(): Promise<void> {
+    const scope = this.embeddedOverlay() ? 'MODAL' : 'SCREEN';
+    const isTop = (): boolean =>
+      !this.secondaryModal.isOpen() &&
+      !this.editLogModal.isOpen() &&
+      (!this.navStack.hasOverlays() || this.embeddedOverlay());
+    const disposers = [
+      this.shortcutRegistry.bindHandler(
+        'screen.accept',
+        scope,
+        () => {
+          void this.saveGodown();
+        },
+        isTop,
+      ),
+      this.shortcutRegistry.bindHandler(
+        'register.deleteVoucher',
+        scope,
+        () => {
+          this.requestDelete();
+        },
+        () => isTop() && Boolean(this.editingId()) && !this.editingIsSystem(),
+      ),
+      this.shortcutRegistry.bindHandler(
+        'audit.editLog',
+        scope,
+        () => {
+          this.openEditLog();
+        },
+        () => isTop() && Boolean(this.editingId()),
+      ),
+      this.draftCoordinator.registerAsyncDraftSaver(async () => {
+        await this.saveGodown();
+        return !this.errorMsg();
+      }),
+    ];
+
+    let initialized = false;
+    const qpSub = this.route.queryParamMap.subscribe((qpm) => {
+      if (!initialized) return;
+      this.applyRouteParams(qpm.get('mode'), qpm.get('id'));
+    });
+
+    this.destroyRef.onDestroy(() => {
+      qpSub.unsubscribe();
+      for (const d of disposers) d();
+      this.companyContext.setHasUnsavedDraft(false);
+    });
+
+    await this.inventoryStore.ensureLoaded();
+    initialized = true;
+    const qpm = this.route.snapshot.queryParamMap;
+    this.applyRouteParams(qpm.get('mode'), qpm.get('id'));
+  }
+
+  private applyRouteParams(mode: string | null, id: string | null): void {
+    const list = this.inventoryStore.godowns();
+    if (id) {
+      const found = list.find((g) => g.id === id);
+      if (found) {
+        this.selectForAlter(found);
+        return;
+      }
+    }
+    if (mode === 'alter' && list.length > 0) {
+      this.selectForAlter(list[0]);
+      return;
+    }
+    this.resetToCreate();
+  }
+
+  markDirty(): void {
+    this.companyContext.setHasUnsavedDraft(true);
+  }
+
+  openParentGodownAlter(opt: TypeaheadOption): void {
+    if (opt.id === '__PRIMARY__') return;
+    void this.secondaryModal.openAlter('GODOWN', opt.id);
+  }
+
+  openEditLog(): void {
+    const id = this.editingId();
+    if (!id) return;
+    this.editLogModal.open({
+      entityType: 'GODOWN',
+      entityId: id,
+      entityLabel: this.name,
+    });
   }
 
   resetToCreate(): void {
     this.editingId.set(null);
     this.editingVersionNo.set(1);
     this.editingIsSystem.set(false);
+    this.confirmDeleteOpen.set(false);
     this.name = '';
     this.aliasCode = '';
     this.parentGodownId.set(null);
@@ -389,6 +554,7 @@ export class GodownWorkbenchComponent implements OnInit {
     this.ourStockWithThirdParty = false;
     this.thirdPartyStockWithUs = false;
     this.errorMsg.set(null);
+    this.companyContext.setHasUnsavedDraft(false);
     queueMicrotask(() => this.nameInputRef()?.nativeElement.focus());
   }
 
@@ -396,6 +562,7 @@ export class GodownWorkbenchComponent implements OnInit {
     this.editingId.set(g.id);
     this.editingVersionNo.set(g.versionNo);
     this.editingIsSystem.set(g.isSystemGodown);
+    this.confirmDeleteOpen.set(false);
     this.name = g.name;
     this.aliasCode = g.aliasCode ?? '';
     this.parentGodownId.set(g.parentGodownId);
@@ -405,6 +572,7 @@ export class GodownWorkbenchComponent implements OnInit {
     this.thirdPartyStockWithUs = g.thirdPartyStockWithUs;
     this.errorMsg.set(null);
     this.savedMsg.set(null);
+    this.companyContext.setHasUnsavedDraft(false);
   }
 
   async saveGodown(): Promise<void> {
@@ -412,6 +580,11 @@ export class GodownWorkbenchComponent implements OnInit {
     const cleanName = this.name.trim();
     if (!cleanName) {
       this.errorMsg.set('Godown Name is required.');
+      return;
+    }
+    const id = this.editingId();
+    if (id && this.parentGodownId() === id) {
+      this.errorMsg.set('A Godown cannot be its own parent.');
       return;
     }
 
@@ -427,8 +600,8 @@ export class GodownWorkbenchComponent implements OnInit {
         allowStorageOfMaterials: this.allowStorageOfMaterials,
         ourStockWithThirdParty: this.ourStockWithThirdParty,
         thirdPartyStockWithUs: this.thirdPartyStockWithUs,
+        active: true,
       };
-      const id = this.editingId();
       if (id) {
         const updated = await this.inventoryStore.updateGodown(
           id,
@@ -442,11 +615,22 @@ export class GodownWorkbenchComponent implements OnInit {
         this.resetToCreate();
         this.savedMsg.set(`Created Godown "${created.name}".`);
       }
+      this.companyContext.setHasUnsavedDraft(false);
     } catch (err: unknown) {
-      this.errorMsg.set(err instanceof Error ? err.message : 'Unable to save Godown.');
+      this.errorMsg.set(extractApiErrorMessage(err, 'Unable to save Godown.'));
     } finally {
       this.saving.set(false);
     }
+  }
+
+  requestDelete(): void {
+    if (!this.editingId() || this.editingIsSystem() || this.saving()) return;
+    this.confirmDeleteOpen.set(true);
+  }
+
+  async confirmDelete(): Promise<void> {
+    this.confirmDeleteOpen.set(false);
+    await this.deleteCurrent();
   }
 
   async deleteCurrent(): Promise<void> {
@@ -458,7 +642,7 @@ export class GodownWorkbenchComponent implements OnInit {
       this.resetToCreate();
       this.savedMsg.set('Deleted Godown.');
     } catch (err: unknown) {
-      this.errorMsg.set(err instanceof Error ? err.message : 'Unable to delete Godown.');
+      this.errorMsg.set(extractApiErrorMessage(err, 'Unable to delete Godown.'));
     } finally {
       this.saving.set(false);
     }

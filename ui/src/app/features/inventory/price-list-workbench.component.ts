@@ -11,15 +11,21 @@ import {
   viewChild,
 } from '@angular/core';
 import { FormsModule } from '@angular/forms';
-import { RouterLink } from '@angular/router';
+import { ActivatedRoute, RouterLink } from '@angular/router';
+import { extractApiErrorMessage } from '../../core/http/problem-details.interceptor';
 import { ShortcutCommandRegistry } from '../../core/keyboard/shortcut-command.registry';
 import { ExactDecimal } from '../../core/money/exact-decimal';
 import { CodeBadgeComponent } from '../../shared/components/code-badge/code-badge.component';
-import { TypeaheadSelectComponent } from '../../shared/components/typeahead-select/typeahead-select.component';
+import {
+  TypeaheadOption,
+  TypeaheadSelectComponent,
+} from '../../shared/components/typeahead-select/typeahead-select.component';
 import { GridCellNavDirective } from '../../shared/directives/grid-cell-nav.directive';
 import { CompanyContextStore } from '../../state/company-context.store';
+import { EditorDraftCoordinatorService } from '../../state/editor-draft-coordinator.service';
 import { NavigationStackStore } from '../../state/navigation-stack.store';
 import { SecondaryMasterModalService } from '../masters/secondary-master-modal.service';
+import { EditLogModalService } from '../statutory/edit-log-modal.service';
 import { PriceListMaster, PriceTierDto, UpsertPriceListRequest } from './inventory.models';
 import { InventoryStore } from './inventory.store';
 
@@ -80,17 +86,49 @@ interface EditablePriceTierRow {
       <!-- Right Staggered Price List Editor -->
       <section class="mc-card mc-pl-form-card" aria-label="Price List Creation / Alteration">
         <header class="mc-pl-card-head">
-          <span>{{ editingId() ? 'Price List Alteration' : 'Price List Creation' }}</span>
-          @if (!embeddedOverlay()) {
-            <a routerLink="/app/masters" class="mc-btn">Masters Hub</a>
-          }
+          <span data-testid="pl-form-heading">
+            {{ editingId() ? 'Price List Alteration' : 'Price List Creation' }}
+          </span>
+          <div class="mc-pl-head-btns">
+            @if (editingId()) {
+              <button
+                type="button"
+                class="mc-btn"
+                data-testid="pl-edit-log-btn"
+                (click)="openEditLog()"
+              >
+                Edit Log (<span class="mc-key-alt">Q</span>)
+              </button>
+            }
+            @if (!embeddedOverlay()) {
+              <a routerLink="/app/masters" class="mc-btn">Masters Hub</a>
+            }
+          </div>
         </header>
 
         @if (errorMsg(); as err) {
-          <div class="mc-pl-banner mc-pl-banner-err" role="alert">{{ err }}</div>
+          <div class="mc-pl-banner mc-pl-banner-err" data-testid="pl-error" role="alert">{{ err }}</div>
         }
         @if (savedMsg(); as ok) {
-          <div class="mc-pl-banner mc-pl-banner-ok" role="status">{{ ok }}</div>
+          <div class="mc-pl-banner mc-pl-banner-ok" data-testid="pl-status" role="status">{{ ok }}</div>
+        }
+        @if (confirmDeleteOpen() && editingId()) {
+          <div class="mc-pl-confirm-bar" data-testid="pl-delete-confirm" role="alertdialog">
+            <span>Delete Price List <strong>{{ priceLevelName }}</strong>?</span>
+            <div class="mc-pl-head-btns">
+              <button
+                type="button"
+                class="mc-btn mc-btn-danger"
+                data-testid="pl-confirm-delete-yes"
+                (click)="confirmDelete()"
+              >
+                Confirm Delete
+              </button>
+              <button type="button" class="mc-btn" (click)="confirmDeleteOpen.set(false)">
+                Cancel
+              </button>
+            </div>
+          </div>
         }
 
         <form class="mc-pl-form" data-mc-nav-container (ngSubmit)="savePriceList()">
@@ -106,6 +144,7 @@ interface EditablePriceTierRow {
                 data-testid="pl-level-input"
                 mcGridCellNav
                 [(ngModel)]="priceLevelName"
+                (ngModelChange)="markDirty()"
                 placeholder="Wholesale / Institutional / Retail"
                 required
               />
@@ -120,6 +159,7 @@ interface EditablePriceTierRow {
                 class="mc-input mc-code"
                 mcGridCellNav
                 [(ngModel)]="applicableFrom"
+                (ngModelChange)="markDirty()"
                 required
               />
             </div>
@@ -134,7 +174,7 @@ interface EditablePriceTierRow {
             <table class="mc-table mc-pl-table">
               <thead>
                 <tr>
-                  <th>Stock Item (<span class="mc-key-alt">C</span> = Create)</th>
+                  <th>Stock Item (<span class="mc-key-alt">C</span> = Create, Ctrl+Enter = Alter)</th>
                   <th class="mc-text-right">From Qty</th>
                   <th class="mc-text-right">Less Than</th>
                   <th class="mc-text-right">Rate (₹)</th>
@@ -152,8 +192,9 @@ interface EditablePriceTierRow {
                         [options]="inventoryStore.stockItemOptions()"
                         [selectedId]="row.stockItemId || null"
                         [allowInlineCreate]="true"
-                        (optionSelected)="row.stockItemId = $event.id"
+                        (optionSelected)="row.stockItemId = $event.id; markDirty()"
                         (createRequested)="openInlineItemCreate(rIdx, $event)"
+                        (alterRequested)="openInlineItemAlter($event)"
                       />
                     </td>
                     <td>
@@ -163,6 +204,7 @@ interface EditablePriceTierRow {
                         [name]="'plFrom' + row.rowKey"
                         mcGridCellNav
                         [(ngModel)]="row.fromQty"
+                        (ngModelChange)="markDirty()"
                         placeholder="0"
                       />
                     </td>
@@ -173,6 +215,7 @@ interface EditablePriceTierRow {
                         [name]="'plLess' + row.rowKey"
                         mcGridCellNav
                         [(ngModel)]="row.lessThanQty"
+                        (ngModelChange)="markDirty()"
                         placeholder="Unlimited"
                       />
                     </td>
@@ -183,6 +226,7 @@ interface EditablePriceTierRow {
                         [name]="'plRate' + row.rowKey"
                         mcGridCellNav
                         [(ngModel)]="row.rate"
+                        (ngModelChange)="markDirty()"
                         placeholder="0.00"
                       />
                     </td>
@@ -193,6 +237,7 @@ interface EditablePriceTierRow {
                         [name]="'plDisc' + row.rowKey"
                         mcGridCellNav
                         [(ngModel)]="row.discountPct"
+                        (ngModelChange)="markDirty()"
                         placeholder="0"
                       />
                     </td>
@@ -212,9 +257,23 @@ interface EditablePriceTierRow {
           </div>
 
           <footer class="mc-pl-footer">
-            <span class="mc-pl-hint">
-              Enter = Next Cell &bull; Leave "Less Than" blank for open-ended upper slab &bull; Ctrl+A = Accept
-            </span>
+            <div>
+              @if (editingId()) {
+                <button
+                  type="button"
+                  class="mc-btn mc-btn-danger"
+                  data-testid="delete-pl-btn"
+                  [disabled]="saving() || companyContext.quarantined()"
+                  (click)="requestDelete()"
+                >
+                  <span class="mc-key-alt">D</span>: Delete
+                </button>
+              } @else {
+                <span class="mc-pl-hint">
+                  Enter = Next Cell &bull; Leave "Less Than" blank for open-ended upper slab &bull; Ctrl+A = Accept
+                </span>
+              }
+            </div>
             <button
               type="button"
               class="mc-btn mc-btn-primary"
@@ -251,6 +310,12 @@ interface EditablePriceTierRow {
       justify-content: space-between;
       align-items: center;
       font-weight: 700;
+    }
+
+    .mc-pl-head-btns {
+      display: flex;
+      align-items: center;
+      gap: var(--mc-space-2);
     }
 
     .mc-pl-list-card,
@@ -314,6 +379,20 @@ interface EditablePriceTierRow {
       border: 1px solid var(--mc-color-teal-100);
     }
 
+    .mc-pl-confirm-bar {
+      margin: var(--mc-space-3) var(--mc-space-4) 0;
+      padding: var(--mc-space-2) var(--mc-space-3);
+      background: #fff5f5;
+      border: 1px solid var(--mc-color-danger-600);
+      border-radius: var(--mc-radius-xs);
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      font-size: var(--mc-font-size-xs);
+      font-weight: 600;
+      color: #8f1d1d;
+    }
+
     .mc-pl-form {
       padding: var(--mc-space-4);
       display: flex;
@@ -370,8 +449,11 @@ export class PriceListWorkbenchComponent implements OnInit {
 
   readonly inventoryStore = inject(InventoryStore);
   readonly companyContext = inject(CompanyContextStore);
+  private readonly route = inject(ActivatedRoute);
   private readonly secondaryModal = inject(SecondaryMasterModalService);
+  private readonly editLogModal = inject(EditLogModalService);
   private readonly shortcutRegistry = inject(ShortcutCommandRegistry);
+  private readonly draftCoordinator = inject(EditorDraftCoordinatorService);
   private readonly navStack = inject(NavigationStackStore);
   private readonly destroyRef = inject(DestroyRef);
 
@@ -379,6 +461,7 @@ export class PriceListWorkbenchComponent implements OnInit {
 
   readonly editingId = signal<string | null>(null);
   readonly editingVersionNo = signal<number>(1);
+  readonly confirmDeleteOpen = signal<boolean>(false);
   readonly saving = signal<boolean>(false);
   readonly errorMsg = signal<string | null>(null);
   readonly savedMsg = signal<string | null>(null);
@@ -397,23 +480,94 @@ export class PriceListWorkbenchComponent implements OnInit {
     });
   }
 
-  ngOnInit(): void {
+  async ngOnInit(): Promise<void> {
     this.applicableFrom =
       this.companyContext.activeCompany()?.financialYearFrom ?? '2025-04-01';
     this.tiers.set([this.makeEmptyTierRow()]);
-    void this.inventoryStore.ensureLoaded();
 
-    const dispose = this.shortcutRegistry.bindHandler(
-      'screen.accept',
-      'SCREEN',
-      () => {
-        void this.savePriceList();
-      },
-      () =>
-        !this.secondaryModal.isOpen() &&
-        (!this.navStack.hasOverlays() || this.embeddedOverlay()),
-    );
-    this.destroyRef.onDestroy(dispose);
+    const scope = this.embeddedOverlay() ? 'MODAL' : 'SCREEN';
+    const isTop = (): boolean =>
+      !this.secondaryModal.isOpen() &&
+      !this.editLogModal.isOpen() &&
+      (!this.navStack.hasOverlays() || this.embeddedOverlay());
+
+    const disposers = [
+      this.shortcutRegistry.bindHandler(
+        'screen.accept',
+        scope,
+        () => {
+          void this.savePriceList();
+        },
+        isTop,
+      ),
+      this.shortcutRegistry.bindHandler(
+        'register.deleteVoucher',
+        scope,
+        () => {
+          this.requestDelete();
+        },
+        () => isTop() && Boolean(this.editingId()),
+      ),
+      this.shortcutRegistry.bindHandler(
+        'audit.editLog',
+        scope,
+        () => {
+          this.openEditLog();
+        },
+        () => isTop() && Boolean(this.editingId()),
+      ),
+      this.draftCoordinator.registerAsyncDraftSaver(async () => {
+        await this.savePriceList();
+        return !this.errorMsg();
+      }),
+    ];
+
+    let initialized = false;
+    const qpSub = this.route.queryParamMap.subscribe((qpm) => {
+      if (!initialized) return;
+      this.applyRouteParams(qpm.get('mode'), qpm.get('id'));
+    });
+
+    this.destroyRef.onDestroy(() => {
+      qpSub.unsubscribe();
+      for (const d of disposers) d();
+      this.companyContext.setHasUnsavedDraft(false);
+    });
+
+    await this.inventoryStore.ensureLoaded();
+    initialized = true;
+    const qpm = this.route.snapshot.queryParamMap;
+    this.applyRouteParams(qpm.get('mode'), qpm.get('id'));
+  }
+
+  private applyRouteParams(mode: string | null, id: string | null): void {
+    const list = this.inventoryStore.priceLists();
+    if (id) {
+      const found = list.find((pl) => pl.id === id);
+      if (found) {
+        this.selectForAlter(found);
+        return;
+      }
+    }
+    if (mode === 'alter' && list.length > 0) {
+      this.selectForAlter(list[0]);
+      return;
+    }
+    this.resetToCreate();
+  }
+
+  markDirty(): void {
+    this.companyContext.setHasUnsavedDraft(true);
+  }
+
+  openEditLog(): void {
+    const id = this.editingId();
+    if (!id) return;
+    this.editLogModal.open({
+      entityType: 'PRICE_LIST',
+      entityId: id,
+      entityLabel: this.priceLevelName,
+    });
   }
 
   private makeEmptyTierRow(): EditablePriceTierRow {
@@ -429,11 +583,13 @@ export class PriceListWorkbenchComponent implements OnInit {
 
   addTierRow(): void {
     this.tiers.set([...this.tiers(), this.makeEmptyTierRow()]);
+    this.markDirty();
   }
 
   removeTierRow(rowKey: number): void {
     const next = this.tiers().filter((r) => r.rowKey !== rowKey);
     this.tiers.set(next.length > 0 ? next : [this.makeEmptyTierRow()]);
+    this.markDirty();
   }
 
   openInlineItemCreate(rowIndex: number, initialName: string): void {
@@ -445,25 +601,33 @@ export class PriceListWorkbenchComponent implements OnInit {
         if (list[rowIndex]) {
           list[rowIndex] = { ...list[rowIndex], stockItemId: created.id };
           this.tiers.set(list);
+          this.markDirty();
         }
       },
     });
   }
 
+  openInlineItemAlter(opt: TypeaheadOption): void {
+    void this.secondaryModal.openAlter('STOCK_ITEM', opt.id);
+  }
+
   resetToCreate(): void {
     this.editingId.set(null);
     this.editingVersionNo.set(1);
+    this.confirmDeleteOpen.set(false);
     this.priceLevelName = '';
     this.applicableFrom =
       this.companyContext.activeCompany()?.financialYearFrom ?? '2025-04-01';
     this.tiers.set([this.makeEmptyTierRow()]);
     this.errorMsg.set(null);
+    this.companyContext.setHasUnsavedDraft(false);
     queueMicrotask(() => this.levelInputRef()?.nativeElement.focus());
   }
 
   selectForAlter(pl: PriceListMaster): void {
     this.editingId.set(pl.id);
     this.editingVersionNo.set(pl.versionNo);
+    this.confirmDeleteOpen.set(false);
     this.priceLevelName = pl.priceLevelName;
     this.applicableFrom = pl.applicableFrom;
     this.tiers.set(
@@ -480,6 +644,31 @@ export class PriceListWorkbenchComponent implements OnInit {
     );
     this.errorMsg.set(null);
     this.savedMsg.set(null);
+    this.companyContext.setHasUnsavedDraft(false);
+  }
+
+  requestDelete(): void {
+    if (!this.editingId() || this.saving()) return;
+    this.confirmDeleteOpen.set(true);
+  }
+
+  async confirmDelete(): Promise<void> {
+    const id = this.editingId();
+    if (!id || this.saving()) return;
+    this.confirmDeleteOpen.set(false);
+    this.saving.set(true);
+    this.errorMsg.set(null);
+    this.savedMsg.set(null);
+    try {
+      const label = this.priceLevelName;
+      await this.inventoryStore.deletePriceList(id);
+      this.resetToCreate();
+      this.savedMsg.set(`Deleted Price List "${label}".`);
+    } catch (err: unknown) {
+      this.errorMsg.set(extractApiErrorMessage(err, 'Unable to delete Price List.'));
+    } finally {
+      this.saving.set(false);
+    }
   }
 
   async savePriceList(): Promise<void> {
@@ -540,8 +729,9 @@ export class PriceListWorkbenchComponent implements OnInit {
         this.resetToCreate();
         this.savedMsg.set(`Created Price List "${created.priceLevelName}".`);
       }
+      this.companyContext.setHasUnsavedDraft(false);
     } catch (err: unknown) {
-      this.errorMsg.set(err instanceof Error ? err.message : 'Unable to save Price List.');
+      this.errorMsg.set(extractApiErrorMessage(err, 'Unable to save Price List.'));
     } finally {
       this.saving.set(false);
     }

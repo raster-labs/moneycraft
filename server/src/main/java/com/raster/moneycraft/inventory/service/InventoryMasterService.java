@@ -45,7 +45,14 @@ public class InventoryMasterService {
 
     private static final Set<String> VALID_UOM_TYPES = Set.of("SIMPLE", "COMPOUND");
     private static final Set<String> VALID_MARKET_VAL_METHODS = Set.of(
-        "AVG_PRICE", "LAST_SALE_PRICE", "STD_PRICE", "AT_ZERO_PRICE"
+        "AVG_PRICE",
+        "LAST_SALE_PRICE",
+        "STD_PRICE",
+        "STD_SELLING_PRICE",
+        "AT_ZERO_PRICE",
+        "LOWER_OF_COST_OR_NRV",
+        "MARK_TO_MARKET",
+        "NONE"
     );
     private static final Set<String> VALID_GST_APPLICABILITY = Set.of(
         "APPLICABLE", "NOT_APPLICABLE", "EXEMPT", "NIL_RATED", "NON_GST"
@@ -1316,6 +1323,7 @@ public class InventoryMasterService {
                     conversion_numerator, conversion_denominator,
                     maintain_in_batches, track_date_of_mfg, use_expiry_dates,
                     costing_method, market_valuation_method, standard_cost, standard_selling_price,
+                    nrv_unit_price,
                     opening_qty, opening_rate, opening_value,
                     gst_applicability, gst_supply_type, hsn_sac_code,
                     gst_rate_pct, cess_rate_pct, cess_per_unit,
@@ -1328,6 +1336,7 @@ public class InventoryMasterService {
                     ?, ?,
                     ?, ?, ?,
                     ?, ?, ?, ?,
+                    ?,
                     ?, ?, ?,
                     ?, ?, ?,
                     ?, ?, ?,
@@ -1355,6 +1364,7 @@ public class InventoryMasterService {
                 spec.marketValuationMethod(),
                 spec.standardCost(),
                 spec.standardSellingPrice(),
+                spec.nrvUnitPrice(),
                 spec.openingQty(),
                 spec.openingRate(),
                 spec.openingValue(),
@@ -1481,6 +1491,7 @@ public class InventoryMasterService {
                        market_valuation_method = ?,
                        standard_cost = ?,
                        standard_selling_price = ?,
+                       nrv_unit_price = ?,
                        opening_qty = ?,
                        opening_rate = ?,
                        opening_value = ?,
@@ -1517,6 +1528,7 @@ public class InventoryMasterService {
                 spec.marketValuationMethod(),
                 spec.standardCost(),
                 spec.standardSellingPrice(),
+                spec.nrvUnitPrice(),
                 spec.openingQty(),
                 spec.openingRate(),
                 spec.openingValue(),
@@ -2745,6 +2757,9 @@ public class InventoryMasterService {
         BigDecimal stdSell = parseOptionalBounded(
             req.standardSellingPrice(), 6, BigDecimal.ZERO, null, "standardSellingPrice"
         );
+        BigDecimal nrvUnitPrice = parseOptionalBounded(
+            req.nrvUnitPrice(), 6, BigDecimal.ZERO, null, "nrvUnitPrice"
+        );
 
         BigDecimal openQty = req.openingQty() == null || req.openingQty().isBlank()
             ? BigDecimal.ZERO
@@ -2835,6 +2850,7 @@ public class InventoryMasterService {
             marketVal,
             stdCost,
             stdSell,
+            nrvUnitPrice,
             openQty,
             openRate,
             openVal,
@@ -2937,6 +2953,7 @@ public class InventoryMasterService {
         }
 
         List<NormalizedBomComp> comps = new ArrayList<>();
+        BigDecimal totalCoProductAllocPct = BigDecimal.ZERO;
         int autoLine = 1;
         for (InventoryMasterDtos.BomComponentDto c : req.components()) {
             UUID itemId = c.componentItemId() != null ? c.componentItemId() : c.stockItemId();
@@ -2978,9 +2995,21 @@ public class InventoryMasterService {
                 : ExactMoneyValidator.parseAndValidateBoundedDecimal(
                     c.costAllocationPct(), 6, BigDecimal.ZERO, HUNDRED, false, "component.costAllocationPct"
                 );
+            if (!"RAW_MATERIAL".equals(rawType)) {
+                totalCoProductAllocPct = totalCoProductAllocPct.add(pct);
+            }
             int lineNo = c.lineNo() != null ? c.lineNo() : autoLine;
             autoLine = Math.max(autoLine + 1, lineNo + 1);
             comps.add(new NormalizedBomComp(lineNo, itemId, rawType, c.godownId(), qty, pct));
+        }
+        if (totalCoProductAllocPct.compareTo(HUNDRED) > 0) {
+            throw new MoneyCraftException(
+                HttpStatus.UNPROCESSABLE_ENTITY,
+                "MC-INV-BOM-COST-ALLOC-EXCEEDS-100",
+                "Co-Product Cost Allocation Exceeds 100%",
+                "Sum of co-product, by-product, and scrap costAllocationPct ("
+                    + totalCoProductAllocPct.toPlainString() + "%) cannot exceed 100%."
+            );
         }
 
         String rulesJson = "[]";
@@ -3416,7 +3445,7 @@ public class InventoryMasterService {
                    si.conversion_numerator, si.conversion_denominator,
                    si.maintain_in_batches, si.track_date_of_mfg, si.use_expiry_dates,
                    si.costing_method, si.market_valuation_method,
-                   si.standard_cost, si.standard_selling_price,
+                   si.standard_cost, si.standard_selling_price, si.nrv_unit_price,
                    si.opening_qty, si.opening_rate, si.opening_value,
                    ob.godown_id AS opening_godown_id, ob.batch_name AS opening_batch_name,
                    ob.mfg_date AS opening_mfg_date, ob.expiry_date AS opening_expiry_date,
@@ -3747,6 +3776,7 @@ public class InventoryMasterService {
     private static InventoryMasterDtos.StockItemDto mapStockItemRow(ResultSet rs, int scale) throws SQLException {
         BigDecimal stdCost = rs.getBigDecimal("standard_cost");
         BigDecimal stdSell = rs.getBigDecimal("standard_selling_price");
+        BigDecimal nrvPrice = rs.getBigDecimal("nrv_unit_price");
         BigDecimal mrp = rs.getBigDecimal("mrp_per_unit");
         BigDecimal openRate = rs.getBigDecimal("opening_rate");
         BigDecimal openVal = rs.getBigDecimal("opening_value");
@@ -3798,7 +3828,8 @@ public class InventoryMasterService {
             rs.getLong("alter_id"),
             rs.getLong("version_no"),
             toInstant(rs, "created_at"),
-            toInstant(rs, "updated_at")
+            toInstant(rs, "updated_at"),
+            nrvPrice == null ? null : ExactMoneyValidator.formatPlainDecimal(nrvPrice)
         );
     }
 
@@ -3954,6 +3985,7 @@ public class InventoryMasterService {
         String marketValuationMethod,
         BigDecimal standardCost,
         BigDecimal standardSellingPrice,
+        BigDecimal nrvUnitPrice,
         BigDecimal openingQty,
         BigDecimal openingRate,
         BigDecimal openingValue,

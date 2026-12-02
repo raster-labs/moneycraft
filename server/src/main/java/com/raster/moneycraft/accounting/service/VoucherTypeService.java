@@ -40,7 +40,13 @@ public class VoucherTypeService {
     );
 
     private static final Set<String> VALID_ENTRY_MODES = Set.of(
-        "SINGLE_ENTRY", "DOUBLE_ENTRY", "ITEM_INVOICE", "ACCOUNTING_INVOICE", "AS_VOUCHER"
+        "SINGLE_ENTRY",
+        "DOUBLE_ENTRY",
+        "ITEM_INVOICE",
+        "ACCOUNTING_INVOICE",
+        "AS_VOUCHER",
+        "STOCK_JOURNAL",
+        "MANUFACTURING_JOURNAL"
     );
 
     private static final Set<String> VALID_NUMBERING_METHODS = Set.of(

@@ -202,8 +202,59 @@ public final class InventoryMasterDtos {
         UUID defaultSalesLedgerId,
         UUID defaultPurchaseLedgerId,
         Boolean active,
-        Long versionNo
+        Long versionNo,
+        String nrvUnitPrice
     ) {
+        public UpsertStockItemRequest(
+            String name,
+            String aliasCode,
+            String partNo,
+            String description,
+            UUID stockGroupId,
+            UUID stockCategoryId,
+            UUID baseUomId,
+            UUID alternateUomId,
+            String conversionNumerator,
+            String conversionDenominator,
+            Boolean maintainInBatches,
+            Boolean trackDateOfMfg,
+            Boolean useExpiryDates,
+            String costingMethod,
+            String marketValuationMethod,
+            String standardCost,
+            String standardSellingPrice,
+            String openingQty,
+            String openingRate,
+            String openingValue,
+            UUID openingGodownId,
+            String openingBatchName,
+            LocalDate openingMfgDate,
+            LocalDate openingExpiryDate,
+            String gstApplicability,
+            String gstSupplyType,
+            String hsnSacCode,
+            String gstRatePct,
+            String cessRatePct,
+            String cessPerUnit,
+            Boolean isTobaccoMrpItem,
+            String mrpPerUnit,
+            UUID defaultSalesLedgerId,
+            UUID defaultPurchaseLedgerId,
+            Boolean active,
+            Long versionNo
+        ) {
+            this(
+                name, aliasCode, partNo, description, stockGroupId, stockCategoryId,
+                baseUomId, alternateUomId, conversionNumerator, conversionDenominator,
+                maintainInBatches, trackDateOfMfg, useExpiryDates, costingMethod,
+                marketValuationMethod, standardCost, standardSellingPrice,
+                openingQty, openingRate, openingValue, openingGodownId, openingBatchName,
+                openingMfgDate, openingExpiryDate, gstApplicability, gstSupplyType,
+                hsnSacCode, gstRatePct, cessRatePct, cessPerUnit, isTobaccoMrpItem,
+                mrpPerUnit, defaultSalesLedgerId, defaultPurchaseLedgerId, active, versionNo,
+                null
+            );
+        }
     }
 
     public record StockItemDto(
@@ -253,8 +304,72 @@ public final class InventoryMasterDtos {
         long alterId,
         long versionNo,
         Instant createdAt,
-        Instant updatedAt
+        Instant updatedAt,
+        String nrvUnitPrice
     ) {
+        public StockItemDto(
+            UUID id,
+            UUID companyId,
+            String name,
+            String aliasCode,
+            String partNo,
+            String description,
+            UUID stockGroupId,
+            String stockGroupName,
+            UUID stockCategoryId,
+            String stockCategoryName,
+            UUID baseUomId,
+            String baseUomSymbol,
+            int baseUomDecimals,
+            UUID alternateUomId,
+            String alternateUomSymbol,
+            String conversionNumerator,
+            String conversionDenominator,
+            boolean maintainInBatches,
+            boolean trackDateOfMfg,
+            boolean useExpiryDates,
+            String costingMethod,
+            String marketValuationMethod,
+            String standardCost,
+            String standardSellingPrice,
+            String openingQty,
+            String openingRate,
+            String openingValue,
+            UUID openingGodownId,
+            String openingBatchName,
+            LocalDate openingMfgDate,
+            LocalDate openingExpiryDate,
+            String gstApplicability,
+            String gstSupplyType,
+            String hsnSacCode,
+            String gstRatePct,
+            String cessRatePct,
+            String cessPerUnit,
+            boolean isTobaccoMrpItem,
+            String mrpPerUnit,
+            UUID defaultSalesLedgerId,
+            UUID defaultPurchaseLedgerId,
+            boolean active,
+            long masterSeqId,
+            long alterId,
+            long versionNo,
+            Instant createdAt,
+            Instant updatedAt
+        ) {
+            this(
+                id, companyId, name, aliasCode, partNo, description, stockGroupId, stockGroupName,
+                stockCategoryId, stockCategoryName, baseUomId, baseUomSymbol, baseUomDecimals,
+                alternateUomId, alternateUomSymbol, conversionNumerator, conversionDenominator,
+                maintainInBatches, trackDateOfMfg, useExpiryDates, costingMethod,
+                marketValuationMethod, standardCost, standardSellingPrice,
+                openingQty, openingRate, openingValue, openingGodownId, openingBatchName,
+                openingMfgDate, openingExpiryDate, gstApplicability, gstSupplyType,
+                hsnSacCode, gstRatePct, cessRatePct, cessPerUnit, isTobaccoMrpItem,
+                mrpPerUnit, defaultSalesLedgerId, defaultPurchaseLedgerId, active,
+                masterSeqId, alterId, versionNo, createdAt, updatedAt,
+                null
+            );
+        }
     }
 
     public record StockBatchDto(

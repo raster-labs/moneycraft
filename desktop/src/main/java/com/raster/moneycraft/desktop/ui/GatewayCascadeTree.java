@@ -229,7 +229,9 @@ public final class GatewayCascadeTree {
                 MenuNode.leaf('M', "Movement Analysis", "INV_BOOK:MOVEMENT_ANALYSIS"),
                 MenuNode.leaf('B', "Batch & Expiry Ageing", "INV_BOOK:BATCH_AGEING"),
                 MenuNode.leaf('S', "Sales Order Outstandings", "INV_BOOK:SALES_ORDERS"),
-                MenuNode.leaf('U', "Purchase Order Outstandings", "INV_BOOK:PURCHASE_ORDERS")
+                MenuNode.leaf('U', "Purchase Order Outstandings", "INV_BOOK:PURCHASE_ORDERS"),
+                MenuNode.leaf('R', "Sales Bills Pending", "INV_BOOK:SALES_BILLS_PENDING"),
+                MenuNode.leaf('E', "Purchase Bills Pending", "INV_BOOK:PURCHASE_BILLS_PENDING")
             )),
             MenuNode.branch('E', "Statements of Inventory", List.of(
                 MenuNode.leaf('G', "Godown / Location Summary", "INV_STMT:GODOWN_SUMMARY"),

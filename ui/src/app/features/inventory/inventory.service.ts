@@ -5,22 +5,34 @@ import { RuntimeConfigService } from '../../core/http/runtime-config.service';
 import { CursorPage } from '../masters/masters.models';
 import {
   BatchAgeingReportDto,
+  BillsPendingReportDto,
+  BillsPendingType,
+  BomCostEstimationReportDto,
   BomMaster,
   GodownMaster,
   GodownSummaryReportDto,
+  InventoryRegisterReportDto,
+  InventoryRegisterType,
   ManufacturingPreviewRequest,
   ManufacturingPreviewResponse,
+  MovementAnalysisGroupBy,
   MovementAnalysisReportDto,
   OpenOrderLineDto,
+  OrderStatusFilter,
   OrderVoucherKind,
+  PhysicalStockPreviewRequest,
+  PhysicalStockPreviewResponse,
+  PrecloseOrderRequest,
   PriceListMaster,
   PriceLookupResponseDto,
   StockBatchDto,
   StockCategoryMaster,
-  StockCostingMethod,
+  StockCategorySummaryReportDto,
   StockGroupMaster,
   StockItemMaster,
+  StockItemMonthlyReportDto,
   StockSummaryReportDto,
+  StockValuationOverrideMethod,
   UomMaster,
   UpsertBomRequest,
   UpsertGodownRequest,
@@ -528,18 +540,61 @@ export class InventoryService {
     );
   }
 
+  async previewPhysicalStock(
+    companyId: string,
+    payload: PhysicalStockPreviewRequest,
+  ): Promise<PhysicalStockPreviewResponse> {
+    return firstValueFrom(
+      this.http.post<PhysicalStockPreviewResponse>(
+        this.companyUrl(companyId, '/vouchers/physical-stock-preview'),
+        payload,
+        { withCredentials: true },
+      ),
+    );
+  }
+
   // ---------------------------------------------------------------------------
-  // 7. Open Orders (`/orders/open`) & Valuation Reports (`/reports/...`)
+  // 7. Open Orders (`/orders/open`, `/preclose`) & Wave 4 Valuation Reports (`/reports/...`)
   // ---------------------------------------------------------------------------
 
   async listOpenOrders(
     companyId: string,
-    orderType: OrderVoucherKind,
-    partyLedgerId?: string | null,
+    orderType?: OrderVoucherKind | null,
+    partyLedgerIdOrOptions?:
+      | string
+      | null
+      | {
+          readonly partyLedgerId?: string | null;
+          readonly statusFilter?: OrderStatusFilter | null;
+          readonly stockGroupId?: string | null;
+          readonly stockItemId?: string | null;
+          readonly asOfDate?: string | null;
+        },
   ): Promise<readonly OpenOrderLineDto[]> {
-    let params = new HttpParams().set('orderType', orderType);
-    if (partyLedgerId) {
-      params = params.set('partyLedgerId', partyLedgerId);
+    let params = new HttpParams();
+    if (orderType) {
+      params = params.set('orderType', orderType);
+    }
+    if (typeof partyLedgerIdOrOptions === 'string') {
+      if (partyLedgerIdOrOptions) {
+        params = params.set('partyLedgerId', partyLedgerIdOrOptions);
+      }
+    } else if (partyLedgerIdOrOptions) {
+      if (partyLedgerIdOrOptions.partyLedgerId) {
+        params = params.set('partyLedgerId', partyLedgerIdOrOptions.partyLedgerId);
+      }
+      if (partyLedgerIdOrOptions.statusFilter) {
+        params = params.set('statusFilter', partyLedgerIdOrOptions.statusFilter);
+      }
+      if (partyLedgerIdOrOptions.stockGroupId) {
+        params = params.set('stockGroupId', partyLedgerIdOrOptions.stockGroupId);
+      }
+      if (partyLedgerIdOrOptions.stockItemId) {
+        params = params.set('stockItemId', partyLedgerIdOrOptions.stockItemId);
+      }
+      if (partyLedgerIdOrOptions.asOfDate) {
+        params = params.set('asOfDate', partyLedgerIdOrOptions.asOfDate);
+      }
     }
     const body = await firstValueFrom(
       this.http.get<CursorPage<OpenOrderLineDto> | readonly OpenOrderLineDto[]>(
@@ -550,13 +605,59 @@ export class InventoryService {
     return unwrapList(body);
   }
 
+  async precloseOrder(
+    companyId: string,
+    orderAllocationId: string,
+    payload: PrecloseOrderRequest,
+    versionNo?: number | null,
+  ): Promise<OpenOrderLineDto> {
+    const resolvedVersion = versionNo ?? payload.versionNo ?? undefined;
+    return firstValueFrom(
+      this.http.post<OpenOrderLineDto>(
+        this.companyUrl(companyId, `/orders/${encodeURIComponent(orderAllocationId)}/preclose`),
+        payload,
+        {
+          headers: ifMatchHeader(resolvedVersion),
+          withCredentials: true,
+        },
+      ),
+    );
+  }
+
+  async getBillsPending(
+    companyId: string,
+    options?: {
+      readonly type?: BillsPendingType | null;
+      readonly side?: 'SALES' | 'PURCHASE' | null;
+      readonly asOfDate?: string | null;
+      readonly partyLedgerId?: string | null;
+    },
+  ): Promise<BillsPendingReportDto> {
+    let params = new HttpParams();
+    if (options?.type) params = params.set('type', options.type);
+    if (options?.side) params = params.set('side', options.side);
+    if (options?.asOfDate) params = params.set('asOfDate', options.asOfDate);
+    if (options?.partyLedgerId) params = params.set('partyLedgerId', options.partyLedgerId);
+
+    return firstValueFrom(
+      this.http.get<BillsPendingReportDto>(this.companyUrl(companyId, '/reports/bills-pending'), {
+        params,
+        withCredentials: true,
+      }),
+    );
+  }
+
   async getStockSummary(
     companyId: string,
     options?: {
       readonly fromDate?: string;
       readonly toDate?: string;
       readonly stockGroupId?: string | null;
-      readonly valuationMethodOverride?: StockCostingMethod | null;
+      readonly valuationMethodOverride?: StockValuationOverrideMethod | null;
+      readonly includeOptional?: boolean;
+      readonly includeZero?: boolean;
+      readonly showProfit?: boolean;
+      readonly groupBy?: 'GROUP' | 'ITEM' | 'CATEGORY' | null;
     },
   ): Promise<StockSummaryReportDto> {
     let params = new HttpParams();
@@ -565,6 +666,18 @@ export class InventoryService {
     if (options?.stockGroupId) params = params.set('stockGroupId', options.stockGroupId);
     if (options?.valuationMethodOverride) {
       params = params.set('valuationMethodOverride', options.valuationMethodOverride);
+    }
+    if (options?.includeOptional !== undefined) {
+      params = params.set('includeOptional', String(options.includeOptional));
+    }
+    if (options?.includeZero !== undefined) {
+      params = params.set('includeZero', String(options.includeZero));
+    }
+    if (options?.showProfit !== undefined) {
+      params = params.set('showProfit', String(options.showProfit));
+    }
+    if (options?.groupBy) {
+      params = params.set('groupBy', options.groupBy);
     }
 
     return firstValueFrom(
@@ -575,17 +688,50 @@ export class InventoryService {
     );
   }
 
+  async getStockItemMonthly(
+    companyId: string,
+    stockItemId: string,
+    options?: {
+      readonly fromDate?: string;
+      readonly toDate?: string;
+      readonly godownId?: string | null;
+      readonly valuationMethod?: StockValuationOverrideMethod | null;
+      readonly includeOptional?: boolean;
+    },
+  ): Promise<StockItemMonthlyReportDto> {
+    let params = new HttpParams().set('stockItemId', stockItemId);
+    if (options?.fromDate) params = params.set('fromDate', options.fromDate);
+    if (options?.toDate) params = params.set('toDate', options.toDate);
+    if (options?.godownId) params = params.set('godownId', options.godownId);
+    if (options?.valuationMethod) params = params.set('valuationMethod', options.valuationMethod);
+    if (options?.includeOptional !== undefined) {
+      params = params.set('includeOptional', String(options.includeOptional));
+    }
+
+    return firstValueFrom(
+      this.http.get<StockItemMonthlyReportDto>(
+        this.companyUrl(companyId, '/reports/stock-item-monthly'),
+        { params, withCredentials: true },
+      ),
+    );
+  }
+
   async getGodownSummary(
     companyId: string,
     options?: {
       readonly fromDate?: string;
       readonly toDate?: string;
+      readonly asOfDate?: string;
       readonly godownId?: string | null;
     },
   ): Promise<GodownSummaryReportDto> {
     let params = new HttpParams();
     if (options?.fromDate) params = params.set('fromDate', options.fromDate);
-    if (options?.toDate) params = params.set('toDate', options.toDate);
+    if (options?.asOfDate) {
+      params = params.set('asOfDate', options.asOfDate);
+    } else if (options?.toDate) {
+      params = params.set('asOfDate', options.toDate);
+    }
     if (options?.godownId) params = params.set('godownId', options.godownId);
 
     return firstValueFrom(
@@ -598,10 +744,20 @@ export class InventoryService {
 
   async getMovementAnalysis(
     companyId: string,
-    stockItemId: string,
-    options?: { readonly fromDate?: string; readonly toDate?: string },
+    stockItemId?: string | null,
+    options?: {
+      readonly groupBy?: MovementAnalysisGroupBy | null;
+      readonly stockGroupId?: string | null;
+      readonly partyLedgerId?: string | null;
+      readonly fromDate?: string;
+      readonly toDate?: string;
+    },
   ): Promise<MovementAnalysisReportDto> {
-    let params = new HttpParams().set('stockItemId', stockItemId);
+    let params = new HttpParams();
+    if (stockItemId) params = params.set('stockItemId', stockItemId);
+    if (options?.groupBy) params = params.set('groupBy', options.groupBy);
+    if (options?.stockGroupId) params = params.set('stockGroupId', options.stockGroupId);
+    if (options?.partyLedgerId) params = params.set('partyLedgerId', options.partyLedgerId);
     if (options?.fromDate) params = params.set('fromDate', options.fromDate);
     if (options?.toDate) params = params.set('toDate', options.toDate);
 
@@ -615,17 +771,91 @@ export class InventoryService {
 
   async getBatchAgeing(
     companyId: string,
-    options?: { readonly asOfDate?: string; readonly stockItemId?: string | null },
+    options?: {
+      readonly asOfDate?: string;
+      readonly stockItemId?: string | null;
+      readonly expiryThresholdDays?: number | null;
+    },
   ): Promise<BatchAgeingReportDto> {
     let params = new HttpParams();
     if (options?.asOfDate) params = params.set('asOfDate', options.asOfDate);
     if (options?.stockItemId) params = params.set('stockItemId', options.stockItemId);
+    if (options?.expiryThresholdDays !== undefined && options?.expiryThresholdDays !== null) {
+      params = params.set('expiryThresholdDays', String(options.expiryThresholdDays));
+    }
 
     return firstValueFrom(
       this.http.get<BatchAgeingReportDto>(this.companyUrl(companyId, '/reports/batch-ageing'), {
         params,
         withCredentials: true,
       }),
+    );
+  }
+
+  async getInventoryRegisters(
+    companyId: string,
+    type: InventoryRegisterType,
+    options?: { readonly fromDate?: string; readonly toDate?: string },
+  ): Promise<InventoryRegisterReportDto> {
+    let params = new HttpParams().set('type', type);
+    if (options?.fromDate) params = params.set('fromDate', options.fromDate);
+    if (options?.toDate) params = params.set('toDate', options.toDate);
+
+    return firstValueFrom(
+      this.http.get<InventoryRegisterReportDto>(
+        this.companyUrl(companyId, '/reports/inventory-registers'),
+        { params, withCredentials: true },
+      ),
+    );
+  }
+
+  async getStockCategorySummary(
+    companyId: string,
+    options?: {
+      readonly stockCategoryId?: string | null;
+      readonly fromDate?: string;
+      readonly toDate?: string;
+      readonly valuationMethodOverride?: StockValuationOverrideMethod | null;
+    },
+  ): Promise<StockCategorySummaryReportDto> {
+    let params = new HttpParams();
+    if (options?.stockCategoryId) params = params.set('stockCategoryId', options.stockCategoryId);
+    if (options?.fromDate) params = params.set('fromDate', options.fromDate);
+    if (options?.toDate) params = params.set('toDate', options.toDate);
+    if (options?.valuationMethodOverride) {
+      params = params.set('valuationMethodOverride', options.valuationMethodOverride);
+    }
+
+    return firstValueFrom(
+      this.http.get<StockCategorySummaryReportDto>(
+        this.companyUrl(companyId, '/reports/stock-category-summary'),
+        { params, withCredentials: true },
+      ),
+    );
+  }
+
+  async getBomCostEstimation(
+    companyId: string,
+    options?: {
+      readonly bomId?: string | null;
+      readonly stockItemId?: string | null;
+      readonly stockGroupId?: string | null;
+      readonly quantity?: string | null;
+      readonly asOfDate?: string | null;
+    },
+  ): Promise<BomCostEstimationReportDto> {
+    let params = new HttpParams();
+    if (options?.bomId) params = params.set('bomId', options.bomId);
+    if (options?.stockItemId) params = params.set('stockItemId', options.stockItemId);
+    if (options?.stockGroupId) params = params.set('stockGroupId', options.stockGroupId);
+    if (options?.quantity) params = params.set('quantity', options.quantity);
+    if (options?.asOfDate) params = params.set('asOfDate', options.asOfDate);
+
+    return firstValueFrom(
+      this.http.get<BomCostEstimationReportDto>(
+        this.companyUrl(companyId, '/reports/bom-cost-estimation'),
+        { params, withCredentials: true },
+      ),
     );
   }
 }

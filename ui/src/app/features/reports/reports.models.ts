@@ -375,28 +375,122 @@ export interface StatisticsReportDto {
 }
 
 export interface StockQueryGodownRowDto {
+  readonly godownId?: string | null;
   readonly godownName: string;
+  readonly batchId?: string | null;
   readonly batchName: string;
+  readonly mfgDate?: string | null;
+  readonly expiryDate?: string | null;
+  readonly expired?: boolean;
   readonly closingQty: string;
+  readonly closingRate?: string;
   readonly closingValue: string;
+}
+
+export interface StockQueryLastPartyTxDto {
+  readonly voucherId?: string | null;
+  readonly voucherDate?: string | null;
+  readonly voucherTypeName?: string | null;
+  readonly voucherNumber?: string | null;
+  readonly partyLedgerId?: string | null;
+  readonly partyName: string;
+  readonly quantity: string;
+  readonly uomSymbol?: string | null;
+  readonly rate: string;
+  readonly discountPct?: string | null;
+  readonly amount: string;
+}
+
+export interface StockQueryMovementRowDto {
+  readonly voucherId: string;
+  readonly voucherDate: string;
+  readonly voucherTypeName: string;
+  readonly voucherNumber: string;
+  readonly particulars: string;
+  readonly movementDirection: 'INWARD' | 'OUTWARD' | string;
+  readonly quantity: string;
+  readonly rate: string;
+  readonly value: string;
+}
+
+export interface StockQueryPendingOrderRowDto {
+  readonly orderVoucherId?: string | null;
+  readonly orderAllocationId?: string | null;
+  readonly orderNo: string;
+  readonly orderDate: string;
+  readonly dueDate?: string | null;
+  readonly orderType: string;
+  readonly partyLedgerId?: string | null;
+  readonly partyName: string;
+  readonly orderedQty: string;
+  readonly pendingQty: string;
+  readonly rate: string;
+  readonly pendingValue: string;
+  readonly status: string;
+}
+
+export interface StockQueryAlternativeItemDto {
+  readonly stockItemId: string;
+  readonly stockItemName: string;
+  readonly aliasCode?: string | null;
+  readonly partNo?: string | null;
+  readonly uomSymbol: string;
+  readonly closingQty: string;
+  readonly closingRate: string;
+  readonly closingValue: string;
+  readonly standardSellingPrice?: string | null;
 }
 
 export interface StockQueryReportDto {
   readonly stockItemId: string;
   readonly stockItemName: string;
+  readonly aliasCode?: string | null;
+  readonly partNo?: string | null;
+  readonly stockGroupId?: string | null;
+  readonly stockGroupName?: string | null;
+  readonly stockCategoryId?: string | null;
+  readonly stockCategoryName?: string | null;
   readonly uomSymbol: string;
   readonly costingMethod: string;
+  readonly marketValuationMethod?: string | null;
+  readonly nrvUnitPrice?: string | null;
+  readonly hsnSacCode?: string | null;
+  readonly gstRatePct?: string | null;
+  readonly standardCost?: string | null;
+  readonly standardSellingPrice?: string | null;
+  readonly fromDate?: string;
+  readonly toDate?: string;
   readonly openingQty: string;
+  readonly openingRate?: string;
   readonly openingValue: string;
   readonly inwardQty: string;
   readonly inwardValue: string;
   readonly outwardQty: string;
   readonly outwardValue: string;
   readonly closingQty: string;
+  readonly closingRate?: string;
   readonly closingValue: string;
+  readonly lastPurchaseDate?: string | null;
   readonly lastPurchaseParty: string;
+  readonly lastPurchaseQty?: string | null;
   readonly lastPurchaseRate: string;
+  readonly lastSalesDate?: string | null;
   readonly lastSalesParty: string;
+  readonly lastSalesQty?: string | null;
   readonly lastSalesRate: string;
+  readonly lastSaleDate?: string | null;
+  readonly lastSaleParty?: string;
+  readonly lastSaleQty?: string | null;
+  readonly lastSaleRate?: string;
+  readonly lastPurchase?: StockQueryLastPartyTxDto | null;
+  readonly lastSale?: StockQueryLastPartyTxDto | null;
+  readonly pendingSalesOrderQty?: string;
+  readonly pendingPurchaseOrderQty?: string;
+  readonly availableToPromiseQty?: string;
+  readonly pendingSalesOrders?: readonly StockQueryPendingOrderRowDto[];
+  readonly pendingPurchaseOrders?: readonly StockQueryPendingOrderRowDto[];
+  readonly sameCategoryAlternatives?: readonly StockQueryAlternativeItemDto[];
   readonly godownBreakup: readonly StockQueryGodownRowDto[];
+  readonly batchBreakup?: readonly StockQueryGodownRowDto[];
+  readonly movements?: readonly StockQueryMovementRowDto[];
 }

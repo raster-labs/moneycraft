@@ -640,28 +640,130 @@ const COMMANDS_MENU_ROWS: readonly CommandsMenuRowView[] = INITIAL_BROWSER_MODAL
                     <mc-price-list-workbench [embeddedOverlay]="true" />
                   }
                   @case ('/app/reports/stock-summary') {
-                    <mc-stock-summary [embeddedOverlay]="true" initialTab="STOCK_SUMMARY" />
+                    <mc-stock-summary
+                      [embeddedOverlay]="true"
+                      initialTab="STOCK_SUMMARY"
+                      [initialParams]="frame.params"
+                    />
                   }
                   @case ('/reports/stock-summary') {
-                    <mc-stock-summary [embeddedOverlay]="true" initialTab="STOCK_SUMMARY" />
+                    <mc-stock-summary
+                      [embeddedOverlay]="true"
+                      initialTab="STOCK_SUMMARY"
+                      [initialParams]="frame.params"
+                    />
                   }
                   @case ('/app/reports/godown-summary') {
-                    <mc-stock-summary [embeddedOverlay]="true" initialTab="GODOWN_SUMMARY" />
+                    <mc-stock-summary
+                      [embeddedOverlay]="true"
+                      initialTab="GODOWN_SUMMARY"
+                      [initialParams]="frame.params"
+                    />
                   }
                   @case ('/reports/godown-summary') {
-                    <mc-stock-summary [embeddedOverlay]="true" initialTab="GODOWN_SUMMARY" />
+                    <mc-stock-summary
+                      [embeddedOverlay]="true"
+                      initialTab="GODOWN_SUMMARY"
+                      [initialParams]="frame.params"
+                    />
                   }
                   @case ('/app/reports/batch-ageing') {
-                    <mc-stock-summary [embeddedOverlay]="true" initialTab="BATCH_AGEING" />
+                    <mc-stock-summary
+                      [embeddedOverlay]="true"
+                      initialTab="BATCH_AGEING"
+                      [initialParams]="frame.params"
+                    />
                   }
                   @case ('/reports/batch-ageing') {
-                    <mc-stock-summary [embeddedOverlay]="true" initialTab="BATCH_AGEING" />
+                    <mc-stock-summary
+                      [embeddedOverlay]="true"
+                      initialTab="BATCH_AGEING"
+                      [initialParams]="frame.params"
+                    />
                   }
                   @case ('/app/reports/open-orders') {
-                    <mc-stock-summary [embeddedOverlay]="true" initialTab="OPEN_ORDERS" />
+                    <mc-stock-summary
+                      [embeddedOverlay]="true"
+                      initialTab="OPEN_ORDERS"
+                      [initialParams]="frame.params"
+                    />
                   }
                   @case ('/reports/open-orders') {
-                    <mc-stock-summary [embeddedOverlay]="true" initialTab="OPEN_ORDERS" />
+                    <mc-stock-summary
+                      [embeddedOverlay]="true"
+                      initialTab="OPEN_ORDERS"
+                      [initialParams]="frame.params"
+                    />
+                  }
+                  @case ('/app/reports/movement-analysis') {
+                    <mc-stock-summary
+                      [embeddedOverlay]="true"
+                      initialTab="MOVEMENT_ANALYSIS"
+                      [initialParams]="frame.params"
+                    />
+                  }
+                  @case ('/reports/movement-analysis') {
+                    <mc-stock-summary
+                      [embeddedOverlay]="true"
+                      initialTab="MOVEMENT_ANALYSIS"
+                      [initialParams]="frame.params"
+                    />
+                  }
+                  @case ('/app/reports/stock-category-summary') {
+                    <mc-stock-summary
+                      [embeddedOverlay]="true"
+                      initialTab="STOCK_CATEGORY_SUMMARY"
+                      [initialParams]="frame.params"
+                    />
+                  }
+                  @case ('/reports/stock-category-summary') {
+                    <mc-stock-summary
+                      [embeddedOverlay]="true"
+                      initialTab="STOCK_CATEGORY_SUMMARY"
+                      [initialParams]="frame.params"
+                    />
+                  }
+                  @case ('/app/reports/bom-cost-estimation') {
+                    <mc-stock-summary
+                      [embeddedOverlay]="true"
+                      initialTab="BOM_COST_ESTIMATION"
+                      [initialParams]="frame.params"
+                    />
+                  }
+                  @case ('/reports/bom-cost-estimation') {
+                    <mc-stock-summary
+                      [embeddedOverlay]="true"
+                      initialTab="BOM_COST_ESTIMATION"
+                      [initialParams]="frame.params"
+                    />
+                  }
+                  @case ('/app/reports/bills-pending') {
+                    <mc-stock-summary
+                      [embeddedOverlay]="true"
+                      initialTab="BILLS_PENDING"
+                      [initialParams]="frame.params"
+                    />
+                  }
+                  @case ('/reports/bills-pending') {
+                    <mc-stock-summary
+                      [embeddedOverlay]="true"
+                      initialTab="BILLS_PENDING"
+                      [initialParams]="frame.params"
+                    />
+                  }
+                  @case ('/app/reports/inventory-registers') {
+                    <mc-stock-summary
+                      [embeddedOverlay]="true"
+                      initialTab="INVENTORY_REGISTERS"
+                      [initialParams]="frame.params"
+                    />
+                  }
+                  @case ('/reports/inventory-registers') {
+                    <mc-stock-summary
+                      [embeddedOverlay]="true"
+                      initialTab="INVENTORY_REGISTERS"
+                      [initialParams]="frame.params"
+                    />
                   }
                   @case ('/app/vouchers/new') {
                     <mc-voucher-grid [embeddedOverlay]="true" />
@@ -674,6 +776,7 @@ const COMMANDS_MENU_ROWS: readonly CommandsMenuRowView[] = INITIAL_BROWSER_MODAL
                       [embeddedOverlay]="true"
                       [initialLedgerId]="frame.params['ledgerId'] ?? null"
                       [initialLedgerName]="frame.params['ledgerName'] ?? null"
+                      [initialCategory]="frame.params['category'] ?? null"
                     />
                   }
                   @case ('/daybook') {
@@ -681,6 +784,7 @@ const COMMANDS_MENU_ROWS: readonly CommandsMenuRowView[] = INITIAL_BROWSER_MODAL
                       [embeddedOverlay]="true"
                       [initialLedgerId]="frame.params['ledgerId'] ?? null"
                       [initialLedgerName]="frame.params['ledgerName'] ?? null"
+                      [initialCategory]="frame.params['category'] ?? null"
                     />
                   }
                   @case ('/app/reports/trial-balance') {
@@ -787,12 +891,14 @@ const COMMANDS_MENU_ROWS: readonly CommandsMenuRowView[] = INITIAL_BROWSER_MODAL
                     <mc-account-books-and-exceptions
                       [embeddedOverlay]="true"
                       initialMode="STOCK_QUERY"
+                      [initialStockItemId]="frame.params['stockItemId'] ?? null"
                     />
                   }
                   @case ('/reports/stock-query') {
                     <mc-account-books-and-exceptions
                       [embeddedOverlay]="true"
                       initialMode="STOCK_QUERY"
+                      [initialStockItemId]="frame.params['stockItemId'] ?? null"
                     />
                   }
                   @case ('/app/banking/brs') {

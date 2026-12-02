@@ -44,6 +44,7 @@ import org.springframework.stereotype.Service;
 import org.springframework.transaction.PlatformTransactionManager;
 import org.springframework.transaction.support.TransactionTemplate;
 import tools.jackson.core.JacksonException;
+import tools.jackson.core.type.TypeReference;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
 
@@ -56,7 +57,12 @@ import tools.jackson.databind.ObjectMapper;
 public class VoucherService {
 
     private static final Set<String> VALID_PERSISTED_VIEWS = Set.of(
-        "SINGLE_ENTRY", "AS_VOUCHER", "ACCOUNTING_INVOICE", "ITEM_INVOICE"
+        "SINGLE_ENTRY",
+        "AS_VOUCHER",
+        "ACCOUNTING_INVOICE",
+        "ITEM_INVOICE",
+        "STOCK_JOURNAL",
+        "MANUFACTURING_JOURNAL"
     );
 
     private static final Set<String> VALID_POSTING_NATURES = Set.of(
@@ -393,6 +399,7 @@ public class VoucherService {
             int postingBatchNo = postActiveGl ? 1 : 0;
             Long postSeq = "POSTED".equals(header.status()) ? seq.alterId() : null;
             UUID postedBy = "POSTED".equals(header.status()) ? actor.principalId() : null;
+            String mfgAdditionalCostsJson = serializeMfgAdditionalCosts(request.manufacturingAdditionalCosts());
 
             businessJdbcTemplate.update(
                 """
@@ -405,6 +412,7 @@ public class VoucherService {
                     place_of_supply_state, company_gstin_id, party_gstin, party_mailing_name,
                     party_state_code, is_reverse_charge, export_type, currency_code,
                     exchange_rate, total_debit, total_credit, narration, origin, source_guid,
+                    bom_id, manufacturing_additional_costs,
                     master_seq_id, alter_id, current_posting_batch_no, version_no,
                     created_by, updated_by, posted_by, posted_at
                 ) VALUES (
@@ -416,6 +424,7 @@ public class VoucherService {
                     ?, ?, ?, ?,
                     ?, ?, ?, ?,
                     ?, ?, ?, ?, ?, ?,
+                    ?, ?::jsonb,
                     ?, ?, ?, 1,
                     ?, ?, ?, CASE WHEN ?::uuid IS NOT NULL THEN clock_timestamp() ELSE NULL END
                 )
@@ -456,6 +465,8 @@ public class VoucherService {
                 header.narration(),
                 origin,
                 header.sourceGuid(),
+                request.bomId(),
+                mfgAdditionalCostsJson,
                 seq.masterSeqId(),
                 seq.alterId(),
                 postingBatchNo,
@@ -826,6 +837,7 @@ public class VoucherService {
                 : existing.postedBy();
             boolean clearRejection = "REJECTED".equals(existing.status()) && !"REJECTED".equals(header.status());
             boolean clearApproval = "DRAFT".equals(header.status()) && "FOUR_EYES".equals(header.approvalPolicy());
+            String mfgAdditionalCostsJson = serializeMfgAdditionalCosts(request.manufacturingAdditionalCosts());
 
             businessJdbcTemplate.update(
                 """
@@ -862,6 +874,8 @@ public class VoucherService {
                        total_credit = ?,
                        narration = ?,
                        source_guid = ?,
+                       bom_id = ?,
+                       manufacturing_additional_costs = ?::jsonb,
                        alter_id = ?,
                        current_posting_batch_no = ?,
                        version_no = ?,
@@ -911,6 +925,8 @@ public class VoucherService {
                 totalCr,
                 header.narration(),
                 header.sourceGuid(),
+                request.bomId(),
+                mfgAdditionalCostsJson,
                 seq.alterId(),
                 nextBatch,
                 nextVersion,
@@ -1571,6 +1587,7 @@ public class VoucherService {
                 : "Reversal of " + vt.name() + " #" + (existing.voucherNumber() == null ? existing.id() : existing.voucherNumber());
 
             int revBatchNo = vt.postsAccountingEntries() ? 1 : 0;
+            String revMfgCostsJson = serializeMfgAdditionalCosts(origBefore.manufacturingAdditionalCosts());
             businessJdbcTemplate.update(
                 """
                 INSERT INTO mc_journal (
@@ -1580,6 +1597,7 @@ public class VoucherService {
                     voucher_date, effective_date, party_ledger_id, accounting_ledger_id,
                     company_gstin_id, currency_code, exchange_rate,
                     total_debit, total_credit, narration, reversal_of_journal_id, origin,
+                    bom_id, manufacturing_additional_costs,
                     master_seq_id, alter_id, current_posting_batch_no, version_no,
                     created_by, updated_by, posted_by, posted_at
                 ) VALUES (
@@ -1589,6 +1607,7 @@ public class VoucherService {
                     ?, ?, ?, ?,
                     ?, ?, ?,
                     ?, ?, ?, ?, 'LIVE',
+                    ?, ?::jsonb,
                     ?, ?, ?, 1,
                     ?, ?, ?, clock_timestamp()
                 )
@@ -1615,6 +1634,8 @@ public class VoucherService {
                 totalCr,
                 revNarration,
                 voucherId,
+                origBefore.bomId(),
+                revMfgCostsJson,
                 createSeq.masterSeqId(),
                 createSeq.alterId(),
                 revBatchNo,
@@ -2761,7 +2782,7 @@ public class VoucherService {
         );
     }
 
-    private static String normalizePersistedView(String rawView, String defaultEntryMode) {
+    static String normalizePersistedView(String rawView, String defaultEntryMode) {
         String candidate = (rawView == null || rawView.isBlank())
             ? defaultEntryMode
             : rawView.trim().toUpperCase(Locale.ROOT);
@@ -2773,7 +2794,8 @@ public class VoucherService {
                 HttpStatus.UNPROCESSABLE_ENTITY,
                 "MC-ACC-PERSISTED-VIEW-INVALID",
                 "Invalid Voucher Persisted View",
-                "persistedView must be SINGLE_ENTRY, AS_VOUCHER, ACCOUNTING_INVOICE, or ITEM_INVOICE."
+                "persistedView must be SINGLE_ENTRY, AS_VOUCHER, ACCOUNTING_INVOICE, ITEM_INVOICE, "
+                    + "STOCK_JOURNAL, or MANUFACTURING_JOURNAL."
             );
         }
         return candidate;
@@ -4182,7 +4204,8 @@ public class VoucherService {
                    COALESCE(NULLIF(trim(cp.display_name), ''), cp.username::text, '') AS created_by_name,
                    j.approved_by, j.posted_by, j.cancelled_by, j.rejected_by,
                    j.created_at, j.updated_at, j.approved_at, j.posted_at, j.cancelled_at,
-                   j.rejected_at, j.rejection_reason
+                   j.rejected_at, j.rejection_reason,
+                   j.bom_id, j.manufacturing_additional_costs::text AS mfg_addl_costs_json
               FROM mc_journal j
               JOIN mc_voucher_type vt
                 ON vt.company_id = j.company_id AND vt.id = j.voucher_type_id
@@ -4250,7 +4273,9 @@ public class VoucherService {
                 toInstant(rs, "rejected_at"),
                 rs.getString("rejection_reason"),
                 List.of(),
-                List.of()
+                List.of(),
+                rs.getObject("bom_id", UUID.class),
+                deserializeMfgAdditionalCosts(rs.getString("mfg_addl_costs_json"))
             ),
             companyId,
             journalId
@@ -4326,8 +4351,41 @@ public class VoucherService {
             hdr.rejectedAt(),
             hdr.rejectionReason(),
             lines,
-            inventoryLines
+            inventoryLines,
+            hdr.bomId(),
+            hdr.manufacturingAdditionalCosts()
         );
+    }
+
+    private String serializeMfgAdditionalCosts(List<VoucherDtos.ManufacturingAdditionalCostDto> costs) {
+        if (costs == null || costs.isEmpty()) {
+            return null;
+        }
+        try {
+            return objectMapper.writeValueAsString(costs);
+        } catch (JacksonException ex) {
+            throw new MoneyCraftException(
+                HttpStatus.UNPROCESSABLE_ENTITY,
+                "MC-ACC-MFG-COSTS-INVALID",
+                "Invalid Manufacturing Additional Costs",
+                "Unable to serialize manufacturingAdditionalCosts."
+            );
+        }
+    }
+
+    private List<VoucherDtos.ManufacturingAdditionalCostDto> deserializeMfgAdditionalCosts(String rawJson) {
+        if (rawJson == null || rawJson.isBlank()) {
+            return List.of();
+        }
+        try {
+            List<VoucherDtos.ManufacturingAdditionalCostDto> parsed = objectMapper.readValue(
+                rawJson,
+                new TypeReference<List<VoucherDtos.ManufacturingAdditionalCostDto>>() { }
+            );
+            return parsed == null ? List.of() : parsed;
+        } catch (JacksonException ignored) {
+            return List.of();
+        }
     }
 
     private List<VoucherDtos.VoucherLineDetailDto> loadVoucherLines(UUID companyId, UUID journalId, int scale) {

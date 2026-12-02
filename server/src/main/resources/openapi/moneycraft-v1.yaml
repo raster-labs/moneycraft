@@ -3195,7 +3195,7 @@ paths:
     get:
       operationId: listOpenOrders
       tags: [SupplyChain]
-      summary: List open Sales/Purchase orders & unbilled tracking notes
+      summary: List open Sales/Purchase/Job Work orders & unbilled tracking notes
       parameters:
         - name: orderType
           in: query
@@ -3207,6 +3207,26 @@ paths:
           schema:
             type: string
             format: uuid
+        - name: statusFilter
+          in: query
+          schema:
+            type: string
+            enum: [OPEN, ALL, OVERDUE, PRECLOSED, FULFILLED]
+        - name: stockGroupId
+          in: query
+          schema:
+            type: string
+            format: uuid
+        - name: stockItemId
+          in: query
+          schema:
+            type: string
+            format: uuid
+        - name: asOfDate
+          in: query
+          schema:
+            type: string
+            format: date
       responses:
         '200':
           description: Open order lines
@@ -3217,13 +3237,67 @@ paths:
                 items:
                   $ref: '#/components/schemas/OpenOrderLineDto'
 
+  /companies/{companyId}/orders/{orderAllocationId}/preclose:
+    parameters:
+      - $ref: '#/components/parameters/CompanyIdParam'
+      - name: orderAllocationId
+        in: path
+        required: true
+        schema:
+          type: string
+          format: uuid
+    post:
+      operationId: precloseOrder
+      tags: [SupplyChain]
+      summary: Pre-close partial or full pending quantity on an open Sales/Purchase/Job Work order line
+      parameters:
+        - name: If-Match
+          in: header
+          required: false
+          schema:
+            type: string
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/PrecloseOrderRequest'
+      responses:
+        '200':
+          description: Updated order fulfillment line with ETag
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/OpenOrderLineDto'
+
+  /companies/{companyId}/vouchers/physical-stock-preview:
+    parameters:
+      - $ref: '#/components/parameters/CompanyIdParam'
+    post:
+      operationId: previewPhysicalStock
+      tags: [SupplyChain]
+      summary: Preview Physical Stock counted-vs-book variance delta and live valuation impact
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/PhysicalStockPreviewRequest'
+      responses:
+        '200':
+          description: Physical Stock variance preview
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/PhysicalStockPreviewResponse'
+
   /companies/{companyId}/vouchers/manufacturing-preview:
     parameters:
       - $ref: '#/components/parameters/CompanyIdParam'
     post:
       operationId: previewManufacturing
       tags: [SupplyChain]
-      summary: Preview Multi-BOM raw material consumption, scrap deduction & finished landed cost
+      summary: Preview Multi-BOM raw material consumption, scrap deduction, itemized additional costs & finished landed cost
       requestBody:
         required: true
         content:
@@ -3238,13 +3312,49 @@ paths:
               schema:
                 $ref: '#/components/schemas/ManufacturingPreviewResponse'
 
+  /companies/{companyId}/reports/bills-pending:
+    parameters:
+      - $ref: '#/components/parameters/CompanyIdParam'
+    get:
+      operationId: getBillsPending
+      tags: [InventoryReports]
+      summary: Sales Bills to Make (unbilled Delivery Notes) or Purchase Bills to Receive (unbilled Receipt Notes)
+      parameters:
+        - name: type
+          in: query
+          schema:
+            type: string
+            enum: [SALES_BILLS_TO_MAKE, PURCHASE_BILLS_TO_RECEIVE]
+        - name: side
+          in: query
+          schema:
+            type: string
+            enum: [SALES, PURCHASE]
+        - name: asOfDate
+          in: query
+          schema:
+            type: string
+            format: date
+        - name: partyLedgerId
+          in: query
+          schema:
+            type: string
+            format: uuid
+      responses:
+        '200':
+          description: Bills Pending Report
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/BillsPendingReportDto'
+
   /companies/{companyId}/reports/stock-summary:
     parameters:
       - $ref: '#/components/parameters/CompanyIdParam'
     get:
       operationId: getStockSummary
       tags: [InventoryReports]
-      summary: 8-Method High-Precision Stock Summary Report
+      summary: 12-Method High-Precision Stock Summary Report with COGS, Gross Profit (F7) & NRV valuation
       parameters:
         - name: fromDate
           in: query
@@ -3265,6 +3375,27 @@ paths:
           in: query
           schema:
             type: string
+        - name: includeOptional
+          in: query
+          schema:
+            type: boolean
+            default: false
+        - name: includeZero
+          in: query
+          schema:
+            type: boolean
+            default: true
+        - name: showProfit
+          in: query
+          schema:
+            type: boolean
+            default: false
+        - name: groupBy
+          in: query
+          schema:
+            type: string
+            enum: [GROUP, ITEM, CATEGORY]
+            default: GROUP
       responses:
         '200':
           description: Stock Summary Report
@@ -3273,20 +3404,80 @@ paths:
               schema:
                 $ref: '#/components/schemas/StockSummaryReportDto'
 
+  /companies/{companyId}/reports/stock-item-monthly:
+    parameters:
+      - $ref: '#/components/parameters/CompanyIdParam'
+    get:
+      operationId: getStockItemMonthly
+      tags: [InventoryReports]
+      summary: 12-Month Stock Item Monthly Summary (F6 drill-down)
+      parameters:
+        - name: stockItemId
+          in: query
+          required: true
+          schema:
+            type: string
+            format: uuid
+        - name: fromDate
+          in: query
+          schema:
+            type: string
+            format: date
+        - name: toDate
+          in: query
+          schema:
+            type: string
+            format: date
+        - name: godownId
+          in: query
+          schema:
+            type: string
+            format: uuid
+        - name: valuationMethod
+          in: query
+          schema:
+            type: string
+        - name: valuationMethodOverride
+          in: query
+          schema:
+            type: string
+        - name: includeOptional
+          in: query
+          schema:
+            type: boolean
+            default: false
+      responses:
+        '200':
+          description: Stock Item Monthly Summary Report
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/StockItemMonthlyReportDto'
+
   /companies/{companyId}/reports/godown-summary:
     parameters:
       - $ref: '#/components/parameters/CompanyIdParam'
     get:
       operationId: getGodownSummary
       tags: [InventoryReports]
-      summary: Godown / Location Stock Summary
+      summary: Hierarchical Godown / Location Stock Summary with Opening/Inward/Outward/Closing flows
       parameters:
         - name: godownId
           in: query
           schema:
             type: string
             format: uuid
+        - name: fromDate
+          in: query
+          schema:
+            type: string
+            format: date
         - name: asOfDate
+          in: query
+          schema:
+            type: string
+            format: date
+        - name: toDate
           in: query
           schema:
             type: string
@@ -3305,11 +3496,26 @@ paths:
     get:
       operationId: getMovementAnalysis
       tags: [InventoryReports]
-      summary: Stock Item Inward/Outward Movement Analysis
+      summary: Multi-mode Inward/Outward Movement Analysis (Item, Stock Group, Party, or Stock Transfer)
       parameters:
+        - name: groupBy
+          in: query
+          schema:
+            type: string
+            enum: [ITEM, STOCK_GROUP, PARTY, TRANSFER]
         - name: stockItemId
           in: query
-          required: true
+          required: false
+          schema:
+            type: string
+            format: uuid
+        - name: stockGroupId
+          in: query
+          schema:
+            type: string
+            format: uuid
+        - name: partyLedgerId
+          in: query
           schema:
             type: string
             format: uuid
@@ -3337,7 +3543,7 @@ paths:
     get:
       operationId: getBatchAgeing
       tags: [InventoryReports]
-      summary: Batch Expiry & Ageing Report
+      summary: Batch Expiry & Ageing Report with EXPIRED / EXPIRING_SOON / FRESH classification
       parameters:
         - name: stockItemId
           in: query
@@ -3349,6 +3555,15 @@ paths:
           schema:
             type: string
             format: date
+        - name: expiryThresholdDays
+          in: query
+          schema:
+            type: integer
+            default: 30
+        - name: expiringWithinDays
+          in: query
+          schema:
+            type: integer
       responses:
         '200':
           description: Batch Ageing Report
@@ -3356,6 +3571,117 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/BatchAgeingReportDto'
+
+  /companies/{companyId}/reports/inventory-registers:
+    parameters:
+      - $ref: '#/components/parameters/CompanyIdParam'
+    get:
+      operationId: getInventoryRegisters
+      tags: [InventoryReports]
+      summary: Inventory Voucher Registers (Stock Transfers, Physical Stock, Delivery Notes, Receipt Notes)
+      parameters:
+        - name: type
+          in: query
+          schema:
+            type: string
+            enum: [STOCK_TRANSFERS, PHYSICAL_STOCK, DELIVERY_NOTES, RECEIPT_NOTES]
+        - name: registerType
+          in: query
+          schema:
+            type: string
+            enum: [STOCK_TRANSFERS, PHYSICAL_STOCK, DELIVERY_NOTES, RECEIPT_NOTES]
+        - name: fromDate
+          in: query
+          schema:
+            type: string
+            format: date
+        - name: toDate
+          in: query
+          schema:
+            type: string
+            format: date
+      responses:
+        '200':
+          description: Inventory Register Report
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/InventoryRegisterReportDto'
+
+  /companies/{companyId}/reports/stock-category-summary:
+    parameters:
+      - $ref: '#/components/parameters/CompanyIdParam'
+    get:
+      operationId: getStockCategorySummary
+      tags: [InventoryReports]
+      summary: Stock Category Summary Report
+      parameters:
+        - name: stockCategoryId
+          in: query
+          schema:
+            type: string
+            format: uuid
+        - name: fromDate
+          in: query
+          schema:
+            type: string
+            format: date
+        - name: toDate
+          in: query
+          schema:
+            type: string
+            format: date
+        - name: valuationMethodOverride
+          in: query
+          schema:
+            type: string
+      responses:
+        '200':
+          description: Stock Category Summary Report
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/StockCategorySummaryReportDto'
+
+  /companies/{companyId}/reports/bom-cost-estimation:
+    parameters:
+      - $ref: '#/components/parameters/CompanyIdParam'
+    get:
+      operationId: getBomCostEstimation
+      tags: [InventoryReports]
+      summary: Multi-BOM Cost Estimation Report with raw materials, scrap credit, additional costs & unit landed cost
+      parameters:
+        - name: bomId
+          in: query
+          schema:
+            type: string
+            format: uuid
+        - name: stockItemId
+          in: query
+          schema:
+            type: string
+            format: uuid
+        - name: stockGroupId
+          in: query
+          schema:
+            type: string
+            format: uuid
+        - name: quantity
+          in: query
+          schema:
+            type: string
+        - name: asOfDate
+          in: query
+          schema:
+            type: string
+            format: date
+      responses:
+        '200':
+          description: BOM Cost Estimation Report
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/BomCostEstimationReportDto'
 
   /companies/{companyId}/statutory/rule-packs:
     parameters:
@@ -5045,7 +5371,7 @@ paths:
     get:
       operationId: getStockQueryReport
       tags: [Reports]
-      summary: Fetch single-item 360-degree Stock Query view with godown/batch breakup and last purchase/sale
+      summary: Fetch single-item 360-degree Stock Query view with ATP, pending orders, godown/batch breakup, category alternatives & last purchase/sale
       parameters:
         - $ref: '#/components/parameters/CompanyIdPath'
         - name: stockItemId
@@ -5072,7 +5398,7 @@ paths:
           content:
             application/json:
               schema:
-                type: object
+                $ref: '#/components/schemas/StockQueryReportDto'
 
   /companies/{companyId}/vouchers/adjacent:
     get:
@@ -7933,6 +8259,32 @@ components:
           type: [boolean, 'null']
           default: false
           description: Allows COMPANY_ADMIN / SENIOR_ACCOUNTANT / INSTALLATION_OWNER to override party ledger credit limit enforcement
+        bomId:
+          type: [string, 'null']
+          format: uuid
+          description: Optional BOM reference persisted on Manufacturing Journal vouchers
+        manufacturingAdditionalCosts:
+          type: [array, 'null']
+          items:
+            $ref: '#/components/schemas/ManufacturingAdditionalCostDto'
+
+    ManufacturingAdditionalCostDto:
+      type: object
+      properties:
+        ledgerId:
+          type: [string, 'null']
+          format: uuid
+        ledgerName:
+          type: [string, 'null']
+        description:
+          type: [string, 'null']
+        calculationBasis:
+          type: [string, 'null']
+          enum: [FIXED_AMOUNT, PCT_OF_COMPONENT_COST, PER_UNIT_PRODUCED, null]
+        rateOrAmount:
+          type: [string, 'null']
+        amount:
+          type: [string, 'null']
 
     VoucherLineDetailDto:
       type: object
@@ -8156,6 +8508,13 @@ components:
           type: array
           items:
             $ref: '#/components/schemas/VoucherInventoryLineDto'
+        bomId:
+          type: [string, 'null']
+          format: uuid
+        manufacturingAdditionalCosts:
+          type: array
+          items:
+            $ref: '#/components/schemas/ManufacturingAdditionalCostDto'
 
     DayBookLineBreakupDto:
       type: object
@@ -8454,6 +8813,17 @@ components:
           type: [array, 'null']
           items:
             $ref: '#/components/schemas/BatchAllocationDto'
+        dueOnDate:
+          type: [string, 'null']
+          format: date
+        allowOverFulfillment:
+          type: [boolean, 'null']
+        physicalCountedQty:
+          type: [string, 'null']
+        bookQtyBefore:
+          type: [string, 'null']
+        varianceQty:
+          type: [string, 'null']
 
     UpsertUomRequest:
       type: object
@@ -8680,13 +9050,15 @@ components:
           type: boolean
         costingMethod:
           type: string
-          enum: [AVG_COST, FIFO, FIFO_PERPETUAL, LIFO_ANNUAL, LIFO_PERPETUAL, LAST_PURCHASE_COST, STD_COST, AT_ZERO_COST]
+          enum: [AVG_COST, AVG_COST_MONTHLY, FIFO, FIFO_ANNUAL, FIFO_PERPETUAL, LIFO, LIFO_ANNUAL, LIFO_PERPETUAL, LAST_PURCHASE_COST, STD_COST, STANDARD_COST, AT_ZERO_COST]
         marketValuationMethod:
           type: string
-          enum: [AVG_PRICE, LAST_SALE_PRICE, STD_PRICE, AT_ZERO_PRICE]
+          enum: [AVG_PRICE, LAST_SALE_PRICE, STD_PRICE, STD_SELLING_PRICE, AT_ZERO_PRICE, LOWER_OF_COST_OR_NRV, MARK_TO_MARKET, NONE]
         standardCost:
           type: [string, 'null']
         standardSellingPrice:
+          type: [string, 'null']
+        nrvUnitPrice:
           type: [string, 'null']
         openingQty:
           type: [string, 'null']
@@ -8749,6 +9121,10 @@ components:
           type: integer
         costingMethod:
           type: string
+        marketValuationMethod:
+          type: string
+        nrvUnitPrice:
+          type: [string, 'null']
         openingQty:
           type: string
         openingRate:
@@ -8975,11 +9351,29 @@ components:
           type: string
           format: date-time
 
+    PrecloseOrderRequest:
+      type: object
+      required: [precloseQty, reason]
+      properties:
+        precloseQty:
+          type: string
+        reason:
+          type: string
+        precloseDate:
+          type: [string, 'null']
+          format: date
+        versionNo:
+          type: [integer, 'null']
+          format: int64
+
     OpenOrderLineDto:
       type: object
-      required: [orderNo, orderDate, orderType, stockItemId, stockItemName, orderedQty, pendingQty, rate]
+      required: [orderNo, orderDate, orderType, stockItemId, stockItemName, uomSymbol, orderedQty, deliveredReceivedQty, billedQty, rejectedQty, pendingQty, status, rate, discountPct]
       properties:
         orderVoucherId:
+          type: string
+          format: uuid
+        orderAllocationId:
           type: string
           format: uuid
         orderNo:
@@ -8987,15 +9381,25 @@ components:
         orderDate:
           type: string
           format: date
+        dueDate:
+          type: [string, 'null']
+          format: date
         orderType:
           type: string
         partyLedgerId:
           type: [string, 'null']
           format: uuid
+        partyLedgerName:
+          type: [string, 'null']
         stockItemId:
           type: string
           format: uuid
         stockItemName:
+          type: string
+        uomId:
+          type: [string, 'null']
+          format: uuid
+        uomSymbol:
           type: string
         orderedQty:
           type: string
@@ -9003,14 +9407,213 @@ components:
           type: string
         billedQty:
           type: string
+        rejectedQty:
+          type: string
         pendingQty:
           type: string
         trackingNo:
           type: [string, 'null']
         status:
           type: string
+          enum: [OPEN, PARTIAL, FULFILLED, PRECLOSED]
         rate:
           type: string
+        discountPct:
+          type: string
+        preclosedQty:
+          type: string
+        precloseReason:
+          type: [string, 'null']
+        precloseDate:
+          type: [string, 'null']
+          format: date
+        preclosedAt:
+          type: [string, 'null']
+          format: date-time
+        preclosedBy:
+          type: [string, 'null']
+          format: uuid
+        pendingDeliverQty:
+          type: string
+        pendingBillQty:
+          type: string
+        overdueDays:
+          type: integer
+          format: int64
+        pendingValue:
+          type: string
+        versionNo:
+          type: [integer, 'null']
+          format: int64
+
+    PhysicalStockPreviewLineInput:
+      type: object
+      required: [stockItemId, physicalCountedQty]
+      properties:
+        stockItemId:
+          type: string
+          format: uuid
+        godownId:
+          type: [string, 'null']
+          format: uuid
+        batchName:
+          type: [string, 'null']
+        physicalCountedQty:
+          type: string
+
+    PhysicalStockPreviewRequest:
+      type: object
+      required: [lines]
+      properties:
+        asOfDate:
+          type: [string, 'null']
+          format: date
+        lines:
+          type: array
+          items:
+            $ref: '#/components/schemas/PhysicalStockPreviewLineInput'
+
+    PhysicalStockPreviewLineDto:
+      type: object
+      required: [stockItemId, stockItemName, uomSymbol, godownId, godownName, batchName, bookQtyBefore, physicalCountedQty, varianceQty, adjustmentDirection, effectiveDirection, valuationRate, unitCost, varianceValue]
+      properties:
+        stockItemId:
+          type: string
+          format: uuid
+        stockItemName:
+          type: string
+        uomSymbol:
+          type: string
+        godownId:
+          type: string
+          format: uuid
+        godownName:
+          type: string
+        batchName:
+          type: string
+        bookQtyBefore:
+          type: string
+        physicalCountedQty:
+          type: string
+        varianceQty:
+          type: string
+        adjustmentDirection:
+          type: string
+          enum: [INWARD, OUTWARD, NONE]
+        effectiveDirection:
+          type: string
+          enum: [INWARD, OUTWARD, NONE]
+        valuationRate:
+          type: string
+        unitCost:
+          type: string
+        varianceValue:
+          type: string
+
+    PhysicalStockPreviewResponse:
+      type: object
+      required: [asOfDate, lines, totalVarianceQty, totalVarianceValue]
+      properties:
+        asOfDate:
+          type: string
+          format: date
+        lines:
+          type: array
+          items:
+            $ref: '#/components/schemas/PhysicalStockPreviewLineDto'
+        totalVarianceQty:
+          type: string
+        totalVarianceValue:
+          type: string
+
+    BillsPendingRowDto:
+      type: object
+      required: [voucherId, allocationId, voucherDate, stockItemId, stockItemName, uomSymbol, deliveredQty, billedQty, rejectedQty, pendingQty, rate, pendingValue, category]
+      properties:
+        voucherId:
+          type: string
+          format: uuid
+        allocationId:
+          type: string
+          format: uuid
+        voucherDate:
+          type: string
+          format: date
+        voucherNumber:
+          type: [string, 'null']
+        trackingNo:
+          type: [string, 'null']
+        orderRefNo:
+          type: [string, 'null']
+        partyLedgerId:
+          type: [string, 'null']
+          format: uuid
+        partyName:
+          type: [string, 'null']
+        stockItemId:
+          type: string
+          format: uuid
+        stockItemName:
+          type: string
+        uomSymbol:
+          type: string
+        deliveredQty:
+          type: string
+        billedQty:
+          type: string
+        rejectedQty:
+          type: string
+        pendingQty:
+          type: string
+        rate:
+          type: string
+        pendingValue:
+          type: string
+        category:
+          type: string
+
+    BillsPendingReportDto:
+      type: object
+      required: [type, side, asOfDate, rows, goodsPendingRows, totalPendingQty, totalPendingValue]
+      properties:
+        type:
+          type: string
+          enum: [SALES_BILLS_TO_MAKE, PURCHASE_BILLS_TO_RECEIVE]
+        side:
+          type: string
+          enum: [SALES, PURCHASE]
+        asOfDate:
+          type: string
+          format: date
+        rows:
+          type: array
+          items:
+            $ref: '#/components/schemas/BillsPendingRowDto'
+        goodsPendingRows:
+          type: array
+          items:
+            $ref: '#/components/schemas/BillsPendingRowDto'
+        totalPendingQty:
+          type: string
+        totalPendingValue:
+          type: string
+
+    ManufacturingAdditionalCostInput:
+      type: object
+      properties:
+        ledgerId:
+          type: [string, 'null']
+          format: uuid
+        description:
+          type: [string, 'null']
+        calculationBasis:
+          type: [string, 'null']
+        rateOrAmount:
+          type: [string, 'null']
+        pct:
+          type: [string, 'null']
+        amount:
+          type: [string, 'null']
 
     ManufacturingPreviewRequest:
       type: object
@@ -9018,6 +9621,9 @@ components:
       properties:
         bomId:
           type: string
+          format: uuid
+        finishedStockItemId:
+          type: [string, 'null']
           format: uuid
         finishedQty:
           type: string
@@ -9027,10 +9633,75 @@ components:
         asOfDate:
           type: [string, 'null']
           format: date
+        additionalCosts:
+          type: [array, 'null']
+          items:
+            $ref: '#/components/schemas/ManufacturingAdditionalCostInput'
+
+    ManufacturingPreviewLineDto:
+      type: object
+      required: [lineNo, stockItemId, componentItemId, stockItemName, componentType, movementDirection, uomSymbol, requiredQty, quantity, unitRate, rate, amount, costAllocationPct]
+      properties:
+        lineNo:
+          type: integer
+        stockItemId:
+          type: string
+          format: uuid
+        componentItemId:
+          type: string
+          format: uuid
+        stockItemName:
+          type: string
+        componentType:
+          type: string
+        movementDirection:
+          type: string
+        godownId:
+          type: [string, 'null']
+          format: uuid
+        uomId:
+          type: [string, 'null']
+          format: uuid
+        uomSymbol:
+          type: string
+        requiredQty:
+          type: string
+        quantity:
+          type: string
+        unitRate:
+          type: string
+        rate:
+          type: string
+        amount:
+          type: string
+        costAllocationPct:
+          type: string
+
+    ManufacturingAdditionalCostLineDto:
+      type: object
+      required: [type, calculationBasis, rateOrAmount, amount, computedAmount]
+      properties:
+        ledgerId:
+          type: [string, 'null']
+          format: uuid
+        ledgerName:
+          type: [string, 'null']
+        description:
+          type: [string, 'null']
+        type:
+          type: string
+        calculationBasis:
+          type: string
+        rateOrAmount:
+          type: string
+        amount:
+          type: string
+        computedAmount:
+          type: string
 
     ManufacturingPreviewResponse:
       type: object
-      required: [bomId, bomName, finishedStockItemId, finishedQty, componentTotalCost, totalManufacturingCost, effectiveUnitRate]
+      required: [bomId, bomName, finishedStockItemId, finishedStockItemName, finishedUomSymbol, manufacturedQty, finishedQty, components, coProductsAndScrap, additionalCostLines, componentTotalCost, scrapDeductionTotal, additionalCostTotal, totalManufacturingCost, finishedTotalCost, effectiveUnitRate, finishedUnitCost]
       properties:
         bomId:
           type: string
@@ -9040,8 +9711,26 @@ components:
         finishedStockItemId:
           type: string
           format: uuid
+        finishedStockItemName:
+          type: string
+        finishedUomSymbol:
+          type: string
+        manufacturedQty:
+          type: string
         finishedQty:
           type: string
+        components:
+          type: array
+          items:
+            $ref: '#/components/schemas/ManufacturingPreviewLineDto'
+        coProductsAndScrap:
+          type: array
+          items:
+            $ref: '#/components/schemas/ManufacturingPreviewLineDto'
+        additionalCostLines:
+          type: array
+          items:
+            $ref: '#/components/schemas/ManufacturingAdditionalCostLineDto'
         componentTotalCost:
           type: string
         scrapDeductionTotal:
@@ -9050,12 +9739,109 @@ components:
           type: string
         totalManufacturingCost:
           type: string
+        finishedTotalCost:
+          type: string
         effectiveUnitRate:
+          type: string
+        finishedUnitCost:
+          type: string
+
+    StockSummaryItemDto:
+      type: object
+      required: [stockItemId, stockItemName, uomSymbol, costingMethod, openingQty, openingRate, openingValue, inwardQty, inwardValue, outwardQty, outwardValue, closingQty, closingRate, closingValue, consumptionValue, grossProfit, grossProfitPct, negativeStock]
+      properties:
+        stockItemId:
+          type: string
+          format: uuid
+        stockItemName:
+          type: string
+        stockGroupId:
+          type: [string, 'null']
+          format: uuid
+        stockGroupName:
+          type: [string, 'null']
+        hsnSacCode:
+          type: [string, 'null']
+        uomSymbol:
+          type: string
+        costingMethod:
+          type: string
+        openingQty:
+          type: string
+        openingRate:
+          type: string
+        openingValue:
+          type: string
+        inwardQty:
+          type: string
+        inwardValue:
+          type: string
+        outwardQty:
+          type: string
+        outwardValue:
+          type: string
+        closingQty:
+          type: string
+        closingRate:
+          type: string
+        closingValue:
+          type: string
+        consumptionValue:
+          type: string
+        grossProfit:
+          type: string
+        grossProfitPct:
+          type: string
+        stockCategoryId:
+          type: [string, 'null']
+          format: uuid
+        stockCategoryName:
+          type: [string, 'null']
+        marketValuationMethod:
+          type: [string, 'null']
+        nrvUnitPrice:
+          type: [string, 'null']
+        marketRate:
+          type: [string, 'null']
+        marketValue:
+          type: [string, 'null']
+        negativeStock:
+          type: boolean
+        isNegativeStock:
+          type: boolean
+
+    StockSummaryGroupNodeDto:
+      type: object
+      required: [stockGroupId, stockGroupName, openingValue, inwardValue, outwardValue, closingValue, consumptionValue, grossProfit, grossProfitPct]
+      properties:
+        stockGroupId:
+          type: string
+          format: uuid
+        stockGroupName:
+          type: string
+        parentStockGroupId:
+          type: [string, 'null']
+          format: uuid
+        closingQty:
+          type: [string, 'null']
+        openingValue:
+          type: string
+        inwardValue:
+          type: string
+        outwardValue:
+          type: string
+        closingValue:
+          type: string
+        consumptionValue:
+          type: string
+        grossProfit:
+          type: string
+        grossProfitPct:
           type: string
 
     StockSummaryReportDto:
       type: object
-      required: [groups, items, totalOpeningValue, totalInwardValue, totalOutwardValue, totalClosingQty, totalClosingValue]
+      required: [groups, items, totalOpeningValue, totalInwardValue, totalOutwardValue, totalClosingQty, totalClosingValue, totalConsumptionValue, totalGrossProfit, totalGrossProfitPct]
       properties:
         fromDate:
           type: [string, 'null']
@@ -9063,14 +9849,554 @@ components:
         toDate:
           type: [string, 'null']
           format: date
+        valuationMethodOverride:
+          type: [string, 'null']
         groups:
           type: array
           items:
-            type: object
+            $ref: '#/components/schemas/StockSummaryGroupNodeDto'
         items:
           type: array
           items:
-            type: object
+            $ref: '#/components/schemas/StockSummaryItemDto'
+        totalOpeningValue:
+          type: string
+        totalInwardValue:
+          type: string
+        totalOutwardValue:
+          type: string
+        totalClosingQty:
+          type: string
+        totalClosingValue:
+          type: string
+        totalConsumptionValue:
+          type: string
+        totalGrossProfit:
+          type: string
+        totalGrossProfitPct:
+          type: string
+        includeOptional:
+          type: boolean
+        includeZero:
+          type: boolean
+        showProfit:
+          type: boolean
+        groupBy:
+          type: string
+
+    StockItemMonthlyBucketDto:
+      type: object
+      required: [yearMonth, monthLabel, periodFrom, periodTo, voucherCount, openingQty, openingRate, openingValue, inwardQty, inwardValue, outwardQty, outwardValue, closingQty, closingRate, closingValue]
+      properties:
+        yearMonth:
+          type: string
+        monthLabel:
+          type: string
+        periodFrom:
+          type: string
+          format: date
+        periodTo:
+          type: string
+          format: date
+        voucherCount:
+          type: integer
+          format: int64
+        openingQty:
+          type: string
+        openingRate:
+          type: string
+        openingValue:
+          type: string
+        inwardQty:
+          type: string
+        inwardValue:
+          type: string
+        outwardQty:
+          type: string
+        outwardValue:
+          type: string
+        closingQty:
+          type: string
+        closingRate:
+          type: string
+        closingValue:
+          type: string
+
+    StockItemMonthlyReportDto:
+      type: object
+      required: [stockItemId, stockItemName, uomSymbol, costingMethod, fromDate, toDate, openingQty, openingRate, openingValue, totalInwardQty, totalInwardValue, totalOutwardQty, totalOutwardValue, closingQty, closingRate, closingValue, months]
+      properties:
+        stockItemId:
+          type: string
+          format: uuid
+        stockItemName:
+          type: string
+        uomSymbol:
+          type: string
+        costingMethod:
+          type: string
+        godownId:
+          type: [string, 'null']
+          format: uuid
+        fromDate:
+          type: string
+          format: date
+        toDate:
+          type: string
+          format: date
+        openingQty:
+          type: string
+        openingRate:
+          type: string
+        openingValue:
+          type: string
+        totalInwardQty:
+          type: string
+        totalInwardValue:
+          type: string
+        totalOutwardQty:
+          type: string
+        totalOutwardValue:
+          type: string
+        closingQty:
+          type: string
+        closingRate:
+          type: string
+        closingValue:
+          type: string
+        months:
+          type: array
+          items:
+            $ref: '#/components/schemas/StockItemMonthlyBucketDto'
+
+    GodownSummaryRowDto:
+      type: object
+      required: [godownId, godownName, stockItemId, stockItemName, uomSymbol, closingQty, closingRate, closingValue]
+      properties:
+        godownId:
+          type: string
+          format: uuid
+        godownName:
+          type: string
+        stockItemId:
+          type: string
+          format: uuid
+        stockItemName:
+          type: string
+        uomSymbol:
+          type: string
+        closingQty:
+          type: string
+        closingRate:
+          type: string
+        closingValue:
+          type: string
+        parentGodownId:
+          type: [string, 'null']
+          format: uuid
+        depthLevel:
+          type: integer
+        openingQty:
+          type: string
+        openingValue:
+          type: string
+        inwardQty:
+          type: string
+        inwardValue:
+          type: string
+        outwardQty:
+          type: string
+        outwardValue:
+          type: string
+
+    GodownHierarchyNodeDto:
+      type: object
+      required: [godownId, godownName, depthLevel, allowStorageOfMaterials, openingQty, openingValue, inwardQty, inwardValue, outwardQty, outwardValue, closingQty, closingValue, children]
+      properties:
+        godownId:
+          type: string
+          format: uuid
+        godownName:
+          type: string
+        parentGodownId:
+          type: [string, 'null']
+          format: uuid
+        depthLevel:
+          type: integer
+        allowStorageOfMaterials:
+          type: boolean
+        openingQty:
+          type: string
+        openingValue:
+          type: string
+        inwardQty:
+          type: string
+        inwardValue:
+          type: string
+        outwardQty:
+          type: string
+        outwardValue:
+          type: string
+        closingQty:
+          type: string
+        closingValue:
+          type: string
+        children:
+          type: array
+          items:
+            $ref: '#/components/schemas/GodownHierarchyNodeDto'
+
+    GodownSummaryReportDto:
+      type: object
+      required: [rows, totalClosingValue, godowns, totalOpeningValue, totalInwardValue, totalOutwardValue]
+      properties:
+        asOfDate:
+          type: [string, 'null']
+          format: date
+        fromDate:
+          type: [string, 'null']
+          format: date
+        rows:
+          type: array
+          items:
+            $ref: '#/components/schemas/GodownSummaryRowDto'
+        godowns:
+          type: array
+          items:
+            $ref: '#/components/schemas/GodownHierarchyNodeDto'
+        totalOpeningValue:
+          type: string
+        totalInwardValue:
+          type: string
+        totalOutwardValue:
+          type: string
+        totalClosingValue:
+          type: string
+
+    MovementAnalysisVoucherRowDto:
+      type: object
+      required: [voucherId, voucherDate, voucherTypeName, voucherNumber, particulars, movementDirection, quantity, rate, value]
+      properties:
+        voucherId:
+          type: string
+          format: uuid
+        voucherDate:
+          type: string
+          format: date
+        voucherTypeName:
+          type: string
+        voucherNumber:
+          type: string
+        particulars:
+          type: string
+        movementDirection:
+          type: string
+        quantity:
+          type: string
+        rate:
+          type: string
+        value:
+          type: string
+        stockItemId:
+          type: [string, 'null']
+          format: uuid
+        stockItemName:
+          type: [string, 'null']
+
+    MovementAnalysisGroupRowDto:
+      type: object
+      required: [groupKeyName, groupKind, inwardQty, inwardEffectiveRate, inwardValue, outwardQty, outwardEffectiveRate, outwardValue, voucherCount]
+      properties:
+        groupKeyId:
+          type: [string, 'null']
+          format: uuid
+        groupKeyName:
+          type: string
+        groupKind:
+          type: string
+        uomSymbol:
+          type: string
+        inwardQty:
+          type: string
+        inwardEffectiveRate:
+          type: string
+        inwardValue:
+          type: string
+        outwardQty:
+          type: string
+        outwardEffectiveRate:
+          type: string
+        outwardValue:
+          type: string
+        voucherCount:
+          type: integer
+
+    MovementAnalysisReportDto:
+      type: object
+      required: [stockItemName, uomSymbol, inwardQty, inwardValue, outwardQty, outwardValue, movements, groupBy, groupedRows]
+      properties:
+        stockItemId:
+          type: [string, 'null']
+          format: uuid
+        stockItemName:
+          type: string
+        uomSymbol:
+          type: string
+        fromDate:
+          type: [string, 'null']
+          format: date
+        toDate:
+          type: [string, 'null']
+          format: date
+        inwardQty:
+          type: string
+        inwardValue:
+          type: string
+        outwardQty:
+          type: string
+        outwardValue:
+          type: string
+        groupBy:
+          type: string
+        inwardEffectiveRate:
+          type: string
+        outwardEffectiveRate:
+          type: string
+        movements:
+          type: array
+          items:
+            $ref: '#/components/schemas/MovementAnalysisVoucherRowDto'
+        groupedRows:
+          type: array
+          items:
+            $ref: '#/components/schemas/MovementAnalysisGroupRowDto'
+
+    BatchAgeingRowDto:
+      type: object
+      required: [batchId, stockItemId, stockItemName, godownId, godownName, batchName, closingQty, closingValue, isExpired, expiryStatus]
+      properties:
+        batchId:
+          type: string
+          format: uuid
+        stockItemId:
+          type: string
+          format: uuid
+        stockItemName:
+          type: string
+        godownId:
+          type: string
+          format: uuid
+        godownName:
+          type: string
+        batchName:
+          type: string
+        mfgDate:
+          type: [string, 'null']
+          format: date
+        expiryDate:
+          type: [string, 'null']
+          format: date
+        closingQty:
+          type: string
+        closingValue:
+          type: string
+        daysToExpiry:
+          type: [integer, 'null']
+          format: int64
+        isExpired:
+          type: boolean
+        expiryStatus:
+          type: string
+          enum: [EXPIRED, EXPIRING_SOON, FRESH, NO_EXPIRY]
+
+    BatchAgeingReportDto:
+      type: object
+      required: [asOfDate, batches, expiryThresholdDays, expiredCount, expiringSoonCount, freshCount, noExpiryCount]
+      properties:
+        asOfDate:
+          type: string
+          format: date
+        expiryThresholdDays:
+          type: integer
+        expiredCount:
+          type: integer
+        expiringSoonCount:
+          type: integer
+        freshCount:
+          type: integer
+        noExpiryCount:
+          type: integer
+        batches:
+          type: array
+          items:
+            $ref: '#/components/schemas/BatchAgeingRowDto'
+
+    InventoryRegisterMonthRowDto:
+      type: object
+      required: [yearMonth, monthLabel, periodFrom, periodTo, voucherCount, inwardQty, inwardValue, outwardQty, outwardValue]
+      properties:
+        yearMonth:
+          type: string
+        monthLabel:
+          type: string
+        periodFrom:
+          type: string
+          format: date
+        periodTo:
+          type: string
+          format: date
+        voucherCount:
+          type: integer
+          format: int64
+        inwardQty:
+          type: string
+        inwardValue:
+          type: string
+        outwardQty:
+          type: string
+        outwardValue:
+          type: string
+
+    InventoryRegisterVoucherRowDto:
+      type: object
+      required: [voucherId, voucherDate, voucherTypeName, voucherCategory, inwardQty, inwardValue, outwardQty, outwardValue, status]
+      properties:
+        voucherId:
+          type: string
+          format: uuid
+        voucherDate:
+          type: string
+          format: date
+        voucherTypeName:
+          type: string
+        voucherCategory:
+          type: string
+        persistedView:
+          type: [string, 'null']
+        voucherNumber:
+          type: [string, 'null']
+        partyName:
+          type: [string, 'null']
+        stockItemName:
+          type: [string, 'null']
+        godownName:
+          type: [string, 'null']
+        batchName:
+          type: [string, 'null']
+        trackingNo:
+          type: [string, 'null']
+        inwardQty:
+          type: string
+        inwardValue:
+          type: string
+        outwardQty:
+          type: string
+        outwardValue:
+          type: string
+        bookQtyBefore:
+          type: [string, 'null']
+        physicalCountedQty:
+          type: [string, 'null']
+        varianceQty:
+          type: [string, 'null']
+        varianceValue:
+          type: [string, 'null']
+        status:
+          type: string
+        narration:
+          type: [string, 'null']
+
+    InventoryRegisterReportDto:
+      type: object
+      required: [registerType, title, voucherCount, totalInwardQty, totalInwardValue, totalOutwardQty, totalOutwardValue, totalVarianceQty, totalVarianceValue, monthlySummary, vouchers]
+      properties:
+        registerType:
+          type: string
+          enum: [STOCK_TRANSFERS, PHYSICAL_STOCK, DELIVERY_NOTES, RECEIPT_NOTES]
+        title:
+          type: string
+        fromDate:
+          type: [string, 'null']
+          format: date
+        toDate:
+          type: [string, 'null']
+          format: date
+        voucherCount:
+          type: integer
+        totalInwardQty:
+          type: string
+        totalInwardValue:
+          type: string
+        totalOutwardQty:
+          type: string
+        totalOutwardValue:
+          type: string
+        totalVarianceQty:
+          type: string
+        totalVarianceValue:
+          type: string
+        monthlySummary:
+          type: array
+          items:
+            $ref: '#/components/schemas/InventoryRegisterMonthRowDto'
+        vouchers:
+          type: array
+          items:
+            $ref: '#/components/schemas/InventoryRegisterVoucherRowDto'
+
+    StockCategorySummaryRowDto:
+      type: object
+      required: [stockCategoryName, depthLevel, itemCount, openingQty, openingValue, inwardQty, inwardValue, outwardQty, outwardValue, closingQty, closingValue]
+      properties:
+        stockCategoryId:
+          type: [string, 'null']
+          format: uuid
+        stockCategoryName:
+          type: string
+        parentStockCategoryId:
+          type: [string, 'null']
+          format: uuid
+        depthLevel:
+          type: integer
+        itemCount:
+          type: integer
+        openingQty:
+          type: string
+        openingValue:
+          type: string
+        inwardQty:
+          type: string
+        inwardValue:
+          type: string
+        outwardQty:
+          type: string
+        outwardValue:
+          type: string
+        closingQty:
+          type: string
+        closingValue:
+          type: string
+
+    StockCategorySummaryReportDto:
+      type: object
+      required: [categories, items, totalOpeningValue, totalInwardValue, totalOutwardValue, totalClosingQty, totalClosingValue]
+      properties:
+        fromDate:
+          type: [string, 'null']
+          format: date
+        toDate:
+          type: [string, 'null']
+          format: date
+        valuationMethodOverride:
+          type: [string, 'null']
+        categories:
+          type: array
+          items:
+            $ref: '#/components/schemas/StockCategorySummaryRowDto'
+        items:
+          type: array
+          items:
+            $ref: '#/components/schemas/StockSummaryItemDto'
         totalOpeningValue:
           type: string
         totalInwardValue:
@@ -9082,30 +10408,266 @@ components:
         totalClosingValue:
           type: string
 
-    GodownSummaryReportDto:
+    BomCostEstimationRowDto:
       type: object
-      required: [rows, totalClosingValue]
+      required: [bomId, bomName, stockItemId, stockItemName, uomSymbol, unitOfManufacture, estimatedQty, componentTotalCost, additionalCostTotal, scrapDeductionTotal, effectiveTotalCost, effectiveUnitCost, components, coProductsAndScrap, additionalCostLines]
       properties:
-        asOfDate:
+        bomId:
+          type: string
+          format: uuid
+        bomName:
+          type: string
+        stockItemId:
+          type: string
+          format: uuid
+        stockItemName:
+          type: string
+        stockGroupId:
           type: [string, 'null']
-          format: date
-        rows:
+          format: uuid
+        stockGroupName:
+          type: [string, 'null']
+        uomSymbol:
+          type: string
+        unitOfManufacture:
+          type: string
+        estimatedQty:
+          type: string
+        componentTotalCost:
+          type: string
+        additionalCostTotal:
+          type: string
+        scrapDeductionTotal:
+          type: string
+        effectiveTotalCost:
+          type: string
+        effectiveUnitCost:
+          type: string
+        standardSellingPrice:
+          type: [string, 'null']
+        estimatedMarginAmount:
+          type: [string, 'null']
+        estimatedMarginPct:
+          type: [string, 'null']
+        components:
           type: array
           items:
-            type: object
-        totalClosingValue:
+            $ref: '#/components/schemas/ManufacturingPreviewLineDto'
+        coProductsAndScrap:
+          type: array
+          items:
+            $ref: '#/components/schemas/ManufacturingPreviewLineDto'
+        additionalCostLines:
+          type: array
+          items:
+            $ref: '#/components/schemas/ManufacturingAdditionalCostLineDto'
+
+    BomCostEstimationReportDto:
+      type: object
+      required: [asOfDate, estimations]
+      properties:
+        asOfDate:
+          type: string
+          format: date
+        estimations:
+          type: array
+          items:
+            $ref: '#/components/schemas/BomCostEstimationRowDto'
+
+    StockQueryLastPartyTxDto:
+      type: object
+      required: [voucherId, voucherDate, voucherTypeName, partyName, quantity, uomSymbol, rate, discountPct, amount]
+      properties:
+        voucherId:
+          type: string
+          format: uuid
+        voucherDate:
+          type: string
+          format: date
+        voucherTypeName:
+          type: string
+        voucherNumber:
+          type: [string, 'null']
+        partyLedgerId:
+          type: [string, 'null']
+          format: uuid
+        partyName:
+          type: string
+        quantity:
+          type: string
+        uomSymbol:
+          type: string
+        rate:
+          type: string
+        discountPct:
+          type: string
+        amount:
           type: string
 
-    MovementAnalysisReportDto:
+    StockQueryGodownBatchRowDto:
       type: object
-      required: [stockItemId, stockItemName, uomSymbol, inwardQty, inwardValue, outwardQty, outwardValue, movements]
+      required: [godownId, godownName, expired, closingQty, closingRate, closingValue]
+      properties:
+        godownId:
+          type: string
+          format: uuid
+        godownName:
+          type: string
+        batchId:
+          type: [string, 'null']
+          format: uuid
+        batchName:
+          type: [string, 'null']
+        mfgDate:
+          type: [string, 'null']
+          format: date
+        expiryDate:
+          type: [string, 'null']
+          format: date
+        expired:
+          type: boolean
+        closingQty:
+          type: string
+        closingRate:
+          type: string
+        closingValue:
+          type: string
+
+    StockQueryMovementRowDto:
+      type: object
+      required: [voucherId, voucherDate, voucherTypeName, voucherNumber, particulars, movementDirection, quantity, rate, value]
+      properties:
+        voucherId:
+          type: string
+          format: uuid
+        voucherDate:
+          type: string
+          format: date
+        voucherTypeName:
+          type: string
+        voucherNumber:
+          type: string
+        particulars:
+          type: string
+        movementDirection:
+          type: string
+        quantity:
+          type: string
+        rate:
+          type: string
+        value:
+          type: string
+
+    StockQueryPendingOrderRowDto:
+      type: object
+      required: [orderVoucherId, orderAllocationId, orderNo, orderType, orderedQty, pendingQty, rate, pendingValue, status]
+      properties:
+        orderVoucherId:
+          type: string
+          format: uuid
+        orderAllocationId:
+          type: string
+          format: uuid
+        orderNo:
+          type: string
+        orderDate:
+          type: [string, 'null']
+          format: date
+        dueDate:
+          type: [string, 'null']
+          format: date
+        orderType:
+          type: string
+        partyLedgerId:
+          type: [string, 'null']
+          format: uuid
+        partyName:
+          type: [string, 'null']
+        orderedQty:
+          type: string
+        pendingQty:
+          type: string
+        rate:
+          type: string
+        pendingValue:
+          type: string
+        status:
+          type: string
+
+    StockQueryAlternativeItemDto:
+      type: object
+      required: [stockItemId, stockItemName, uomSymbol, closingQty, closingRate, closingValue]
       properties:
         stockItemId:
           type: string
           format: uuid
         stockItemName:
           type: string
+        aliasCode:
+          type: [string, 'null']
+        partNo:
+          type: [string, 'null']
         uomSymbol:
+          type: string
+        closingQty:
+          type: string
+        closingRate:
+          type: string
+        closingValue:
+          type: string
+        standardSellingPrice:
+          type: [string, 'null']
+
+    StockQueryReportDto:
+      type: object
+      required: [stockItemId, stockItemName, uomSymbol, costingMethod, fromDate, toDate, openingQty, openingRate, openingValue, inwardQty, inwardValue, outwardQty, outwardValue, closingQty, closingRate, closingValue, godownBatchBreakup, movements, pendingSalesOrderQty, pendingPurchaseOrderQty, availableToPromiseQty, pendingSalesOrders, pendingPurchaseOrders, sameCategoryAlternatives, godownBreakup, batchBreakup]
+      properties:
+        stockItemId:
+          type: string
+          format: uuid
+        stockItemName:
+          type: string
+        aliasCode:
+          type: [string, 'null']
+        partNo:
+          type: [string, 'null']
+        stockGroupId:
+          type: [string, 'null']
+          format: uuid
+        stockGroupName:
+          type: [string, 'null']
+        stockCategoryId:
+          type: [string, 'null']
+          format: uuid
+        stockCategoryName:
+          type: [string, 'null']
+        uomSymbol:
+          type: string
+        costingMethod:
+          type: string
+        marketValuationMethod:
+          type: [string, 'null']
+        nrvUnitPrice:
+          type: [string, 'null']
+        hsnSacCode:
+          type: [string, 'null']
+        gstRatePct:
+          type: [string, 'null']
+        standardCost:
+          type: [string, 'null']
+        standardSellingPrice:
+          type: [string, 'null']
+        fromDate:
+          type: string
+          format: date
+        toDate:
+          type: string
+          format: date
+        openingQty:
+          type: string
+        openingRate:
+          type: string
+        openingValue:
           type: string
         inwardQty:
           type: string
@@ -9115,22 +10677,81 @@ components:
           type: string
         outwardValue:
           type: string
+        closingQty:
+          type: string
+        closingRate:
+          type: string
+        closingValue:
+          type: string
+        lastPurchaseDate:
+          type: [string, 'null']
+          format: date
+        lastPurchaseParty:
+          type: [string, 'null']
+        lastPurchaseQty:
+          type: [string, 'null']
+        lastPurchaseRate:
+          type: [string, 'null']
+        lastSalesDate:
+          type: [string, 'null']
+          format: date
+        lastSalesParty:
+          type: [string, 'null']
+        lastSalesQty:
+          type: [string, 'null']
+        lastSalesRate:
+          type: [string, 'null']
+        lastSaleDate:
+          type: [string, 'null']
+          format: date
+        lastSaleParty:
+          type: [string, 'null']
+        lastSaleQty:
+          type: [string, 'null']
+        lastSaleRate:
+          type: [string, 'null']
+        lastPurchase:
+          oneOf:
+            - $ref: '#/components/schemas/StockQueryLastPartyTxDto'
+            - type: 'null'
+        lastSale:
+          oneOf:
+            - $ref: '#/components/schemas/StockQueryLastPartyTxDto'
+            - type: 'null'
+        pendingSalesOrderQty:
+          type: string
+        pendingPurchaseOrderQty:
+          type: string
+        availableToPromiseQty:
+          type: string
+        pendingSalesOrders:
+          type: array
+          items:
+            $ref: '#/components/schemas/StockQueryPendingOrderRowDto'
+        pendingPurchaseOrders:
+          type: array
+          items:
+            $ref: '#/components/schemas/StockQueryPendingOrderRowDto'
+        sameCategoryAlternatives:
+          type: array
+          items:
+            $ref: '#/components/schemas/StockQueryAlternativeItemDto'
+        godownBreakup:
+          type: array
+          items:
+            $ref: '#/components/schemas/StockQueryGodownBatchRowDto'
+        batchBreakup:
+          type: array
+          items:
+            $ref: '#/components/schemas/StockQueryGodownBatchRowDto'
+        godownBatchBreakup:
+          type: array
+          items:
+            $ref: '#/components/schemas/StockQueryGodownBatchRowDto'
         movements:
           type: array
           items:
-            type: object
-
-    BatchAgeingReportDto:
-      type: object
-      required: [asOfDate, batches]
-      properties:
-        asOfDate:
-          type: string
-          format: date
-        batches:
-          type: array
-          items:
-            type: object
+            $ref: '#/components/schemas/StockQueryMovementRowDto'
 
     StatutoryRulePackDto:
       type: object

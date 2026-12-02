@@ -7,8 +7,10 @@ import com.raster.moneycraft.desktop.client.dto.AccountBookReportDto;
 import com.raster.moneycraft.desktop.client.dto.ApproveVoucherCommand;
 import com.raster.moneycraft.desktop.client.dto.BalanceSheetReportDto;
 import com.raster.moneycraft.desktop.client.dto.CursorPageDto;
+import com.raster.moneycraft.desktop.client.dto.MasterDtos;
 import com.raster.moneycraft.desktop.client.dto.ProfitAndLossReportDto;
 import com.raster.moneycraft.desktop.client.dto.RejectVoucherCommand;
+import com.raster.moneycraft.desktop.client.dto.SupplyChainDtos;
 import com.raster.moneycraft.desktop.client.dto.VoucherSummaryDto;
 import com.raster.moneycraft.desktop.keyboard.StateTokenRole;
 import java.awt.BorderLayout;
@@ -17,13 +19,17 @@ import java.awt.event.KeyAdapter;
 import java.awt.event.KeyEvent;
 import java.math.BigDecimal;
 import java.time.LocalDate;
+import java.util.ArrayDeque;
 import java.util.ArrayList;
+import java.util.Deque;
 import java.util.LinkedHashMap;
+import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
 import java.util.Objects;
 import java.util.Optional;
+import java.util.Set;
 import java.util.UUID;
 import java.util.concurrent.CompletableFuture;
 import java.util.function.BiConsumer;
@@ -90,6 +96,44 @@ public final class ReportsWorkbenchPanel extends JPanel {
     private final List<VoucherSummaryDto> approvalQueueVisibleVouchers = new ArrayList<>();
     private final List<UUID> rowVoucherIds = new ArrayList<>();
 
+    // Wave 4 Inventory Books & Statements state (GAP-W4-SWG-001, GAP-W4-SWG-005)
+    private final JPanel inventoryToolbar;
+    private final JComboBox<String> movementPivotCombo;
+    private final JComboBox<String> batchBucketCombo;
+    private final JComboBox<String> inventoryItemPickerCombo;
+    private final JComboBox<String> inventoryGroupPickerCombo;
+    private final JLabel inventoryDrillBreadcrumbLabel;
+
+    private final List<MasterDtos.StockItemDto> cachedStockItems = new ArrayList<>();
+    private final List<MasterDtos.StockGroupDto> cachedStockGroups = new ArrayList<>();
+    private final Deque<InventoryReportRenderer.DrillFrame> drillStack = new ArrayDeque<>();
+    private final List<InventoryReportRenderer.RenderedRow> fullRenderedRows = new ArrayList<>();
+    private final List<InventoryReportRenderer.RenderedRow> visibleRenderedRows = new ArrayList<>();
+    private final Set<String> selectedRowKeys = new LinkedHashSet<>();
+    private final Deque<Set<String>> hiddenRowBatches = new ArrayDeque<>();
+    private final List<ComparativeColumnDialog.ColumnSpec> comparativeColumns = new ArrayList<>();
+    private final Map<Integer, SupplyChainDtos.StockSummaryReportDto> comparativeStockSummaries = new LinkedHashMap<>();
+
+    private String[] activeRenderedHeaders = new String[0];
+    private boolean activeHasGrandTotalFooter;
+    private ReportBasisOfValuesDialog.BasisConfig basisConfig = ReportBasisOfValuesDialog.BasisConfig.defaults();
+    private boolean inventoryDetailedMode;
+    private boolean inventoryItemWiseMode;
+    private boolean orderAgeWiseMode;
+    private UUID scopedStockGroupId;
+    private UUID scopedStockItemId;
+    private UUID scopedGodownId;
+    private LocalDate drillPeriodFrom;
+    private LocalDate drillPeriodTo;
+    private SupplyChainDtos.StockSummaryReportDto lastStockSummary;
+    private SupplyChainDtos.GodownSummaryReportDto lastGodownSummary;
+    private SupplyChainDtos.BatchAgeingReportDto lastBatchAgeing;
+    private List<SupplyChainDtos.OpenOrderLineDto> lastOpenOrders = List.of();
+    private SupplyChainDtos.StockCategorySummaryReportDto lastStockCategorySummary;
+    private SupplyChainDtos.BomCostEstimationReportDto lastBomCostEstimation;
+    private SupplyChainDtos.StockQuery360ReportDto lastStockQuery360;
+    private boolean syncingInventoryPickers;
+
     private String currentRoute = "REPORT:BALANCE_SHEET";
     private String editLogEntityType;
     private UUID editLogEntityId;
@@ -97,6 +141,10 @@ public final class ReportsWorkbenchPanel extends JPanel {
     private BiConsumer<UUID, String> onOpenVoucherEditLog;
     private BiConsumer<VoucherSummaryDto, Boolean> onRequestApprovalModal;
     private Consumer<VoucherSummaryDto> onRequestRejectModal;
+    private Consumer<SupplyChainDtos.OpenOrderLineDto> onRequestPrecloseOrderModal;
+    private Runnable onRequestBasisOfValuesModal;
+    private Runnable onRequestAddColumnModal;
+    private Consumer<UUID> onRequestStockQueryJump;
 
     public ReportsWorkbenchPanel(
         BrandSwingTheme theme,
@@ -154,10 +202,108 @@ public final class ReportsWorkbenchPanel extends JPanel {
         this.approvalQueueToolbar.add(rejectVoucherButton);
         this.approvalQueueToolbar.setVisible(false);
 
+        this.movementPivotCombo = new JComboBox<>(new String[]{"ITEM", "STOCK_GROUP", "PARTY", "TRANSFER"});
+        this.movementPivotCombo.setFont(theme.bodyFont(12));
+        this.movementPivotCombo.addActionListener(e -> {
+            if (!syncingInventoryPickers && "INV_BOOK:MOVEMENT_ANALYSIS".equals(currentRoute)) {
+                loadRouteFromServerIfConnected(currentRoute, null);
+            }
+        });
+
+        this.batchBucketCombo = new JComboBox<>(new String[]{"ALL", "EXPIRED", "EXPIRING_SOON", "FRESH", "NO_EXPIRY"});
+        this.batchBucketCombo.setFont(theme.bodyFont(12));
+        this.batchBucketCombo.addActionListener(e -> {
+            if (!syncingInventoryPickers && "INV_BOOK:BATCH_AGEING".equals(currentRoute) && lastBatchAgeing != null) {
+                applyRenderedTable(InventoryReportRenderer.renderBatchAgeing(
+                    lastBatchAgeing,
+                    String.valueOf(batchBucketCombo.getSelectedItem()),
+                    columnHeadersForRoute("INV_BOOK:BATCH_AGEING")
+                ));
+            }
+        });
+
+        this.inventoryItemPickerCombo = new JComboBox<>();
+        this.inventoryItemPickerCombo.setFont(theme.bodyFont(12));
+        this.inventoryItemPickerCombo.addItem("-- All / Pick Stock Item [F4] --");
+        this.inventoryItemPickerCombo.addActionListener(e -> {
+            if (!syncingInventoryPickers) {
+                int idx = inventoryItemPickerCombo.getSelectedIndex();
+                this.scopedStockItemId = (idx > 0 && idx - 1 < cachedStockItems.size())
+                    ? cachedStockItems.get(idx - 1).id()
+                    : null;
+                if (isInventoryRoute(currentRoute)) {
+                    loadRouteFromServerIfConnected(currentRoute, null);
+                }
+            }
+        });
+
+        this.inventoryGroupPickerCombo = new JComboBox<>();
+        this.inventoryGroupPickerCombo.setFont(theme.bodyFont(12));
+        this.inventoryGroupPickerCombo.addItem("-- All Stock Groups [F4] --");
+        this.inventoryGroupPickerCombo.addActionListener(e -> {
+            if (!syncingInventoryPickers) {
+                int idx = inventoryGroupPickerCombo.getSelectedIndex();
+                this.scopedStockGroupId = (idx > 0 && idx - 1 < cachedStockGroups.size())
+                    ? cachedStockGroups.get(idx - 1).id()
+                    : null;
+                if (isInventoryRoute(currentRoute)) {
+                    loadRouteFromServerIfConnected(currentRoute, null);
+                }
+            }
+        });
+
+        this.inventoryDrillBreadcrumbLabel = new JLabel("");
+        this.inventoryDrillBreadcrumbLabel.setFont(theme.bodyFont(12));
+        this.inventoryDrillBreadcrumbLabel.setForeground(BrandSwingTheme.INK);
+
+        JButton basisBtn = theme.createStyledActionButton("Basis [Ctrl+B]", StateTokenRole.ACTION_SECONDARY);
+        basisBtn.addActionListener(e -> {
+            if (onRequestBasisOfValuesModal != null) {
+                onRequestBasisOfValuesModal.run();
+            }
+        });
+        JButton profitBtn = theme.createStyledActionButton("Profit [F7]", StateTokenRole.ACTION_SECONDARY);
+        profitBtn.addActionListener(e -> toggleShowProfit());
+        JButton itemWiseBtn = theme.createStyledActionButton("Item-Wise [F5]", StateTokenRole.ACTION_SECONDARY);
+        itemWiseBtn.addActionListener(e -> toggleItemWiseMode());
+        JButton precloseBtn = theme.createStyledActionButton("Pre-Close [Alt+W]", StateTokenRole.ACTION_DANGER);
+        precloseBtn.addActionListener(e -> triggerPrecloseHighlightedOrder());
+        JButton stockQueryBtn = theme.createStyledActionButton("Stock Query [Alt+S]", StateTokenRole.ACTION_SECONDARY);
+        stockQueryBtn.addActionListener(e -> triggerStockQueryForHighlightedRow());
+        JButton addColBtn = theme.createStyledActionButton("+ Col [Alt+C]", StateTokenRole.ACTION_SECONDARY);
+        addColBtn.addActionListener(e -> {
+            if (onRequestAddColumnModal != null) {
+                onRequestAddColumnModal.run();
+            }
+        });
+        JButton stepUpBtn = theme.createStyledActionButton("Back [Esc]", StateTokenRole.ACTION_SECONDARY);
+        stepUpBtn.addActionListener(e -> stepUpDrillDown());
+
+        this.inventoryToolbar = new JPanel(new FlowLayout(FlowLayout.LEFT, 6, 3));
+        this.inventoryToolbar.setBackground(BrandSwingTheme.PAPER);
+        this.inventoryToolbar.add(inventoryDrillBreadcrumbLabel);
+        this.inventoryToolbar.add(inventoryGroupPickerCombo);
+        this.inventoryToolbar.add(inventoryItemPickerCombo);
+        this.inventoryToolbar.add(movementPivotCombo);
+        this.inventoryToolbar.add(batchBucketCombo);
+        this.inventoryToolbar.add(basisBtn);
+        this.inventoryToolbar.add(profitBtn);
+        this.inventoryToolbar.add(itemWiseBtn);
+        this.inventoryToolbar.add(precloseBtn);
+        this.inventoryToolbar.add(stockQueryBtn);
+        this.inventoryToolbar.add(addColBtn);
+        this.inventoryToolbar.add(stepUpBtn);
+        this.inventoryToolbar.setVisible(false);
+
+        JPanel toolbarsStack = new JPanel(new BorderLayout(2, 2));
+        toolbarsStack.setBackground(BrandSwingTheme.WHITE);
+        toolbarsStack.add(approvalQueueToolbar, BorderLayout.NORTH);
+        toolbarsStack.add(inventoryToolbar, BorderLayout.SOUTH);
+
         JPanel northContainer = new JPanel(new BorderLayout(4, 4));
         northContainer.setBackground(BrandSwingTheme.WHITE);
         northContainer.add(topBar, BorderLayout.NORTH);
-        northContainer.add(approvalQueueToolbar, BorderLayout.SOUTH);
+        northContainer.add(toolbarsStack, BorderLayout.SOUTH);
         add(northContainer, BorderLayout.NORTH);
 
         this.reportTable = new JTable(tableModel) {
@@ -180,6 +326,10 @@ public final class ReportsWorkbenchPanel extends JPanel {
                 if (e.getKeyCode() == KeyEvent.VK_ENTER && e.getModifiersEx() == 0) {
                     e.consume();
                     drillIntoSelectedRowVoucher();
+                } else if (e.getKeyCode() == KeyEvent.VK_BACK_SPACE && e.getModifiersEx() == 0) {
+                    if (stepUpDrillDown()) {
+                        e.consume();
+                    }
                 }
             }
         });
@@ -220,6 +370,156 @@ public final class ReportsWorkbenchPanel extends JPanel {
 
     public void setOnRequestRejectModal(Consumer<VoucherSummaryDto> handler) {
         this.onRequestRejectModal = handler;
+    }
+
+    public void setOnRequestPrecloseOrderModal(Consumer<SupplyChainDtos.OpenOrderLineDto> handler) {
+        this.onRequestPrecloseOrderModal = handler;
+    }
+
+    public void setOnRequestBasisOfValuesModal(Runnable handler) {
+        this.onRequestBasisOfValuesModal = handler;
+    }
+
+    public void setOnRequestAddColumnModal(Runnable handler) {
+        this.onRequestAddColumnModal = handler;
+    }
+
+    public void setOnRequestStockQueryJump(Consumer<UUID> handler) {
+        this.onRequestStockQueryJump = handler;
+    }
+
+    public void setCachedStockItems(List<MasterDtos.StockItemDto> items) {
+        cachedStockItems.clear();
+        syncingInventoryPickers = true;
+        try {
+            inventoryItemPickerCombo.removeAllItems();
+            inventoryItemPickerCombo.addItem("-- All / Pick Stock Item [F4] --");
+            if (items != null) {
+                for (MasterDtos.StockItemDto item : items) {
+                    cachedStockItems.add(item);
+                    inventoryItemPickerCombo.addItem(
+                        (item.name() != null ? item.name() : "Item")
+                            + (item.baseUomSymbol() != null ? " (" + item.baseUomSymbol() + ")" : "")
+                    );
+                }
+            }
+        } finally {
+            syncingInventoryPickers = false;
+        }
+    }
+
+    public void setCachedStockGroups(List<MasterDtos.StockGroupDto> groups) {
+        cachedStockGroups.clear();
+        syncingInventoryPickers = true;
+        try {
+            inventoryGroupPickerCombo.removeAllItems();
+            inventoryGroupPickerCombo.addItem("-- All Stock Groups [F4] --");
+            if (groups != null) {
+                for (MasterDtos.StockGroupDto grp : groups) {
+                    cachedStockGroups.add(grp);
+                    inventoryGroupPickerCombo.addItem(grp.name() != null ? grp.name() : "Group");
+                }
+            }
+        } finally {
+            syncingInventoryPickers = false;
+        }
+    }
+
+    public static boolean isInventoryRoute(String route) {
+        if (route == null) {
+            return false;
+        }
+        return "REPORT:STOCK_SUMMARY".equals(route)
+            || route.startsWith("INV_BOOK:")
+            || route.startsWith("INV_STMT:");
+    }
+
+    public boolean isInventoryRouteActive() {
+        return isInventoryRoute(currentRoute);
+    }
+
+    public ReportBasisOfValuesDialog.BasisConfig basisConfig() {
+        return basisConfig;
+    }
+
+    public boolean isInventoryDetailedMode() {
+        return inventoryDetailedMode;
+    }
+
+    public boolean isInventoryItemWiseMode() {
+        return inventoryItemWiseMode;
+    }
+
+    public boolean isOrderAgeWiseMode() {
+        return orderAgeWiseMode;
+    }
+
+    public int drillStackDepth() {
+        return drillStack.size();
+    }
+
+    public List<ComparativeColumnDialog.ColumnSpec> comparativeColumns() {
+        return List.copyOf(comparativeColumns);
+    }
+
+    public JComboBox<String> movementPivotCombo() {
+        return movementPivotCombo;
+    }
+
+    public JComboBox<String> batchBucketCombo() {
+        return batchBucketCombo;
+    }
+
+    public JComboBox<String> inventoryItemPickerCombo() {
+        return inventoryItemPickerCombo;
+    }
+
+    public JComboBox<String> inventoryGroupPickerCombo() {
+        return inventoryGroupPickerCombo;
+    }
+
+    public Set<String> selectedRowKeys() {
+        return Set.copyOf(selectedRowKeys);
+    }
+
+    public int hiddenRowCount() {
+        Set<String> hidden = allHiddenRowKeys();
+        return hidden.size();
+    }
+
+    public UUID scopedStockItemId() {
+        return scopedStockItemId;
+    }
+
+    public UUID scopedStockGroupId() {
+        return scopedStockGroupId;
+    }
+
+    public Optional<SupplyChainDtos.OpenOrderLineDto> highlightedOpenOrder() {
+        Optional<InventoryReportRenderer.RenderedRow> rowOpt = highlightedRenderedRow();
+        return rowOpt.map(InventoryReportRenderer.RenderedRow::openOrder);
+    }
+
+    public UUID highlightedStockItemId() {
+        Optional<InventoryReportRenderer.RenderedRow> rowOpt = highlightedRenderedRow();
+        if (rowOpt.isPresent() && rowOpt.get().stockItemId() != null) {
+            return rowOpt.get().stockItemId();
+        }
+        if (scopedStockItemId != null) {
+            return scopedStockItemId;
+        }
+        return cachedStockItems.isEmpty() ? null : cachedStockItems.get(0).id();
+    }
+
+    public Optional<InventoryReportRenderer.RenderedRow> highlightedRenderedRow() {
+        int row = reportTable.getSelectedRow();
+        if (row < 0 && !visibleRenderedRows.isEmpty()) {
+            row = 0;
+        }
+        if (row >= 0 && row < visibleRenderedRows.size()) {
+            return Optional.of(visibleRenderedRows.get(row));
+        }
+        return Optional.empty();
     }
 
     public JTable reportTable() {
@@ -292,6 +592,101 @@ public final class ReportsWorkbenchPanel extends JPanel {
             }
             return false;
         }
+        if (isInventoryRoute(currentRoute) && row >= 0 && row < visibleRenderedRows.size()) {
+            InventoryReportRenderer.RenderedRow meta = visibleRenderedRows.get(row);
+            if ("INV_STMT:STOCK_QUERY".equals(currentRoute)) {
+                if (meta.rowKey().startsWith("SQ:ALT:") && meta.stockItemId() != null) {
+                    pushDrillFrame(row);
+                    this.scopedStockItemId = meta.stockItemId();
+                    loadRouteFromServerIfConnected("INV_STMT:STOCK_QUERY", null);
+                    statusBannerLabel.setText("Pivoted 360\u00B0 Stock Query to alternative item");
+                    return true;
+                }
+                if (meta.voucherId() != null && onOpenVoucherForAlter != null) {
+                    onOpenVoucherForAlter.accept(meta.voucherId());
+                    return true;
+                }
+                return false;
+            }
+            if ("INV_STMT:BOM_ESTIMATION".equals(currentRoute)) {
+                toggleDetailedMode();
+                return true;
+            }
+            if ("REPORT:STOCK_SUMMARY".equals(currentRoute) || "INV_BOOK:GROUP_SUMMARY".equals(currentRoute)) {
+                if (meta.kind() == InventoryReportRenderer.RowKind.GROUP && meta.stockGroupId() != null) {
+                    pushDrillFrame(row);
+                    this.scopedStockGroupId = meta.stockGroupId();
+                    this.currentRoute = "INV_BOOK:GROUP_SUMMARY";
+                    this.activeReportRouteLabel.setText("Report: INV_BOOK:GROUP_SUMMARY");
+                    updateInventoryToolbarVisibility();
+                    loadRouteFromServerIfConnected(currentRoute, null);
+                    return true;
+                }
+                if (meta.stockItemId() != null) {
+                    pushDrillFrame(row);
+                    this.scopedStockItemId = meta.stockItemId();
+                    this.currentRoute = "INV_BOOK:ITEM_MONTHLY";
+                    this.activeReportRouteLabel.setText("Report: INV_BOOK:ITEM_MONTHLY");
+                    updateInventoryToolbarVisibility();
+                    loadRouteFromServerIfConnected(currentRoute, null);
+                    return true;
+                }
+            }
+            if ("INV_BOOK:ITEM_MONTHLY".equals(currentRoute) && meta.stockItemId() != null
+                && meta.drillFromDate() != null && meta.drillToDate() != null) {
+                pushDrillFrame(row);
+                this.scopedStockItemId = meta.stockItemId();
+                this.drillPeriodFrom = meta.drillFromDate();
+                this.drillPeriodTo = meta.drillToDate();
+                this.currentRoute = "INV_BOOK:ITEM_VOUCHERS";
+                this.activeReportRouteLabel.setText("Report: INV_BOOK:ITEM_VOUCHERS (" + drillPeriodFrom + " .. " + drillPeriodTo + ")");
+                updateInventoryToolbarVisibility();
+                loadRouteFromServerIfConnected(currentRoute, null);
+                return true;
+            }
+            if ("INV_STMT:GODOWN_SUMMARY".equals(currentRoute)) {
+                if (meta.kind() == InventoryReportRenderer.RowKind.GROUP && meta.godownId() != null) {
+                    pushDrillFrame(row);
+                    this.scopedGodownId = meta.godownId();
+                    this.inventoryDetailedMode = true;
+                    updateInventoryToolbarVisibility();
+                    loadRouteFromServerIfConnected(currentRoute, null);
+                    return true;
+                }
+                if (meta.stockItemId() != null) {
+                    pushDrillFrame(row);
+                    this.scopedStockItemId = meta.stockItemId();
+                    this.scopedGodownId = meta.godownId();
+                    this.currentRoute = "INV_BOOK:ITEM_MONTHLY";
+                    this.activeReportRouteLabel.setText("Report: INV_BOOK:ITEM_MONTHLY");
+                    updateInventoryToolbarVisibility();
+                    loadRouteFromServerIfConnected(currentRoute, null);
+                    return true;
+                }
+            }
+            if ("INV_STMT:CATEGORY_SUMMARY".equals(currentRoute) && meta.stockItemId() != null) {
+                pushDrillFrame(row);
+                this.scopedStockItemId = meta.stockItemId();
+                this.currentRoute = "INV_BOOK:ITEM_MONTHLY";
+                this.activeReportRouteLabel.setText("Report: INV_BOOK:ITEM_MONTHLY");
+                updateInventoryToolbarVisibility();
+                loadRouteFromServerIfConnected(currentRoute, null);
+                return true;
+            }
+            if ("INV_BOOK:MOVEMENT_ANALYSIS".equals(currentRoute) && meta.voucherId() == null && meta.stockItemId() != null) {
+                pushDrillFrame(row);
+                this.scopedStockItemId = meta.stockItemId();
+                this.currentRoute = "INV_BOOK:ITEM_VOUCHERS";
+                this.activeReportRouteLabel.setText("Report: INV_BOOK:ITEM_VOUCHERS");
+                updateInventoryToolbarVisibility();
+                loadRouteFromServerIfConnected(currentRoute, null);
+                return true;
+            }
+            if (meta.voucherId() != null && onOpenVoucherForAlter != null) {
+                onOpenVoucherForAlter.accept(meta.voucherId());
+                return true;
+            }
+        }
         if (row >= 0 && row < rowVoucherIds.size()) {
             UUID vid = rowVoucherIds.get(row);
             if (vid != null && onOpenVoucherForAlter != null) {
@@ -300,6 +695,501 @@ public final class ReportsWorkbenchPanel extends JPanel {
             }
         }
         return false;
+    }
+
+    public boolean stepUpDrillDown() {
+        if (drillStack.isEmpty()) {
+            return false;
+        }
+        InventoryReportRenderer.DrillFrame frame = drillStack.pop();
+        this.currentRoute = frame.route();
+        this.scopedStockGroupId = frame.stockGroupId();
+        this.scopedStockItemId = frame.stockItemId();
+        this.scopedGodownId = frame.godownId();
+        this.drillPeriodFrom = frame.fromDate();
+        this.drillPeriodTo = frame.toDate();
+        this.activeReportRouteLabel.setText("Report: " + currentRoute);
+        updateInventoryToolbarVisibility();
+        loadRouteFromServerIfConnected(currentRoute, null);
+        if (frame.selectedRowIndex() >= 0 && frame.selectedRowIndex() < tableModel.getRowCount()) {
+            reportTable.setRowSelectionInterval(frame.selectedRowIndex(), frame.selectedRowIndex());
+        }
+        statusBannerLabel.setText("Stepped up to " + currentRoute + " (depth " + drillStack.size() + ")");
+        return true;
+    }
+
+    private void pushDrillFrame(int selectedRow) {
+        drillStack.push(new InventoryReportRenderer.DrillFrame(
+            currentRoute,
+            scopedStockGroupId,
+            scopedStockItemId,
+            scopedGodownId,
+            drillPeriodFrom,
+            drillPeriodTo,
+            selectedRow
+        ));
+    }
+
+    public void openStockQueryForItem(UUID stockItemId) {
+        this.scopedStockItemId = stockItemId;
+        activateRoute("INV_STMT:STOCK_QUERY", null);
+    }
+
+    public void triggerStockQueryForHighlightedRow() {
+        UUID itemId = highlightedStockItemId();
+        if (onRequestStockQueryJump != null) {
+            onRequestStockQueryJump.accept(itemId);
+        } else {
+            openStockQueryForItem(itemId);
+        }
+    }
+
+    public void triggerPrecloseHighlightedOrder() {
+        Optional<SupplyChainDtos.OpenOrderLineDto> ordOpt = highlightedOpenOrder();
+        if (ordOpt.isEmpty()) {
+            statusBannerLabel.setText("Order Pre-Close [Alt+W]: highlight an open order row first");
+            return;
+        }
+        if (onRequestPrecloseOrderModal != null) {
+            onRequestPrecloseOrderModal.accept(ordOpt.get());
+        }
+    }
+
+    public boolean toggleDetailedMode() {
+        this.inventoryDetailedMode = !this.inventoryDetailedMode;
+        rerenderCachedInventoryReport();
+        statusBannerLabel.setText(
+            inventoryDetailedMode ? "Inventory Report: Detailed [Alt+F1]" : "Inventory Report: Condensed [Alt+F1]"
+        );
+        return inventoryDetailedMode;
+    }
+
+    public boolean toggleItemWiseMode() {
+        this.inventoryItemWiseMode = !this.inventoryItemWiseMode;
+        this.basisConfig = new ReportBasisOfValuesDialog.BasisConfig(
+            basisConfig.valuationMethodOverride(),
+            basisConfig.includeOptional(),
+            basisConfig.includeZero(),
+            basisConfig.showProfit(),
+            inventoryItemWiseMode ? "ITEM" : "GROUP",
+            basisConfig.orderStatusFilter(),
+            basisConfig.expiryThresholdDays()
+        );
+        if ("REPORT:STOCK_SUMMARY".equals(currentRoute) || "INV_BOOK:GROUP_SUMMARY".equals(currentRoute)) {
+            if (lastStockSummary != null) {
+                rerenderCachedInventoryReport();
+            }
+            loadRouteFromServerIfConnected(currentRoute, null);
+        }
+        statusBannerLabel.setText(
+            inventoryItemWiseMode ? "Stock Summary: Item-Wise Flat [F5]" : "Stock Summary: Stock Group Hierarchy [F5]"
+        );
+        return inventoryItemWiseMode;
+    }
+
+    public void triggerF6MonthlyOrAgeing() {
+        if ("INV_BOOK:SALES_ORDERS".equals(currentRoute) || "INV_BOOK:PURCHASE_ORDERS".equals(currentRoute)) {
+            this.orderAgeWiseMode = !this.orderAgeWiseMode;
+            rerenderCachedInventoryReport();
+            statusBannerLabel.setText(
+                orderAgeWiseMode ? "Order Outstandings: Age-Wise Analysis [F6]" : "Order Outstandings: Line Detail [F6]"
+            );
+            return;
+        }
+        UUID itemId = highlightedStockItemId();
+        if (itemId != null) {
+            pushDrillFrame(Math.max(0, reportTable.getSelectedRow()));
+            this.scopedStockItemId = itemId;
+            this.currentRoute = "INV_BOOK:ITEM_MONTHLY";
+            this.activeReportRouteLabel.setText("Report: INV_BOOK:ITEM_MONTHLY");
+            updateInventoryToolbarVisibility();
+            loadRouteFromServerIfConnected(currentRoute, null);
+            statusBannerLabel.setText("Opened 12-Month Stock Item Summary [F6]");
+        }
+    }
+
+    public boolean toggleShowProfit() {
+        boolean next = !basisConfig.showProfit();
+        this.basisConfig = new ReportBasisOfValuesDialog.BasisConfig(
+            basisConfig.valuationMethodOverride(),
+            basisConfig.includeOptional(),
+            basisConfig.includeZero(),
+            next,
+            basisConfig.groupBy(),
+            basisConfig.orderStatusFilter(),
+            basisConfig.expiryThresholdDays()
+        );
+        if (lastStockSummary != null) {
+            rerenderCachedInventoryReport();
+        }
+        loadRouteFromServerIfConnected(currentRoute, null);
+        statusBannerLabel.setText(next ? "Show Profit (COGS / GP %) ON [F7]" : "Show Profit OFF [F7]");
+        return next;
+    }
+
+    public String toggleAllOrdersMode() {
+        String nextStatus = "ALL".equalsIgnoreCase(basisConfig.orderStatusFilter()) ? "OPEN" : "ALL";
+        this.basisConfig = new ReportBasisOfValuesDialog.BasisConfig(
+            basisConfig.valuationMethodOverride(),
+            basisConfig.includeOptional(),
+            basisConfig.includeZero(),
+            basisConfig.showProfit(),
+            basisConfig.groupBy(),
+            nextStatus,
+            basisConfig.expiryThresholdDays()
+        );
+        loadRouteFromServerIfConnected(currentRoute, null);
+        statusBannerLabel.setText("Order Outstandings [F8]: " + nextStatus);
+        return nextStatus;
+    }
+
+    public void cycleSwitchGroupOrItem() {
+        if ("INV_BOOK:MOVEMENT_ANALYSIS".equals(currentRoute)) {
+            int next = (movementPivotCombo.getSelectedIndex() + 1) % movementPivotCombo.getItemCount();
+            movementPivotCombo.setSelectedIndex(next);
+            statusBannerLabel.setText("Movement Analysis Pivot [F4]: " + movementPivotCombo.getSelectedItem());
+            return;
+        }
+        if ("INV_STMT:STOCK_QUERY".equals(currentRoute) || "INV_BOOK:ITEM_MONTHLY".equals(currentRoute)
+            || "INV_BOOK:BATCH_AGEING".equals(currentRoute)) {
+            if (inventoryItemPickerCombo.getItemCount() > 1) {
+                int next = (inventoryItemPickerCombo.getSelectedIndex() + 1) % inventoryItemPickerCombo.getItemCount();
+                if (next == 0 && "INV_STMT:STOCK_QUERY".equals(currentRoute)) {
+                    next = 1;
+                }
+                inventoryItemPickerCombo.setSelectedIndex(next);
+                statusBannerLabel.setText("Switched Stock Item [F4]: " + inventoryItemPickerCombo.getSelectedItem());
+            }
+            return;
+        }
+        if (inventoryGroupPickerCombo.getItemCount() > 1) {
+            int next = (inventoryGroupPickerCombo.getSelectedIndex() + 1) % inventoryGroupPickerCombo.getItemCount();
+            inventoryGroupPickerCombo.setSelectedIndex(next);
+            statusBannerLabel.setText("Switched Stock Group [F4]: " + inventoryGroupPickerCombo.getSelectedItem());
+        }
+    }
+
+    public void applyBasisOfValues(ReportBasisOfValuesDialog.BasisConfig nextConfig) {
+        this.basisConfig = nextConfig == null ? ReportBasisOfValuesDialog.BasisConfig.defaults() : nextConfig;
+        this.inventoryItemWiseMode = "ITEM".equalsIgnoreCase(this.basisConfig.groupBy());
+        loadRouteFromServerIfConnected(currentRoute, null);
+        statusBannerLabel.setText(
+            "Applied Basis of Values [Ctrl+B]: Val="
+                + (basisConfig.valuationMethodOverride() != null ? basisConfig.valuationMethodOverride() : "DEFAULT")
+                + " | Profit=" + basisConfig.showProfit()
+                + " | Optional=" + basisConfig.includeOptional()
+                + " | Zero=" + basisConfig.includeZero()
+        );
+    }
+
+    public void addComparativeColumn(ComparativeColumnDialog.ColumnSpec spec) {
+        if (spec == null) {
+            return;
+        }
+        int colIdx = comparativeColumns.size();
+        comparativeColumns.add(spec);
+        fetchComparativeStockSummaryColumn(colIdx, spec);
+        rerenderCachedInventoryReport();
+        statusBannerLabel.setText("Added comparative column [Alt+C]: " + spec.label());
+    }
+
+    public void alterLastComparativeColumn(ComparativeColumnDialog.ColumnSpec spec) {
+        if (spec == null) {
+            return;
+        }
+        if (comparativeColumns.isEmpty()) {
+            addComparativeColumn(spec);
+            return;
+        }
+        int idx = comparativeColumns.size() - 1;
+        comparativeColumns.set(idx, spec);
+        fetchComparativeStockSummaryColumn(idx, spec);
+        rerenderCachedInventoryReport();
+        statusBannerLabel.setText("Altered comparative column [Alt+A]: " + spec.label());
+    }
+
+    public void generateAutoValuationColumns() {
+        DesktopSessionCoordinator coordinator = coordinatorSupplier.get();
+        LocalDate from = coordinator != null ? coordinator.activePeriodFrom() : LocalDate.of(2026, 4, 1);
+        LocalDate to = coordinator != null ? coordinator.activePeriodTo() : LocalDate.of(2027, 3, 31);
+        List<ComparativeColumnDialog.ColumnSpec> autoSpecs = List.of(
+            new ComparativeColumnDialog.ColumnSpec("FIFO", from, to, "FIFO", basisConfig.includeOptional()),
+            new ComparativeColumnDialog.ColumnSpec("Avg Cost", from, to, "AVG_COST", basisConfig.includeOptional()),
+            new ComparativeColumnDialog.ColumnSpec("LIFO Annual", from, to, "LIFO_ANNUAL", basisConfig.includeOptional()),
+            new ComparativeColumnDialog.ColumnSpec("Lower Cost/NRV", from, to, "LOWER_OF_COST_OR_NRV", basisConfig.includeOptional())
+        );
+        for (ComparativeColumnDialog.ColumnSpec spec : autoSpecs) {
+            int idx = comparativeColumns.size();
+            comparativeColumns.add(spec);
+            fetchComparativeStockSummaryColumn(idx, spec);
+        }
+        rerenderCachedInventoryReport();
+        statusBannerLabel.setText("Auto-Columns added [Alt+N]: " + comparativeColumns.size() + " comparative valuation column(s)");
+    }
+
+    public boolean deleteLastComparativeColumn() {
+        if (comparativeColumns.isEmpty()) {
+            return false;
+        }
+        int removedIdx = comparativeColumns.size() - 1;
+        ComparativeColumnDialog.ColumnSpec removed = comparativeColumns.remove(removedIdx);
+        comparativeStockSummaries.remove(removedIdx);
+        rerenderCachedInventoryReport();
+        statusBannerLabel.setText("Deleted comparative column [Alt+D]: " + removed.label());
+        return true;
+    }
+
+    // -------------------------------------------------------------------------
+    // Row Selection, Hide & LIFO Restore with Exact BigDecimal Subtotal Recalc
+    // -------------------------------------------------------------------------
+
+    public boolean toggleSelectHighlightedRow() {
+        int row = reportTable.getSelectedRow();
+        if (row < 0 || row >= visibleRenderedRows.size()) {
+            return false;
+        }
+        InventoryReportRenderer.RenderedRow meta = visibleRenderedRows.get(row);
+        if (meta.kind() == InventoryReportRenderer.RowKind.SECTION_HEADER
+            || meta.kind() == InventoryReportRenderer.RowKind.TOTAL) {
+            return false;
+        }
+        if (selectedRowKeys.contains(meta.rowKey())) {
+            selectedRowKeys.remove(meta.rowKey());
+        } else {
+            selectedRowKeys.add(meta.rowKey());
+        }
+        rebuildVisibleTableRowsFromRendered();
+        if (row < tableModel.getRowCount()) {
+            reportTable.setRowSelectionInterval(row, row);
+        }
+        return true;
+    }
+
+    public int toggleSelectAllVisibleRows() {
+        List<String> selectableKeys = visibleRenderedRows.stream()
+            .filter(r -> r.kind() == InventoryReportRenderer.RowKind.DATA || r.kind() == InventoryReportRenderer.RowKind.GROUP)
+            .map(InventoryReportRenderer.RenderedRow::rowKey)
+            .toList();
+        if (selectableKeys.isEmpty()) {
+            return 0;
+        }
+        boolean allSelected = selectedRowKeys.containsAll(selectableKeys);
+        if (allSelected) {
+            selectedRowKeys.removeAll(selectableKeys);
+        } else {
+            selectedRowKeys.addAll(selectableKeys);
+        }
+        rebuildVisibleTableRowsFromRendered();
+        return selectedRowKeys.size();
+    }
+
+    public int hideSelectedOrFocusedRows() {
+        Set<String> toHide = new LinkedHashSet<>();
+        if (!selectedRowKeys.isEmpty()) {
+            toHide.addAll(selectedRowKeys);
+            selectedRowKeys.clear();
+        } else {
+            int row = reportTable.getSelectedRow();
+            if (row >= 0 && row < visibleRenderedRows.size()) {
+                InventoryReportRenderer.RenderedRow meta = visibleRenderedRows.get(row);
+                if (meta.kind() != InventoryReportRenderer.RowKind.TOTAL) {
+                    toHide.add(meta.rowKey());
+                }
+            }
+        }
+        if (toHide.isEmpty()) {
+            return 0;
+        }
+        hiddenRowBatches.push(toHide);
+        rebuildVisibleTableRowsFromRendered();
+        statusBannerLabel.setText("Hidden " + toHide.size() + " row(s) [Alt+R]; visible totals recalculated");
+        return toHide.size();
+    }
+
+    public int restoreLastHiddenBatch() {
+        if (hiddenRowBatches.isEmpty()) {
+            return 0;
+        }
+        Set<String> restored = hiddenRowBatches.pop();
+        rebuildVisibleTableRowsFromRendered();
+        statusBannerLabel.setText("Restored " + restored.size() + " hidden row(s) [Alt+U]");
+        return restored.size();
+    }
+
+    public int restoreAllHiddenRows() {
+        int count = hiddenRowCount();
+        hiddenRowBatches.clear();
+        rebuildVisibleTableRowsFromRendered();
+        statusBannerLabel.setText("Restored all " + count + " hidden row(s) [Ctrl+U]");
+        return count;
+    }
+
+    private Set<String> allHiddenRowKeys() {
+        Set<String> all = new LinkedHashSet<>();
+        for (Set<String> batch : hiddenRowBatches) {
+            all.addAll(batch);
+        }
+        return all;
+    }
+
+    private void fetchComparativeStockSummaryColumn(int colIdx, ComparativeColumnDialog.ColumnSpec spec) {
+        DesktopSessionCoordinator coordinator = coordinatorSupplier.get();
+        UUID companyId = epochGuard.activeCompanyId();
+        if (coordinator == null || companyId == null) {
+            return;
+        }
+        ContextEpochGuard.EpochSnapshot snap = epochGuard.captureSnapshot();
+        DesktopApiClient.deliverOnEdtIfCurrent(
+            epochGuard,
+            snap,
+            coordinator.apiClient().getStockSummaryTyped(
+                companyId,
+                spec.fromDate(),
+                spec.toDate(),
+                scopedStockGroupId,
+                spec.valuationMethodOverride(),
+                spec.includeOptional(),
+                basisConfig.includeZero(),
+                basisConfig.showProfit(),
+                inventoryItemWiseMode ? "ITEM" : basisConfig.groupBy()
+            ),
+            compDto -> {
+                if (colIdx < comparativeColumns.size()
+                    && ("REPORT:STOCK_SUMMARY".equals(currentRoute) || "INV_BOOK:GROUP_SUMMARY".equals(currentRoute))) {
+                    comparativeStockSummaries.put(colIdx, compDto);
+                    rerenderCachedInventoryReport();
+                }
+            },
+            err -> statusBannerLabel.setText("Comparative column fetch error: " + err.getMessage()),
+            null
+        );
+    }
+
+    private void updateInventoryToolbarVisibility() {
+        boolean inv = isInventoryRoute(currentRoute);
+        inventoryToolbar.setVisible(inv);
+        if (!inv) {
+            return;
+        }
+        movementPivotCombo.setVisible("INV_BOOK:MOVEMENT_ANALYSIS".equals(currentRoute));
+        batchBucketCombo.setVisible("INV_BOOK:BATCH_AGEING".equals(currentRoute));
+        inventoryItemPickerCombo.setVisible(
+            "INV_STMT:STOCK_QUERY".equals(currentRoute)
+                || "INV_BOOK:ITEM_MONTHLY".equals(currentRoute)
+                || "INV_BOOK:BATCH_AGEING".equals(currentRoute)
+                || "INV_BOOK:MOVEMENT_ANALYSIS".equals(currentRoute)
+        );
+        inventoryGroupPickerCombo.setVisible(
+            "REPORT:STOCK_SUMMARY".equals(currentRoute)
+                || "INV_BOOK:GROUP_SUMMARY".equals(currentRoute)
+                || "INV_STMT:BOM_ESTIMATION".equals(currentRoute)
+        );
+        inventoryDrillBreadcrumbLabel.setText(
+            drillStack.isEmpty() ? currentRoute : ("Drill L" + (drillStack.size() + 1) + ": " + currentRoute)
+        );
+    }
+
+    private void applyRenderedTable(InventoryReportRenderer.RenderedTable rendered) {
+        this.activeRenderedHeaders = rendered.headers();
+        this.activeHasGrandTotalFooter = rendered.hasGrandTotalFooter();
+        this.fullRenderedRows.clear();
+        this.fullRenderedRows.addAll(rendered.rows());
+        this.selectedRowKeys.clear();
+        this.hiddenRowBatches.clear();
+        this.summaryMetricsLabel.setText(rendered.summaryText());
+        rebuildVisibleTableRowsFromRendered();
+    }
+
+    private void rebuildVisibleTableRowsFromRendered() {
+        synchronized (tableModel) {
+            Set<String> hidden = allHiddenRowKeys();
+            visibleRenderedRows.clear();
+            rowVoucherIds.clear();
+            if (activeRenderedHeaders != null && activeRenderedHeaders.length > 0
+                && headersChanged(tableModel, activeRenderedHeaders)) {
+                tableModel.setColumnIdentifiers(activeRenderedHeaders);
+            }
+            tableModel.setRowCount(0);
+
+            for (InventoryReportRenderer.RenderedRow r : fullRenderedRows) {
+                if (hidden.contains(r.rowKey())) {
+                    continue;
+                }
+                visibleRenderedRows.add(r);
+                rowVoucherIds.add(r.voucherId());
+                Object[] displayCells = r.cells().clone();
+                if (displayCells.length > 0 && selectedRowKeys.contains(r.rowKey())) {
+                    displayCells[0] = "[\u2713] " + displayCells[0];
+                }
+                tableModel.addRow(displayCells);
+            }
+
+            if (activeHasGrandTotalFooter && !visibleRenderedRows.isEmpty() && activeRenderedHeaders.length > 0) {
+                Object[] footer = InventoryReportRenderer.buildGrandTotalRowForVisible(
+                    activeRenderedHeaders, visibleRenderedRows
+                );
+                rowVoucherIds.add(null);
+                tableModel.addRow(footer);
+            }
+            if (tableModel.getRowCount() > 0 && reportTable.getSelectedRow() < 0) {
+                reportTable.setRowSelectionInterval(0, 0);
+            }
+        }
+    }
+
+    private static boolean headersChanged(DefaultTableModel model, String[] desired) {
+        if (model.getColumnCount() != desired.length) {
+            return true;
+        }
+        for (int i = 0; i < desired.length; i++) {
+            if (!Objects.equals(model.getColumnName(i), desired[i])) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    private void rerenderCachedInventoryReport() {
+        DesktopSessionCoordinator coordinator = coordinatorSupplier.get();
+        LocalDate from = coordinator != null ? coordinator.activePeriodFrom() : LocalDate.of(2026, 4, 1);
+        LocalDate to = coordinator != null ? coordinator.activePeriodTo() : LocalDate.of(2027, 3, 31);
+        if (("REPORT:STOCK_SUMMARY".equals(currentRoute) || "INV_BOOK:GROUP_SUMMARY".equals(currentRoute))
+            && lastStockSummary != null) {
+            applyRenderedTable(InventoryReportRenderer.renderStockSummary(
+                lastStockSummary,
+                inventoryDetailedMode,
+                inventoryItemWiseMode,
+                basisConfig.showProfit(),
+                comparativeColumns,
+                comparativeStockSummaries,
+                from,
+                to
+            ));
+        } else if ("INV_STMT:GODOWN_SUMMARY".equals(currentRoute) && lastGodownSummary != null) {
+            applyRenderedTable(InventoryReportRenderer.renderGodownSummary(
+                lastGodownSummary, inventoryDetailedMode, columnHeadersForRoute(currentRoute)
+            ));
+        } else if ("INV_BOOK:BATCH_AGEING".equals(currentRoute) && lastBatchAgeing != null) {
+            applyRenderedTable(InventoryReportRenderer.renderBatchAgeing(
+                lastBatchAgeing, String.valueOf(batchBucketCombo.getSelectedItem()), columnHeadersForRoute(currentRoute)
+            ));
+        } else if ("INV_BOOK:SALES_ORDERS".equals(currentRoute) || "INV_BOOK:PURCHASE_ORDERS".equals(currentRoute)) {
+            applyRenderedTable(InventoryReportRenderer.renderOrderOutstandings(
+                currentRoute, lastOpenOrders, basisConfig.orderStatusFilter(), orderAgeWiseMode, columnHeadersForRoute(currentRoute)
+            ));
+        } else if ("INV_STMT:CATEGORY_SUMMARY".equals(currentRoute) && lastStockCategorySummary != null) {
+            applyRenderedTable(InventoryReportRenderer.renderStockCategorySummary(
+                lastStockCategorySummary, inventoryDetailedMode
+            ));
+        } else if ("INV_STMT:BOM_ESTIMATION".equals(currentRoute) && lastBomCostEstimation != null) {
+            applyRenderedTable(InventoryReportRenderer.renderBomCostEstimation(
+                lastBomCostEstimation, inventoryDetailedMode
+            ));
+        } else if ("INV_STMT:STOCK_QUERY".equals(currentRoute) && lastStockQuery360 != null) {
+            applyRenderedTable(InventoryReportRenderer.renderStockQuery360(
+                lastStockQuery360, columnHeadersForRoute(currentRoute)
+            ));
+        }
     }
 
     public boolean openEditLogForHighlightedRow() {
@@ -659,6 +1549,30 @@ public final class ReportsWorkbenchPanel extends JPanel {
                 "Ordered Qty", "Pending Qty", "Pending Value (\u20B9)"
             };
         }
+        if ("INV_BOOK:SALES_BILLS_PENDING".equals(route) || "INV_BOOK:PURCHASE_BILLS_PENDING".equals(route)) {
+            return new String[]{
+                "Party & Stock Item", "Tracking / Order Ref", "Voucher Date / No.",
+                "Delivered / Recd Qty", "Billed / Pending Qty", "Pending Value (\u20B9)"
+            };
+        }
+        if ("INV_BOOK:PHYSICAL_STOCK".equals(route)) {
+            return new String[]{
+                "Stock Item / Godown / Batch", "Vch No. & Status", "Voucher Date",
+                "Book Qty -> Physical Count", "Variance (+/-)", "Variance Value (\u20B9)"
+            };
+        }
+        if ("INV_BOOK:STOCK_TRANSFERS".equals(route)) {
+            return new String[]{
+                "Stock Item / Party / Mode", "Vch Type & No.", "Voucher Date",
+                "Inward / Prod Qty (\u20B9)", "Outward / Cons Qty (\u20B9)", "Net Value (\u20B9)"
+            };
+        }
+        if ("INV_BOOK:ITEM_MONTHLY".equals(route)) {
+            return new String[]{
+                "Month (FY)", "Vouchers", "Period",
+                "Inward Qty / Value (\u20B9)", "Outward Qty / Value (\u20B9)", "Closing Qty @ Rate = Value (\u20B9)"
+            };
+        }
         if ("REPORT:STOCK_SUMMARY".equals(route) || route.startsWith("INV_BOOK:")) {
             return new String[]{
                 "Stock Item / Group", "UOM / Valuation", "Period",
@@ -669,6 +1583,18 @@ public final class ReportsWorkbenchPanel extends JPanel {
             return new String[]{
                 "360\u00B0 Stock Query Section", "HSN / Batch / Godown", "Last Vch Date",
                 "Last Purchase Rate/Qty", "Last Sales Rate/Qty", "Closing Qty / Value (\u20B9)"
+            };
+        }
+        if ("INV_STMT:CATEGORY_SUMMARY".equals(route)) {
+            return new String[]{
+                "Stock Category / Item", "Items / UOM", "Period",
+                "Inward Qty / Value (\u20B9)", "Outward Qty / Value (\u20B9)", "Closing Qty / Value (\u20B9)"
+            };
+        }
+        if ("INV_STMT:BOM_ESTIMATION".equals(route)) {
+            return new String[]{
+                "Finished Product & BOM", "Unit / Est. Qty", "As Of Date",
+                "Components + Addl Cost (\u20B9)", "Scrap Credit / Std Price (\u20B9)", "Effective Unit Cost / Margin"
             };
         }
         if (route.startsWith("INV_STMT:")) {
@@ -811,15 +1737,54 @@ public final class ReportsWorkbenchPanel extends JPanel {
         this.primaryDomainActionButton.setText(domainActionButtonLabel(route));
         this.approvalQueueToolbar.setVisible("EXCEPTION:APPROVAL_QUEUE".equals(route));
         this.rowVoucherIds.clear();
+        this.drillStack.clear();
+        this.drillPeriodFrom = null;
+        this.drillPeriodTo = null;
+        this.orderAgeWiseMode = false;
+        this.fullRenderedRows.clear();
+        this.visibleRenderedRows.clear();
+        this.selectedRowKeys.clear();
+        this.hiddenRowBatches.clear();
+        if (!"REPORT:STOCK_SUMMARY".equals(route) && !"INV_BOOK:GROUP_SUMMARY".equals(route)) {
+            this.comparativeColumns.clear();
+            this.comparativeStockSummaries.clear();
+        }
+        updateInventoryToolbarVisibility();
         if ("EXCEPTION:APPROVAL_QUEUE".equals(route)) {
             this.approvalQueueAllVouchers.clear();
             this.approvalQueueVisibleVouchers.clear();
             this.tableModel.setRowCount(0);
             updateApprovalButtonsForSelection();
+        } else if (isInventoryRoute(route)) {
+            this.tableModel.setRowCount(0);
+            this.summaryMetricsLabel.setText("Loading " + route + "...");
+            ensureInventoryMastersCachedForRoute();
         } else {
             seedOfflineDefaultsForRoute(route);
         }
         loadRouteFromServerIfConnected(route, reloadTrialBalanceCallback);
+    }
+
+    private void ensureInventoryMastersCachedForRoute() {
+        DesktopSessionCoordinator coordinator = coordinatorSupplier.get();
+        UUID companyId = epochGuard.activeCompanyId();
+        if (coordinator == null || companyId == null) {
+            return;
+        }
+        ContextEpochGuard.EpochSnapshot snap = epochGuard.captureSnapshot();
+        DesktopApiClient api = coordinator.apiClient();
+        if (cachedStockItems.isEmpty()) {
+            DesktopApiClient.deliverOnEdtIfCurrent(
+                epochGuard, snap, api.listStockItemsTyped(companyId, null, null, false),
+                this::setCachedStockItems, err -> { }, null
+            );
+        }
+        if (cachedStockGroups.isEmpty()) {
+            DesktopApiClient.deliverOnEdtIfCurrent(
+                epochGuard, snap, api.listStockGroupsTyped(companyId, false),
+                this::setCachedStockGroups, err -> { }, null
+            );
+        }
     }
 
     private static String domainActionButtonLabel(String route) {
@@ -1059,42 +2024,159 @@ public final class ReportsWorkbenchPanel extends JPanel {
                 null
             );
         } else if ("INV_BOOK:MOVEMENT_ANALYSIS".equals(route)) {
+            String pivot = String.valueOf(movementPivotCombo.getSelectedItem());
             DesktopApiClient.deliverOnEdtIfCurrent(
                 epochGuard,
                 snap,
-                api.getMovementAnalysisReport(companyId, null, from, to),
-                node -> populateGenericReportJson(route, from + " .. " + to, node),
-                err -> statusBannerLabel.setText("Failed loading Movement Analysis: " + err.getMessage()),
+                api.getMovementAnalysisTyped(
+                    companyId, pivot, scopedStockItemId, scopedStockGroupId, null, from, to
+                ),
+                dto -> applyRenderedTable(InventoryReportRenderer.renderMovementAnalysis(
+                    dto, columnHeadersForRoute(route)
+                )),
+                err -> handleInventoryLoadError("Movement Analysis", route, err),
+                null
+            );
+        } else if ("INV_BOOK:ITEM_VOUCHERS".equals(route)) {
+            LocalDate effFrom = drillPeriodFrom != null ? drillPeriodFrom : from;
+            LocalDate effTo = drillPeriodTo != null ? drillPeriodTo : to;
+            DesktopApiClient.deliverOnEdtIfCurrent(
+                epochGuard,
+                snap,
+                api.getMovementAnalysisTyped(
+                    companyId, "ITEM", scopedStockItemId, null, null, effFrom, effTo
+                ),
+                dto -> applyRenderedTable(InventoryReportRenderer.renderMovementAnalysis(
+                    dto, columnHeadersForRoute("INV_BOOK:MOVEMENT_ANALYSIS")
+                )),
+                err -> handleInventoryLoadError("Stock Item Vouchers", route, err),
+                null
+            );
+        } else if ("INV_BOOK:ITEM_MONTHLY".equals(route)) {
+            UUID targetItemId = scopedStockItemId != null
+                ? scopedStockItemId
+                : (cachedStockItems.isEmpty() ? null : cachedStockItems.get(0).id());
+            if (targetItemId == null) {
+                DesktopApiClient.deliverOnEdtIfCurrent(
+                    epochGuard,
+                    snap,
+                    api.listStockItemsTyped(companyId, null, null, false),
+                    items -> {
+                        setCachedStockItems(items);
+                        if (!cachedStockItems.isEmpty()) {
+                            this.scopedStockItemId = cachedStockItems.get(0).id();
+                            loadRouteFromServerIfConnected(route, reloadTrialBalanceCallback);
+                        } else {
+                            tableModel.setRowCount(0);
+                            summaryMetricsLabel.setText("No matching records — create a Stock Item first");
+                        }
+                    },
+                    err -> handleInventoryLoadError("Stock Item Monthly", route, err),
+                    null
+                );
+                return;
+            }
+            DesktopApiClient.deliverOnEdtIfCurrent(
+                epochGuard,
+                snap,
+                api.getStockItemMonthly(
+                    companyId, targetItemId, from, to, scopedGodownId,
+                    basisConfig.valuationMethodOverride(), basisConfig.includeOptional()
+                ),
+                dto -> applyRenderedTable(InventoryReportRenderer.renderStockItemMonthly(dto)),
+                err -> handleInventoryLoadError("Stock Item Monthly", route, err),
+                null
+            );
+        } else if ("INV_BOOK:STOCK_TRANSFERS".equals(route) || "INV_BOOK:PHYSICAL_STOCK".equals(route)) {
+            String regType = "INV_BOOK:PHYSICAL_STOCK".equals(route) ? "PHYSICAL_STOCK" : "STOCK_TRANSFERS";
+            DesktopApiClient.deliverOnEdtIfCurrent(
+                epochGuard,
+                snap,
+                api.getInventoryRegisters(companyId, regType, from, to),
+                dto -> applyRenderedTable(InventoryReportRenderer.renderInventoryRegister(dto)),
+                err -> handleInventoryLoadError(regType + " Register", route, err),
                 null
             );
         } else if ("INV_BOOK:BATCH_AGEING".equals(route)) {
             DesktopApiClient.deliverOnEdtIfCurrent(
                 epochGuard,
                 snap,
-                api.getBatchAgeingReport(companyId, to),
-                node -> populateGenericReportJson(route, to + "", node),
-                err -> statusBannerLabel.setText("Failed loading Batch Ageing: " + err.getMessage()),
+                api.getBatchAgeingTyped(companyId, scopedStockItemId, to, basisConfig.expiryThresholdDays()),
+                dto -> {
+                    this.lastBatchAgeing = dto;
+                    applyRenderedTable(InventoryReportRenderer.renderBatchAgeing(
+                        dto, String.valueOf(batchBucketCombo.getSelectedItem()), columnHeadersForRoute(route)
+                    ));
+                },
+                err -> handleInventoryLoadError("Batch Ageing", route, err),
                 null
             );
         } else if ("INV_BOOK:SALES_ORDERS".equals(route) || "INV_BOOK:PURCHASE_ORDERS".equals(route)) {
-            String orderType = "INV_BOOK:PURCHASE_ORDERS".equals(route) ? "PURCHASE" : "SALES";
+            String orderType = "INV_BOOK:PURCHASE_ORDERS".equals(route) ? "PURCHASE_ORDER" : "SALES_ORDER";
             DesktopApiClient.deliverOnEdtIfCurrent(
                 epochGuard,
                 snap,
-                api.listOpenOrders(companyId, orderType),
-                node -> populateGenericReportJson(route, from + " .. " + to, node),
-                err -> statusBannerLabel.setText("Failed loading Open Orders: " + err.getMessage()),
+                api.listOpenOrdersTyped(
+                    companyId, orderType, null, basisConfig.orderStatusFilter(),
+                    scopedStockGroupId, scopedStockItemId, to
+                ),
+                orders -> {
+                    this.lastOpenOrders = orders == null ? List.of() : List.copyOf(orders);
+                    applyRenderedTable(InventoryReportRenderer.renderOrderOutstandings(
+                        route, lastOpenOrders, basisConfig.orderStatusFilter(),
+                        orderAgeWiseMode, columnHeadersForRoute(route)
+                    ));
+                },
+                err -> handleInventoryLoadError("Open Orders", route, err),
                 null
             );
-        } else if ("REPORT:STOCK_SUMMARY".equals(route) || route.startsWith("INV_BOOK:")) {
+        } else if ("INV_BOOK:SALES_BILLS_PENDING".equals(route) || "INV_BOOK:PURCHASE_BILLS_PENDING".equals(route)) {
+            String billType = "INV_BOOK:PURCHASE_BILLS_PENDING".equals(route)
+                ? "PURCHASE_BILLS_TO_RECEIVE"
+                : "SALES_BILLS_TO_MAKE";
             DesktopApiClient.deliverOnEdtIfCurrent(
                 epochGuard,
                 snap,
-                api.getStockSummaryReport(companyId, from, to),
-                node -> populateGenericReportJson(route, from + " .. " + to, node),
-                err -> statusBannerLabel.setText("Failed loading Stock Summary: " + err.getMessage()),
+                api.getBillsPending(companyId, billType, to, null),
+                dto -> applyRenderedTable(InventoryReportRenderer.renderBillsPending(dto)),
+                err -> handleInventoryLoadError("Bills Pending", route, err),
                 null
             );
+        } else if ("REPORT:STOCK_SUMMARY".equals(route) || "INV_BOOK:GROUP_SUMMARY".equals(route)) {
+            String groupBy = inventoryItemWiseMode ? "ITEM" : basisConfig.groupBy();
+            DesktopApiClient.deliverOnEdtIfCurrent(
+                epochGuard,
+                snap,
+                api.getStockSummaryTyped(
+                    companyId,
+                    from,
+                    to,
+                    scopedStockGroupId,
+                    basisConfig.valuationMethodOverride(),
+                    basisConfig.includeOptional(),
+                    basisConfig.includeZero(),
+                    basisConfig.showProfit(),
+                    groupBy
+                ),
+                dto -> {
+                    this.lastStockSummary = dto;
+                    applyRenderedTable(InventoryReportRenderer.renderStockSummary(
+                        dto,
+                        inventoryDetailedMode,
+                        inventoryItemWiseMode,
+                        basisConfig.showProfit(),
+                        comparativeColumns,
+                        comparativeStockSummaries,
+                        from,
+                        to
+                    ));
+                },
+                err -> handleInventoryLoadError("Stock Summary", route, err),
+                null
+            );
+            for (int i = 0; i < comparativeColumns.size(); i++) {
+                fetchComparativeStockSummaryColumn(i, comparativeColumns.get(i));
+            }
         } else if ("REPORT:RATIO_ANALYSIS".equals(route)) {
             DesktopApiClient.deliverOnEdtIfCurrent(
                 epochGuard,
@@ -1167,18 +2249,55 @@ public final class ReportsWorkbenchPanel extends JPanel {
             DesktopApiClient.deliverOnEdtIfCurrent(
                 epochGuard,
                 snap,
-                api.getStockQueryReport(companyId, null, from, to),
-                this::populateStockQuery,
-                err -> statusBannerLabel.setText("Failed loading Stock Query: " + err.getMessage()),
+                api.getStockQueryTyped(companyId, scopedStockItemId, from, to),
+                dto -> {
+                    this.lastStockQuery360 = dto;
+                    if (dto != null && dto.stockItemId() != null) {
+                        this.scopedStockItemId = dto.stockItemId();
+                    }
+                    applyRenderedTable(InventoryReportRenderer.renderStockQuery360(
+                        dto, columnHeadersForRoute(route)
+                    ));
+                },
+                err -> handleInventoryLoadError("Stock Query", route, err),
+                null
+            );
+        } else if ("INV_STMT:CATEGORY_SUMMARY".equals(route)) {
+            DesktopApiClient.deliverOnEdtIfCurrent(
+                epochGuard,
+                snap,
+                api.getStockCategorySummary(companyId, null, from, to, basisConfig.valuationMethodOverride()),
+                dto -> {
+                    this.lastStockCategorySummary = dto;
+                    applyRenderedTable(InventoryReportRenderer.renderStockCategorySummary(dto, inventoryDetailedMode));
+                },
+                err -> handleInventoryLoadError("Stock Category Summary", route, err),
+                null
+            );
+        } else if ("INV_STMT:BOM_ESTIMATION".equals(route)) {
+            DesktopApiClient.deliverOnEdtIfCurrent(
+                epochGuard,
+                snap,
+                api.getBomCostEstimation(companyId, null, scopedStockItemId, scopedStockGroupId, null, to),
+                dto -> {
+                    this.lastBomCostEstimation = dto;
+                    applyRenderedTable(InventoryReportRenderer.renderBomCostEstimation(dto, inventoryDetailedMode));
+                },
+                err -> handleInventoryLoadError("BOM Cost Estimation", route, err),
                 null
             );
         } else if (route.startsWith("INV_STMT:")) {
             DesktopApiClient.deliverOnEdtIfCurrent(
                 epochGuard,
                 snap,
-                api.getGodownSummaryReport(companyId, null, to),
-                node -> populateGenericReportJson(route, to + "", node),
-                err -> statusBannerLabel.setText("Failed loading Inventory Statement: " + err.getMessage()),
+                api.getGodownSummaryTyped(companyId, scopedGodownId, from, to),
+                dto -> {
+                    this.lastGodownSummary = dto;
+                    applyRenderedTable(InventoryReportRenderer.renderGodownSummary(
+                        dto, inventoryDetailedMode, columnHeadersForRoute(route)
+                    ));
+                },
+                err -> handleInventoryLoadError("Godown Summary", route, err),
                 null
             );
         } else if ("STAT_REPORT:GSTR_1".equals(route) || "STAT_REPORT:EINVOICE".equals(route)
@@ -1530,6 +2649,37 @@ public final class ReportsWorkbenchPanel extends JPanel {
         }
     }
 
+    private void handleInventoryLoadError(String label, String route, Throwable err) {
+        tableModel.setColumnIdentifiers(columnHeadersForRoute(route));
+        tableModel.setRowCount(0);
+        summaryMetricsLabel.setText("No matching records");
+        statusBannerLabel.setText("Failed loading " + label + ": " + (err != null ? err.getMessage() : "Unknown error"));
+    }
+
+    public void populateStockSummary360(SupplyChainDtos.StockSummaryReportDto report) {
+        this.lastStockSummary = report;
+        DesktopSessionCoordinator coordinator = coordinatorSupplier.get();
+        LocalDate from = coordinator != null ? coordinator.activePeriodFrom() : LocalDate.of(2026, 4, 1);
+        LocalDate to = coordinator != null ? coordinator.activePeriodTo() : LocalDate.of(2027, 3, 31);
+        applyRenderedTable(InventoryReportRenderer.renderStockSummary(
+            report,
+            inventoryDetailedMode,
+            inventoryItemWiseMode,
+            basisConfig.showProfit(),
+            comparativeColumns,
+            comparativeStockSummaries,
+            from,
+            to
+        ));
+    }
+
+    public void populateStockQuery360(SupplyChainDtos.StockQuery360ReportDto query) {
+        this.lastStockQuery360 = query;
+        applyRenderedTable(InventoryReportRenderer.renderStockQuery360(
+            query, columnHeadersForRoute("INV_STMT:STOCK_QUERY")
+        ));
+    }
+
     public void populateStockQuery(AccountBookReportDto.StockQueryReportDto query) {
         if (query == null) {
             return;
@@ -1608,9 +2758,9 @@ public final class ReportsWorkbenchPanel extends JPanel {
                 route,
                 node.path("status").asString(node.path("intact").asBoolean(false) ? "INTACT" : "OK"),
                 periodText,
-                node.path("totalDebit").asString(node.path("widgetFifoClosingQty").asString("0.00")),
-                node.path("totalCredit").asString(node.path("widgetAvgClosingValue").asString("0.00")),
-                node.path("closingValue").asString(node.path("widgetFifoClosingValue").asString("0.00"))
+                node.path("totalDebit").asString(node.path("taxableValue").asString("0.00")),
+                node.path("totalCredit").asString(node.path("totalTax").asString("0.00")),
+                node.path("closingValue").asString(node.path("netAmount").asString("0.00"))
             });
         }
         statusBannerLabel.setText("Loaded " + route);
@@ -1625,9 +2775,6 @@ public final class ReportsWorkbenchPanel extends JPanel {
             tableModel.addRow(new Object[]{"Sales Accounts", "PNL-SALES", "2026-04-01 .. 2026-09-01", "0.00", "199900.35", "199900.35"});
             tableModel.addRow(new Object[]{"Purchase Accounts", "PNL-PURCH", "2026-04-01 .. 2026-09-01", "119744.65", "0.00", "119744.65"});
             tableModel.addRow(new Object[]{"Net Profit", "PNL-NET", "2026-04-01 .. 2026-09-01", "0.00", "80155.41", "80155.41"});
-        } else if ("REPORT:STOCK_SUMMARY".equals(route) || route.startsWith("INV_BOOK:")) {
-            tableModel.addRow(new Object[]{"Widget-FIFO", "NOS / FIFO", "2025-04-01 .. 2025-05-31", "18.000", "7.000", "1340.00"});
-            tableModel.addRow(new Object[]{"Widget-AVG", "NOS / AVG_COST", "2025-04-01 .. 2025-05-31", "18.000", "7.000", "1143.04"});
         } else if ("AUDIT:EDIT_LOG".equals(route)) {
             tableModel.addRow(new Object[]{"Vch #1", "v1 / AlterID 1", "CREATE", "0.00", "2500.00", "Original Posting"});
             tableModel.addRow(new Object[]{"Vch #1", "v2 / AlterID 2", "ALTER", "2500.00", "2750.00", "Altered 2500 -> 2750"});

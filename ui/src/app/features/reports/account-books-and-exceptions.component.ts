@@ -2,6 +2,7 @@ import {
   ChangeDetectionStrategy,
   Component,
   DestroyRef,
+  ElementRef,
   HostListener,
   OnInit,
   computed,
@@ -9,6 +10,7 @@ import {
   inject,
   input,
   signal,
+  viewChild,
 } from '@angular/core';
 import { FormsModule } from '@angular/forms';
 import { ActivatedRoute, Router } from '@angular/router';
@@ -220,8 +222,11 @@ const EXCEPTION_TYPE_OPTIONS: readonly {
           </div>
         } @else if (mode() === 'STOCK_QUERY') {
           <div class="mc-l3-filter-group">
-            <label class="mc-field-label" for="mc-l3-item-select">Stock Item (360° Query)</label>
+            <label class="mc-field-label" for="mc-l3-item-select">
+              Stock Item (360° Query &bull; F4 to Switch)
+            </label>
             <select
+              #stockItemSelect
               id="mc-l3-item-select"
               class="mc-select"
               data-testid="l3-stock-item-select"
@@ -458,12 +463,79 @@ const EXCEPTION_TYPE_OPTIONS: readonly {
 
       <!-- 4. STOCK QUERY 360° VIEW -->
       @if (mode() === 'STOCK_QUERY') {
-        <section class="mc-card mc-l3-card" aria-label="Stock Query 360 View">
+        <section class="mc-card mc-l3-card" aria-label="Stock Query 360 View" data-testid="stock-query-360-section">
           @if (stockQueryReport(); as sq) {
             <div class="mc-l3-subhead">
-              <span>{{ sq.stockItemName }} ({{ sq.uomSymbol }})</span>
-              <span class="mc-code">Valuation: {{ sq.costingMethod }}</span>
+              <span>
+                {{ sq.stockItemName }} ({{ sq.uomSymbol }})
+                @if (sq.partNo) {
+                  &bull; Part: <span class="mc-code">{{ sq.partNo }}</span>
+                }
+                @if (sq.aliasCode) {
+                  &bull; Alias: <span class="mc-code">{{ sq.aliasCode }}</span>
+                }
+              </span>
+              <span class="mc-code">
+                Costing: {{ sq.costingMethod }}
+                @if (sq.marketValuationMethod) {
+                  | Market: {{ sq.marketValuationMethod }}
+                }
+              </span>
             </div>
+
+            <!-- Master, Statutory & Standard Cost / Selling Price Strip -->
+            <div class="mc-l3-meta-strip" data-testid="stock-query-master-meta">
+              <div class="mc-l3-meta-pill">
+                <span class="mc-field-label">Stock Group</span>
+                <strong>{{ sq.stockGroupName ?? 'Primary' }}</strong>
+              </div>
+              <div class="mc-l3-meta-pill">
+                <span class="mc-field-label">Stock Category</span>
+                <strong>{{ sq.stockCategoryName ?? 'Not Applicable' }}</strong>
+              </div>
+              <div class="mc-l3-meta-pill">
+                <span class="mc-field-label">HSN / SAC</span>
+                <strong class="mc-code" data-testid="sq-hsn-code">{{ sq.hsnSacCode ?? '—' }}</strong>
+              </div>
+              <div class="mc-l3-meta-pill">
+                <span class="mc-field-label">GST Rate</span>
+                <strong class="mc-amount" data-testid="sq-gst-rate">
+                  {{ sq.gstRatePct ? sq.gstRatePct + '%' : '—' }}
+                </strong>
+              </div>
+              <div class="mc-l3-meta-pill">
+                <span class="mc-field-label">Standard Cost</span>
+                <strong class="mc-amount" data-testid="sq-std-cost">
+                  @if (sq.standardCost) {
+                    {{ sq.standardCost | mcIndianCurrency: companyContext.currencyScale() }}
+                  } @else {
+                    —
+                  }
+                </strong>
+              </div>
+              <div class="mc-l3-meta-pill">
+                <span class="mc-field-label">Standard Selling Price</span>
+                <strong class="mc-amount" data-testid="sq-std-price">
+                  @if (sq.standardSellingPrice) {
+                    {{ sq.standardSellingPrice | mcIndianCurrency: companyContext.currencyScale() }}
+                  } @else {
+                    —
+                  }
+                </strong>
+              </div>
+              <div class="mc-l3-meta-pill">
+                <span class="mc-field-label">NRV Unit Price</span>
+                <strong class="mc-amount" data-testid="sq-nrv-price">
+                  @if (sq.nrvUnitPrice) {
+                    {{ sq.nrvUnitPrice | mcIndianCurrency: companyContext.currencyScale() }}
+                  } @else {
+                    —
+                  }
+                </strong>
+              </div>
+            </div>
+
+            <!-- Balances, Available-to-Promise, Last Purchase & Last Sale KPIs -->
             <div class="mc-l3-kpi-grid">
               <div class="mc-l3-kpi">
                 <span class="mc-field-label">Opening Balance</span>
@@ -485,47 +557,295 @@ const EXCEPTION_TYPE_OPTIONS: readonly {
               </div>
               <div class="mc-l3-kpi">
                 <span class="mc-field-label">Closing Balance</span>
-                <strong class="mc-amount">
+                <strong class="mc-amount" data-testid="sq-closing-balance">
                   {{ sq.closingQty }} {{ sq.uomSymbol }} ({{ sq.closingValue | mcIndianCurrency: companyContext.currencyScale() }})
                 </strong>
+                @if (sq.closingRate) {
+                  <span class="mc-l3-kpi-sub">
+                    Rate: <span class="mc-amount">{{ sq.closingRate | mcIndianCurrency: companyContext.currencyScale() }}</span>
+                  </span>
+                }
               </div>
-              <div class="mc-l3-kpi">
-                <span class="mc-field-label">Last Purchase</span>
-                <span>
-                  {{ sq.lastPurchaseParty }} @ {{ sq.lastPurchaseRate | mcIndianCurrency: companyContext.currencyScale() }}
+              <div class="mc-l3-kpi" data-testid="sq-atp-card">
+                <span class="mc-field-label">Available-to-Promise (ATP)</span>
+                <strong class="mc-amount" data-testid="sq-atp-qty">
+                  {{ sq.availableToPromiseQty ?? sq.closingQty }} {{ sq.uomSymbol }}
+                </strong>
+                <span class="mc-l3-kpi-sub">
+                  Pending PO: <strong class="mc-amount">{{ sq.pendingPurchaseOrderQty ?? '0' }}</strong>
+                  &bull; Pending SO: <strong class="mc-amount">{{ sq.pendingSalesOrderQty ?? '0' }}</strong>
                 </span>
               </div>
-              <div class="mc-l3-kpi">
+              <div class="mc-l3-kpi" data-testid="sq-last-purchase-card">
+                <span class="mc-field-label">Last Purchase</span>
+                <span>
+                  <strong>{{ sq.lastPurchase?.partyName ?? sq.lastPurchaseParty }}</strong>
+                  @if (sq.lastPurchase?.voucherDate ?? sq.lastPurchaseDate; as pDate) {
+                    <span class="mc-code"> ({{ pDate }})</span>
+                  }
+                </span>
+                <span class="mc-l3-kpi-sub">
+                  @if (sq.lastPurchase?.quantity ?? sq.lastPurchaseQty; as pQty) {
+                    Qty: <span class="mc-amount">{{ pQty }} {{ sq.uomSymbol }}</span> &bull;
+                  }
+                  Rate: <span class="mc-amount">{{ (sq.lastPurchase?.rate ?? sq.lastPurchaseRate) | mcIndianCurrency: companyContext.currencyScale() }}</span>
+                  @if (sq.lastPurchase?.voucherId; as pVchId) {
+                    <button
+                      type="button"
+                      class="mc-l3-inline-link"
+                      data-testid="sq-last-purchase-drill"
+                      (click)="openVoucherIfPresent(pVchId)"
+                    >
+                      Open Vch
+                    </button>
+                  }
+                </span>
+              </div>
+              <div class="mc-l3-kpi" data-testid="sq-last-sale-card">
                 <span class="mc-field-label">Last Sale</span>
                 <span>
-                  {{ sq.lastSalesParty }} @ {{ sq.lastSalesRate | mcIndianCurrency: companyContext.currencyScale() }}
+                  <strong>{{ sq.lastSale?.partyName ?? sq.lastSaleParty ?? sq.lastSalesParty }}</strong>
+                  @if (sq.lastSale?.voucherDate ?? sq.lastSaleDate ?? sq.lastSalesDate; as sDate) {
+                    <span class="mc-code"> ({{ sDate }})</span>
+                  }
+                </span>
+                <span class="mc-l3-kpi-sub">
+                  @if (sq.lastSale?.quantity ?? sq.lastSaleQty ?? sq.lastSalesQty; as sQty) {
+                    Qty: <span class="mc-amount">{{ sQty }} {{ sq.uomSymbol }}</span> &bull;
+                  }
+                  Rate: <span class="mc-amount">{{ (sq.lastSale?.rate ?? sq.lastSaleRate ?? sq.lastSalesRate) | mcIndianCurrency: companyContext.currencyScale() }}</span>
+                  @if (sq.lastSale?.voucherId; as sVchId) {
+                    <button
+                      type="button"
+                      class="mc-l3-inline-link"
+                      data-testid="sq-last-sale-drill"
+                      (click)="openVoucherIfPresent(sVchId)"
+                    >
+                      Open Vch
+                    </button>
+                  }
                 </span>
               </div>
             </div>
 
+            <!-- Godown & Batch Breakup Table -->
+            <div class="mc-l3-section-label">Godown &amp; Batch Breakup</div>
             <div class="mc-l3-table-wrap">
-              <table class="mc-l3-table">
+              <table class="mc-l3-table" data-testid="sq-godown-batch-table">
                 <thead>
                   <tr>
                     <th scope="col">Godown / Location</th>
-                    <th scope="col">Batch</th>
+                    <th scope="col">Batch / Lot</th>
+                    <th scope="col">Mfg Date</th>
+                    <th scope="col">Expiry Date</th>
+                    <th scope="col">Status</th>
                     <th scope="col" class="mc-col-amt">Closing Qty</th>
+                    <th scope="col" class="mc-col-amt">Rate</th>
                     <th scope="col" class="mc-col-amt">Closing Value</th>
                   </tr>
                 </thead>
                 <tbody>
-                  @for (gd of sq.godownBreakup; track gd.godownName + gd.batchName) {
+                  @for (gd of (sq.batchBreakup && sq.batchBreakup.length > 0 ? sq.batchBreakup : sq.godownBreakup); track gd.godownName + gd.batchName + $index) {
                     <tr>
                       <td>{{ gd.godownName }}</td>
                       <td class="mc-code">{{ gd.batchName }}</td>
+                      <td class="mc-code">{{ gd.mfgDate ?? '—' }}</td>
+                      <td class="mc-code">{{ gd.expiryDate ?? '—' }}</td>
+                      <td>
+                        @if (gd.expired) {
+                          <span class="mc-badge mc-badge-danger">EXPIRED</span>
+                        } @else {
+                          <span class="mc-badge mc-badge-jade">Active</span>
+                        }
+                      </td>
                       <td class="mc-amount mc-col-amt">{{ gd.closingQty }}</td>
+                      <td class="mc-amount mc-col-amt">
+                        {{ (gd.closingRate ?? '0.00') | mcIndianCurrency: companyContext.currencyScale() : true }}
+                      </td>
                       <td class="mc-amount mc-col-amt">
                         {{ gd.closingValue | mcIndianCurrency: companyContext.currencyScale() }}
                       </td>
                     </tr>
                   } @empty {
                     <tr>
-                      <td colspan="4" class="mc-empty-records">No matching records</td>
+                      <td colspan="8" class="mc-empty-records">No matching records</td>
+                    </tr>
+                  }
+                </tbody>
+              </table>
+            </div>
+
+            <!-- Pending Sales Orders & Pending Purchase Orders -->
+            <div class="mc-l3-two-pane mc-l3-sq-split">
+              <div data-testid="sq-pending-sales-orders">
+                <div class="mc-l3-section-label">
+                  Pending Sales Orders ({{ sq.pendingSalesOrders?.length ?? 0 }})
+                </div>
+                <div class="mc-l3-table-wrap">
+                  <table class="mc-l3-table">
+                    <thead>
+                      <tr>
+                        <th scope="col">Order No.</th>
+                        <th scope="col">Party</th>
+                        <th scope="col">Due On</th>
+                        <th scope="col" class="mc-col-amt">Pending Qty</th>
+                        <th scope="col" class="mc-col-amt">Pending Value</th>
+                      </tr>
+                    </thead>
+                    <tbody>
+                      @for (so of sq.pendingSalesOrders ?? []; track so.orderNo + $index) {
+                        <tr (click)="openVoucherIfPresent(so.orderVoucherId)" class="mc-l3-clickable">
+                          <td class="mc-code">{{ so.orderNo }}</td>
+                          <td>{{ so.partyName }}</td>
+                          <td class="mc-code">{{ so.dueDate ?? so.orderDate }}</td>
+                          <td class="mc-amount mc-col-amt">{{ so.pendingQty }}</td>
+                          <td class="mc-amount mc-col-amt">
+                            {{ so.pendingValue | mcIndianCurrency: companyContext.currencyScale() }}
+                          </td>
+                        </tr>
+                      } @empty {
+                        <tr>
+                          <td colspan="5" class="mc-empty-records">No pending sales orders</td>
+                        </tr>
+                      }
+                    </tbody>
+                  </table>
+                </div>
+              </div>
+
+              <div data-testid="sq-pending-purchase-orders">
+                <div class="mc-l3-section-label">
+                  Pending Purchase Orders ({{ sq.pendingPurchaseOrders?.length ?? 0 }})
+                </div>
+                <div class="mc-l3-table-wrap">
+                  <table class="mc-l3-table">
+                    <thead>
+                      <tr>
+                        <th scope="col">Order No.</th>
+                        <th scope="col">Party</th>
+                        <th scope="col">Due On</th>
+                        <th scope="col" class="mc-col-amt">Pending Qty</th>
+                        <th scope="col" class="mc-col-amt">Pending Value</th>
+                      </tr>
+                    </thead>
+                    <tbody>
+                      @for (po of sq.pendingPurchaseOrders ?? []; track po.orderNo + $index) {
+                        <tr (click)="openVoucherIfPresent(po.orderVoucherId)" class="mc-l3-clickable">
+                          <td class="mc-code">{{ po.orderNo }}</td>
+                          <td>{{ po.partyName }}</td>
+                          <td class="mc-code">{{ po.dueDate ?? po.orderDate }}</td>
+                          <td class="mc-amount mc-col-amt">{{ po.pendingQty }}</td>
+                          <td class="mc-amount mc-col-amt">
+                            {{ po.pendingValue | mcIndianCurrency: companyContext.currencyScale() }}
+                          </td>
+                        </tr>
+                      } @empty {
+                        <tr>
+                          <td colspan="5" class="mc-empty-records">No pending purchase orders</td>
+                        </tr>
+                      }
+                    </tbody>
+                  </table>
+                </div>
+              </div>
+            </div>
+
+            <!-- Same-Category Alternative Items (Click pivots Stock Query) -->
+            <div class="mc-l3-section-label">
+              Items of Same Stock Category ({{ sq.sameCategoryAlternatives?.length ?? 0 }} — Click to Pivot)
+            </div>
+            <div class="mc-l3-table-wrap" data-testid="sq-alternatives-table">
+              <table class="mc-l3-table">
+                <thead>
+                  <tr>
+                    <th scope="col">Alternative Stock Item</th>
+                    <th scope="col">Part / Alias</th>
+                    <th scope="col" class="mc-col-amt">Closing Qty</th>
+                    <th scope="col" class="mc-col-amt">Closing Rate</th>
+                    <th scope="col" class="mc-col-amt">Std. Selling Price</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  @for (alt of sq.sameCategoryAlternatives ?? []; track alt.stockItemId) {
+                    <tr
+                      class="mc-l3-clickable"
+                      [attr.data-testid]="'sq-alt-row-' + alt.stockItemId"
+                      (click)="onStockItemChange(alt.stockItemId)"
+                    >
+                      <td><strong>{{ alt.stockItemName }}</strong></td>
+                      <td class="mc-code">{{ alt.partNo ?? alt.aliasCode ?? '—' }}</td>
+                      <td class="mc-amount mc-col-amt">{{ alt.closingQty }} {{ alt.uomSymbol }}</td>
+                      <td class="mc-amount mc-col-amt">
+                        {{ alt.closingRate | mcIndianCurrency: companyContext.currencyScale() : true }}
+                      </td>
+                      <td class="mc-amount mc-col-amt">
+                        @if (alt.standardSellingPrice) {
+                          {{ alt.standardSellingPrice | mcIndianCurrency: companyContext.currencyScale() : true }}
+                        } @else {
+                          —
+                        }
+                      </td>
+                    </tr>
+                  } @empty {
+                    <tr>
+                      <td colspan="5" class="mc-empty-records">No alternative items in same category</td>
+                    </tr>
+                  }
+                </tbody>
+              </table>
+            </div>
+
+            <!-- Recent Stock Movements (ArrowUp/ArrowDown + Enter drills to Voucher) -->
+            <div class="mc-l3-section-label">
+              Recent Stock Movements ({{ sq.movements?.length ?? 0 }} &bull; ArrowUp/Down + Enter to Open Voucher)
+            </div>
+            <div class="mc-l3-table-wrap" data-testid="sq-movements-table">
+              <table class="mc-l3-table">
+                <thead>
+                  <tr>
+                    <th scope="col">Date</th>
+                    <th scope="col">Particulars</th>
+                    <th scope="col">Vch Type</th>
+                    <th scope="col">Vch No.</th>
+                    <th scope="col">Direction</th>
+                    <th scope="col" class="mc-col-amt">Quantity</th>
+                    <th scope="col" class="mc-col-amt">Rate</th>
+                    <th scope="col" class="mc-col-amt">Value</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  @for (mv of sq.movements ?? []; track mv.voucherId + mv.movementDirection + $index; let mIdx = $index) {
+                    <tr
+                      class="mc-l3-clickable"
+                      [class.mc-l3-row-selected]="mIdx === selectedIndex()"
+                      [attr.data-testid]="'sq-movement-row-' + mIdx"
+                      (click)="selectedIndex.set(mIdx)"
+                      (dblclick)="openVoucherIfPresent(mv.voucherId)"
+                    >
+                      <td class="mc-code">{{ mv.voucherDate }}</td>
+                      <td>{{ mv.particulars }}</td>
+                      <td>{{ mv.voucherTypeName }}</td>
+                      <td class="mc-code">{{ mv.voucherNumber }}</td>
+                      <td>
+                        <span
+                          class="mc-badge"
+                          [class.mc-badge-jade]="mv.movementDirection === 'INWARD'"
+                          [class.mc-badge-slate]="mv.movementDirection !== 'INWARD'"
+                        >
+                          {{ mv.movementDirection }}
+                        </span>
+                      </td>
+                      <td class="mc-amount mc-col-amt">{{ mv.quantity }} {{ sq.uomSymbol }}</td>
+                      <td class="mc-amount mc-col-amt">
+                        {{ mv.rate | mcIndianCurrency: companyContext.currencyScale() : true }}
+                      </td>
+                      <td class="mc-amount mc-col-amt">
+                        {{ mv.value | mcIndianCurrency: companyContext.currencyScale() }}
+                      </td>
+                    </tr>
+                  } @empty {
+                    <tr>
+                      <td colspan="8" class="mc-empty-records">No stock movements in this period</td>
                     </tr>
                   }
                 </tbody>
@@ -668,6 +988,67 @@ const EXCEPTION_TYPE_OPTIONS: readonly {
       gap: 4px;
     }
 
+    .mc-l3-kpi-sub {
+      font-size: var(--mc-font-size-xs);
+      color: var(--mc-color-slate-600);
+      font-weight: 500;
+    }
+
+    .mc-l3-meta-strip {
+      display: flex;
+      flex-wrap: wrap;
+      gap: var(--mc-space-3);
+      padding: var(--mc-space-2) var(--mc-space-4);
+      background: var(--mc-color-teal-50);
+      border-bottom: 1px solid var(--mc-color-teal-100);
+    }
+
+    .mc-l3-meta-pill {
+      display: flex;
+      flex-direction: column;
+      gap: 2px;
+      font-size: var(--mc-font-size-xs);
+      min-width: 110px;
+    }
+
+    .mc-l3-section-label {
+      padding: 0.45rem 0.85rem;
+      background: var(--mc-color-canvas);
+      border-top: var(--mc-border-subtle);
+      border-bottom: var(--mc-border-subtle);
+      font-size: var(--mc-font-size-xs);
+      font-weight: 700;
+      text-transform: uppercase;
+      color: var(--mc-color-slate-800);
+    }
+
+    .mc-l3-sq-split {
+      gap: 0;
+      border-top: var(--mc-border-subtle);
+    }
+
+    .mc-l3-clickable {
+      cursor: pointer;
+    }
+
+    .mc-l3-inline-link {
+      margin-left: 6px;
+      border: none;
+      background: transparent;
+      color: var(--mc-color-verdigris-teal);
+      font-weight: 700;
+      font-size: var(--mc-font-size-xs);
+      cursor: pointer;
+      text-decoration: underline;
+      padding: 0;
+    }
+
+    .mc-badge-danger {
+      background: var(--mc-color-danger-50);
+      color: var(--mc-color-danger-700);
+      border: 1px solid #FCA5A5;
+    }
+
     .mc-l3-table-wrap {
       overflow-x: auto;
     }
@@ -727,6 +1108,9 @@ export class AccountBooksAndExceptionsComponent implements OnInit {
   readonly initialMode = input<TallyLevel3WorkbenchMode | null>(null);
   readonly initialBookType = input<AccountBookType | null>(null);
   readonly initialExceptionType = input<ExceptionReportType | null>(null);
+  readonly initialStockItemId = input<string | null>(null);
+
+  private readonly stockItemSelectRef = viewChild<ElementRef<HTMLSelectElement>>('stockItemSelect');
 
   readonly companyContext = inject(CompanyContextStore);
   readonly coaStore = inject(ChartOfAccountsStore);
@@ -842,7 +1226,7 @@ export class AccountBooksAndExceptionsComponent implements OnInit {
     const qpBook = qp?.get('bookType') as AccountBookType | null;
     const qpExc = qp?.get('type') as ExceptionReportType | null;
     const qpGroup = qp?.get('groupId');
-    const qpItem = qp?.get('stockItemId');
+    const qpItem = this.initialStockItemId() ?? qp?.get('stockItemId');
 
     this.mode.set(this.initialMode() ?? qpMode ?? dataMode ?? 'ACCOUNT_BOOKS');
     if (this.initialBookType() ?? qpBook) {
@@ -859,6 +1243,19 @@ export class AccountBooksAndExceptionsComponent implements OnInit {
     }
 
     const disposers = [
+      this.shortcutRegistry.bindHandler(
+        'report.switchGroup',
+        'REPORT',
+        () => {
+          const el = this.stockItemSelectRef()?.nativeElement;
+          if (el) {
+            el.focus();
+            return true;
+          }
+          return false;
+        },
+        () => this.mode() === 'STOCK_QUERY' && !this.periodModalOpen() && !this.outputModalOpen(),
+      ),
       this.shortcutRegistry.bindHandler('report.toggleDetailed', 'SCREEN', () => {
         this.detailedMode.update((v) => !v);
       }),
@@ -913,6 +1310,35 @@ export class AccountBooksAndExceptionsComponent implements OnInit {
       return;
     }
     const m = this.mode();
+    if (m === 'STOCK_QUERY') {
+      const movements = this.stockQueryReport()?.movements ?? [];
+      if (movements.length === 0) {
+        return;
+      }
+      if (event.altKey || event.ctrlKey || event.metaKey) {
+        return;
+      }
+      if (event.key === 'ArrowDown') {
+        event.preventDefault();
+        this.selectedIndex.set(Math.min(movements.length - 1, this.selectedIndex() + 1));
+      } else if (event.key === 'ArrowUp') {
+        event.preventDefault();
+        this.selectedIndex.set(Math.max(0, this.selectedIndex() - 1));
+      } else if (event.key === 'Home') {
+        event.preventDefault();
+        this.selectedIndex.set(0);
+      } else if (event.key === 'End') {
+        event.preventDefault();
+        this.selectedIndex.set(movements.length - 1);
+      } else if (event.key === 'Enter') {
+        const target = movements[Math.min(Math.max(0, this.selectedIndex()), movements.length - 1)];
+        if (target?.voucherId) {
+          event.preventDefault();
+          this.openVoucherIfPresent(target.voucherId);
+        }
+      }
+      return;
+    }
     if (m !== 'ACCOUNT_BOOKS' && m !== 'EXCEPTIONS') {
       return;
     }

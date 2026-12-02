@@ -97,6 +97,12 @@ export interface EditableBatchAllocationRow {
               </div>
             }
 
+            @if (excludedNonStorageGodownCount() > 0) {
+              <div class="mc-gb-storage-note" data-testid="godown-non-storage-caption">
+                Showing storage-enabled godowns only ({{ excludedNonStorageGodownCount() }} non-storage parent godown(s) excluded).
+              </div>
+            }
+
             <!-- Active Batches Picker on Outward Movement -->
             @if (movementDirection() === 'OUTWARD' && maintainInBatches() && availableBatches().length > 0) {
               <div class="mc-gb-batches-panel" aria-label="List of Active Batches">
@@ -362,6 +368,16 @@ export interface EditableBatchAllocationRow {
       border-radius: var(--mc-radius-xs);
     }
 
+    .mc-gb-storage-note {
+      padding: 0.35rem 0.65rem;
+      background: var(--mc-color-teal-50);
+      border: 1px solid var(--mc-color-teal-100);
+      border-radius: var(--mc-radius-xs);
+      font-size: var(--mc-font-size-xs);
+      font-weight: 500;
+      color: var(--mc-color-slate-700);
+    }
+
     .mc-gb-batches-panel {
       padding: var(--mc-space-3);
       background: var(--mc-color-canvas);
@@ -490,7 +506,11 @@ export class GodownBatchPopoverComponent {
   private wasOpen = false;
 
   readonly godownOptions = computed<readonly TypeaheadOption[]>(() =>
-    this.inventoryStore.godownOptions(),
+    this.inventoryStore.storageGodownOptions(),
+  );
+
+  readonly excludedNonStorageGodownCount = computed<number>(() =>
+    this.inventoryStore.excludedNonStorageGodownCount(),
   );
 
   readonly summary = computed(() => {
@@ -528,7 +548,7 @@ export class GodownBatchPopoverComponent {
 
   actionHint(commandId: string, pairSpec: 'S/s' | 'C/c'): string | null {
     return this.shortcutRegistry.effectiveActionHint(
-      'ledger.create',
+      'voucher.godownBatchAllocation',
       commandId,
       asciiPair(pairSpec),
     );
@@ -543,7 +563,7 @@ export class GodownBatchPopoverComponent {
         this.modalHandle = this.shortcutRegistry.openModalContext(
           [
             {
-              contextId: 'ledger.create',
+              contextId: 'voucher.godownBatchAllocation',
               locale: 'en-GB',
               commandId: 'ledger.save',
               label: 'Save',
@@ -555,7 +575,7 @@ export class GodownBatchPopoverComponent {
               stateTokenRole: 'action.primary',
             },
             {
-              contextId: 'ledger.create',
+              contextId: 'voucher.godownBatchAllocation',
               locale: 'en-GB',
               commandId: 'editor.close',
               label: 'Cancel',
@@ -631,10 +651,9 @@ export class GodownBatchPopoverComponent {
         .catch(() => this.availableBatches.set([]));
     }
 
+    const storageGodowns = this.inventoryStore.storageGodowns();
     const defaultGodown =
-      this.inventoryStore.godowns().find((g) => g.isSystemGodown) ??
-      this.inventoryStore.godowns()[0] ??
-      null;
+      storageGodowns.find((g) => g.isSystemGodown) ?? storageGodowns[0] ?? null;
 
     const existing = this.initialAllocations();
     if (existing.length > 0) {
@@ -818,10 +837,9 @@ export class GodownBatchPopoverComponent {
     const remActual = this.summary().remainingActual;
     const billed = remBilled.isPositive() ? remBilled.toWireString() : '0';
     const actual = remActual.isPositive() ? remActual.toWireString() : billed;
+    const storageGodowns = this.inventoryStore.storageGodowns();
     const defaultGodown =
-      this.inventoryStore.godowns().find((g) => g.isSystemGodown) ??
-      this.inventoryStore.godowns()[0] ??
-      null;
+      storageGodowns.find((g) => g.isSystemGodown) ?? storageGodowns[0] ?? null;
     const rate = this.defaultRate() || '0';
 
     const nextIdx = this.rows().length;

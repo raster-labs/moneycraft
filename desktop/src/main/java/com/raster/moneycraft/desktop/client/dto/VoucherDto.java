@@ -67,11 +67,92 @@ public record VoucherDto(
     Instant rejectedAt,
     String rejectionReason,
     List<VoucherLineDto> lines,
-    List<VoucherInventoryLineDto> inventoryLines
+    List<VoucherInventoryLineDto> inventoryLines,
+    UUID bomId,
+    List<SupplyChainDtos.ManufacturingAdditionalCostDto> manufacturingAdditionalCosts
 ) {
     public VoucherDto {
         lines = lines == null ? List.of() : List.copyOf(lines);
         inventoryLines = inventoryLines == null ? List.of() : List.copyOf(inventoryLines);
+        manufacturingAdditionalCosts = manufacturingAdditionalCosts == null
+            ? List.of()
+            : List.copyOf(manufacturingAdditionalCosts);
+    }
+
+    /**
+     * Backward-compatible 56-argument constructor preserved for Wave 3 callers and tests.
+     */
+    public VoucherDto(
+        UUID id,
+        UUID companyId,
+        UUID periodId,
+        UUID fiscalYearId,
+        UUID voucherTypeId,
+        String voucherTypeName,
+        String voucherTypeCategory,
+        UUID voucherClassId,
+        String status,
+        String postingNature,
+        String persistedView,
+        String approvalPolicy,
+        boolean isPostDated,
+        String voucherNumber,
+        Long voucherSeqNo,
+        LocalDate voucherDate,
+        LocalDate effectiveDate,
+        LocalDate reversingApplicableUpto,
+        String supplierInvoiceNo,
+        LocalDate supplierInvoiceDate,
+        UUID partyLedgerId,
+        String partyLedgerName,
+        UUID accountingLedgerId,
+        String accountingLedgerName,
+        String placeOfSupplyState,
+        UUID companyGstinId,
+        String partyGstin,
+        String partyMailingName,
+        String partyStateCode,
+        boolean isReverseCharge,
+        String exportType,
+        String currencyCode,
+        BigDecimal exchangeRate,
+        BigDecimal totalDebit,
+        BigDecimal totalCredit,
+        String narration,
+        UUID reversalOfJournalId,
+        long masterSeqId,
+        long alterId,
+        int currentPostingBatchNo,
+        long versionNo,
+        UUID createdBy,
+        String createdByName,
+        UUID approvedBy,
+        UUID postedBy,
+        UUID cancelledBy,
+        UUID rejectedBy,
+        Instant createdAt,
+        Instant updatedAt,
+        Instant approvedAt,
+        Instant postedAt,
+        Instant cancelledAt,
+        Instant rejectedAt,
+        String rejectionReason,
+        List<VoucherLineDto> lines,
+        List<VoucherInventoryLineDto> inventoryLines
+    ) {
+        this(
+            id, companyId, periodId, fiscalYearId, voucherTypeId, voucherTypeName,
+            voucherTypeCategory, voucherClassId, status, postingNature, persistedView,
+            approvalPolicy, isPostDated, voucherNumber, voucherSeqNo, voucherDate,
+            effectiveDate, reversingApplicableUpto, supplierInvoiceNo, supplierInvoiceDate,
+            partyLedgerId, partyLedgerName, accountingLedgerId, accountingLedgerName,
+            placeOfSupplyState, companyGstinId, partyGstin, partyMailingName, partyStateCode,
+            isReverseCharge, exportType, currencyCode, exchangeRate, totalDebit, totalCredit,
+            narration, reversalOfJournalId, masterSeqId, alterId, currentPostingBatchNo,
+            versionNo, createdBy, createdByName, approvedBy, postedBy, cancelledBy,
+            rejectedBy, createdAt, updatedAt, approvedAt, postedAt, cancelledAt,
+            rejectedAt, rejectionReason, lines, inventoryLines, null, List.of()
+        );
     }
 
     /**

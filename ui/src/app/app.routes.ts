@@ -214,6 +214,36 @@ const REPORTS_CHILD_ROUTES: Routes = [
       import('./features/inventory/stock-summary.component').then((m) => m.StockSummaryComponent),
   },
   {
+    path: 'movement-analysis',
+    data: { reportTab: 'MOVEMENT_ANALYSIS' },
+    loadComponent: () =>
+      import('./features/inventory/stock-summary.component').then((m) => m.StockSummaryComponent),
+  },
+  {
+    path: 'stock-category-summary',
+    data: { reportTab: 'STOCK_CATEGORY_SUMMARY' },
+    loadComponent: () =>
+      import('./features/inventory/stock-summary.component').then((m) => m.StockSummaryComponent),
+  },
+  {
+    path: 'bom-cost-estimation',
+    data: { reportTab: 'BOM_COST_ESTIMATION' },
+    loadComponent: () =>
+      import('./features/inventory/stock-summary.component').then((m) => m.StockSummaryComponent),
+  },
+  {
+    path: 'bills-pending',
+    data: { reportTab: 'BILLS_PENDING' },
+    loadComponent: () =>
+      import('./features/inventory/stock-summary.component').then((m) => m.StockSummaryComponent),
+  },
+  {
+    path: 'inventory-registers',
+    data: { reportTab: 'INVENTORY_REGISTERS' },
+    loadComponent: () =>
+      import('./features/inventory/stock-summary.component').then((m) => m.StockSummaryComponent),
+  },
+  {
     path: 'account-books',
     data: { workbenchMode: 'ACCOUNT_BOOKS' },
     loadComponent: () =>

@@ -343,7 +343,7 @@ public final class MasterDtos {
         UUID parentGodownId,
         String parentGodownName,
         String address,
-        boolean allowStorageOfMaterials,
+        Boolean allowStorageOfMaterials,
         boolean ourStockWithThirdParty,
         boolean thirdPartyStockWithUs,
         String treePath,
@@ -354,6 +354,11 @@ public final class MasterDtos {
         long alterId,
         long versionNo
     ) {
+        public GodownDto {
+            if (allowStorageOfMaterials == null) {
+                allowStorageOfMaterials = Boolean.TRUE;
+            }
+        }
     }
 
     @JsonIgnoreProperties(ignoreUnknown = true)
@@ -478,8 +483,68 @@ public final class MasterDtos {
         boolean active,
         long masterSeqId,
         long alterId,
-        long versionNo
+        long versionNo,
+        BigDecimal nrvUnitPrice
     ) {
+        public StockItemDto(
+            UUID id,
+            UUID companyId,
+            String name,
+            String aliasCode,
+            String partNo,
+            String description,
+            UUID stockGroupId,
+            String stockGroupName,
+            UUID stockCategoryId,
+            String stockCategoryName,
+            UUID baseUomId,
+            String baseUomSymbol,
+            int baseUomDecimals,
+            UUID alternateUomId,
+            String alternateUomSymbol,
+            BigDecimal conversionNumerator,
+            BigDecimal conversionDenominator,
+            boolean maintainInBatches,
+            boolean trackDateOfMfg,
+            boolean useExpiryDates,
+            String costingMethod,
+            String marketValuationMethod,
+            BigDecimal standardCost,
+            BigDecimal standardSellingPrice,
+            BigDecimal openingQty,
+            BigDecimal openingRate,
+            BigDecimal openingValue,
+            UUID openingGodownId,
+            String openingBatchName,
+            LocalDate openingMfgDate,
+            LocalDate openingExpiryDate,
+            String gstApplicability,
+            String gstSupplyType,
+            String hsnSacCode,
+            BigDecimal gstRatePct,
+            BigDecimal cessRatePct,
+            BigDecimal cessPerUnit,
+            boolean isTobaccoMrpItem,
+            BigDecimal mrpPerUnit,
+            UUID defaultSalesLedgerId,
+            UUID defaultPurchaseLedgerId,
+            boolean active,
+            long masterSeqId,
+            long alterId,
+            long versionNo
+        ) {
+            this(
+                id, companyId, name, aliasCode, partNo, description, stockGroupId, stockGroupName,
+                stockCategoryId, stockCategoryName, baseUomId, baseUomSymbol, baseUomDecimals,
+                alternateUomId, alternateUomSymbol, conversionNumerator, conversionDenominator,
+                maintainInBatches, trackDateOfMfg, useExpiryDates, costingMethod, marketValuationMethod,
+                standardCost, standardSellingPrice, openingQty, openingRate, openingValue,
+                openingGodownId, openingBatchName, openingMfgDate, openingExpiryDate,
+                gstApplicability, gstSupplyType, hsnSacCode, gstRatePct, cessRatePct, cessPerUnit,
+                isTobaccoMrpItem, mrpPerUnit, defaultSalesLedgerId, defaultPurchaseLedgerId,
+                active, masterSeqId, alterId, versionNo, null
+            );
+        }
     }
 
     @JsonIgnoreProperties(ignoreUnknown = true)
@@ -519,8 +584,59 @@ public final class MasterDtos {
         UUID defaultSalesLedgerId,
         UUID defaultPurchaseLedgerId,
         Boolean active,
-        Long versionNo
+        Long versionNo,
+        BigDecimal nrvUnitPrice
     ) {
+        public UpsertStockItemCommand(
+            String name,
+            String aliasCode,
+            String partNo,
+            String description,
+            UUID stockGroupId,
+            UUID stockCategoryId,
+            UUID baseUomId,
+            UUID alternateUomId,
+            BigDecimal conversionNumerator,
+            BigDecimal conversionDenominator,
+            Boolean maintainInBatches,
+            Boolean trackDateOfMfg,
+            Boolean useExpiryDates,
+            String costingMethod,
+            String marketValuationMethod,
+            BigDecimal standardCost,
+            BigDecimal standardSellingPrice,
+            BigDecimal openingQty,
+            BigDecimal openingRate,
+            BigDecimal openingValue,
+            UUID openingGodownId,
+            String openingBatchName,
+            LocalDate openingMfgDate,
+            LocalDate openingExpiryDate,
+            String gstApplicability,
+            String gstSupplyType,
+            String hsnSacCode,
+            BigDecimal gstRatePct,
+            BigDecimal cessRatePct,
+            BigDecimal cessPerUnit,
+            Boolean isTobaccoMrpItem,
+            BigDecimal mrpPerUnit,
+            UUID defaultSalesLedgerId,
+            UUID defaultPurchaseLedgerId,
+            Boolean active,
+            Long versionNo
+        ) {
+            this(
+                name, aliasCode, partNo, description, stockGroupId, stockCategoryId,
+                baseUomId, alternateUomId, conversionNumerator, conversionDenominator,
+                maintainInBatches, trackDateOfMfg, useExpiryDates, costingMethod,
+                marketValuationMethod, standardCost, standardSellingPrice,
+                openingQty, openingRate, openingValue, openingGodownId, openingBatchName,
+                openingMfgDate, openingExpiryDate, gstApplicability, gstSupplyType,
+                hsnSacCode, gstRatePct, cessRatePct, cessPerUnit, isTobaccoMrpItem,
+                mrpPerUnit, defaultSalesLedgerId, defaultPurchaseLedgerId, active, versionNo,
+                null
+            );
+        }
     }
 
     @JsonIgnoreProperties(ignoreUnknown = true)

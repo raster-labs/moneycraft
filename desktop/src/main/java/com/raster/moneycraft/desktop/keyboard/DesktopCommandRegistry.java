@@ -88,6 +88,19 @@ public final class DesktopCommandRegistry {
         aliases.put("daybook.filterType", List.of(KeyStroke.getKeyStroke(KeyEvent.VK_F4, 0)));
         aliases.put("approval.reject", List.of(KeyStroke.getKeyStroke("alt R")));
         aliases.put("approval.post", List.of(KeyStroke.getKeyStroke("alt P")));
+        aliases.put("report.addColumn", List.of(KeyStroke.getKeyStroke("alt C"), KeyStroke.getKeyStroke("ctrl alt C")));
+        aliases.put("report.alterColumn", List.of(KeyStroke.getKeyStroke("alt A")));
+        aliases.put("report.deleteColumn", List.of(KeyStroke.getKeyStroke("alt D")));
+        aliases.put("report.switchGroup", List.of(KeyStroke.getKeyStroke(KeyEvent.VK_F4, 0)));
+        aliases.put("report.toggleItemWise", List.of(KeyStroke.getKeyStroke(KeyEvent.VK_F5, 0)));
+        aliases.put("report.monthlySummary", List.of(KeyStroke.getKeyStroke(KeyEvent.VK_F6, 0)));
+        aliases.put("report.toggleProfit", List.of(KeyStroke.getKeyStroke(KeyEvent.VK_F7, 0)));
+        aliases.put("order.toggleAllOrders", List.of(KeyStroke.getKeyStroke(KeyEvent.VK_F8, 0)));
+        aliases.put("order.preclose", List.of(KeyStroke.getKeyStroke("alt W")));
+        aliases.put("inventory.stockQuery", List.of(KeyStroke.getKeyStroke("alt S")));
+        aliases.put("voucher.stockQuery", List.of(KeyStroke.getKeyStroke("alt S")));
+        aliases.put("voucher.linkOpenOrder", List.of(KeyStroke.getKeyStroke("alt shift O")));
+        aliases.put("voucher.expandBomPreview", List.of(KeyStroke.getKeyStroke("alt B")));
         return Collections.unmodifiableMap(aliases);
     }
 
@@ -1063,8 +1076,105 @@ public final class DesktopCommandRegistry {
         ));
         registerCommand(new DesktopCommandDefinition(
             "report.addColumn", "New comparative column", "report.read", StateTokenRole.ACTION_SECONDARY,
-            null, false, KeyStroke.getKeyStroke("ctrl alt C"),
-            null, "Reports > New Column", List.of()
+            null, false, KeyStroke.getKeyStroke("alt C"),
+            KeyStroke.getKeyStroke("ctrl alt C"), "Reports > New Column",
+            List.of("Report-scoped Alt+C with Ctrl+Alt+C alias (KEY-INV-023)")
+        ));
+        registerCommand(new DesktopCommandDefinition(
+            "report.alterColumn", "Alter comparative column", "report.read", StateTokenRole.ACTION_SECONDARY,
+            null, false, KeyStroke.getKeyStroke("alt A"),
+            null, "Reports > Alter Column",
+            List.of("Report-scoped Alt+A (KEY-INV-024)")
+        ));
+        registerCommand(new DesktopCommandDefinition(
+            "report.deleteColumn", "Delete comparative column", "report.read", StateTokenRole.ACTION_SECONDARY,
+            null, false, KeyStroke.getKeyStroke("alt D"),
+            null, "Reports > Delete Column",
+            List.of("Report-scoped Alt+D when comparative columns exist (KEY-INV-026)")
+        ));
+        registerCommand(new DesktopCommandDefinition(
+            "report.switchGroup", "Switch stock group / item / godown", "report.read", StateTokenRole.ACTION_SECONDARY,
+            "mc.icon.filter", false, KeyStroke.getKeyStroke(KeyEvent.VK_F4, 0),
+            null, "Reports > Switch Group / Item",
+            List.of("Report-scoped F4 (KEY-INV-017)")
+        ));
+        registerCommand(new DesktopCommandDefinition(
+            "report.toggleItemWise", "Toggle item-wise flat view", "report.read", StateTokenRole.ACTION_SECONDARY,
+            null, false, KeyStroke.getKeyStroke(KeyEvent.VK_F5, 0),
+            null, "Reports > Toggle Item-Wise",
+            List.of("Report-scoped F5 (KEY-INV-018)")
+        ));
+        registerCommand(new DesktopCommandDefinition(
+            "report.monthlySummary", "Stock item monthly summary / order ageing", "report.read", StateTokenRole.ACTION_SECONDARY,
+            null, false, KeyStroke.getKeyStroke(KeyEvent.VK_F6, 0),
+            null, "Reports > Monthly Summary",
+            List.of("Report-scoped F6 (KEY-INV-019)")
+        ));
+        registerCommand(new DesktopCommandDefinition(
+            "report.toggleProfit", "Show / hide gross profit (COGS / GP %)", "report.read", StateTokenRole.ACTION_SECONDARY,
+            null, false, KeyStroke.getKeyStroke(KeyEvent.VK_F7, 0),
+            null, "Reports > Toggle Gross Profit",
+            List.of("Report-scoped F7 (KEY-INV-020)")
+        ));
+        registerCommand(new DesktopCommandDefinition(
+            "order.toggleAllOrders", "Toggle all orders vs pending only", "report.read", StateTokenRole.ACTION_SECONDARY,
+            null, false, KeyStroke.getKeyStroke(KeyEvent.VK_F8, 0),
+            null, "Orders > All / Pending Orders",
+            List.of("Order Outstandings F8 (KEY-INV-021)")
+        ));
+        registerCommand(new DesktopCommandDefinition(
+            "order.preclose", "Pre-close highlighted order", "voucher.create", StateTokenRole.ACTION_DANGER,
+            null, false, KeyStroke.getKeyStroke("alt W"),
+            KeyStroke.getKeyStroke("ctrl alt W"), "Orders > Pre-Close Order",
+            List.of("Alt+W in Order Outstandings and Open Order Picker (KEY-INV-030)")
+        ));
+        registerCommand(new DesktopCommandDefinition(
+            "order.precloseConfirm", "Confirm order pre-close", "voucher.create", StateTokenRole.ACTION_DANGER,
+            null, true, KeyStroke.getKeyStroke("ctrl alt shift W"),
+            null, "Orders > Confirm Pre-Close",
+            List.of("Modal confirmation action inside order.preclose")
+        ));
+        registerCommand(new DesktopCommandDefinition(
+            "voucher.stockQuery", "360° Stock Query for active item", "report.read", StateTokenRole.ACTION_SECONDARY,
+            "mc.icon.search", false, KeyStroke.getKeyStroke("alt S"),
+            KeyStroke.getKeyStroke("alt shift S"), "Inventory > 360° Stock Query",
+            List.of("Alt+S yields to SmartFind scope toggle while SmartFind modal is open (KEY-INV-014)")
+        ));
+        registerCommand(new DesktopCommandDefinition(
+            "inventory.stockQuery", "360° Stock Query from inventory report", "report.read", StateTokenRole.ACTION_SECONDARY,
+            "mc.icon.search", false, KeyStroke.getKeyStroke("alt S"),
+            null, "Reports > 360° Stock Query",
+            List.of("Report-scoped Alt+S (KEY-INV-014)")
+        ));
+        registerCommand(new DesktopCommandDefinition(
+            "voucher.linkOpenOrder", "Link open order / pending tracking", "voucher.create", StateTokenRole.ACTION_SECONDARY,
+            null, false, KeyStroke.getKeyStroke("alt shift O"),
+            null, "Vouchers > Link Open Order / Tracking",
+            List.of("Alt+Shift+O opens keyboard-navigable Open Order Picker (KEY-INV-012)")
+        ));
+        registerCommand(new DesktopCommandDefinition(
+            "voucher.expandBomPreview", "Expand BOM manufacturing preview", "voucher.create", StateTokenRole.ACTION_SECONDARY,
+            null, false, KeyStroke.getKeyStroke("alt B"),
+            KeyStroke.getKeyStroke("ctrl alt B"), "Vouchers > Expand BOM Preview",
+            List.of("Alt+B triggers live /vouchers/manufacturing-preview (KEY-INV-013)")
+        ));
+        registerCommand(new DesktopCommandDefinition(
+            "inventory.physicalStockPreview", "Preview physical stock variance", "voucher.create", StateTokenRole.ACTION_SECONDARY,
+            null, false, KeyStroke.getKeyStroke("ctrl alt V"),
+            null, "Vouchers > Physical Stock Variance Preview",
+            List.of("Ctrl+Alt+V triggers live /vouchers/physical-stock-preview")
+        ));
+        registerCommand(new DesktopCommandDefinition(
+            "report.drillDown", "Drill down report row", "report.read", StateTokenRole.ACTION_SECONDARY,
+            null, false, KeyStroke.getKeyStroke(KeyEvent.VK_ENTER, 0),
+            null, "Reports > Drill Down",
+            List.of("Table-scoped Enter drill-down (KEY-INV-032)")
+        ));
+        registerCommand(new DesktopCommandDefinition(
+            "report.stepUp", "Step up report drill-down", "report.read", StateTokenRole.ACTION_SECONDARY,
+            "mc.icon.back", false, KeyStroke.getKeyStroke(KeyEvent.VK_BACK_SPACE, 0),
+            null, "Reports > Step Up",
+            List.of("Table-scoped Backspace/Esc step-up (KEY-INV-032)")
         ));
         registerCommand(new DesktopCommandDefinition(
             "report.autoColumn", "Auto column", "report.read", StateTokenRole.ACTION_SECONDARY,

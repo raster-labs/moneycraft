@@ -1,4 +1,5 @@
 import { ScrollingModule } from '@angular/cdk/scrolling';
+import { HttpErrorResponse } from '@angular/common/http';
 import {
   ChangeDetectionStrategy,
   Component,
@@ -15,6 +16,10 @@ import {
 } from '@angular/core';
 import { FormsModule } from '@angular/forms';
 import { ActivatedRoute, Router, RouterLink } from '@angular/router';
+import {
+  McProblemError,
+  extractApiErrorMessage,
+} from '../../core/http/problem-details.interceptor';
 import {
   ActiveModalContextHandle,
   ShortcutCommandRegistry,
@@ -43,9 +48,12 @@ import {
   resolveGroupLineageFlags,
 } from '../masters/masters.models';
 import {
+  BomCostRuleBasis,
+  ManufacturingAdditionalCostInput,
   ManufacturingPreviewResponse,
   OpenOrderLineDto,
   OrderVoucherKind,
+  PhysicalStockPreviewResponse,
 } from '../inventory/inventory.models';
 import { InventoryService } from '../inventory/inventory.service';
 import { InventoryStore } from '../inventory/inventory.store';
@@ -70,6 +78,7 @@ import {
   BillAllocationDto,
   BillAllocationType,
   CostAllocationDto,
+  ManufacturingAdditionalCostDto,
   PREDEFINED_24_VOUCHER_SPECS,
   PredefinedVoucherSpec,
   UnusedVoucherNumberDto,
@@ -86,6 +95,16 @@ import {
   VoucherSubmitAction,
   resolveVoucherSpecByCategory,
 } from './vouchers.models';
+
+export interface EditableMfgAdditionalCostRow {
+  readonly rowId: string;
+  ledgerId: string | null;
+  ledgerName: string;
+  description: string;
+  calculationBasis: BomCostRuleBasis;
+  rateOrAmount: string;
+  computedAmount: string;
+}
 
 export interface EditableVoucherLine {
   readonly rowId: string;
@@ -734,14 +753,20 @@ function invoicePartyAndRevenueSides(category: VoucherBaseCategory): {
                     <select
                       id="mfg-godown"
                       class="mc-select"
+                      data-testid="mfg-godown-select"
                       mcGridCellNav
                       [ngModel]="manufacturingTargetGodownId() ?? ''"
                       (ngModelChange)="manufacturingTargetGodownId.set($event || null)"
                     >
-                      @for (g of inventoryStore.godowns(); track g.id) {
+                      @for (g of inventoryStore.storageGodowns(); track g.id) {
                         <option [value]="g.id">{{ g.name }}</option>
                       }
                     </select>
+                    @if (inventoryStore.excludedNonStorageGodownCount() > 0) {
+                      <span class="mc-field-hint" data-testid="mfg-godown-excluded-note">
+                        {{ inventoryStore.excludedNonStorageGodownCount() }} non-storage godown(s) hidden
+                      </span>
+                    }
                   </div>
 
                   <div>
@@ -765,12 +790,102 @@ function invoicePartyAndRevenueSides(category: VoucherBaseCategory): {
                       data-testid="expand-bom-preview-btn"
                       (click)="runManufacturingBomPreview()"
                     >
-                      Expand BOM Preview
+                      Expand BOM Preview (<span class="mc-key-alt">B</span>)
                     </button>
                   </div>
                 </div>
 
-                @if (manufacturingPreviewResult(); as mfgSum) {
+                <!-- Additional Cost of Manufacturing (Editable Expense Lines -> Live Re-Preview) -->
+                <div class="mc-vch-mfg-costs" data-testid="mfg-additional-costs-section">
+                  <div class="mc-vch-mfg-costs-head">
+                    <span>Additional Cost of Manufacturing (Wages, Power, Overheads)</span>
+                    <button
+                      type="button"
+                      class="mc-btn"
+                      data-testid="mfg-add-cost-btn"
+                      (click)="addManufacturingAdditionalCostRow()"
+                    >
+                      + Add Cost Line
+                    </button>
+                  </div>
+                  @if (manufacturingAdditionalCosts().length > 0) {
+                    <table class="mc-dense-table" aria-label="Additional Cost of Manufacturing">
+                      <thead>
+                        <tr>
+                          <th>Expense Ledger</th>
+                          <th>Description</th>
+                          <th>Basis</th>
+                          <th class="mc-vch-col-rate mc-amount">Rate / Fixed</th>
+                          <th class="mc-vch-col-amt mc-amount">Amount (₹)</th>
+                          <th></th>
+                        </tr>
+                      </thead>
+                      <tbody>
+                        @for (cost of manufacturingAdditionalCosts(); track cost.rowId; let cIdx = $index) {
+                          <tr [attr.data-testid]="'mfg-cost-row-' + cIdx">
+                            <td>
+                              <select
+                                class="mc-select"
+                                [attr.data-testid]="'mfg-cost-ledger-' + cIdx"
+                                [ngModel]="cost.ledgerId ?? ''"
+                                (ngModelChange)="onMfgAdditionalCostChange(cIdx, { ledgerId: $event || null })"
+                              >
+                                <option value="">— Optional Expense Ledger —</option>
+                                @for (ldg of coaStore.ledgers(); track ldg.id) {
+                                  <option [value]="ldg.id">{{ ldg.name }}</option>
+                                }
+                              </select>
+                            </td>
+                            <td>
+                              <input
+                                type="text"
+                                class="mc-input"
+                                [attr.data-testid]="'mfg-cost-desc-' + cIdx"
+                                [ngModel]="cost.description"
+                                (ngModelChange)="onMfgAdditionalCostChange(cIdx, { description: $event })"
+                                placeholder="Factory Wages / Power"
+                              />
+                            </td>
+                            <td>
+                              <select
+                                class="mc-select"
+                                [attr.data-testid]="'mfg-cost-basis-' + cIdx"
+                                [ngModel]="cost.calculationBasis"
+                                (ngModelChange)="onMfgAdditionalCostChange(cIdx, { calculationBasis: $event })"
+                              >
+                                <option value="FIXED_AMOUNT">Fixed Amount</option>
+                                <option value="PERCENTAGE">% of Component Cost</option>
+                              </select>
+                            </td>
+                            <td>
+                              <input
+                                type="text"
+                                class="mc-input mc-amount"
+                                [attr.data-testid]="'mfg-cost-rate-' + cIdx"
+                                [ngModel]="cost.rateOrAmount"
+                                (ngModelChange)="onMfgAdditionalCostChange(cIdx, { rateOrAmount: $event })"
+                              />
+                            </td>
+                            <td class="mc-amount mc-vch-col-amt" [attr.data-testid]="'mfg-cost-amt-' + cIdx">
+                              {{ cost.computedAmount | mcIndianCurrency: companyContext.currencyScale() : true }}
+                            </td>
+                            <td>
+                              <button
+                                type="button"
+                                class="mc-btn"
+                                (click)="removeManufacturingAdditionalCostRow(cIdx)"
+                              >
+                                &times;
+                              </button>
+                            </td>
+                          </tr>
+                        }
+                      </tbody>
+                    </table>
+                  }
+                </div>
+
+                @if (manufacturingCostSummary(); as mfgSum) {
                   <div class="mc-vch-bom-summary" data-testid="bom-cost-summary">
                     <span>
                       Components Cost:
@@ -780,19 +895,25 @@ function invoicePartyAndRevenueSides(category: VoucherBaseCategory): {
                     </span>
                     <span>
                       Additional Cost:
-                      <strong class="mc-amount">
+                      <strong class="mc-amount" data-testid="mfg-additional-cost-total">
                         {{ mfgSum.additionalCostTotal | mcIndianCurrency: companyContext.currencyScale() : true }}
                       </strong>
                     </span>
                     <span>
-                      Total Manufacturing Cost:
-                      <strong class="mc-amount">
-                        {{ mfgSum.totalManufacturingCost | mcIndianCurrency: companyContext.currencyScale() : true }}
+                      Co-Product / Scrap Credit:
+                      <strong class="mc-amount" data-testid="mfg-scrap-credit-total">
+                        {{ mfgSum.scrapDeductionTotal | mcIndianCurrency: companyContext.currencyScale() : true }}
                       </strong>
                     </span>
                     <span>
-                      Effective Rate / Unit:
-                      <strong class="mc-amount">{{ mfgSum.effectiveUnitRate }}</strong>
+                      Net Effective Primary Cost:
+                      <strong class="mc-amount" data-testid="mfg-effective-total-cost">
+                        {{ mfgSum.finishedTotalCost | mcIndianCurrency: companyContext.currencyScale() : true }}
+                      </strong>
+                    </span>
+                    <span>
+                      Effective Unit Cost:
+                      <strong class="mc-amount" data-testid="mfg-effective-unit-cost">{{ mfgSum.effectiveUnitRate }}</strong>
                     </span>
                   </div>
                 }
@@ -868,16 +989,21 @@ function invoicePartyAndRevenueSides(category: VoucherBaseCategory): {
                 </table>
               </div>
 
-              <!-- Right Pane: Destination (Production — INWARD) -->
+              <!-- Right Pane: Destination (Production + Co-Products / Scrap — INWARD) -->
               <div class="mc-vch-stkj-pane" data-testid="stkj-dest-pane">
                 <div class="mc-vch-stkj-pane-head">
-                  <span>Destination (Production — Inward)</span>
+                  <span>
+                    {{ bomManufacturingMode() ? 'Production, Co-Products & Scrap (Inward)' : 'Destination (Production — Inward)' }}
+                  </span>
                   <button type="button" class="mc-btn" (click)="addStockJournalDestRow()">+ Dest Item</button>
                 </div>
                 <table class="mc-dense-table" aria-label="Stock Journal Destination Inward Items">
                   <thead>
                     <tr>
                       <th>Name of Item</th>
+                      @if (bomManufacturingMode()) {
+                        <th>Output Role</th>
+                      }
                       <th class="mc-vch-col-qty mc-amount">Qty</th>
                       <th class="mc-vch-col-rate mc-amount">Rate</th>
                       <th class="mc-vch-col-amt mc-amount">Amount</th>
@@ -888,6 +1014,7 @@ function invoicePartyAndRevenueSides(category: VoucherBaseCategory): {
                       <tr
                         data-grid-section="STOCK_DEST"
                         [attr.data-grid-row-index]="dIdx"
+                        [attr.data-testid]="'stkj-dest-row-' + dIdx"
                         (focusin)="setActiveGridCell('STOCK_DEST', dIdx)"
                       >
                         <td>
@@ -909,6 +1036,20 @@ function invoicePartyAndRevenueSides(category: VoucherBaseCategory): {
                             {{ (dst.batchAllocations?.length ?? 0) > 0 ? 'Batches (' + dst.batchAllocations!.length + ')' : 'Godown / Batch' }}
                           </button>
                         </td>
+                        @if (bomManufacturingMode()) {
+                          <td [attr.data-testid]="'mfg-dest-role-' + dIdx">
+                            <span
+                              class="mc-badge"
+                              [class.mc-badge-jade]="!dst.componentType"
+                              [class.mc-badge-slate]="!!dst.componentType"
+                            >
+                              {{ dst.componentType ?? 'PRIMARY' }}
+                              @if (dst.costAllocationPct && dst.costAllocationPct !== '0') {
+                                ({{ dst.costAllocationPct }}%)
+                              }
+                            </span>
+                          </td>
+                        }
                         <td>
                           <input
                             type="text"
@@ -940,9 +1081,167 @@ function invoicePartyAndRevenueSides(category: VoucherBaseCategory): {
         }
 
         <!-- ======================================================================= -->
+        <!-- PHYSICAL_STOCK Verification Canvas (Ctrl+F7 — Book vs Count vs Variance)-->
+        <!-- ======================================================================= -->
+        @if (activeCategory() === 'PHYSICAL_STOCK') {
+          <div class="mc-vch-item-section" data-testid="physical-stock-canvas">
+            <div class="mc-vch-section-banner">
+              <span>
+                Physical Stock Verification (<span class="mc-key-ctrl">F7</span>) &mdash; Enter Actual Physically Counted Stock on Shelf (0 permitted)
+              </span>
+              <div class="mc-vch-banner-actions">
+                <button
+                  type="button"
+                  class="mc-btn mc-btn-primary"
+                  data-testid="physical-stock-preview-btn"
+                  [disabled]="physicalStockPreviewLoading()"
+                  (click)="runPhysicalStockPreview()"
+                >
+                  {{ physicalStockPreviewLoading() ? 'Computing Variance...' : 'Preview Book Stock & Variance' }}
+                </button>
+                <button
+                  type="button"
+                  class="mc-btn"
+                  data-testid="add-physical-stock-row-btn"
+                  (click)="addPhysicalStockRow()"
+                >
+                  + Add Item
+                </button>
+              </div>
+            </div>
+            @if (inventoryStore.excludedNonStorageGodownCount() > 0) {
+              <div class="mc-vch-phy-note">
+                Showing storage-enabled godowns only ({{ inventoryStore.excludedNonStorageGodownCount() }} non-storage parent godown(s) excluded).
+              </div>
+            }
+            <table class="mc-dense-table" aria-label="Physical Stock Verification Grid">
+              <thead>
+                <tr>
+                  <th>Name of Item</th>
+                  <th>Godown</th>
+                  <th>Batch / Lot</th>
+                  <th class="mc-vch-col-qty mc-amount">Book Stock</th>
+                  <th class="mc-vch-col-qty mc-amount">Physical Count (Actual)</th>
+                  <th class="mc-vch-col-qty mc-amount">Variance (+/-)</th>
+                  <th>Direction</th>
+                  <th class="mc-vch-col-rate mc-amount">Valuation Rate</th>
+                  <th class="mc-vch-col-amt mc-amount">Variance Value (₹)</th>
+                  <th class="mc-vch-col-act"></th>
+                </tr>
+              </thead>
+              <tbody>
+                @for (phy of itemHookRows(); track phy.rowId; let pIdx = $index) {
+                  <tr
+                    data-grid-section="ITEM"
+                    [attr.data-grid-row-index]="pIdx"
+                    [attr.data-testid]="'phy-row-' + pIdx"
+                    (focusin)="setActiveGridCell('ITEM', pIdx)"
+                  >
+                    <td>
+                      <mc-typeahead-select
+                        #itemNameSelect
+                        [inputId]="'phy-item-select-' + pIdx"
+                        listTitle="List of Stock Items"
+                        [options]="inventoryStore.stockItemOptions()"
+                        [selectedId]="phy.stockItemId"
+                        [allowInlineCreate]="true"
+                        (optionSelected)="onPhysicalStockItemSelected(pIdx, $event)"
+                        (createRequested)="openInlineStockItemCreate(pIdx, $event)"
+                        (alterRequested)="openInlineStockItemAlter(pIdx, $event)"
+                      />
+                    </td>
+                    <td>
+                      <select
+                        class="mc-select"
+                        mcGridCellNav
+                        [attr.data-testid]="'phy-godown-' + pIdx"
+                        [ngModel]="phy.godownId ?? ''"
+                        (ngModelChange)="onPhysicalStockGodownOrBatchChange(pIdx, $event || null, phy.batchNo ?? 'Primary Batch')"
+                      >
+                        <option value="">Main Location</option>
+                        @for (gd of inventoryStore.storageGodowns(); track gd.id) {
+                          <option [value]="gd.id">{{ gd.name }}</option>
+                        }
+                      </select>
+                    </td>
+                    <td>
+                      <input
+                        type="text"
+                        class="mc-input mc-code"
+                        mcGridCellNav
+                        [attr.data-testid]="'phy-batch-' + pIdx"
+                        [ngModel]="phy.batchNo ?? 'Primary Batch'"
+                        (ngModelChange)="onPhysicalStockGodownOrBatchChange(pIdx, phy.godownId ?? null, $event)"
+                        placeholder="Primary Batch"
+                      />
+                    </td>
+                    <td class="mc-amount mc-vch-col-qty" [attr.data-testid]="'phy-book-qty-' + pIdx">
+                      {{ phy.bookQtyBefore ?? '0' }} <span class="mc-code">{{ phy.uomCode }}</span>
+                    </td>
+                    <td>
+                      <input
+                        type="text"
+                        class="mc-input mc-amount"
+                        mcGridCellNav
+                        [attr.data-testid]="'phy-counted-qty-' + pIdx"
+                        [ngModel]="phy.physicalCountedQty ?? phy.quantity"
+                        (ngModelChange)="onPhysicalCountedQtyChange(pIdx, $event)"
+                        (keydown.enter)="onPhysicalCountEnter($event)"
+                        placeholder="0"
+                      />
+                    </td>
+                    <td
+                      class="mc-amount mc-vch-col-qty"
+                      [class.mc-phy-surplus]="phy.adjustmentDirection === 'INWARD'"
+                      [class.mc-phy-shortage]="phy.adjustmentDirection === 'OUTWARD'"
+                      [attr.data-testid]="'phy-variance-qty-' + pIdx"
+                    >
+                      {{ phy.varianceQty ?? '0' }}
+                    </td>
+                    <td [attr.data-testid]="'phy-direction-' + pIdx">
+                      @if (phy.adjustmentDirection === 'INWARD') {
+                        <span class="mc-badge mc-badge-jade">INWARD (Surplus)</span>
+                      } @else if (phy.adjustmentDirection === 'OUTWARD') {
+                        <span class="mc-badge mc-badge-danger">OUTWARD (Shortage)</span>
+                      } @else {
+                        <span class="mc-badge mc-badge-slate">NONE (Exact)</span>
+                      }
+                    </td>
+                    <td class="mc-amount mc-vch-col-rate" [attr.data-testid]="'phy-rate-' + pIdx">
+                      {{ (phy.valuationRate ?? phy.rate) | mcIndianCurrency: companyContext.currencyScale() : true }}
+                    </td>
+                    <td class="mc-amount mc-vch-col-amt" [attr.data-testid]="'phy-variance-val-' + pIdx">
+                      {{ (phy.varianceValue ?? '0.00') | mcIndianCurrency: companyContext.currencyScale() }}
+                    </td>
+                    <td>
+                      @if (itemHookRows().length > 1) {
+                        <button type="button" class="mc-btn" (click)="removeItemHookRow(pIdx)">&times;</button>
+                      }
+                    </td>
+                  </tr>
+                }
+              </tbody>
+              <tfoot>
+                <tr class="mc-vch-phy-footer">
+                  <td colspan="5"><strong>Net Physical Verification Variance</strong></td>
+                  <td class="mc-amount" data-testid="phy-total-variance-qty">
+                    <strong>{{ physicalStockTotals().totalVarianceQty }}</strong>
+                  </td>
+                  <td colspan="2"></td>
+                  <td class="mc-amount" data-testid="phy-total-variance-val">
+                    <strong>{{ physicalStockTotals().totalVarianceValue | mcIndianCurrency: companyContext.currencyScale() }}</strong>
+                  </td>
+                  <td></td>
+                </tr>
+              </tfoot>
+            </table>
+          </div>
+        }
+
+        <!-- ======================================================================= -->
         <!-- ITEM_INVOICE Stock Item Table (Skip UOM 'per' when no Alternate UOM)    -->
         <!-- ======================================================================= -->
-        @if (persistedView() === 'ITEM_INVOICE' && activeCategory() !== 'STOCK_JOURNAL') {
+        @if (persistedView() === 'ITEM_INVOICE' && activeCategory() !== 'STOCK_JOURNAL' && activeCategory() !== 'PHYSICAL_STOCK') {
           <div class="mc-vch-item-section" data-testid="item-invoice-section">
             <div class="mc-vch-section-banner">
               <span>Name of Item (<span class="mc-key-alt">C</span> = Create Stock Item &bull; UOM 'per' skipped on Enter when single UOM)</span>
@@ -954,8 +1253,19 @@ function invoicePartyAndRevenueSides(category: VoucherBaseCategory): {
                     data-testid="open-order-link-btn"
                     (click)="openOrderLinkerModal()"
                   >
-                    Link Open Order
+                    Link Open Order (Alt+Shift+O)
                   </button>
+                }
+                @if (overFulfillmentPromptVisible()) {
+                  <label class="mc-vch-override-check" data-testid="over-fulfillment-override-box">
+                    <input
+                      type="checkbox"
+                      data-testid="over-fulfillment-override-checkbox"
+                      [ngModel]="allowOverFulfillmentOverride()"
+                      (ngModelChange)="allowOverFulfillmentOverride.set(!!$event)"
+                    />
+                    <span>Allow Over-Fulfillment</span>
+                  </label>
                 }
                 <button
                   type="button"
@@ -1029,7 +1339,67 @@ function invoicePartyAndRevenueSides(category: VoucherBaseCategory): {
                         @if (item.orderRefNo) {
                           <mc-code-badge [code]="'ORD:' + item.orderRefNo" />
                         }
+                        @if (item.trackingNo) {
+                          <mc-code-badge [code]="'TRK:' + item.trackingNo" />
+                        }
                       </div>
+                      @if (showOrderTrackingInputs()) {
+                        <div class="mc-vch-order-track-bar" [attr.data-testid]="'item-order-track-bar-' + iIdx">
+                          <label class="mc-vch-mini-field">
+                            <span>Order No.</span>
+                            <input
+                              type="text"
+                              class="mc-input mc-code mc-input-xs"
+                              mcGridCellNav
+                              [attr.data-testid]="'item-order-ref-' + iIdx"
+                              [ngModel]="item.orderRefNo ?? ''"
+                              (ngModelChange)="onItemSupplyChainMetaChange(iIdx, { orderRefNo: $event })"
+                              placeholder="Order Ref"
+                            />
+                          </label>
+                          @if (showTrackingNoField()) {
+                            <label class="mc-vch-mini-field">
+                              <span>Tracking No.</span>
+                              <input
+                                type="text"
+                                class="mc-input mc-code mc-input-xs"
+                                mcGridCellNav
+                                [attr.data-testid]="'item-tracking-no-' + iIdx"
+                                [ngModel]="item.trackingNo ?? ''"
+                                (ngModelChange)="onItemSupplyChainMetaChange(iIdx, { trackingNo: $event })"
+                                placeholder="Challan / GRN Ref"
+                              />
+                            </label>
+                          }
+                          @if (showDueOnDateField()) {
+                            <label class="mc-vch-mini-field">
+                              <span>Due On</span>
+                              <input
+                                type="date"
+                                class="mc-input mc-code mc-input-xs"
+                                mcGridCellNav
+                                [attr.data-testid]="'item-due-on-' + iIdx"
+                                [ngModel]="item.dueOnDate ?? voucherDate()"
+                                (ngModelChange)="onItemSupplyChainMetaChange(iIdx, { dueOnDate: $event })"
+                              />
+                            </label>
+                          }
+                          @if (showLinkedInwardAllocationField()) {
+                            <label class="mc-vch-mini-field">
+                              <span>Inward Bill / Layer ID</span>
+                              <input
+                                type="text"
+                                class="mc-input mc-code mc-input-xs"
+                                mcGridCellNav
+                                [attr.data-testid]="'item-linked-inward-' + iIdx"
+                                [ngModel]="item.linkedInwardAllocationId ?? ''"
+                                (ngModelChange)="onItemSupplyChainMetaChange(iIdx, { linkedInwardAllocationId: $event })"
+                                placeholder="Purchase / GRN Alloc UUID"
+                              />
+                            </label>
+                          }
+                        </div>
+                      }
                     </td>
                     @if (showSeparateActualQty()) {
                       <td>
@@ -1730,12 +2100,14 @@ function invoicePartyAndRevenueSides(category: VoucherBaseCategory): {
           role="dialog"
           aria-modal="true"
           data-testid="open-order-modal"
-          aria-label="Pending Open Orders"
-          (keydown.escape)="openOrderModalOpen.set(false)"
+          aria-label="Pending Open Orders and Tracking Notes"
+          (keydown)="onOpenOrderModalKeyDown($event)"
         >
-          <div class="mc-modal-dialog mc-vch-other-modal">
+          <div class="mc-modal-dialog mc-vch-order-picker-modal">
             <div class="mc-modal-header">
-              <span>Pending Open Orders ({{ isSalesSideInvoice() ? 'Sales Orders' : 'Purchase Orders' }})</span>
+              <span>
+                Pending Open Orders &amp; Tracking ({{ formatOpenOrderKindLabel(resolveOpenOrderKindForCategory()) }})
+              </span>
               <button
                 type="button"
                 class="mc-btn mc-btn-secondary"
@@ -1743,30 +2115,186 @@ function invoicePartyAndRevenueSides(category: VoucherBaseCategory): {
               >
                 <mc-icon name="close" [size]="16" />
                 <span>Close</span>
-                @if (closeHint(); as cHint) {
+                @if (openOrderPickerHint('editor.close', 'C/c'); as cHint) {
                   <span class="mc-action-key-badge" aria-hidden="true">[{{ cHint }}]</span>
                 }
               </button>
             </div>
-            <ul class="mc-vch-modal-list" role="listbox">
-              @for (ord of openOrderLines(); track ord.orderNo + '_' + ord.stockItemId) {
+            <div class="mc-vch-order-picker-hint">
+              &uarr;/&darr; Navigate &bull; Space Toggle Multi-Select &bull; Enter Apply &bull; Alt+W Pre-Close Highlighted Order &bull; Esc Close
+            </div>
+            <ul
+              #openOrderListbox
+              class="mc-vch-modal-list"
+              role="listbox"
+              tabindex="0"
+              aria-label="Open Orders List"
+              data-testid="open-order-listbox"
+            >
+              @for (ord of openOrderLines(); track openOrderTrackKey(ord, $index); let oIdx = $index) {
                 <li
                   role="option"
                   class="mc-vch-modal-item"
-                  (click)="importOpenOrderLine(ord)"
+                  [class.mc-vch-modal-item-active]="oIdx === openOrderHighlightIdx()"
+                  [attr.aria-selected]="oIdx === openOrderHighlightIdx() || isOpenOrderSelected(ord, oIdx)"
+                  [attr.data-testid]="'open-order-opt-' + oIdx"
+                  (click)="openOrderHighlightIdx.set(oIdx); importOpenOrderLine(ord)"
                 >
-                  <div>
-                    <strong class="mc-code">{{ ord.orderNo }}</strong> — {{ ord.stockItemName }}
+                  <div class="mc-vch-order-opt-left">
+                    <input
+                      type="checkbox"
+                      [checked]="isOpenOrderSelected(ord, oIdx)"
+                      (click)="toggleOpenOrderSelection(ord, oIdx); $event.stopPropagation()"
+                      aria-label="Select order line"
+                    />
+                    <div>
+                      <strong class="mc-code">{{ ord.orderNo }}</strong>
+                      @if (ord.trackingNo) {
+                        <mc-code-badge [code]="'TRK:' + ord.trackingNo" />
+                      }
+                      <span> &mdash; {{ ord.stockItemName }}</span>
+                      @if (ord.partyLedgerName) {
+                        <span class="mc-vch-order-opt-sub"> ({{ ord.partyLedgerName }})</span>
+                      }
+                      @if (ord.dueDate) {
+                        <span class="mc-code mc-vch-order-opt-sub"> Due: {{ ord.dueDate }}</span>
+                      }
+                    </div>
                   </div>
-                  <span class="mc-amount">
-                    Pending: {{ ord.pendingQty }} {{ ord.uomSymbol ?? 'NOS' }} @ {{ ord.rate }}
-                  </span>
+                  <div class="mc-vch-order-opt-right">
+                    <span class="mc-amount">
+                      Pending: {{ ord.pendingQty }} {{ ord.uomSymbol ?? 'NOS' }} @ {{ ord.rate }}
+                    </span>
+                    @if (ord.orderAllocationId) {
+                      <button
+                        type="button"
+                        class="mc-btn mc-btn-secondary"
+                        [attr.data-testid]="'picker-preclose-btn-' + oIdx"
+                        (click)="openPrecloseOrderModal(ord); $event.stopPropagation()"
+                      >
+                        Pre-Close (<span class="mc-key-alt">W</span>)
+                      </button>
+                    }
+                  </div>
                 </li>
               } @empty {
                 <li class="mc-empty-records">No matching records</li>
               }
             </ul>
+            <div class="mc-modal-footer">
+              <span>{{ openOrderSelectedKeys().length }} selected</span>
+              <button
+                type="button"
+                class="mc-btn mc-btn-primary"
+                data-testid="open-order-apply-btn"
+                [disabled]="openOrderLines().length === 0"
+                (click)="applySelectedOpenOrders()"
+              >
+                <span>Apply Selected</span>
+                @if (openOrderPickerHint('voucher.linkOpenOrder', 'A/a'); as aHint) {
+                  <span class="mc-action-key-badge" aria-hidden="true">[{{ aHint }}]</span>
+                }
+              </button>
+            </div>
           </div>
+        </div>
+      }
+
+      <!-- Alt+W: Order Pre-Close Modal (order.preclose) -->
+      @if (precloseModalOpen() && precloseTargetOrder(); as pOrd) {
+        <div
+          class="mc-modal-backdrop"
+          role="dialog"
+          aria-modal="true"
+          data-testid="voucher-preclose-order-modal"
+          aria-label="Pre-Close Open Order (Alt+W)"
+          (keydown.escape)="precloseModalOpen.set(false)"
+        >
+          <form class="mc-modal-dialog mc-vch-preclose-modal" (ngSubmit)="submitPrecloseOrder()">
+            <div class="mc-modal-header">
+              <span>Pre-Close Order (<span class="mc-key-alt">W</span>) &mdash; {{ pOrd.orderNo }}</span>
+              <button
+                type="button"
+                class="mc-btn mc-btn-secondary"
+                (click)="precloseModalOpen.set(false)"
+              >
+                <mc-icon name="close" [size]="16" />
+                <span>Close</span>
+                @if (precloseModalHint('editor.close', 'C/c'); as cHint) {
+                  <span class="mc-action-key-badge" aria-hidden="true">[{{ cHint }}]</span>
+                }
+              </button>
+            </div>
+            <div class="mc-modal-body mc-vch-preclose-fields">
+              <div class="mc-vch-preclose-summary">
+                <strong>{{ pOrd.stockItemName }}</strong> &bull; Pending Qty:
+                <span class="mc-amount">{{ pOrd.pendingQty }} {{ pOrd.uomSymbol ?? 'NOS' }}</span>
+              </div>
+              @if (precloseError(); as pErr) {
+                <div class="mc-field-error" role="alert" data-testid="voucher-preclose-error">{{ pErr }}</div>
+              }
+              <div>
+                <label class="mc-field-label" for="mc-vch-preclose-qty">Pre-Close Qty</label>
+                <input
+                  id="mc-vch-preclose-qty"
+                  type="text"
+                  name="precloseQty"
+                  class="mc-input mc-amount"
+                  data-testid="voucher-preclose-qty-input"
+                  [ngModel]="precloseQtyDraft()"
+                  (ngModelChange)="precloseQtyDraft.set($event)"
+                  required
+                />
+              </div>
+              <div>
+                <label class="mc-field-label" for="mc-vch-preclose-date">Pre-Close Date</label>
+                <input
+                  id="mc-vch-preclose-date"
+                  type="date"
+                  name="precloseDate"
+                  class="mc-input mc-code"
+                  data-testid="voucher-preclose-date-input"
+                  [ngModel]="precloseDateDraft()"
+                  (ngModelChange)="precloseDateDraft.set($event)"
+                  required
+                />
+              </div>
+              <div>
+                <label class="mc-field-label" for="mc-vch-preclose-reason">Reason (Mandatory)</label>
+                <input
+                  id="mc-vch-preclose-reason"
+                  type="text"
+                  name="precloseReason"
+                  class="mc-input"
+                  data-testid="voucher-preclose-reason-input"
+                  [ngModel]="precloseReasonDraft()"
+                  (ngModelChange)="precloseReasonDraft.set($event)"
+                  placeholder="Customer cancelled remaining balance"
+                  required
+                />
+              </div>
+            </div>
+            <div class="mc-modal-footer">
+              <button
+                type="button"
+                class="mc-btn mc-btn-secondary"
+                (click)="precloseModalOpen.set(false)"
+              >
+                Close
+              </button>
+              <button
+                type="submit"
+                class="mc-btn mc-btn-primary"
+                data-testid="voucher-preclose-submit-btn"
+                [disabled]="precloseSaving()"
+              >
+                <span>{{ precloseSaving() ? 'Pre-Closing...' : 'Pre-Close' }}</span>
+                @if (precloseModalHint('order.precloseConfirm', 'P/p'); as pHint) {
+                  <span class="mc-action-key-badge" aria-hidden="true">[{{ pHint }}]</span>
+                }
+              </button>
+            </div>
+          </form>
         </div>
       }
 
@@ -2999,6 +3527,149 @@ function invoicePartyAndRevenueSides(category: VoucherBaseCategory): {
       flex-wrap: wrap;
       gap: var(--mc-space-2);
     }
+
+    .mc-vch-mfg-costs {
+      margin-top: var(--mc-space-2);
+      padding: var(--mc-space-2) var(--mc-space-3);
+      background: var(--mc-color-surface);
+      border: var(--mc-border-subtle);
+      border-radius: var(--mc-radius-xs);
+      display: flex;
+      flex-direction: column;
+      gap: var(--mc-space-2);
+    }
+
+    .mc-vch-mfg-costs-head {
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      font-size: var(--mc-font-size-xs);
+      font-weight: 700;
+      color: var(--mc-color-slate-800);
+    }
+
+    .mc-vch-order-track-bar {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 6px;
+      margin-top: 4px;
+    }
+
+    .mc-vch-mini-field {
+      display: inline-flex;
+      flex-direction: column;
+      gap: 2px;
+      font-size: 11px;
+      font-weight: 600;
+      color: var(--mc-color-slate-600);
+    }
+
+    .mc-input-xs {
+      padding: 2px 6px;
+      font-size: 12px;
+      height: 26px;
+      min-width: 115px;
+    }
+
+    .mc-vch-phy-note {
+      padding: 0.3rem 0.65rem;
+      background: var(--mc-color-teal-50);
+      font-size: var(--mc-font-size-xs);
+      color: var(--mc-color-slate-700);
+      border-bottom: var(--mc-border-subtle);
+    }
+
+    .mc-phy-surplus {
+      color: #006D68;
+      font-weight: 700;
+    }
+
+    .mc-phy-shortage {
+      color: #b91c1c;
+      font-weight: 700;
+    }
+
+    .mc-vch-phy-footer td {
+      background: var(--mc-color-canvas);
+      border-top: var(--mc-border-strong);
+      font-weight: 700;
+    }
+
+    .mc-vch-order-picker-modal {
+      width: min(760px, 95vw);
+    }
+
+    .mc-vch-order-picker-hint {
+      padding: 0.35rem 0.75rem;
+      background: var(--mc-color-teal-50);
+      border-bottom: var(--mc-border-subtle);
+      font-size: var(--mc-font-size-xs);
+      color: var(--mc-color-slate-700);
+      font-weight: 500;
+    }
+
+    .mc-vch-modal-item-active {
+      background: var(--mc-color-teal-50);
+      outline: 2px solid var(--mc-color-verdigris-teal);
+      outline-offset: -2px;
+    }
+
+    .mc-vch-order-opt-left,
+    .mc-vch-order-opt-right {
+      display: flex;
+      align-items: center;
+      gap: var(--mc-space-2);
+    }
+
+    .mc-vch-order-opt-sub {
+      font-size: var(--mc-font-size-xs);
+      color: var(--mc-color-slate-600);
+    }
+
+    .mc-vch-preclose-modal {
+      width: min(460px, 94vw);
+    }
+
+    .mc-vch-preclose-fields {
+      display: flex;
+      flex-direction: column;
+      gap: var(--mc-space-3);
+      padding: var(--mc-space-3);
+    }
+
+    .mc-vch-preclose-summary {
+      padding: var(--mc-space-2) var(--mc-space-3);
+      background: var(--mc-color-canvas);
+      border: var(--mc-border-subtle);
+      border-radius: var(--mc-radius-xs);
+      font-size: var(--mc-font-size-sm);
+    }
+
+    .mc-vch-override-check {
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+      font-size: var(--mc-font-size-xs);
+      font-weight: 700;
+      color: #b91c1c;
+      background: #fef2f2;
+      border: 1px solid #fecaca;
+      padding: 0.25rem 0.55rem;
+      border-radius: var(--mc-radius-xs);
+    }
+
+    .mc-field-hint {
+      display: block;
+      font-size: 11px;
+      color: var(--mc-color-slate-600);
+      margin-top: 2px;
+    }
+
+    .mc-badge-danger {
+      background: var(--mc-color-danger-50);
+      color: var(--mc-color-danger-700);
+      border: 1px solid #FCA5A5;
+    }
   `,
 })
 export class VoucherGridComponent implements OnInit {
@@ -3030,6 +3701,7 @@ export class VoucherGridComponent implements OnInit {
   private readonly deleteVoucherNoBtnRef = viewChild<ElementRef<HTMLButtonElement>>('deleteVoucherNoBtn');
   private readonly dirtyNavCancelBtnRef = viewChild<ElementRef<HTMLButtonElement>>('dirtyNavCancelBtn');
   private readonly otherVchSearchInputRef = viewChild<ElementRef<HTMLInputElement>>('otherVchSearchInput');
+  private readonly openOrderListboxRef = viewChild<ElementRef<HTMLUListElement>>('openOrderListbox');
   private readonly itemNameSelectRefs = viewChildren<TypeaheadSelectComponent>('itemNameSelect');
   private readonly lineLedgerSelectRefs = viewChildren<TypeaheadSelectComponent>('lineLedgerSelect');
   private readonly lineAmountCellRefs = viewChildren<AmountCellComponent>('lineAmountCell');
@@ -3104,6 +3776,9 @@ export class VoucherGridComponent implements OnInit {
   readonly manufacturingTargetGodownId = signal<string | null>(null);
   readonly manufacturedQty = signal<string>('1');
   readonly manufacturingPreviewResult = signal<ManufacturingPreviewResponse | null>(null);
+  readonly manufacturingAdditionalCosts = signal<readonly EditableMfgAdditionalCostRow[]>([]);
+  readonly physicalStockPreviewLoading = signal<boolean>(false);
+  readonly physicalStockPreviewResult = signal<PhysicalStockPreviewResponse | null>(null);
 
   // Modal & UI Status Signals
   readonly activeSubModal = signal<ActiveSubModalContext | null>(null);
@@ -3113,6 +3788,17 @@ export class VoucherGridComponent implements OnInit {
   } | null>(null);
   readonly openOrderModalOpen = signal<boolean>(false);
   readonly openOrderLines = signal<readonly OpenOrderLineDto[]>([]);
+  readonly openOrderHighlightIdx = signal<number>(0);
+  readonly openOrderSelectedKeys = signal<readonly string[]>([]);
+  readonly precloseModalOpen = signal<boolean>(false);
+  readonly precloseTargetOrder = signal<OpenOrderLineDto | null>(null);
+  readonly precloseQtyDraft = signal<string>('');
+  readonly precloseReasonDraft = signal<string>('');
+  readonly precloseDateDraft = signal<string>('');
+  readonly precloseSaving = signal<boolean>(false);
+  readonly precloseError = signal<string | null>(null);
+  readonly allowOverFulfillmentOverride = signal<boolean>(false);
+  readonly overFulfillmentPromptVisible = signal<boolean>(false);
   readonly acceptPromptOpen = signal<boolean>(false);
   readonly deleteModalOpen = signal<boolean>(false);
   readonly dirtyNavPromptOpen = signal<boolean>(false);
@@ -3737,6 +4423,7 @@ export class VoucherGridComponent implements OnInit {
     const noModalGuard = () =>
       !this.activeSubModal() &&
       !this.activeItemBatchModal() &&
+      !this.precloseModalOpen() &&
       !this.openOrderModalOpen() &&
       !this.secondaryMasterModal.isOpen() &&
       !this.acceptPromptOpen() &&
@@ -3756,6 +4443,7 @@ export class VoucherGridComponent implements OnInit {
         'MODAL',
         () => this.dismissOpenVoucherModalOnEscape(),
         () =>
+          this.precloseModalOpen() ||
           this.otherVouchersModalOpen() ||
           this.unusedNumbersModalOpen() ||
           this.statAdjustmentModalOpen() ||
@@ -4016,6 +4704,42 @@ export class VoucherGridComponent implements OnInit {
         noModalGuard,
       ),
       this.shortcutRegistry.bindHandler(
+        'voucher.linkOpenOrder',
+        'VOUCHER',
+        () => {
+          void this.openOrderLinkerModal();
+        },
+        () =>
+          noModalGuard() &&
+          this.persistedView() === 'ITEM_INVOICE' &&
+          !this.isPureWarehouseVch(),
+      ),
+      this.shortcutRegistry.bindHandler(
+        'voucher.expandBomPreview',
+        'VOUCHER',
+        () => {
+          void this.runManufacturingBomPreview();
+        },
+        () =>
+          noModalGuard() &&
+          this.activeCategory() === 'STOCK_JOURNAL' &&
+          this.bomManufacturingMode(),
+      ),
+      this.shortcutRegistry.bindHandler(
+        'order.preclose',
+        'MODAL',
+        () => {
+          const orders = this.openOrderLines();
+          const target = orders[this.openOrderHighlightIdx()];
+          if (target?.orderAllocationId) {
+            this.openPrecloseOrderModal(target);
+            return true;
+          }
+          return false;
+        },
+        () => this.openOrderModalOpen() && !this.precloseModalOpen(),
+      ),
+      this.shortcutRegistry.bindHandler(
         'audit.editLog',
         'SCREEN',
         () => {
@@ -4207,6 +4931,15 @@ export class VoucherGridComponent implements OnInit {
     this.errorBanner.set(null);
     this.bomManufacturingMode.set(Boolean(matchedVt?.isManufacturingJournal));
     this.manufacturingPreviewResult.set(null);
+    this.manufacturingAdditionalCosts.set([]);
+    this.physicalStockPreviewResult.set(null);
+    this.allowOverFulfillmentOverride.set(false);
+    this.overFulfillmentPromptVisible.set(false);
+    if (category === 'STOCK_JOURNAL') {
+      this.persistedView.set(
+        matchedVt?.isManufacturingJournal ? 'MANUFACTURING_JOURNAL' : 'STOCK_JOURNAL',
+      );
+    }
 
     const scale = this.companyContext.currencyScale();
     const zeroWire = ExactDecimal.zero(scale).toWireString(scale);
@@ -4298,15 +5031,20 @@ export class VoucherGridComponent implements OnInit {
   toggleStockJournalManufacturingMode(): void {
     const next = !this.bomManufacturingMode();
     this.bomManufacturingMode.set(next);
+    if (this.activeCategory() === 'STOCK_JOURNAL') {
+      this.persistedView.set(next ? 'MANUFACTURING_JOURNAL' : 'STOCK_JOURNAL');
+    }
     if (next) {
       const boms = this.inventoryStore.boms();
       if (!this.selectedBomId() && boms.length > 0) {
         this.selectedBomId.set(boms[0].id);
         this.manufacturingFinishedItemId.set(boms[0].stockItemId);
       }
-      const godowns = this.inventoryStore.godowns();
-      if (!this.manufacturingTargetGodownId() && godowns.length > 0) {
-        this.manufacturingTargetGodownId.set(godowns[0].id);
+      const storageGodowns = this.inventoryStore.storageGodowns();
+      if (!this.manufacturingTargetGodownId() && storageGodowns.length > 0) {
+        const preferred =
+          storageGodowns.find((g) => g.isSystemGodown) ?? storageGodowns[0];
+        this.manufacturingTargetGodownId.set(preferred.id);
       }
     }
     this.markDirty();
@@ -4452,6 +5190,10 @@ export class VoucherGridComponent implements OnInit {
   }
 
   private dismissOpenVoucherModalOnEscape(): boolean {
+    if (this.precloseModalOpen()) {
+      this.precloseModalOpen.set(false);
+      return true;
+    }
     if (this.deleteModalOpen()) {
       this.deleteModalOpen.set(false);
       return true;
@@ -4568,10 +5310,25 @@ export class VoucherGridComponent implements OnInit {
   }
 
   openStockQueryOverlay(): void {
+    const section = this.activeGridSection();
+    const idx = this.activeGridRowIndex();
+    let focusedItemId: string | null = null;
+    if (section === 'STOCK_DEST') {
+      focusedItemId = this.stockJournalDestRows()[idx]?.stockItemId ?? null;
+    } else if (section === 'ITEM') {
+      focusedItemId = this.itemHookRows()[idx]?.stockItemId ?? null;
+    }
+    if (!focusedItemId) {
+      focusedItemId =
+        this.itemHookRows().find((r) => Boolean(r.stockItemId))?.stockItemId ??
+        this.stockJournalDestRows().find((r) => Boolean(r.stockItemId))?.stockItemId ??
+        this.manufacturingFinishedItemId() ??
+        null;
+    }
     this.navStack.push({
       title: 'Stock Query',
       route: '/app/reports/stock-query',
-      params: {},
+      params: focusedItemId ? { stockItemId: focusedItemId } : {},
     });
   }
 
@@ -5715,6 +6472,234 @@ export class VoucherGridComponent implements OnInit {
     this.markDirty();
   }
 
+  readonly showOrderTrackingInputs = computed<boolean>(() => {
+    const cat = this.activeCategory();
+    return (
+      cat === 'SALES_ORDER' ||
+      cat === 'PURCHASE_ORDER' ||
+      cat === 'JOB_WORK_OUT_ORDER' ||
+      cat === 'JOB_WORK_IN_ORDER' ||
+      cat === 'DELIVERY_NOTE' ||
+      cat === 'RECEIPT_NOTE' ||
+      cat === 'SALES' ||
+      cat === 'PURCHASE' ||
+      cat === 'REJECTIONS_IN' ||
+      cat === 'REJECTIONS_OUT' ||
+      cat === 'CREDIT_NOTE' ||
+      cat === 'DEBIT_NOTE'
+    );
+  });
+
+  readonly showTrackingNoField = computed<boolean>(() => {
+    const cat = this.activeCategory();
+    return (
+      cat === 'DELIVERY_NOTE' ||
+      cat === 'RECEIPT_NOTE' ||
+      cat === 'SALES' ||
+      cat === 'PURCHASE' ||
+      cat === 'REJECTIONS_IN' ||
+      cat === 'REJECTIONS_OUT' ||
+      cat === 'CREDIT_NOTE' ||
+      cat === 'DEBIT_NOTE'
+    );
+  });
+
+  readonly showDueOnDateField = computed<boolean>(() => {
+    const cat = this.activeCategory();
+    return (
+      cat === 'SALES_ORDER' ||
+      cat === 'PURCHASE_ORDER' ||
+      cat === 'JOB_WORK_OUT_ORDER' ||
+      cat === 'JOB_WORK_IN_ORDER'
+    );
+  });
+
+  readonly showLinkedInwardAllocationField = computed<boolean>(() => {
+    const cat = this.activeCategory();
+    return cat === 'DEBIT_NOTE' || cat === 'REJECTIONS_OUT';
+  });
+
+  readonly manufacturingCostSummary = computed(() => {
+    const preview = this.manufacturingPreviewResult();
+    const costs = this.manufacturingAdditionalCosts();
+    const destRows = this.stockJournalDestRows();
+    if (!preview && costs.length === 0 && destRows.every((r) => !r.stockItemId)) {
+      return null;
+    }
+    const scale = this.companyContext.currencyScale();
+    const zero = ExactDecimal.zero(scale);
+
+    let compTotal = zero;
+    for (const src of this.itemHookRows()) {
+      if (!src.stockItemId) continue;
+      compTotal = compTotal.add(ExactDecimal.tryParse(src.amount, scale, 'HALF_UP') ?? zero);
+    }
+    if (compTotal.isZero() && preview?.componentTotalCost) {
+      compTotal = ExactDecimal.tryParse(preview.componentTotalCost, scale, 'HALF_UP') ?? zero;
+    }
+
+    let addTotal = zero;
+    if (costs.length > 0) {
+      for (const c of costs) {
+        addTotal = addTotal.add(ExactDecimal.tryParse(c.computedAmount, scale, 'HALF_UP') ?? zero);
+      }
+    } else if (preview?.additionalCostTotal) {
+      addTotal = ExactDecimal.tryParse(preview.additionalCostTotal, scale, 'HALF_UP') ?? zero;
+    }
+
+    let scrapCredit = zero;
+    const secondaryDest = destRows.filter((r, idx) => idx > 0 && Boolean(r.stockItemId));
+    if (secondaryDest.length > 0) {
+      for (const cp of secondaryDest) {
+        scrapCredit = scrapCredit.add(ExactDecimal.tryParse(cp.amount, scale, 'HALF_UP') ?? zero);
+      }
+    } else if (preview?.scrapDeductionTotal) {
+      scrapCredit = ExactDecimal.tryParse(preview.scrapDeductionTotal, scale, 'HALF_UP') ?? zero;
+    }
+
+    const grossPool = compTotal.add(addTotal);
+    const netFinished = grossPool.sub(scrapCredit);
+    const mfgQtyDec = ExactDecimal.tryParse(this.manufacturedQty().trim() || '1', 6, 'HALF_UP');
+    const unitRate =
+      mfgQtyDec && mfgQtyDec.isPositive()
+        ? netFinished.divHalfUp(mfgQtyDec, scale).toWireString(scale)
+        : preview?.effectiveUnitRate ?? zero.toWireString(scale);
+
+    return {
+      componentTotalCost: compTotal.toWireString(scale),
+      additionalCostTotal: addTotal.toWireString(scale),
+      scrapDeductionTotal: scrapCredit.toWireString(scale),
+      totalManufacturingCost: grossPool.toWireString(scale),
+      finishedTotalCost: netFinished.toWireString(scale),
+      effectiveUnitRate: unitRate,
+    };
+  });
+
+  readonly physicalStockTotals = computed(() => {
+    const scale = this.companyContext.currencyScale();
+    let varQty = ExactDecimal.zero(3);
+    let varVal = ExactDecimal.zero(scale);
+    for (const r of this.itemHookRows()) {
+      if (!r.stockItemId) continue;
+      const vq = ExactDecimal.tryParse(r.varianceQty ?? '0', 3, 'HALF_UP');
+      const vv = ExactDecimal.tryParse(r.varianceValue ?? '0', scale, 'HALF_UP');
+      if (vq) varQty = varQty.add(vq);
+      if (vv) varVal = varVal.add(vv);
+    }
+    return {
+      totalVarianceQty: varQty.toWireString(),
+      totalVarianceValue: varVal.toWireString(scale),
+    };
+  });
+
+  onItemSupplyChainMetaChange(
+    idx: number,
+    patch: {
+      readonly orderRefNo?: string;
+      readonly trackingNo?: string;
+      readonly dueOnDate?: string;
+      readonly linkedInwardAllocationId?: string;
+    },
+  ): void {
+    this.itemHookRows.set(
+      this.itemHookRows().map((r, i) => (i === idx ? { ...r, ...patch } : r)),
+    );
+    this.markDirty();
+  }
+
+  addManufacturingAdditionalCostRow(): void {
+    const scale = this.companyContext.currencyScale();
+    const zeroWire = ExactDecimal.zero(scale).toWireString(scale);
+    this.manufacturingAdditionalCosts.set([
+      ...this.manufacturingAdditionalCosts(),
+      {
+        rowId: `mfg-cost-${this.rowCounter++}`,
+        ledgerId: null,
+        ledgerName: '',
+        description: '',
+        calculationBasis: 'FIXED_AMOUNT',
+        rateOrAmount: zeroWire,
+        computedAmount: zeroWire,
+      },
+    ]);
+    this.markDirty();
+  }
+
+  removeManufacturingAdditionalCostRow(idx: number): void {
+    this.manufacturingAdditionalCosts.set(
+      this.manufacturingAdditionalCosts().filter((_, i) => i !== idx),
+    );
+    this.recomputeManufacturingPrimaryRowFromCosts();
+    this.markDirty();
+  }
+
+  onMfgAdditionalCostChange(
+    idx: number,
+    patch: Partial<{
+      readonly ledgerId: string | null;
+      readonly description: string;
+      readonly calculationBasis: BomCostRuleBasis;
+      readonly rateOrAmount: string;
+    }>,
+  ): void {
+    const scale = this.companyContext.currencyScale();
+    const zero = ExactDecimal.zero(scale);
+    let compTotal = zero;
+    for (const src of this.itemHookRows()) {
+      if (!src.stockItemId) continue;
+      compTotal = compTotal.add(ExactDecimal.tryParse(src.amount, scale, 'HALF_UP') ?? zero);
+    }
+
+    this.manufacturingAdditionalCosts.set(
+      this.manufacturingAdditionalCosts().map((row, i) => {
+        if (i !== idx) return row;
+        const merged = { ...row, ...patch };
+        if (patch.ledgerId !== undefined) {
+          const led = this.coaStore.ledgers().find((l) => l.id === patch.ledgerId);
+          merged.ledgerName = led?.name ?? '';
+        }
+        const rateDec = ExactDecimal.tryParse(merged.rateOrAmount, 4, 'HALF_UP') ?? zero;
+        if (merged.calculationBasis === 'PERCENTAGE') {
+          merged.computedAmount = compTotal
+            .mulScaled(rateDec, scale + 2, 'HALF_UP')
+            .divHalfUp(ExactDecimal.fromInt(100, 0), scale)
+            .toWireString(scale);
+        } else {
+          merged.computedAmount = (
+            ExactDecimal.tryParse(merged.rateOrAmount, scale, 'HALF_UP') ?? zero
+          ).toWireString(scale);
+        }
+        return merged;
+      }),
+    );
+    this.recomputeManufacturingPrimaryRowFromCosts();
+    this.markDirty();
+  }
+
+  private recomputeManufacturingPrimaryRowFromCosts(): void {
+    const sum = this.manufacturingCostSummary();
+    const dest = this.stockJournalDestRows();
+    if (!sum || dest.length === 0) return;
+    const primary = dest[0];
+    if (!primary.stockItemId) return;
+    this.stockJournalDestRows.set(
+      dest.map((r, i) =>
+        i === 0
+          ? {
+              ...r,
+              rate: sum.effectiveUnitRate,
+              amount: sum.finishedTotalCost,
+              batchAllocations: r.batchAllocations?.map((b) => ({
+                ...b,
+                rate: sum.effectiveUnitRate,
+                amount: sum.finishedTotalCost,
+              })),
+            }
+          : r,
+      ),
+    );
+  }
+
   onManufacturingProductSelected(opt: TypeaheadOption): void {
     this.manufacturingFinishedItemId.set(opt.id);
     const matchingBom = this.inventoryStore.boms().find((b) => b.stockItemId === opt.id);
@@ -5737,6 +6722,17 @@ export class VoucherGridComponent implements OnInit {
       return;
     }
     this.errorBanner.set(null);
+    const costOverrides: ManufacturingAdditionalCostInput[] = this.manufacturingAdditionalCosts()
+      .filter((c) => Boolean(c.ledgerId || c.description.trim() || c.rateOrAmount.trim()))
+      .map((c) => ({
+        ledgerId: c.ledgerId,
+        description: c.description.trim() || c.ledgerName || 'Additional Manufacturing Cost',
+        calculationBasis: c.calculationBasis,
+        rateOrAmount: c.rateOrAmount.trim() || '0',
+        pct: c.calculationBasis === 'PERCENTAGE' ? c.rateOrAmount.trim() || '0' : undefined,
+        amount: c.calculationBasis === 'FIXED_AMOUNT' ? c.computedAmount : undefined,
+      }));
+
     try {
       const resp = await this.inventoryService.previewManufacturingBom(cid, {
         bomId,
@@ -5744,6 +6740,7 @@ export class VoucherGridComponent implements OnInit {
         manufacturedQty: this.manufacturedQty().trim() || '1',
         targetGodownId: this.manufacturingTargetGodownId(),
         asOfDate: this.voucherDate(),
+        ...(costOverrides.length > 0 ? { additionalCosts: costOverrides } : {}),
       });
       this.manufacturingPreviewResult.set(resp);
 
@@ -5760,6 +6757,7 @@ export class VoucherGridComponent implements OnInit {
           rate: c.unitRate,
           discountPct: '0',
           amount: c.amount,
+          componentType: 'RAW_MATERIAL',
           movementDirection: 'OUTWARD',
           batchAllocations: c.godownId
             ? [
@@ -5780,35 +6778,91 @@ export class VoucherGridComponent implements OnInit {
         .stockItems()
         .find((i) => i.id === resp.finishedStockItemId);
       const targetGd = this.manufacturingTargetGodownId();
+      const finQty = resp.finishedQty ?? resp.manufacturedQty;
+      const finTotalCost = resp.finishedTotalCost ?? resp.totalManufacturingCost;
+      const finUnitRate = resp.effectiveUnitRate ?? resp.finishedUnitCost ?? '0.00';
 
-      this.stockJournalDestRows.set([
-        {
-          rowId: `item-${this.rowCounter++}`,
-          stockItemId: resp.finishedStockItemId,
-          stockItemName: resp.finishedStockItemName ?? finMaster?.name ?? 'Finished Product',
-          uomId: finMaster?.baseUomId ?? null,
-          uomCode: finMaster?.baseUomSymbol ?? 'NOS',
-          alternateUomId: null,
-          actualQty: resp.manufacturedQty,
-          quantity: resp.manufacturedQty,
-          rate: resp.effectiveUnitRate,
-          discountPct: '0',
-          amount: resp.totalManufacturingCost,
-          movementDirection: 'INWARD',
-          batchAllocations: targetGd
-            ? [
-                {
-                  godownId: targetGd,
-                  batchName: 'Primary Batch',
-                  actualQty: resp.manufacturedQty,
-                  billedQty: resp.manufacturedQty,
-                  rate: resp.effectiveUnitRate,
-                  amount: resp.totalManufacturingCost,
-                },
-              ]
-            : [],
+      const primaryRow: VoucherInventoryItemHookDto = {
+        rowId: `item-${this.rowCounter++}`,
+        stockItemId: resp.finishedStockItemId,
+        stockItemName: resp.finishedStockItemName ?? finMaster?.name ?? 'Finished Product',
+        uomId: finMaster?.baseUomId ?? null,
+        uomCode: resp.finishedUomSymbol ?? finMaster?.baseUomSymbol ?? 'NOS',
+        alternateUomId: null,
+        actualQty: finQty,
+        quantity: finQty,
+        rate: finUnitRate,
+        discountPct: '0',
+        amount: finTotalCost,
+        movementDirection: 'INWARD',
+        batchAllocations: targetGd
+          ? [
+              {
+                godownId: targetGd,
+                batchName: 'Primary Batch',
+                actualQty: finQty,
+                billedQty: finQty,
+                rate: finUnitRate,
+                amount: finTotalCost,
+              },
+            ]
+          : [],
+      };
+
+      // GAP-W4-WEB-002: Render and persist ALL Co-Products, By-Products & Scrap returned by BOM preview!
+      const coProductRows: VoucherInventoryItemHookDto[] = (resp.coProductsAndScrap ?? []).map(
+        (cp) => {
+          const cpQty = cp.requiredQty ?? cp.quantity ?? '0';
+          const cpRate = cp.unitRate ?? cp.rate ?? '0.00';
+          const cpGd = cp.godownId ?? targetGd;
+          return {
+            rowId: `item-${this.rowCounter++}`,
+            stockItemId: cp.stockItemId,
+            stockItemName: cp.stockItemName,
+            uomId: cp.uomId ?? null,
+            uomCode: cp.uomSymbol ?? 'NOS',
+            alternateUomId: null,
+            actualQty: cpQty,
+            quantity: cpQty,
+            rate: cpRate,
+            discountPct: '0',
+            amount: cp.amount,
+            componentType: cp.componentType ?? 'CO_PRODUCT',
+            costAllocationPct: cp.costAllocationPct ?? null,
+            movementDirection: 'INWARD',
+            batchAllocations: cpGd
+              ? [
+                  {
+                    godownId: cpGd,
+                    batchName: 'Primary Batch',
+                    actualQty: cpQty,
+                    billedQty: cpQty,
+                    rate: cpRate,
+                    amount: cp.amount,
+                  },
+                ]
+              : [],
+          };
         },
-      ]);
+      );
+
+      this.stockJournalDestRows.set([primaryRow, ...coProductRows]);
+
+      if (resp.additionalCostLines && resp.additionalCostLines.length > 0) {
+        this.manufacturingAdditionalCosts.set(
+          resp.additionalCostLines.map((cl) => ({
+            rowId: `mfg-cost-${this.rowCounter++}`,
+            ledgerId: cl.ledgerId ?? null,
+            ledgerName: cl.ledgerName ?? '',
+            description: cl.description ?? cl.ledgerName ?? '',
+            calculationBasis:
+              (cl.calculationBasis ?? cl.type) === 'PERCENTAGE' ? 'PERCENTAGE' : 'FIXED_AMOUNT',
+            rateOrAmount: cl.rateOrAmount ?? cl.amount ?? cl.computedAmount ?? '0.00',
+            computedAmount: cl.computedAmount ?? cl.amount ?? '0.00',
+          })),
+        );
+      }
+
       this.markDirty();
     } catch (err: unknown) {
       this.errorBanner.set(
@@ -5817,12 +6871,253 @@ export class VoucherGridComponent implements OnInit {
     }
   }
 
-  // --- Open Order Linker (`GET /orders/open`) ---
+  // --- Physical Stock Verification (`Ctrl+F7`, `POST /vouchers/physical-stock-preview`) ---
+
+  addPhysicalStockRow(): void {
+    const scale = this.companyContext.currencyScale();
+    const zeroWire = ExactDecimal.zero(scale).toWireString(scale);
+    const defaultGd =
+      this.inventoryStore.storageGodowns().find((g) => g.isSystemGodown) ??
+      this.inventoryStore.storageGodowns()[0] ??
+      null;
+    this.itemHookRows.set([
+      ...this.itemHookRows(),
+      {
+        ...this.makeBlankInventoryRow(zeroWire),
+        godownId: defaultGd?.id ?? null,
+        godownName: defaultGd?.name ?? 'Main Location',
+        batchNo: 'Primary Batch',
+        quantity: '0',
+        actualQty: '0',
+        physicalCountedQty: '0',
+        bookQtyBefore: '0',
+        varianceQty: '0',
+        adjustmentDirection: 'NONE',
+        valuationRate: zeroWire,
+        varianceValue: zeroWire,
+      },
+    ]);
+    this.markDirty();
+  }
+
+  onPhysicalStockItemSelected(idx: number, opt: TypeaheadOption): void {
+    const master = this.inventoryStore.stockItems().find((i) => i.id === opt.id);
+    const defaultGd =
+      this.inventoryStore.storageGodowns().find((g) => g.isSystemGodown) ??
+      this.inventoryStore.storageGodowns()[0] ??
+      null;
+    this.itemHookRows.set(
+      this.itemHookRows().map((r, i) =>
+        i === idx
+          ? {
+              ...r,
+              stockItemId: opt.id,
+              stockItemName: master?.name ?? opt.label,
+              uomId: master?.baseUomId ?? null,
+              uomCode: master?.baseUomSymbol ?? 'NOS',
+              godownId: r.godownId ?? defaultGd?.id ?? null,
+              godownName: r.godownName ?? defaultGd?.name ?? 'Main Location',
+              batchNo: r.batchNo || 'Primary Batch',
+              physicalCountedQty: r.physicalCountedQty ?? '0',
+              quantity: r.physicalCountedQty ?? '0',
+              actualQty: r.physicalCountedQty ?? '0',
+            }
+          : r,
+      ),
+    );
+    this.markDirty();
+    void this.runPhysicalStockPreview();
+  }
+
+  onPhysicalStockGodownOrBatchChange(
+    idx: number,
+    godownId: string | null,
+    batchNo: string,
+  ): void {
+    const gd = this.inventoryStore.storageGodowns().find((g) => g.id === godownId);
+    this.itemHookRows.set(
+      this.itemHookRows().map((r, i) =>
+        i === idx
+          ? {
+              ...r,
+              godownId,
+              godownName: gd?.name ?? 'Main Location',
+              batchNo,
+            }
+          : r,
+      ),
+    );
+    this.markDirty();
+  }
+
+  onPhysicalCountedQtyChange(idx: number, countedRaw: string): void {
+    const scale = this.companyContext.currencyScale();
+    const countedDec = ExactDecimal.tryParse(countedRaw.trim() === '' ? '0' : countedRaw, 4, 'HALF_UP');
+    this.itemHookRows.set(
+      this.itemHookRows().map((r, i) => {
+        if (i !== idx) return r;
+        const bookDec = ExactDecimal.tryParse(r.bookQtyBefore ?? '0', 4, 'HALF_UP') ?? ExactDecimal.zero(4);
+        const rateDec = ExactDecimal.tryParse(r.valuationRate ?? r.rate ?? '0', scale, 'HALF_UP') ?? ExactDecimal.zero(scale);
+        const varianceDec = countedDec ? countedDec.sub(bookDec) : ExactDecimal.zero(4);
+        const dir: 'INWARD' | 'OUTWARD' | 'NONE' = varianceDec.isPositive()
+          ? 'INWARD'
+          : varianceDec.isNegative()
+            ? 'OUTWARD'
+            : 'NONE';
+        const varVal = varianceDec.mulScaled(rateDec, scale, 'HALF_UP').toWireString(scale);
+        return {
+          ...r,
+          physicalCountedQty: countedRaw,
+          quantity: countedRaw,
+          actualQty: countedRaw,
+          varianceQty: varianceDec.toStrippedWireString(),
+          adjustmentDirection: dir,
+          varianceValue: varVal,
+        };
+      }),
+    );
+    this.markDirty();
+  }
+
+  onPhysicalCountEnter(event: Event): void {
+    event.preventDefault();
+    void this.runPhysicalStockPreview();
+  }
+
+  async runPhysicalStockPreview(): Promise<void> {
+    const cid = this.companyContext.activeCompany()?.id;
+    const rows = this.itemHookRows();
+    const populatedIndices: number[] = [];
+    const lines = rows
+      .map((r, idx) => {
+        if (!r.stockItemId) return null;
+        populatedIndices.push(idx);
+        const rawCounted = (r.physicalCountedQty ?? r.quantity ?? '0').trim();
+        return {
+          stockItemId: r.stockItemId,
+          godownId: r.godownId ?? null,
+          batchName: (r.batchNo ?? 'Primary Batch').trim() || 'Primary Batch',
+          physicalCountedQty: rawCounted === '' ? '0' : rawCounted,
+        };
+      })
+      .filter((x): x is NonNullable<typeof x> => x !== null);
+
+    if (!cid || lines.length === 0) {
+      return;
+    }
+
+    this.physicalStockPreviewLoading.set(true);
+    this.errorBanner.set(null);
+    try {
+      const resp = await this.inventoryService.previewPhysicalStock(cid, {
+        asOfDate: this.voucherDate(),
+        lines,
+      });
+      this.physicalStockPreviewResult.set(resp);
+
+      const updated = [...this.itemHookRows()];
+      resp.lines.forEach((line, lineIdx) => {
+        const rowIdx = populatedIndices[lineIdx];
+        if (rowIdx === undefined || !updated[rowIdx]) return;
+        const cur = updated[rowIdx];
+        const dir = line.adjustmentDirection ?? line.effectiveDirection ?? 'NONE';
+        const rate = line.valuationRate ?? line.unitCost ?? '0.00';
+        updated[rowIdx] = {
+          ...cur,
+          stockItemName: line.stockItemName || cur.stockItemName,
+          uomCode: line.uomSymbol || cur.uomCode,
+          godownId: line.godownId ?? cur.godownId,
+          godownName: line.godownName ?? cur.godownName,
+          batchNo: line.batchName ?? cur.batchNo ?? 'Primary Batch',
+          bookQtyBefore: line.bookQtyBefore,
+          physicalCountedQty: line.physicalCountedQty,
+          quantity: line.physicalCountedQty,
+          actualQty: line.physicalCountedQty,
+          varianceQty: line.varianceQty,
+          adjustmentDirection: dir,
+          movementDirection: dir === 'OUTWARD' ? 'OUTWARD' : 'INWARD',
+          valuationRate: rate,
+          rate,
+          varianceValue: line.varianceValue,
+          amount: line.varianceValue,
+        };
+      });
+      this.itemHookRows.set(updated);
+    } catch (err: unknown) {
+      this.errorBanner.set(
+        err instanceof Error ? err.message : 'Unable to preview Physical Stock variance.',
+      );
+    } finally {
+      this.physicalStockPreviewLoading.set(false);
+    }
+  }
+
+  // --- Open Order & Tracking Linker (`GET /orders/open`) + `Alt+W` Pre-Close ---
+
+  resolveOpenOrderKindForCategory(): OrderVoucherKind {
+    const cat = this.activeCategory();
+    if (cat === 'MATERIAL_OUT' || cat === 'JOB_WORK_OUT_ORDER') {
+      return 'JOB_WORK_OUT_ORDER';
+    }
+    if (cat === 'MATERIAL_IN' || cat === 'JOB_WORK_IN_ORDER') {
+      return 'JOB_WORK_IN_ORDER';
+    }
+    return this.isSalesSideInvoice() ? 'SALES_ORDER' : 'PURCHASE_ORDER';
+  }
+
+  formatOpenOrderKindLabel(kind: OrderVoucherKind): string {
+    switch (kind) {
+      case 'SALES_ORDER':
+        return 'Sales Orders';
+      case 'PURCHASE_ORDER':
+        return 'Purchase Orders';
+      case 'JOB_WORK_OUT_ORDER':
+        return 'Job Work Out Orders';
+      case 'JOB_WORK_IN_ORDER':
+        return 'Job Work In Orders';
+    }
+  }
+
+  openOrderTrackKey(ord: OpenOrderLineDto, idx: number): string {
+    return ord.orderAllocationId ?? `${ord.orderNo}_${ord.stockItemId}_${ord.trackingNo ?? ''}_${idx}`;
+  }
+
+  isOpenOrderSelected(ord: OpenOrderLineDto, idx: number): boolean {
+    return this.openOrderSelectedKeys().includes(this.openOrderTrackKey(ord, idx));
+  }
+
+  toggleOpenOrderSelection(ord: OpenOrderLineDto, idx: number): void {
+    const key = this.openOrderTrackKey(ord, idx);
+    const cur = this.openOrderSelectedKeys();
+    if (cur.includes(key)) {
+      this.openOrderSelectedKeys.set(cur.filter((k) => k !== key));
+    } else {
+      this.openOrderSelectedKeys.set([...cur, key]);
+    }
+  }
+
+  openOrderPickerHint(commandId: string, pairSpec: 'A/a' | 'C/c'): string | null {
+    return this.shortcutRegistry.effectiveActionHint(
+      'voucher.openOrderPicker',
+      commandId,
+      asciiPair(pairSpec),
+    );
+  }
+
+  precloseModalHint(commandId: string, pairSpec: 'P/p' | 'C/c'): string | null {
+    return this.shortcutRegistry.effectiveActionHint(
+      'order.preclose',
+      commandId,
+      asciiPair(pairSpec),
+    );
+  }
 
   async openOrderLinkerModal(): Promise<void> {
     const cid = this.companyContext.activeCompany()?.id;
     if (!cid) return;
-    const orderType: OrderVoucherKind = this.isSalesSideInvoice() ? 'SALES_ORDER' : 'PURCHASE_ORDER';
+    const orderType: OrderVoucherKind = this.resolveOpenOrderKindForCategory();
+    this.openOrderHighlightIdx.set(0);
+    this.openOrderSelectedKeys.set([]);
     try {
       const orders = await this.inventoryService.listOpenOrders(
         cid,
@@ -5835,9 +7130,85 @@ export class VoucherGridComponent implements OnInit {
       this.openOrderLines.set([]);
       this.openOrderModalOpen.set(true);
     }
+    queueMicrotask(() => {
+      this.openOrderListboxRef()?.nativeElement.focus();
+    });
   }
 
-  importOpenOrderLine(ord: OpenOrderLineDto): void {
+  onOpenOrderModalKeyDown(event: KeyboardEvent): void {
+    const orders = this.openOrderLines();
+    if (event.key === 'Escape') {
+      event.preventDefault();
+      event.stopPropagation();
+      this.openOrderModalOpen.set(false);
+      return;
+    }
+    if (orders.length === 0) return;
+
+    if (event.key === 'ArrowDown') {
+      event.preventDefault();
+      this.openOrderHighlightIdx.set((this.openOrderHighlightIdx() + 1) % orders.length);
+      return;
+    }
+    if (event.key === 'ArrowUp') {
+      event.preventDefault();
+      this.openOrderHighlightIdx.set(
+        (this.openOrderHighlightIdx() - 1 + orders.length) % orders.length,
+      );
+      return;
+    }
+    if (event.key === 'Home') {
+      event.preventDefault();
+      this.openOrderHighlightIdx.set(0);
+      return;
+    }
+    if (event.key === 'End') {
+      event.preventDefault();
+      this.openOrderHighlightIdx.set(orders.length - 1);
+      return;
+    }
+    if (event.key === ' ' || event.code === 'Space') {
+      event.preventDefault();
+      const idx = this.openOrderHighlightIdx();
+      const target = orders[idx];
+      if (target) {
+        this.toggleOpenOrderSelection(target, idx);
+      }
+      return;
+    }
+    if (event.key === 'Enter') {
+      event.preventDefault();
+      this.applySelectedOpenOrders();
+      return;
+    }
+    if (event.altKey && !event.ctrlKey && !event.metaKey && event.key.toLowerCase() === 'w') {
+      event.preventDefault();
+      const target = orders[this.openOrderHighlightIdx()];
+      if (target?.orderAllocationId) {
+        this.openPrecloseOrderModal(target);
+      }
+    }
+  }
+
+  applySelectedOpenOrders(): void {
+    const orders = this.openOrderLines();
+    if (orders.length === 0) return;
+    const selectedKeys = new Set(this.openOrderSelectedKeys());
+    const chosen =
+      selectedKeys.size > 0
+        ? orders.filter((ord, idx) => selectedKeys.has(this.openOrderTrackKey(ord, idx)))
+        : [orders[Math.min(Math.max(0, this.openOrderHighlightIdx()), orders.length - 1)]].filter(
+            (o): o is OpenOrderLineDto => Boolean(o),
+          );
+    for (const ord of chosen) {
+      this.importOpenOrderLine(ord, false);
+    }
+    this.openOrderModalOpen.set(false);
+    this.recomputeDownstreamInvoiceTaxLines();
+    this.markDirty();
+  }
+
+  importOpenOrderLine(ord: OpenOrderLineDto, closeModal = true): void {
     const scale = this.companyContext.currencyScale();
     const zeroWire = ExactDecimal.zero(scale).toWireString(scale);
     const disc = ord.discountPct ?? '0';
@@ -5863,6 +7234,8 @@ export class VoucherGridComponent implements OnInit {
       discountPct: disc,
       amount: amt,
       orderRefNo: ord.orderNo,
+      trackingNo: ord.trackingNo ?? null,
+      dueOnDate: ord.dueDate ?? null,
       batchAllocations: [],
     };
 
@@ -5872,9 +7245,71 @@ export class VoucherGridComponent implements OnInit {
     } else {
       this.itemHookRows.set([...existing, newRow]);
     }
-    this.openOrderModalOpen.set(false);
-    this.recomputeDownstreamInvoiceTaxLines();
-    this.markDirty();
+    if (closeModal) {
+      this.openOrderModalOpen.set(false);
+      this.recomputeDownstreamInvoiceTaxLines();
+      this.markDirty();
+    }
+  }
+
+  openPrecloseOrderModal(ord: OpenOrderLineDto): void {
+    this.precloseTargetOrder.set(ord);
+    this.precloseQtyDraft.set(ord.pendingQty);
+    this.precloseDateDraft.set(this.voucherDate());
+    this.precloseReasonDraft.set('');
+    this.precloseError.set(null);
+    this.precloseModalOpen.set(true);
+  }
+
+  async submitPrecloseOrder(): Promise<void> {
+    const cid = this.companyContext.activeCompany()?.id;
+    const ord = this.precloseTargetOrder();
+    if (!cid || !ord?.orderAllocationId) {
+      this.precloseError.set('Order allocation ID is required to pre-close this order.');
+      return;
+    }
+    const qtyDec = ExactDecimal.tryParse(this.precloseQtyDraft().trim(), 6, 'HALF_UP');
+    const pendingDec = ExactDecimal.tryParse(ord.pendingQty, 6, 'HALF_UP');
+    if (!qtyDec || !qtyDec.isPositive() || (pendingDec && qtyDec.compare(pendingDec) > 0)) {
+      this.precloseError.set(
+        `Pre-Close Qty must be > 0 and <= remaining pending qty (${ord.pendingQty}).`,
+      );
+      return;
+    }
+    const reason = this.precloseReasonDraft().trim();
+    if (!reason) {
+      this.precloseError.set('Pre-close reason is mandatory.');
+      return;
+    }
+    this.precloseSaving.set(true);
+    this.precloseError.set(null);
+    try {
+      const qtyWire = qtyDec.toStrippedWireString();
+      const updated = await this.inventoryService.precloseOrder(
+        cid,
+        ord.orderAllocationId,
+        {
+          precloseQty: qtyWire,
+          reason,
+          precloseDate: this.precloseDateDraft() || this.voucherDate(),
+          versionNo: ord.versionNo ?? null,
+        },
+        ord.versionNo ?? undefined,
+      );
+      this.openOrderLines.set(
+        this.openOrderLines()
+          .map((o) => (o.orderAllocationId === updated.orderAllocationId ? updated : o))
+          .filter((o) => o.status !== 'PRECLOSED' && o.status !== 'FULFILLED'),
+      );
+      this.precloseModalOpen.set(false);
+      this.savedBanner.set(`Pre-closed order ${ord.orderNo} (${qtyWire} ${ord.uomSymbol ?? 'NOS'}).`);
+    } catch (err: unknown) {
+      this.precloseError.set(
+        err instanceof Error ? err.message : 'Unable to pre-close order.',
+      );
+    } finally {
+      this.precloseSaving.set(false);
+    }
   }
 
   // ---------------------------------------------------------------------------
@@ -6036,6 +7471,7 @@ export class VoucherGridComponent implements OnInit {
   constructor() {
     effect(() => {
       const acceptOpen = this.acceptPromptOpen();
+      const precloseOpen = this.precloseModalOpen();
       const orderOpen = this.openOrderModalOpen();
       const modeOpen = this.changeModeModalOpen();
       const otherOpen = this.otherVouchersModalOpen();
@@ -6075,10 +7511,74 @@ export class VoucherGridComponent implements OnInit {
           ],
           'en-GB',
         );
-      } else if (orderOpen || modeOpen || otherOpen || taxOpen) {
+      } else if (precloseOpen) {
+        this.vchModalHandle = this.shortcutRegistry.openModalContext(
+          [
+            {
+              contextId: 'order.preclose',
+              locale: 'en-GB',
+              commandId: 'order.precloseConfirm',
+              label: 'Pre-Close',
+              letterPair: asciiPair('P/p'),
+              enabledWhen: () => !this.precloseSaving(),
+              permissionRef: 'voucher.create',
+              effect: 'Pre-close highlighted pending order allocation.',
+              normalActivation: () => {
+                void this.submitPrecloseOrder();
+              },
+              iconSemanticId: 'mc.icon.save-document',
+              stateTokenRole: 'action.primary',
+              isMutation: true,
+            },
+            {
+              contextId: 'order.preclose',
+              locale: 'en-GB',
+              commandId: 'editor.close',
+              label: 'Close',
+              letterPair: asciiPair('C/c'),
+              permissionRef: 'authenticated',
+              effect: 'Close order pre-close dialog.',
+              normalActivation: () => this.precloseModalOpen.set(false),
+              iconSemanticId: 'mc.icon.close',
+              stateTokenRole: 'action.secondary',
+            },
+          ],
+          'en-GB',
+        );
+      } else if (orderOpen) {
+        this.vchModalHandle = this.shortcutRegistry.openModalContext(
+          [
+            {
+              contextId: 'voucher.openOrderPicker',
+              locale: 'en-GB',
+              commandId: 'voucher.linkOpenOrder',
+              label: 'Apply Selected',
+              letterPair: asciiPair('A/a'),
+              enabledWhen: () => this.openOrderLines().length > 0,
+              permissionRef: 'voucher.create',
+              effect: 'Import selected open orders and tracking notes into voucher.',
+              normalActivation: () => this.applySelectedOpenOrders(),
+              iconSemanticId: 'mc.icon.save-document',
+              stateTokenRole: 'action.primary',
+            },
+            {
+              contextId: 'voucher.openOrderPicker',
+              locale: 'en-GB',
+              commandId: 'editor.close',
+              label: 'Close',
+              letterPair: asciiPair('C/c'),
+              permissionRef: 'authenticated',
+              effect: 'Close open order picker.',
+              normalActivation: () => this.openOrderModalOpen.set(false),
+              iconSemanticId: 'mc.icon.close',
+              stateTokenRole: 'action.secondary',
+            },
+          ],
+          'en-GB',
+        );
+      } else if (modeOpen || otherOpen || taxOpen) {
         const closeFn = () => {
-          if (orderOpen) this.openOrderModalOpen.set(false);
-          else if (modeOpen) this.changeModeModalOpen.set(false);
+          if (modeOpen) this.changeModeModalOpen.set(false);
           else if (otherOpen) this.otherVouchersModalOpen.set(false);
           else if (taxOpen) this.taxAnalysisModalOpen.set(false);
         };
@@ -6183,6 +7683,7 @@ export class VoucherGridComponent implements OnInit {
     ).toWireString(scale);
     const discAmt = (row.discountAmount ?? '0').trim();
     const discAmtDec = ExactDecimal.tryParse(discAmt, scale, 'HALF_UP');
+    const allowOver = row.allowOverFulfillment ?? this.allowOverFulfillmentOverride();
 
     return {
       lineNo,
@@ -6197,8 +7698,11 @@ export class VoucherGridComponent implements OnInit {
       discountAmount: discAmtDec && discAmtDec.isPositive() ? discAmtDec.toWireString(scale) : '0',
       amount: amt,
       declaredMrp: row.isTobaccoMrpItem && row.declaredMrp ? row.declaredMrp.trim() : null,
-      orderRefNo: row.orderRefNo ?? null,
-      trackingNo: row.trackingNo ?? null,
+      orderRefNo: row.orderRefNo?.trim() || null,
+      trackingNo: row.trackingNo?.trim() || null,
+      dueOnDate: row.dueOnDate?.trim() || null,
+      linkedInwardAllocationId: row.linkedInwardAllocationId?.trim() || null,
+      allowOverFulfillment: allowOver ? true : undefined,
       batchAllocations:
         row.batchAllocations && row.batchAllocations.length > 0
           ? row.batchAllocations
@@ -6244,9 +7748,54 @@ export class VoucherGridComponent implements OnInit {
       let invSeq = 1;
       for (const phy of this.itemHookRows()) {
         if (!phy.stockItemId) continue;
-        compiledInventoryLines.push(
-          this.mapHookRowToInventoryLineDto(phy, invSeq++, 'INWARD', null, scale),
-        );
+        const rawCounted = (phy.physicalCountedQty ?? phy.quantity ?? '0').trim();
+        const countedDec = ExactDecimal.tryParse(rawCounted === '' ? '0' : rawCounted, 6, 'HALF_UP');
+        if (!countedDec || countedDec.isNegative()) {
+          throw new Error(
+            `Physical Stock count for '${phy.stockItemName}' must be >= 0 (0 is permitted).`,
+          );
+        }
+        const countedWire = countedDec.toStrippedWireString();
+        const bookDec = ExactDecimal.tryParse(phy.bookQtyBefore ?? '0', 6, 'HALF_UP') ?? ExactDecimal.zero(6);
+        const varianceDec =
+          ExactDecimal.tryParse(phy.varianceQty ?? '', 6, 'HALF_UP') ?? countedDec.sub(bookDec);
+        const dir: 'INWARD' | 'OUTWARD' = varianceDec.isNegative() ? 'OUTWARD' : 'INWARD';
+        const rateWire = (phy.valuationRate ?? phy.rate ?? '0').trim() || '0';
+        const absVarVal = (
+          ExactDecimal.tryParse(phy.varianceValue ?? '0', scale, 'HALF_UP') ?? ExactDecimal.zero(scale)
+        )
+          .abs()
+          .toWireString(scale);
+        const batchName = (phy.batchNo ?? 'Primary Batch').trim() || 'Primary Batch';
+
+        compiledInventoryLines.push({
+          lineNo: invSeq++,
+          accountingLedgerId: null,
+          stockItemId: phy.stockItemId,
+          stockItemName: phy.stockItemName,
+          movementDirection: dir,
+          uomId: phy.uomId ?? phy.baseUomId ?? null,
+          actualQty: countedWire,
+          billedQty: countedWire,
+          rate: rateWire,
+          discountPct: '0',
+          discountAmount: '0',
+          amount: absVarVal,
+          physicalCountedQty: countedWire,
+          bookQtyBefore: bookDec.toStrippedWireString(),
+          varianceQty: varianceDec.toStrippedWireString(),
+          batchAllocations: [
+            {
+              godownId: phy.godownId ?? null,
+              godownName: phy.godownName ?? undefined,
+              batchName,
+              actualQty: countedWire,
+              billedQty: countedWire,
+              rate: rateWire,
+              amount: absVarVal,
+            },
+          ],
+        });
       }
       if (action !== 'SAVE_DRAFT' && compiledInventoryLines.length === 0) {
         throw new Error('Physical Stock voucher requires at least one Stock Item.');
@@ -6494,6 +8043,32 @@ export class VoucherGridComponent implements OnInit {
       }
     }
 
+    const effectivePersistedView: VoucherPersistedView =
+      cat === 'STOCK_JOURNAL'
+        ? this.bomManufacturingMode()
+          ? 'MANUFACTURING_JOURNAL'
+          : 'STOCK_JOURNAL'
+        : view;
+
+    const compiledMfgCosts: ManufacturingAdditionalCostDto[] =
+      cat === 'STOCK_JOURNAL' && this.bomManufacturingMode()
+        ? this.manufacturingAdditionalCosts()
+            .filter((c) => {
+              const amtDec = ExactDecimal.tryParse(c.computedAmount, scale, 'HALF_UP');
+              return Boolean(c.ledgerId || c.description.trim() || (amtDec && amtDec.isPositive()));
+            })
+            .map((c) => ({
+              ledgerId: c.ledgerId,
+              ledgerName: c.ledgerName || undefined,
+              description: c.description.trim() || c.ledgerName || 'Additional Manufacturing Cost',
+              calculationBasis: c.calculationBasis,
+              rateOrAmount: c.rateOrAmount.trim() || '0',
+              amount: (
+                ExactDecimal.tryParse(c.computedAmount, scale, 'HALF_UP') ?? ExactDecimal.zero(scale)
+              ).toWireString(scale),
+            }))
+        : [];
+
     return {
       voucherTypeId: this.activeVoucherTypeId() ?? undefined,
       voucherTypeName: this.activeVoucherTypeName(),
@@ -6504,10 +8079,16 @@ export class VoucherGridComponent implements OnInit {
         this.postingNature() === 'REVERSING_JOURNAL'
           ? this.reversingApplicableUpto() || null
           : null,
-      persistedView: view,
+      persistedView: effectivePersistedView,
       postingNature: this.postingNature(),
       isPostDated: this.isPostDated(),
       overrideCreditLimit: this.overrideCreditLimit() ? true : undefined,
+      bomId:
+        cat === 'STOCK_JOURNAL' && this.bomManufacturingMode()
+          ? this.selectedBomId()
+          : undefined,
+      manufacturingAdditionalCosts:
+        compiledMfgCosts.length > 0 ? compiledMfgCosts : undefined,
       action,
       supplierInvoiceNo: this.isPurchaseOrDebitNote()
         ? this.supplierInvoiceNo().trim() || null
@@ -7003,7 +8584,41 @@ export class VoucherGridComponent implements OnInit {
       this.companyContext.setHasUnsavedDraft(false);
       return true;
     } catch (err: unknown) {
-      this.errorBanner.set(err instanceof Error ? err.message : 'Failed to save voucher.');
+      let problemCode = '';
+      if (err instanceof McProblemError) {
+        problemCode = err.problem.code ?? '';
+      } else if (err instanceof HttpErrorResponse) {
+        const body = (err.error ?? {}) as Record<string, unknown>;
+        if (typeof body['code'] === 'string') {
+          problemCode = body['code'];
+        }
+      } else if (err && typeof err === 'object') {
+        const rec = err as Record<string, unknown>;
+        if (typeof rec['code'] === 'string') {
+          problemCode = rec['code'];
+        } else if (
+          rec['error'] &&
+          typeof rec['error'] === 'object' &&
+          typeof (rec['error'] as Record<string, unknown>)['code'] === 'string'
+        ) {
+          problemCode = (rec['error'] as Record<string, unknown>)['code'] as string;
+        }
+      }
+      const msg = extractApiErrorMessage(err, 'Failed to save voucher.');
+      const rawErrMsg = err instanceof Error ? err.message : '';
+      const combinedLower = `${problemCode} ${msg} ${rawErrMsg}`.toLowerCase();
+      if (
+        problemCode === 'MC-INV-ORDER-OVERFULFILLED' ||
+        problemCode === 'MC-INV-ORDER-OVER-FULFILLMENT' ||
+        combinedLower.includes('mc-inv-order-overfulfilled') ||
+        combinedLower.includes('mc-inv-order-over-fulfillment') ||
+        combinedLower.includes('exceeds remaining open order') ||
+        combinedLower.includes('over-fulfill') ||
+        combinedLower.includes('overfulfill')
+      ) {
+        this.overFulfillmentPromptVisible.set(true);
+      }
+      this.errorBanner.set(msg);
       return false;
     } finally {
       this.saving.set(false);
@@ -7077,6 +8692,25 @@ export class VoucherGridComponent implements OnInit {
       accountingLedgerId: inv.accountingLedgerId ?? null,
       orderRefNo: inv.orderRefNo ?? null,
       trackingNo: inv.trackingNo ?? null,
+      dueOnDate: inv.dueOnDate ?? null,
+      linkedInwardAllocationId: inv.linkedInwardAllocationId ?? null,
+      allowOverFulfillment: inv.allowOverFulfillment ?? null,
+      physicalCountedQty: inv.physicalCountedQty ?? null,
+      bookQtyBefore: inv.bookQtyBefore ?? null,
+      varianceQty: inv.varianceQty ?? null,
+      adjustmentDirection:
+        inv.varianceQty !== null && inv.varianceQty !== undefined
+          ? ExactDecimal.tryParse(inv.varianceQty, 6, 'HALF_UP')?.isNegative()
+            ? 'OUTWARD'
+            : ExactDecimal.tryParse(inv.varianceQty, 6, 'HALF_UP')?.isPositive()
+              ? 'INWARD'
+              : 'NONE'
+          : undefined,
+      valuationRate: inv.rate,
+      varianceValue: inv.amount,
+      godownId: inv.batchAllocations?.[0]?.godownId ?? null,
+      godownName: inv.batchAllocations?.[0]?.godownName ?? null,
+      batchNo: inv.batchAllocations?.[0]?.batchName ?? null,
       movementDirection: inv.movementDirection,
       batchAllocations: inv.batchAllocations ?? [],
     };
@@ -7145,9 +8779,33 @@ export class VoucherGridComponent implements OnInit {
         .map((l) => this.mapDtoToItemHookRow(l));
       this.itemHookRows.set(outs.length > 0 ? outs : [this.makeBlankInventoryRow('0.00')]);
       this.stockJournalDestRows.set(ins.length > 0 ? ins : [this.makeBlankInventoryRow('0.00')]);
+
+      const isMfg =
+        detail.persistedView === 'MANUFACTURING_JOURNAL' ||
+        Boolean(detail.bomId) ||
+        (detail.manufacturingAdditionalCosts?.length ?? 0) > 0;
+      this.bomManufacturingMode.set(isMfg);
+      this.selectedBomId.set(detail.bomId ?? null);
+      if (ins.length > 0 && isMfg) {
+        this.manufacturingFinishedItemId.set(ins[0].stockItemId);
+        this.manufacturedQty.set(ins[0].quantity);
+        this.manufacturingTargetGodownId.set(ins[0].godownId ?? null);
+      }
+      this.manufacturingAdditionalCosts.set(
+        (detail.manufacturingAdditionalCosts ?? []).map((c) => ({
+          rowId: `mfg-cost-${this.rowCounter++}`,
+          ledgerId: c.ledgerId ?? null,
+          ledgerName: c.ledgerName ?? '',
+          description: c.description ?? c.ledgerName ?? '',
+          calculationBasis:
+            c.calculationBasis === 'PERCENTAGE' ? 'PERCENTAGE' : 'FIXED_AMOUNT',
+          rateOrAmount: c.rateOrAmount ?? c.amount,
+          computedAmount: c.amount,
+        })),
+      );
     } else if (invLines.length > 0) {
       this.itemHookRows.set(invLines.map((l) => this.mapDtoToItemHookRow(l)));
-    } else if (detail.persistedView === 'ITEM_INVOICE') {
+    } else if (detail.persistedView === 'ITEM_INVOICE' || category === 'PHYSICAL_STOCK') {
       this.itemHookRows.set([this.makeBlankInventoryRow('0.00')]);
     }
 
@@ -7224,6 +8882,10 @@ export class VoucherGridComponent implements OnInit {
         return 'Accounting Invoice';
       case 'ITEM_INVOICE':
         return 'Item Invoice';
+      case 'STOCK_JOURNAL':
+        return 'Stock Journal (Transfer)';
+      case 'MANUFACTURING_JOURNAL':
+        return 'Manufacturing Journal (BOM)';
     }
   }
 

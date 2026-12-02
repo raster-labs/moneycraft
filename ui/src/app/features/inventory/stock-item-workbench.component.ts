@@ -427,7 +427,7 @@ interface EditableBomCostRuleRow {
               }
             </div>
 
-            <div class="mc-si-row-4">
+            <div class="mc-si-row-5">
               <div>
                 <label class="mc-field-label" for="si-costing">Costing Method</label>
                 <select
@@ -437,6 +437,7 @@ interface EditableBomCostRuleRow {
                   data-testid="si-costing-select"
                   mcGridCellNav
                   [(ngModel)]="costingMethod"
+                  (ngModelChange)="markDirty()"
                 >
                   @for (cm of costingMethodOptions; track cm.value) {
                     <option [value]="cm.value">{{ cm.label }}</option>
@@ -450,8 +451,10 @@ interface EditableBomCostRuleRow {
                   id="si-market"
                   name="marketValuationMethod"
                   class="mc-select"
+                  data-testid="si-market-select"
                   mcGridCellNav
                   [(ngModel)]="marketValuationMethod"
+                  (ngModelChange)="markDirty()"
                 >
                   @for (mv of marketValuationOptions; track mv.value) {
                     <option [value]="mv.value">{{ mv.label }}</option>
@@ -468,6 +471,7 @@ interface EditableBomCostRuleRow {
                   class="mc-input mc-amount"
                   mcGridCellNav
                   [(ngModel)]="standardCost"
+                  (ngModelChange)="markDirty()"
                   placeholder="0.00"
                 />
               </div>
@@ -481,6 +485,22 @@ interface EditableBomCostRuleRow {
                   class="mc-input mc-amount"
                   mcGridCellNav
                   [(ngModel)]="standardSellingPrice"
+                  (ngModelChange)="markDirty()"
+                  placeholder="0.00"
+                />
+              </div>
+
+              <div>
+                <label class="mc-field-label" for="si-nrv-price">NRV / Unit (₹)</label>
+                <input
+                  id="si-nrv-price"
+                  type="text"
+                  name="nrvUnitPrice"
+                  class="mc-input mc-amount"
+                  data-testid="si-nrv-unit-price-input"
+                  mcGridCellNav
+                  [(ngModel)]="nrvUnitPrice"
+                  (ngModelChange)="markDirty()"
                   placeholder="0.00"
                 />
               </div>
@@ -1293,9 +1313,17 @@ interface EditableBomCostRuleRow {
       align-items: end;
     }
 
+    .mc-si-row-5 {
+      display: grid;
+      grid-template-columns: repeat(5, minmax(0, 1fr));
+      gap: var(--mc-space-3);
+      align-items: end;
+    }
+
     @media (max-width: 920px) {
       .mc-si-row-3,
-      .mc-si-row-4 {
+      .mc-si-row-4,
+      .mc-si-row-5 {
         grid-template-columns: repeat(2, minmax(0, 1fr));
       }
     }
@@ -1437,6 +1465,7 @@ export class StockItemWorkbenchComponent implements OnInit {
   marketValuationMethod: MarketValuationMethod = 'AVG_PRICE';
   standardCost = '';
   standardSellingPrice = '';
+  nrvUnitPrice = '';
 
   gstApplicability: StockItemGstApplicability = 'APPLICABLE';
   gstSupplyType: GstSupplyType = 'GOODS';
@@ -1961,6 +1990,7 @@ export class StockItemWorkbenchComponent implements OnInit {
     this.marketValuationMethod = 'AVG_PRICE';
     this.standardCost = '';
     this.standardSellingPrice = '';
+    this.nrvUnitPrice = '';
     this.gstApplicability = 'APPLICABLE';
     this.gstSupplyType = 'GOODS';
     this.hsnSacCode = '';
@@ -2005,6 +2035,7 @@ export class StockItemWorkbenchComponent implements OnInit {
     this.marketValuationMethod = item.marketValuationMethod;
     this.standardCost = item.standardCost ?? '';
     this.standardSellingPrice = item.standardSellingPrice ?? '';
+    this.nrvUnitPrice = item.nrvUnitPrice ?? '';
     this.gstApplicability = normalizeStockItemGstApplicability(item.gstApplicability);
     this.gstSupplyType = item.gstSupplyType ?? 'GOODS';
     this.hsnSacCode = item.hsnSacCode ?? '';
@@ -2064,6 +2095,18 @@ export class StockItemWorkbenchComponent implements OnInit {
       }
     }
 
+    const rawNrv = this.nrvUnitPrice.trim();
+    let nrvWire: string | null = null;
+    if (rawNrv.length > 0) {
+      const nrvDec = ExactDecimal.tryParse(rawNrv);
+      if (!nrvDec || nrvDec.isNegative()) {
+        this.errorMsg.set('NRV / Unit must be a valid non-negative decimal amount.');
+        return;
+      }
+      nrvWire =
+        nrvDec.scale > 6 ? nrvDec.rescale(6, 'HALF_UP').toStrippedWireString() : nrvDec.toWireString();
+    }
+
     const payload: UpsertStockItemRequest = {
       name: cleanName,
       aliasCode: this.aliasCode.trim() || null,
@@ -2082,6 +2125,7 @@ export class StockItemWorkbenchComponent implements OnInit {
       marketValuationMethod: this.marketValuationMethod,
       standardCost: this.standardCost.trim() || null,
       standardSellingPrice: this.standardSellingPrice.trim() || null,
+      nrvUnitPrice: nrvWire,
       openingQty: this.openingQty().trim() || null,
       openingRate: this.openingRate().trim() || null,
       openingValue: this.openingValue().trim() || null,

@@ -85,6 +85,24 @@ export class InventoryStore {
     })),
   );
 
+  /** GAP-W4-WEB-007: Strictly storage-enabled godowns (`allowStorageOfMaterials !== false`) for voucher allocations. */
+  readonly storageGodowns = computed<readonly GodownMaster[]>(() =>
+    this.godownsSignal().filter((g) => g.allowStorageOfMaterials !== false),
+  );
+
+  readonly storageGodownOptions = computed<readonly TypeaheadOption[]>(() =>
+    this.storageGodowns().map((g) => ({
+      id: g.id,
+      label: g.name,
+      secondaryLabel: g.parentGodownName ?? (g.isSystemGodown ? 'System Default' : undefined),
+      codeBadge: g.aliasCode ?? (g.isSystemGodown ? 'MAIN' : undefined),
+    })),
+  );
+
+  readonly excludedNonStorageGodownCount = computed<number>(
+    () => this.godownsSignal().filter((g) => g.allowStorageOfMaterials === false).length,
+  );
+
   readonly parentGodownOptions = computed<readonly TypeaheadOption[]>(() => [
     { id: '__PRIMARY__', label: 'Primary (Root Location)' },
     ...this.godownOptions(),

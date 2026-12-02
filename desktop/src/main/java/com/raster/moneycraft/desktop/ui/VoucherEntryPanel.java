@@ -8,6 +8,7 @@ import com.raster.moneycraft.desktop.client.dto.GstComputePreviewDto;
 import com.raster.moneycraft.desktop.client.dto.LedgerDto;
 import com.raster.moneycraft.desktop.client.dto.MasterDtos;
 import com.raster.moneycraft.desktop.client.dto.NextVoucherNumberDto;
+import com.raster.moneycraft.desktop.client.dto.SupplyChainDtos;
 import com.raster.moneycraft.desktop.client.dto.UpsertVoucherCommand;
 import com.raster.moneycraft.desktop.client.dto.VoucherDto;
 import com.raster.moneycraft.desktop.client.dto.VoucherInventoryLineDto;
@@ -72,6 +73,7 @@ public final class VoucherEntryPanel extends JPanel {
     public static final String MODE_AS_VOUCHER = "AS_VOUCHER";
     public static final String MODE_STOCK_JOURNAL = "STOCK_JOURNAL";
     public static final String MODE_MANUFACTURING_JOURNAL = "MANUFACTURING_JOURNAL";
+    public static final String MODE_PHYSICAL_STOCK = "PHYSICAL_STOCK";
 
     public static final Set<String> OUTWARD_STOCK_CATEGORIES = Set.of(
         "SALES", "DEBIT_NOTE", "DELIVERY_NOTE", "REJECTION_OUT", "REJECTIONS_OUT",
@@ -79,7 +81,7 @@ public final class VoucherEntryPanel extends JPanel {
     );
     public static final Set<String> INWARD_STOCK_CATEGORIES = Set.of(
         "PURCHASE", "CREDIT_NOTE", "RECEIPT_NOTE", "REJECTION_IN", "REJECTIONS_IN",
-        "MATERIAL_IN", "PURCHASE_ORDER", "JOB_WORK_IN_ORDER", "PHYSICAL_STOCK"
+        "MATERIAL_IN", "PURCHASE_ORDER", "JOB_WORK_IN_ORDER"
     );
 
     private static final BigDecimal ONE_HUNDRED = new BigDecimal("100");
@@ -88,6 +90,7 @@ public final class VoucherEntryPanel extends JPanel {
     private static final String CARD_ITEM = "ITEM_INVOICE";
     private static final String CARD_ACCOUNTING = "ACCOUNTING_INVOICE";
     private static final String CARD_STOCK = "STOCK_JOURNAL";
+    private static final String CARD_PHYSICAL_STOCK = "PHYSICAL_STOCK";
 
     public enum FocusedGrid {
         SINGLE_PARTICULARS,
@@ -96,7 +99,10 @@ public final class VoucherEntryPanel extends JPanel {
         ADDITIONAL_TAX_LINES,
         ACCOUNTING_SERVICE_LINES,
         STOCK_SOURCE,
-        STOCK_DEST
+        STOCK_DEST,
+        MFG_CO_PRODUCTS,
+        MFG_ADDITIONAL_COSTS,
+        PHYSICAL_STOCK_LINES
     }
 
     public record VoucherTypeSpec(
@@ -161,9 +167,10 @@ public final class VoucherEntryPanel extends JPanel {
     private final DefaultTableModel doubleEntryTableModel;
     private final JTable doubleEntryTable;
 
-    // 3. ITEM_INVOICE canvas (Item grid + Additional/Tax ledger grid)
+    // 3. ITEM_INVOICE canvas (Item grid + Additional/Tax ledger grid + O2C/P2P Order/Tracking linkage)
     private final DefaultTableModel itemGridTableModel;
     private final JTable itemGridTable;
+    private final JCheckBox allowOverFulfillmentCheckBox;
     private final DefaultTableModel additionalTaxTableModel;
     private final JTable additionalTaxTable;
 
@@ -175,11 +182,25 @@ public final class VoucherEntryPanel extends JPanel {
     private final JPanel manufacturingHeaderPanel;
     private final StrictMasterComboBox finishedProductCombo;
     private final JComboBox<String> bomCombo;
+    private final JComboBox<String> targetGodownCombo;
     private final JTextField mfgQtyField;
+    private final JLabel mfgCostSummaryLabel;
     private final DefaultTableModel stockSourceTableModel;
     private final JTable stockSourceTable;
     private final DefaultTableModel stockDestTableModel;
     private final JTable stockDestTable;
+    private final DefaultTableModel mfgCoProductsTableModel;
+    private final JTable mfgCoProductsTable;
+    private final DefaultTableModel mfgAdditionalCostsTableModel;
+    private final JTable mfgAdditionalCostsTable;
+    private final JPanel mfgSubTablesPanel;
+    private final List<MasterDtos.BomDto> filteredBoms = new ArrayList<>();
+    private final List<MasterDtos.GodownDto> storageGodownChoices = new ArrayList<>();
+
+    // 6. PHYSICAL_STOCK verification canvas (Ctrl+F7, GAP-W4-SWG-004)
+    private final DefaultTableModel physicalStockTableModel;
+    private final JTable physicalStockTable;
+    private final JLabel physicalStockSummaryLabel;
 
     // Master caches hydrated from server
     private final List<MasterDtos.VoucherTypeDto> loadedVoucherTypes = new ArrayList<>();
@@ -196,11 +217,13 @@ public final class VoucherEntryPanel extends JPanel {
     private final List<MasterDtos.PriceListDto> loadedPriceLists = new ArrayList<>();
     private final List<MasterDtos.BomDto> loadedBoms = new ArrayList<>();
 
-    // Per-row sub-allocation storage
+    // Per-row sub-allocation & supply-chain linkage storage
     private final Map<Integer, List<BillAllocationDto>> billAllocationsByRow = new LinkedHashMap<>();
     private final Map<Integer, List<CostAllocationDto>> costAllocationsByRow = new LinkedHashMap<>();
     private final Map<Integer, List<BankAllocationDto>> bankAllocationsByRow = new LinkedHashMap<>();
     private final Map<Integer, List<BatchAllocationDto>> batchAllocationsByItemRow = new LinkedHashMap<>();
+    private final Map<Integer, UUID> linkedInwardAllocIdByItemRow = new LinkedHashMap<>();
+    private final Map<Integer, Boolean> allowOverFulfillmentByItemRow = new LinkedHashMap<>();
     private List<BankAllocationDto> singleHeaderBankAllocations = List.of();
     private List<BillAllocationDto> partyBillAllocations = List.of();
 
@@ -226,6 +249,9 @@ public final class VoucherEntryPanel extends JPanel {
     private Runnable onTaxAnalysisAction;
     private Runnable onAutofillAction;
     private Runnable onLookupLedgerAction;
+    private Runnable onRequestOpenOrderPicker;
+    private Runnable onRequestBomPreview;
+    private Runnable onRequestPhysicalStockPreview;
     private Consumer<Integer> onRequestBillWiseDialog;
     private Consumer<Integer> onRequestCostCentreDialog;
     private Consumer<Integer> onRequestBankAllocDialog;
@@ -390,11 +416,14 @@ public final class VoucherEntryPanel extends JPanel {
         this.doubleEntryTableModel.addTableModelListener(this::onDoubleEntryTableChanged);
         modeCardHost.add(buildDoubleEntryCard(), CARD_DOUBLE);
 
-        // Card 3: ITEM_INVOICE (Item Grid + Additional/Tax Ledgers)
+        // Card 3: ITEM_INVOICE (Item Grid + O2C/P2P Order/Tracking/Due On + Additional/Tax Ledgers)
+        this.allowOverFulfillmentCheckBox = new JCheckBox("Allow Over-Fulfillment", false);
+        this.allowOverFulfillmentCheckBox.setBackground(BrandSwingTheme.PAPER);
         this.itemGridTableModel = new DefaultTableModel(
             new Object[]{
                 "Name of Item", "Godown / Batch", "Qty", "Rate (\u20B9)",
-                "per (UOM)", "Disc %", "Disc Amt (\u20B9)", "Amount (\u20B9)", "HSN/SAC", "GST %"
+                "per (UOM)", "Disc %", "Disc Amt (\u20B9)", "Amount (\u20B9)", "HSN/SAC", "GST %",
+                "Order No.", "Tracking No.", "Due On"
             },
             0
         ) {
@@ -434,12 +463,30 @@ public final class VoucherEntryPanel extends JPanel {
         });
         modeCardHost.add(buildAccountingInvoiceCard(), CARD_ACCOUNTING);
 
-        // Card 5: STOCK_JOURNAL / MANUFACTURING_JOURNAL
+        // Card 5: STOCK_JOURNAL / MANUFACTURING_JOURNAL (GAP-W4-SWG-003)
         this.finishedProductCombo = new StrictMasterComboBox(theme, "Finished Product", true);
         this.finishedProductCombo.setAllowBlankWhenUnpopulated(true);
+        this.finishedProductCombo.setOnSelectionChanged(opt -> onFinishedProductSelected(opt));
         this.bomCombo = new JComboBox<>();
         this.bomCombo.addItem("-- Select BOM --");
+        this.targetGodownCombo = new JComboBox<>();
+        this.targetGodownCombo.addItem("-- Target Storage Godown --");
         this.mfgQtyField = new JTextField("1.000", 8);
+        this.mfgQtyField.setFont(theme.amountFont(13));
+        this.mfgQtyField.addKeyListener(new KeyAdapter() {
+            @Override
+            public void keyPressed(KeyEvent e) {
+                if (e.getKeyCode() == KeyEvent.VK_ENTER) {
+                    e.consume();
+                    triggerBomPreview();
+                }
+            }
+        });
+        this.mfgCostSummaryLabel = new JLabel(
+            "BOM Cost: Components \u20B9 0.00 | Addl \u20B9 0.00 | Scrap Credit \u20B9 0.00 | Effective Total \u20B9 0.00 | Unit Rate \u20B9 0.00"
+        );
+        this.mfgCostSummaryLabel.setFont(theme.amountFont(12));
+        this.mfgCostSummaryLabel.setForeground(BrandSwingTheme.FOLD);
         this.manufacturingHeaderPanel = buildManufacturingHeader();
         this.stockSourceTableModel = new DefaultTableModel(
             new Object[]{"Source Item (Outward)", "Godown", "Batch", "Qty", "Rate (\u20B9)", "Amount (\u20B9)"},
@@ -453,7 +500,55 @@ public final class VoucherEntryPanel extends JPanel {
         );
         this.stockDestTable = createGridTable(stockDestTableModel, FocusedGrid.STOCK_DEST);
         this.stockDestTableModel.addTableModelListener(this::onStockDestChanged);
+        this.mfgCoProductsTableModel = new DefaultTableModel(
+            new Object[]{"Co-Product / By-Product / Scrap", "Type", "Godown", "Cost Alloc %", "Qty", "Rate (\u20B9)", "Amount (\u20B9)"},
+            0
+        );
+        this.mfgCoProductsTable = createGridTable(mfgCoProductsTableModel, FocusedGrid.MFG_CO_PRODUCTS);
+        this.mfgCoProductsTable.getColumnModel().getColumn(1).setCellEditor(
+            new DefaultCellEditor(new JComboBox<>(new String[]{"CO_PRODUCT", "BY_PRODUCT", "SCRAP"}))
+        );
+        this.mfgCoProductsTableModel.addTableModelListener(this::onMfgCoProductsChanged);
+        this.mfgAdditionalCostsTableModel = new DefaultTableModel(
+            new Object[]{"Expense Ledger", "Description", "Basis", "Rate / Amount", "Computed (\u20B9)"},
+            0
+        );
+        this.mfgAdditionalCostsTable = createGridTable(mfgAdditionalCostsTableModel, FocusedGrid.MFG_ADDITIONAL_COSTS);
+        this.mfgAdditionalCostsTable.getColumnModel().getColumn(2).setCellEditor(
+            new DefaultCellEditor(new JComboBox<>(new String[]{"PERCENTAGE", "FIXED_AMOUNT"}))
+        );
+        this.mfgAdditionalCostsTableModel.addTableModelListener(e -> {
+            if (!updatingGrid) {
+                markDirty();
+                recomputeRunningTotals();
+            }
+        });
+        this.mfgSubTablesPanel = buildManufacturingSubTablesPanel();
+        this.mfgSubTablesPanel.setVisible(false);
         modeCardHost.add(buildStockJournalCard(), CARD_STOCK);
+
+        // Card 6: PHYSICAL_STOCK verification canvas (Ctrl+F7, GAP-W4-SWG-004)
+        this.physicalStockSummaryLabel = new JLabel(
+            "Physical Stock Variance: Total Variance Qty 0.000 | Est. Variance Value \u20B9 0.00"
+        );
+        this.physicalStockSummaryLabel.setFont(theme.amountFont(12));
+        this.physicalStockSummaryLabel.setForeground(BrandSwingTheme.FOLD);
+        this.physicalStockTableModel = new DefaultTableModel(
+            new Object[]{
+                "Stock Item", "Godown", "Batch / Lot", "Book Qty (System)",
+                "Physical Count (>= 0)", "Variance (+/-)", "Direction",
+                "Val Rate (\u20B9)", "Variance Value (\u20B9)"
+            },
+            0
+        ) {
+            @Override
+            public boolean isCellEditable(int row, int column) {
+                return column == 0 || column == 1 || column == 2 || column == 4;
+            }
+        };
+        this.physicalStockTable = createGridTable(physicalStockTableModel, FocusedGrid.PHYSICAL_STOCK_LINES);
+        this.physicalStockTableModel.addTableModelListener(this::onPhysicalStockTableChanged);
+        modeCardHost.add(buildPhysicalStockCard(), CARD_PHYSICAL_STOCK);
 
         add(modeCardHost, BorderLayout.CENTER);
 
@@ -590,6 +685,18 @@ public final class VoucherEntryPanel extends JPanel {
         this.onRequestGodownBatchDialog = handler;
     }
 
+    public void setOnRequestOpenOrderPicker(Runnable handler) {
+        this.onRequestOpenOrderPicker = handler;
+    }
+
+    public void setOnRequestBomPreview(Runnable handler) {
+        this.onRequestBomPreview = handler;
+    }
+
+    public void setOnRequestPhysicalStockPreview(Runnable handler) {
+        this.onRequestPhysicalStockPreview = handler;
+    }
+
     // -------------------------------------------------------------------------
     // Live Master Cache Hydration (GAP-W3-SWG-001, GAP-W3-SWG-010)
     // -------------------------------------------------------------------------
@@ -681,13 +788,41 @@ public final class VoucherEntryPanel extends JPanel {
 
     public void setLoadedGodowns(List<MasterDtos.GodownDto> godowns) {
         loadedGodowns.clear();
+        storageGodownChoices.clear();
+        targetGodownCombo.removeAllItems();
+        targetGodownCombo.addItem("-- Target Storage Godown --");
         if (godowns != null) {
-            loadedGodowns.addAll(godowns);
+            for (MasterDtos.GodownDto g : godowns) {
+                loadedGodowns.add(g);
+                if (g.allowStorageOfMaterials()) {
+                    storageGodownChoices.add(g);
+                    if (g.name() != null) {
+                        targetGodownCombo.addItem(g.name());
+                    }
+                }
+            }
+            if (!storageGodownChoices.isEmpty()) {
+                targetGodownCombo.setSelectedIndex(1);
+            }
+        }
+        String[] storageNames = storageGodownChoices.stream()
+            .map(MasterDtos.GodownDto::name)
+            .filter(Objects::nonNull)
+            .toArray(String[]::new);
+        if (storageNames.length > 0) {
+            stockSourceTable.getColumnModel().getColumn(1).setCellEditor(new DefaultCellEditor(new JComboBox<>(storageNames)));
+            stockDestTable.getColumnModel().getColumn(1).setCellEditor(new DefaultCellEditor(new JComboBox<>(storageNames)));
+            mfgCoProductsTable.getColumnModel().getColumn(2).setCellEditor(new DefaultCellEditor(new JComboBox<>(storageNames)));
+            physicalStockTable.getColumnModel().getColumn(1).setCellEditor(new DefaultCellEditor(new JComboBox<>(storageNames)));
         }
     }
 
     public List<MasterDtos.GodownDto> loadedGodowns() {
         return List.copyOf(loadedGodowns);
+    }
+
+    public List<MasterDtos.GodownDto> storageGodowns() {
+        return List.copyOf(storageGodownChoices);
     }
 
     public void setLoadedCostCategoriesAndCentres(
@@ -750,13 +885,88 @@ public final class VoucherEntryPanel extends JPanel {
 
     public void setLoadedBoms(List<MasterDtos.BomDto> boms) {
         loadedBoms.clear();
+        if (boms != null) {
+            loadedBoms.addAll(boms);
+        }
+        refreshBomComboForSelectedFinishedProduct();
+    }
+
+    public List<MasterDtos.BomDto> loadedBoms() {
+        return List.copyOf(loadedBoms);
+    }
+
+    private void onFinishedProductSelected(StrictMasterComboBox.MasterOption opt) {
+        refreshBomComboForSelectedFinishedProduct();
+    }
+
+    private void refreshBomComboForSelectedFinishedProduct() {
+        UUID selectedFinishedId = finishedProductCombo.selectedId();
+        filteredBoms.clear();
         bomCombo.removeAllItems();
         bomCombo.addItem("-- Select BOM --");
-        if (boms != null) {
-            for (MasterDtos.BomDto bom : boms) {
-                loadedBoms.add(bom);
-                bomCombo.addItem(bom.bomName() + " (" + bom.stockItemName() + ")");
+        for (MasterDtos.BomDto bom : loadedBoms) {
+            if (!bom.active()) {
+                continue;
             }
+            if (selectedFinishedId != null && bom.stockItemId() != null && !selectedFinishedId.equals(bom.stockItemId())) {
+                continue;
+            }
+            filteredBoms.add(bom);
+            bomCombo.addItem(bom.bomName() + " (" + nonNull(bom.stockItemName()) + ")");
+        }
+        if (selectedFinishedId != null && !filteredBoms.isEmpty()) {
+            bomCombo.setSelectedIndex(1);
+        }
+    }
+
+    public Optional<MasterDtos.BomDto> selectedManufacturingBom() {
+        int idx = bomCombo.getSelectedIndex();
+        if (idx > 0 && idx - 1 < filteredBoms.size()) {
+            return Optional.of(filteredBoms.get(idx - 1));
+        }
+        UUID finishedId = finishedProductCombo.selectedId();
+        if (finishedId != null) {
+            for (MasterDtos.BomDto bom : loadedBoms) {
+                if (bom.active() && finishedId.equals(bom.stockItemId())) {
+                    selectBomById(bom.id());
+                    return Optional.of(bom);
+                }
+            }
+        }
+        return Optional.empty();
+    }
+
+    public UUID selectedTargetStorageGodownId() {
+        int idx = targetGodownCombo.getSelectedIndex();
+        if (idx > 0 && idx - 1 < storageGodownChoices.size()) {
+            return storageGodownChoices.get(idx - 1).id();
+        }
+        return storageGodownChoices.isEmpty() ? null : storageGodownChoices.get(0).id();
+    }
+
+    public String selectedTargetStorageGodownName() {
+        int idx = targetGodownCombo.getSelectedIndex();
+        if (idx > 0 && idx - 1 < storageGodownChoices.size()) {
+            return nonNull(storageGodownChoices.get(idx - 1).name());
+        }
+        return storageGodownChoices.isEmpty() ? "Main Location" : nonNull(storageGodownChoices.get(0).name());
+    }
+
+    public void triggerBomPreview() {
+        if (onRequestBomPreview != null) {
+            onRequestBomPreview.run();
+        }
+    }
+
+    public void triggerPhysicalStockPreview() {
+        if (onRequestPhysicalStockPreview != null) {
+            onRequestPhysicalStockPreview.run();
+        }
+    }
+
+    public void triggerOpenOrderPicker() {
+        if (onRequestOpenOrderPicker != null) {
+            onRequestOpenOrderPicker.run();
         }
     }
 
@@ -829,6 +1039,7 @@ public final class VoucherEntryPanel extends JPanel {
             case "SALES", "PURCHASE", "DEBIT_NOTE", "CREDIT_NOTE" ->
                 List.of(MODE_ITEM_INVOICE, MODE_ACCOUNTING_INVOICE, MODE_AS_VOUCHER);
             case "STOCK_JOURNAL" -> List.of(MODE_STOCK_JOURNAL, MODE_MANUFACTURING_JOURNAL);
+            case "PHYSICAL_STOCK" -> List.of(MODE_PHYSICAL_STOCK);
             case "JOURNAL" -> List.of(MODE_DOUBLE_ENTRY);
             default -> List.of(MODE_AS_VOUCHER);
         };
@@ -861,15 +1072,19 @@ public final class VoucherEntryPanel extends JPanel {
         this.activeMode = mode;
         this.activeVoucherModeLabel.setText("Mode: " + mode);
 
-        boolean showCommercial = MODE_ITEM_INVOICE.equals(mode)
+        boolean showCommercial = (MODE_ITEM_INVOICE.equals(mode)
             || MODE_ACCOUNTING_INVOICE.equals(mode)
-            || isInvoiceOrOrderCategory(activeVoucherCategory);
+            || isInvoiceOrOrderCategory(activeVoucherCategory))
+            && !MODE_PHYSICAL_STOCK.equals(mode);
         this.commercialHeaderPanel.setVisible(showCommercial);
 
         if (MODE_SINGLE_ENTRY.equals(mode)) {
             convertDoubleToSingleIfPopulated(previousMode);
             modeCardLayout.show(modeCardHost, CARD_SINGLE);
             this.activeFocusedGrid = FocusedGrid.SINGLE_PARTICULARS;
+        } else if (MODE_PHYSICAL_STOCK.equals(mode)) {
+            modeCardLayout.show(modeCardHost, CARD_PHYSICAL_STOCK);
+            this.activeFocusedGrid = FocusedGrid.PHYSICAL_STOCK_LINES;
         } else if (MODE_ITEM_INVOICE.equals(mode)) {
             modeCardLayout.show(modeCardHost, CARD_ITEM);
             this.activeFocusedGrid = FocusedGrid.ITEM_LINES;
@@ -877,7 +1092,9 @@ public final class VoucherEntryPanel extends JPanel {
             modeCardLayout.show(modeCardHost, CARD_ACCOUNTING);
             this.activeFocusedGrid = FocusedGrid.ACCOUNTING_SERVICE_LINES;
         } else if (MODE_STOCK_JOURNAL.equals(mode) || MODE_MANUFACTURING_JOURNAL.equals(mode)) {
-            this.manufacturingHeaderPanel.setVisible(MODE_MANUFACTURING_JOURNAL.equals(mode));
+            boolean isMfg = MODE_MANUFACTURING_JOURNAL.equals(mode);
+            this.manufacturingHeaderPanel.setVisible(isMfg);
+            this.mfgSubTablesPanel.setVisible(isMfg);
             modeCardLayout.show(modeCardHost, CARD_STOCK);
             this.activeFocusedGrid = FocusedGrid.STOCK_SOURCE;
         } else {
@@ -1052,29 +1269,110 @@ public final class VoucherEntryPanel extends JPanel {
         } else if ("AS_VOUCHER".equals(view) && "JOURNAL".equals(activeVoucherCategory)) {
             view = MODE_DOUBLE_ENTRY;
         }
-        if ("STOCK_JOURNAL".equals(activeVoucherCategory)) {
-            view = MODE_STOCK_JOURNAL;
+        if ("PHYSICAL_STOCK".equals(activeVoucherCategory)) {
+            view = MODE_PHYSICAL_STOCK;
+        } else if ("STOCK_JOURNAL".equals(activeVoucherCategory)) {
+            if ("MANUFACTURING_JOURNAL".equals(view) || voucher.bomId() != null
+                || (voucher.manufacturingAdditionalCosts() != null && !voucher.manufacturingAdditionalCosts().isEmpty())) {
+                view = MODE_MANUFACTURING_JOURNAL;
+            } else {
+                view = MODE_STOCK_JOURNAL;
+            }
         }
         switchCanvasForMode(view);
 
         updatingGrid = true;
         try {
-            if (MODE_STOCK_JOURNAL.equals(view) || MODE_MANUFACTURING_JOURNAL.equals(view)) {
+            if (MODE_PHYSICAL_STOCK.equals(view)) {
+                BigDecimal totalVarQty = BigDecimal.ZERO;
+                BigDecimal totalVarVal = BigDecimal.ZERO;
                 for (VoucherInventoryLineDto inv : voucher.inventoryLines()) {
                     String godownName = inv.batchAllocations().isEmpty() ? "" : nonNull(inv.batchAllocations().get(0).godownName());
                     String batchName = inv.batchAllocations().isEmpty() ? "" : nonNull(inv.batchAllocations().get(0).batchName());
-                    Object[] row = new Object[]{
+                    BigDecimal book = inv.bookQtyBefore() != null ? inv.bookQtyBefore() : BigDecimal.ZERO;
+                    BigDecimal counted = inv.physicalCountedQty() != null
+                        ? inv.physicalCountedQty()
+                        : (inv.actualQty() != null ? inv.actualQty() : BigDecimal.ZERO);
+                    BigDecimal variance = inv.varianceQty() != null ? inv.varianceQty() : counted.subtract(book);
+                    String dir = variance.signum() == 0 ? "MATCH" : (variance.signum() > 0 ? "SURPLUS (INWARD)" : "SHORTAGE (OUTWARD)");
+                    BigDecimal rate = inv.rate() != null ? inv.rate() : BigDecimal.ZERO;
+                    BigDecimal varVal = inv.amount() != null ? inv.amount() : variance.multiply(rate);
+                    totalVarQty = totalVarQty.add(variance);
+                    totalVarVal = totalVarVal.add(varVal);
+                    physicalStockTableModel.addRow(new Object[]{
                         nonNull(inv.stockItemName()),
                         godownName,
                         batchName,
-                        fmtQty(inv.actualQty()),
-                        fmtAmt(inv.rate()),
-                        fmtAmt(inv.amount())
-                    };
+                        fmtQty(book),
+                        fmtQty(counted),
+                        fmtQty(variance),
+                        dir,
+                        fmtAmt(rate),
+                        fmtAmt(varVal)
+                    });
+                }
+                physicalStockSummaryLabel.setText(
+                    "Physical Stock Variance: Total Variance Qty " + fmtQty(totalVarQty)
+                        + " | Est. Variance Value \u20B9 " + fmtAmt(totalVarVal)
+                );
+            } else if (MODE_STOCK_JOURNAL.equals(view) || MODE_MANUFACTURING_JOURNAL.equals(view)) {
+                boolean firstInwardAdded = false;
+                for (VoucherInventoryLineDto inv : voucher.inventoryLines()) {
+                    String godownName = inv.batchAllocations().isEmpty() ? "" : nonNull(inv.batchAllocations().get(0).godownName());
+                    String batchName = inv.batchAllocations().isEmpty() ? "" : nonNull(inv.batchAllocations().get(0).batchName());
                     if ("OUTWARD".equalsIgnoreCase(inv.movementDirection())) {
-                        stockSourceTableModel.addRow(row);
+                        stockSourceTableModel.addRow(new Object[]{
+                            nonNull(inv.stockItemName()),
+                            godownName,
+                            batchName,
+                            fmtQty(inv.actualQty()),
+                            fmtAmt(inv.rate()),
+                            fmtAmt(inv.amount())
+                        });
+                    } else if (MODE_MANUFACTURING_JOURNAL.equals(view) && firstInwardAdded) {
+                        mfgCoProductsTableModel.addRow(new Object[]{
+                            nonNull(inv.stockItemName()),
+                            "CO_PRODUCT",
+                            godownName,
+                            "0.00",
+                            fmtQty(inv.actualQty()),
+                            fmtAmt(inv.rate()),
+                            fmtAmt(inv.amount())
+                        });
                     } else {
-                        stockDestTableModel.addRow(row);
+                        stockDestTableModel.addRow(new Object[]{
+                            nonNull(inv.stockItemName()),
+                            godownName,
+                            batchName,
+                            fmtQty(inv.actualQty()),
+                            fmtAmt(inv.rate()),
+                            fmtAmt(inv.amount())
+                        });
+                        if (MODE_MANUFACTURING_JOURNAL.equals(view)) {
+                            firstInwardAdded = true;
+                            if (inv.stockItemId() != null) {
+                                finishedProductCombo.setSelectedById(inv.stockItemId());
+                            } else if (inv.stockItemName() != null) {
+                                finishedProductCombo.setSelectedByName(inv.stockItemName());
+                            }
+                            if (inv.actualQty() != null) {
+                                mfgQtyField.setText(fmtQty(inv.actualQty()));
+                            }
+                        }
+                    }
+                }
+                if (MODE_MANUFACTURING_JOURNAL.equals(view)) {
+                    selectBomById(voucher.bomId());
+                    for (SupplyChainDtos.ManufacturingAdditionalCostDto cost : voucher.manufacturingAdditionalCosts()) {
+                        mfgAdditionalCostsTableModel.addRow(new Object[]{
+                            nonNull(cost.ledgerName()),
+                            nonNull(cost.description()),
+                            cost.calculationBasis() != null && !cost.calculationBasis().isBlank()
+                                ? cost.calculationBasis()
+                                : "FIXED_AMOUNT",
+                            fmtAmt(cost.rateOrAmount()),
+                            fmtAmt(cost.amount())
+                        });
                     }
                 }
             } else if (MODE_ITEM_INVOICE.equals(view)) {
@@ -1094,10 +1392,19 @@ public final class VoucherEntryPanel extends JPanel {
                         fmtAmt(inv.discountAmount()),
                         fmtAmt(inv.amount()),
                         hsn,
-                        gst
+                        gst,
+                        nonNull(inv.orderRefNo()),
+                        nonNull(inv.trackingNo()),
+                        inv.dueOnDate() != null ? inv.dueOnDate().toString() : ""
                     });
                     if (!inv.batchAllocations().isEmpty()) {
                         batchAllocationsByItemRow.put(idx, List.copyOf(inv.batchAllocations()));
+                    }
+                    if (inv.linkedInwardAllocationId() != null) {
+                        linkedInwardAllocIdByItemRow.put(idx, inv.linkedInwardAllocationId());
+                    }
+                    if (Boolean.TRUE.equals(inv.allowOverFulfillment())) {
+                        allowOverFulfillmentByItemRow.put(idx, Boolean.TRUE);
                     }
                     idx++;
                 }
@@ -1279,6 +1586,19 @@ public final class VoucherEntryPanel extends JPanel {
         BigDecimal discPct,
         BigDecimal discAmt
     ) {
+        return addItemInvoiceRow(stockItemName, qty, rate, discPct, discAmt, null, null, null);
+    }
+
+    public int addItemInvoiceRow(
+        String stockItemName,
+        BigDecimal qty,
+        BigDecimal rate,
+        BigDecimal discPct,
+        BigDecimal discAmt,
+        String orderRefNo,
+        String trackingNo,
+        LocalDate dueOnDate
+    ) {
         stopAllGridEditors();
         MasterDtos.StockItemDto item = findStockItemByName(stockItemName);
         BigDecimal q = qty == null ? BigDecimal.ONE : qty;
@@ -1289,7 +1609,9 @@ public final class VoucherEntryPanel extends JPanel {
         String uom = item != null && item.baseUomSymbol() != null ? item.baseUomSymbol() : "NOS";
         String hsn = item != null ? nonNull(item.hsnSacCode()) : "";
         String gst = item != null && item.gstRatePct() != null ? item.gstRatePct().toPlainString() : "";
-        String defaultGodown = loadedGodowns.isEmpty() ? "Main Location" : loadedGodowns.get(0).name();
+        String defaultGodown = !storageGodownChoices.isEmpty()
+            ? nonNull(storageGodownChoices.get(0).name())
+            : (loadedGodowns.isEmpty() ? "Main Location" : nonNull(loadedGodowns.get(0).name()));
 
         updatingGrid = true;
         try {
@@ -1303,7 +1625,10 @@ public final class VoucherEntryPanel extends JPanel {
                 fmtAmt(da),
                 fmtAmt(amount),
                 hsn,
-                gst
+                gst,
+                nonNull(orderRefNo),
+                nonNull(trackingNo),
+                dueOnDate != null ? dueOnDate.toString() : ""
             });
         } finally {
             updatingGrid = false;
@@ -1314,6 +1639,371 @@ public final class VoucherEntryPanel extends JPanel {
         markDirty();
         recomputeRunningTotals();
         return row;
+    }
+
+    /**
+     * Imports one or more selected open orders / pending tracking notes from the Open Order Picker
+     * onto the active Item Invoice grid, preserving {@code orderRefNo}, {@code trackingNo},
+     * {@code dueOnDate}, pending quantity, rate, and discount ({@code GAP-W4-SWG-002}).
+     */
+    public int importOpenOrderLines(List<SupplyChainDtos.OpenOrderLineDto> orders) {
+        if (orders == null || orders.isEmpty()) {
+            return 0;
+        }
+        int imported = 0;
+        for (SupplyChainDtos.OpenOrderLineDto ord : orders) {
+            if (partyLedgerCombo.selectedId() == null && ord.partyLedgerId() != null) {
+                selectLedgerInCombo(partyLedgerCombo, ord.partyLedgerId(), ord.partyLedgerName());
+            }
+            BigDecimal qty = ord.pendingQty() != null && ord.pendingQty().signum() > 0
+                ? ord.pendingQty()
+                : (ord.orderedQty() != null ? ord.orderedQty() : BigDecimal.ONE);
+            BigDecimal rate = ord.rate() != null ? ord.rate() : BigDecimal.ZERO;
+            BigDecimal discPct = ord.discountPct() != null ? ord.discountPct() : BigDecimal.ZERO;
+            addItemInvoiceRow(
+                nonNull(ord.stockItemName()),
+                qty,
+                rate,
+                discPct,
+                BigDecimal.ZERO,
+                ord.orderNo(),
+                ord.trackingNo(),
+                ord.dueDate()
+            );
+            imported++;
+        }
+        return imported;
+    }
+
+    public void setLinkedInwardAllocationForItemRow(int rowIndex, UUID linkedInwardAllocationId) {
+        if (rowIndex < 0) {
+            return;
+        }
+        if (linkedInwardAllocationId == null) {
+            linkedInwardAllocIdByItemRow.remove(rowIndex);
+        } else {
+            linkedInwardAllocIdByItemRow.put(rowIndex, linkedInwardAllocationId);
+        }
+        markDirty();
+    }
+
+    public UUID linkedInwardAllocationForItemRow(int rowIndex) {
+        return linkedInwardAllocIdByItemRow.get(rowIndex);
+    }
+
+    public void setAllowOverFulfillmentForItemRow(int rowIndex, boolean allow) {
+        if (rowIndex >= 0) {
+            allowOverFulfillmentByItemRow.put(rowIndex, allow);
+            markDirty();
+        }
+    }
+
+    public int addPhysicalStockRow(
+        String stockItemName,
+        String godownName,
+        String batchName,
+        BigDecimal physicalCountedQty
+    ) {
+        stopAllGridEditors();
+        BigDecimal counted = physicalCountedQty == null ? BigDecimal.ZERO : physicalCountedQty;
+        String resolvedGodown = godownName != null && !godownName.isBlank()
+            ? godownName
+            : (!storageGodownChoices.isEmpty() ? nonNull(storageGodownChoices.get(0).name()) : "Main Location");
+        updatingGrid = true;
+        try {
+            physicalStockTableModel.addRow(new Object[]{
+                nonNull(stockItemName),
+                resolvedGodown,
+                nonNull(batchName),
+                "0.000",
+                fmtQty(counted),
+                fmtQty(counted),
+                counted.signum() == 0 ? "MATCH" : "SURPLUS (INWARD)",
+                "0.00",
+                "0.00"
+            });
+        } finally {
+            updatingGrid = false;
+        }
+        int row = physicalStockTableModel.getRowCount() - 1;
+        physicalStockTable.setRowSelectionInterval(row, row);
+        activeFocusedGrid = FocusedGrid.PHYSICAL_STOCK_LINES;
+        markDirty();
+        recomputeRunningTotals();
+        return row;
+    }
+
+    public SupplyChainDtos.PhysicalStockPreviewRequest buildPhysicalStockPreviewRequest(LocalDate fallbackDate) {
+        stopAllGridEditors();
+        LocalDate asOf = parseOptionalDate(voucherDateField.getText());
+        if (asOf == null) {
+            asOf = fallbackDate != null ? fallbackDate : LocalDate.now();
+        }
+        List<SupplyChainDtos.PhysicalStockPreviewLineInput> inputs = new ArrayList<>();
+        for (int r = 0; r < physicalStockTableModel.getRowCount(); r++) {
+            String itemName = strAt(physicalStockTableModel, r, 0);
+            if (itemName.isBlank()) {
+                continue;
+            }
+            MasterDtos.StockItemDto item = findStockItemByName(itemName);
+            if (item == null || item.id() == null) {
+                continue;
+            }
+            String godownName = strAt(physicalStockTableModel, r, 1);
+            UUID godownId = resolveStorageGodownIdByName(godownName);
+            String batchName = blankToNull(strAt(physicalStockTableModel, r, 2));
+            BigDecimal counted = parseDecimal(strAt(physicalStockTableModel, r, 4));
+            if (counted.signum() < 0) {
+                throw new IllegalArgumentException("Physical counted quantity on row " + (r + 1) + " cannot be negative.");
+            }
+            inputs.add(new SupplyChainDtos.PhysicalStockPreviewLineInput(
+                item.id(), godownId, batchName, counted.setScale(3, RoundingMode.HALF_UP)
+            ));
+        }
+        return new SupplyChainDtos.PhysicalStockPreviewRequest(asOf, inputs);
+    }
+
+    public void applyPhysicalStockPreview(SupplyChainDtos.PhysicalStockPreviewResponse response) {
+        if (response == null) {
+            return;
+        }
+        updatingGrid = true;
+        try {
+            physicalStockTableModel.setRowCount(0);
+            for (SupplyChainDtos.PhysicalStockPreviewLineDto line : response.lines()) {
+                BigDecimal book = line.bookQtyBefore() != null ? line.bookQtyBefore() : BigDecimal.ZERO;
+                BigDecimal counted = line.physicalCountedQty() != null ? line.physicalCountedQty() : BigDecimal.ZERO;
+                BigDecimal variance = line.varianceQty() != null ? line.varianceQty() : counted.subtract(book);
+                String dir = line.resolvedDirection();
+                String dirDisplay = switch (dir.toUpperCase(Locale.ROOT)) {
+                    case "INWARD", "SURPLUS" -> "SURPLUS (INWARD)";
+                    case "OUTWARD", "SHORTAGE" -> "SHORTAGE (OUTWARD)";
+                    default -> "MATCH";
+                };
+                physicalStockTableModel.addRow(new Object[]{
+                    nonNull(line.stockItemName()),
+                    nonNull(line.godownName()),
+                    nonNull(line.batchName()),
+                    fmtQty(book),
+                    fmtQty(counted),
+                    fmtQty(variance),
+                    dirDisplay,
+                    fmtAmt(line.resolvedRate()),
+                    fmtAmt(line.varianceValue())
+                });
+            }
+            physicalStockSummaryLabel.setText(
+                "Physical Stock Variance (" + response.asOfDate() + "): Total Variance Qty "
+                    + fmtQty(response.totalVarianceQty())
+                    + " | Est. Variance Value \u20B9 " + fmtAmt(response.totalVarianceValue())
+            );
+        } finally {
+            updatingGrid = false;
+        }
+        if (physicalStockTableModel.getRowCount() > 0) {
+            physicalStockTable.setRowSelectionInterval(0, 0);
+        }
+        recomputeRunningTotals();
+    }
+
+    public SupplyChainDtos.ManufacturingPreviewRequest buildManufacturingPreviewRequest(LocalDate fallbackDate) {
+        stopAllGridEditors();
+        LocalDate asOf = parseOptionalDate(voucherDateField.getText());
+        if (asOf == null) {
+            asOf = fallbackDate != null ? fallbackDate : LocalDate.now();
+        }
+        MasterDtos.BomDto bom = selectedManufacturingBom().orElse(null);
+        UUID finishedItemId = finishedProductCombo.selectedId();
+        if (finishedItemId == null && bom != null) {
+            finishedItemId = bom.stockItemId();
+        }
+        BigDecimal finishedQty = parseDecimal(mfgQtyField.getText());
+        if (finishedQty.signum() <= 0) {
+            throw new IllegalArgumentException("Quantity to Manufacture must be strictly positive.");
+        }
+        List<SupplyChainDtos.ManufacturingAdditionalCostInput> additionalCosts = new ArrayList<>();
+        for (int r = 0; r < mfgAdditionalCostsTableModel.getRowCount(); r++) {
+            String ledgerName = strAt(mfgAdditionalCostsTableModel, r, 0);
+            String desc = strAt(mfgAdditionalCostsTableModel, r, 1);
+            String basis = strAt(mfgAdditionalCostsTableModel, r, 2).toUpperCase(Locale.ROOT);
+            BigDecimal rateOrAmt = parseDecimal(strAt(mfgAdditionalCostsTableModel, r, 3));
+            if (ledgerName.isBlank() && desc.isBlank() && rateOrAmt.signum() <= 0) {
+                continue;
+            }
+            LedgerDto ledger = findLedgerByName(ledgerName);
+            boolean isPct = "PERCENTAGE".equals(basis) || "%".equals(basis);
+            additionalCosts.add(new SupplyChainDtos.ManufacturingAdditionalCostInput(
+                ledger != null ? ledger.id() : null,
+                desc.isBlank() ? ledgerName : desc,
+                isPct ? "PERCENTAGE" : "FIXED_AMOUNT",
+                rateOrAmt.setScale(2, RoundingMode.HALF_UP),
+                isPct ? rateOrAmt.setScale(2, RoundingMode.HALF_UP) : null,
+                isPct ? null : rateOrAmt.setScale(2, RoundingMode.HALF_UP)
+            ));
+        }
+        return new SupplyChainDtos.ManufacturingPreviewRequest(
+            bom != null ? bom.id() : null,
+            finishedItemId,
+            finishedQty.setScale(3, RoundingMode.HALF_UP),
+            selectedTargetStorageGodownId(),
+            asOf,
+            additionalCosts
+        );
+    }
+
+    public void applyManufacturingPreview(SupplyChainDtos.ManufacturingPreviewResponse response) {
+        if (response == null) {
+            return;
+        }
+        if (response.bomId() != null) {
+            selectBomById(response.bomId());
+        }
+        String targetGodownName = selectedTargetStorageGodownName();
+        updatingGrid = true;
+        try {
+            stockSourceTableModel.setRowCount(0);
+            for (SupplyChainDtos.ManufacturingPreviewLineDto comp : response.components()) {
+                String gName = resolveGodownNameById(comp.godownId(), targetGodownName);
+                stockSourceTableModel.addRow(new Object[]{
+                    nonNull(comp.stockItemName()),
+                    gName,
+                    "",
+                    fmtQty(comp.resolvedQuantity()),
+                    fmtAmt(comp.resolvedRate()),
+                    fmtAmt(comp.amount())
+                });
+            }
+            stockDestTableModel.setRowCount(0);
+            stockDestTableModel.addRow(new Object[]{
+                nonNull(response.finishedStockItemName()),
+                targetGodownName,
+                "",
+                fmtQty(response.resolvedFinishedQty()),
+                fmtAmt(response.resolvedEffectiveUnitRate()),
+                fmtAmt(response.resolvedFinishedTotalCost())
+            });
+            mfgCoProductsTableModel.setRowCount(0);
+            for (SupplyChainDtos.ManufacturingPreviewLineDto co : response.coProductsAndScrap()) {
+                String gName = resolveGodownNameById(co.godownId(), targetGodownName);
+                mfgCoProductsTableModel.addRow(new Object[]{
+                    nonNull(co.stockItemName()),
+                    co.componentType() != null && !co.componentType().isBlank() ? co.componentType() : "BY_PRODUCT",
+                    gName,
+                    fmtAmt(co.costAllocationPct()),
+                    fmtQty(co.resolvedQuantity()),
+                    fmtAmt(co.resolvedRate()),
+                    fmtAmt(co.amount())
+                });
+            }
+            if (!response.additionalCostLines().isEmpty()) {
+                mfgAdditionalCostsTableModel.setRowCount(0);
+                for (SupplyChainDtos.ManufacturingAdditionalCostLineDto cost : response.additionalCostLines()) {
+                    mfgAdditionalCostsTableModel.addRow(new Object[]{
+                        nonNull(cost.ledgerName()),
+                        nonNull(cost.description()),
+                        cost.resolvedBasis(),
+                        fmtAmt(cost.rateOrAmount()),
+                        fmtAmt(cost.resolvedComputedAmount())
+                    });
+                }
+            }
+            mfgCostSummaryLabel.setText(
+                "BOM Cost: Components \u20B9 " + fmtAmt(response.componentTotalCost())
+                    + " | Addl \u20B9 " + fmtAmt(response.additionalCostTotal())
+                    + " | Scrap Credit \u20B9 " + fmtAmt(response.scrapDeductionTotal())
+                    + " | Effective Total \u20B9 " + fmtAmt(response.resolvedFinishedTotalCost())
+                    + " | Unit Rate \u20B9 " + fmtAmt(response.resolvedEffectiveUnitRate())
+            );
+        } finally {
+            updatingGrid = false;
+        }
+        markDirty();
+        recomputeRunningTotals();
+    }
+
+    public int addManufacturingAdditionalCostRow(
+        String ledgerName,
+        String description,
+        String calculationBasis,
+        BigDecimal rateOrAmount,
+        BigDecimal computedAmount
+    ) {
+        stopAllGridEditors();
+        updatingGrid = true;
+        try {
+            mfgAdditionalCostsTableModel.addRow(new Object[]{
+                nonNull(ledgerName),
+                nonNull(description),
+                calculationBasis != null && !calculationBasis.isBlank() ? calculationBasis : "FIXED_AMOUNT",
+                fmtAmt(rateOrAmount),
+                fmtAmt(computedAmount)
+            });
+        } finally {
+            updatingGrid = false;
+        }
+        int row = mfgAdditionalCostsTableModel.getRowCount() - 1;
+        mfgAdditionalCostsTable.setRowSelectionInterval(row, row);
+        activeFocusedGrid = FocusedGrid.MFG_ADDITIONAL_COSTS;
+        markDirty();
+        recomputeRunningTotals();
+        return row;
+    }
+
+    public String defaultOrderTypeForActiveCategory() {
+        return switch (activeVoucherCategory) {
+            case "RECEIPT_NOTE", "PURCHASE", "DEBIT_NOTE", "REJECTIONS_OUT", "REJECTION_OUT", "PURCHASE_ORDER" ->
+                "PURCHASE_ORDER";
+            case "JOB_WORK_OUT_ORDER", "MATERIAL_OUT" -> "JOB_WORK_OUT_ORDER";
+            case "JOB_WORK_IN_ORDER", "MATERIAL_IN" -> "JOB_WORK_IN_ORDER";
+            default -> "SALES_ORDER";
+        };
+    }
+
+    public UUID focusedStockItemId() {
+        if (MODE_PHYSICAL_STOCK.equals(activeMode)) {
+            int row = physicalStockTable.getSelectedRow();
+            if (row < 0 && physicalStockTableModel.getRowCount() > 0) {
+                row = 0;
+            }
+            if (row >= 0 && row < physicalStockTableModel.getRowCount()) {
+                MasterDtos.StockItemDto item = findStockItemByName(strAt(physicalStockTableModel, row, 0));
+                if (item != null) {
+                    return item.id();
+                }
+            }
+        }
+        if (MODE_ITEM_INVOICE.equals(activeMode)) {
+            int row = itemGridTable.getSelectedRow();
+            if (row < 0 && itemGridTableModel.getRowCount() > 0) {
+                row = 0;
+            }
+            if (row >= 0 && row < itemGridTableModel.getRowCount()) {
+                MasterDtos.StockItemDto item = findStockItemByName(strAt(itemGridTableModel, row, 0));
+                if (item != null) {
+                    return item.id();
+                }
+            }
+        }
+        if (MODE_STOCK_JOURNAL.equals(activeMode) || MODE_MANUFACTURING_JOURNAL.equals(activeMode)) {
+            if (activeFocusedGrid == FocusedGrid.STOCK_DEST && stockDestTableModel.getRowCount() > 0) {
+                int row = Math.max(0, stockDestTable.getSelectedRow());
+                MasterDtos.StockItemDto item = findStockItemByName(strAt(stockDestTableModel, row, 0));
+                if (item != null) {
+                    return item.id();
+                }
+            }
+            if (stockSourceTableModel.getRowCount() > 0) {
+                int row = Math.max(0, stockSourceTable.getSelectedRow());
+                MasterDtos.StockItemDto item = findStockItemByName(strAt(stockSourceTableModel, row, 0));
+                if (item != null) {
+                    return item.id();
+                }
+            }
+            if (finishedProductCombo.selectedId() != null) {
+                return finishedProductCombo.selectedId();
+            }
+        }
+        return loadedStockItems.isEmpty() ? null : loadedStockItems.get(0).id();
     }
 
     public int addAdditionalOrTaxLedgerRow(
@@ -1437,6 +2127,8 @@ public final class VoucherEntryPanel extends JPanel {
         model.removeRow(row);
         if (activeFocusedGrid == FocusedGrid.ITEM_LINES) {
             reindexRowMapAfterRemoval(batchAllocationsByItemRow, row);
+            reindexRowMapAfterRemoval(linkedInwardAllocIdByItemRow, row);
+            reindexRowMapAfterRemoval(allowOverFulfillmentByItemRow, row);
         } else if (activeFocusedGrid == FocusedGrid.DOUBLE_LINES
             || activeFocusedGrid == FocusedGrid.SINGLE_PARTICULARS
             || activeFocusedGrid == FocusedGrid.ACCOUNTING_SERVICE_LINES) {
@@ -1606,8 +2298,12 @@ public final class VoucherEntryPanel extends JPanel {
 
         List<VoucherLineCommand> lines = new ArrayList<>();
         List<VoucherInventoryLineDto> inventoryLines = new ArrayList<>();
+        UUID bomId = null;
+        List<SupplyChainDtos.ManufacturingAdditionalCostDto> mfgAdditionalCosts = new ArrayList<>();
 
-        if (MODE_STOCK_JOURNAL.equals(activeMode) || MODE_MANUFACTURING_JOURNAL.equals(activeMode)) {
+        if (MODE_PHYSICAL_STOCK.equals(activeMode) || "PHYSICAL_STOCK".equals(activeVoucherCategory)) {
+            buildPhysicalStockLines(inventoryLines);
+        } else if (MODE_STOCK_JOURNAL.equals(activeMode) || MODE_MANUFACTURING_JOURNAL.equals(activeMode)) {
             int lineNo = 1;
             for (int r = 0; r < stockSourceTableModel.getRowCount(); r++) {
                 VoucherInventoryLineDto inv = buildStockJournalRow(stockSourceTableModel, r, lineNo, "OUTWARD");
@@ -1621,6 +2317,35 @@ public final class VoucherEntryPanel extends JPanel {
                 if (inv != null) {
                     inventoryLines.add(inv);
                     lineNo++;
+                }
+            }
+            if (MODE_MANUFACTURING_JOURNAL.equals(activeMode)) {
+                bomId = selectedManufacturingBom().map(MasterDtos.BomDto::id).orElse(null);
+                for (int r = 0; r < mfgCoProductsTableModel.getRowCount(); r++) {
+                    VoucherInventoryLineDto coInv = buildManufacturingCoProductRow(r, lineNo);
+                    if (coInv != null) {
+                        inventoryLines.add(coInv);
+                        lineNo++;
+                    }
+                }
+                for (int r = 0; r < mfgAdditionalCostsTableModel.getRowCount(); r++) {
+                    String ledgerName = strAt(mfgAdditionalCostsTableModel, r, 0);
+                    String desc = strAt(mfgAdditionalCostsTableModel, r, 1);
+                    String basis = strAt(mfgAdditionalCostsTableModel, r, 2);
+                    BigDecimal rateOrAmt = parseDecimal(strAt(mfgAdditionalCostsTableModel, r, 3));
+                    BigDecimal computedAmt = parseDecimal(strAt(mfgAdditionalCostsTableModel, r, 4));
+                    if (ledgerName.isBlank() && desc.isBlank() && computedAmt.signum() <= 0 && rateOrAmt.signum() <= 0) {
+                        continue;
+                    }
+                    LedgerDto l = findLedgerByName(ledgerName);
+                    mfgAdditionalCosts.add(new SupplyChainDtos.ManufacturingAdditionalCostDto(
+                        l != null ? l.id() : null,
+                        ledgerName.isBlank() ? null : ledgerName,
+                        desc.isBlank() ? ledgerName : desc,
+                        basis.isBlank() ? "FIXED_AMOUNT" : basis.toUpperCase(Locale.ROOT),
+                        rateOrAmt.setScale(2, RoundingMode.HALF_UP),
+                        (computedAmt.signum() > 0 ? computedAmt : rateOrAmt).setScale(2, RoundingMode.HALF_UP)
+                    ));
                 }
             }
         } else if (MODE_ITEM_INVOICE.equals(activeMode) && itemGridTableModel.getRowCount() > 0) {
@@ -1668,7 +2393,9 @@ public final class VoucherEntryPanel extends JPanel {
             lines,
             inventoryLines,
             postDatedFlag,
-            overrideCreditLimitCheckBox.isSelected()
+            overrideCreditLimitCheckBox.isSelected(),
+            bomId,
+            mfgAdditionalCosts
         );
     }
 
@@ -1808,6 +2535,13 @@ public final class VoucherEntryPanel extends JPanel {
                     ? item.defaultSalesLedgerId()
                     : item.defaultPurchaseLedgerId());
             List<BatchAllocationDto> batches = batchAllocationsByItemRow.getOrDefault(r, List.of());
+            String orderRefNo = itemGridTableModel.getColumnCount() > 10 ? blankToNull(strAt(itemGridTableModel, r, 10)) : null;
+            String trackingNo = itemGridTableModel.getColumnCount() > 11 ? blankToNull(strAt(itemGridTableModel, r, 11)) : null;
+            LocalDate dueOnDate = itemGridTableModel.getColumnCount() > 12 ? parseOptionalDate(strAt(itemGridTableModel, r, 12)) : null;
+            UUID linkedInwardAllocId = linkedInwardAllocIdByItemRow.get(r);
+            Boolean allowOverFulfill = allowOverFulfillmentByItemRow.getOrDefault(
+                r, allowOverFulfillmentCheckBox.isSelected()
+            );
             outInv.add(new VoucherInventoryLineDto(
                 null,
                 invNo++,
@@ -1824,11 +2558,16 @@ public final class VoucherEntryPanel extends JPanel {
                 discAmt.setScale(2, RoundingMode.HALF_UP),
                 amount.setScale(2, RoundingMode.HALF_UP),
                 item.isTobaccoMrpItem() ? item.mrpPerUnit() : null,
-                null,
-                null,
-                null,
+                orderRefNo,
+                trackingNo,
+                linkedInwardAllocId,
                 Boolean.FALSE,
-                batches
+                batches,
+                dueOnDate,
+                allowOverFulfill,
+                null,
+                null,
+                null
             ));
             itemSubtotal = itemSubtotal.add(amount);
         }
@@ -2079,11 +2818,7 @@ public final class VoucherEntryPanel extends JPanel {
         if (item == null || item.id() == null) {
             throw new IllegalArgumentException("Unknown stock item in Stock Journal: " + itemName);
         }
-        UUID godownId = loadedGodowns.stream()
-            .filter(g -> g.name() != null && g.name().equalsIgnoreCase(godownName))
-            .map(MasterDtos.GodownDto::id)
-            .findFirst()
-            .orElse(loadedGodowns.isEmpty() ? null : loadedGodowns.get(0).id());
+        UUID godownId = resolveStorageGodownIdByName(godownName);
         List<BatchAllocationDto> batches = godownId != null || !batchName.isBlank()
             ? List.of(new BatchAllocationDto(
                 null, godownId, godownName, null, blankToNull(batchName),
@@ -2114,6 +2849,115 @@ public final class VoucherEntryPanel extends JPanel {
             Boolean.FALSE,
             batches
         );
+    }
+
+    private VoucherInventoryLineDto buildManufacturingCoProductRow(int r, int lineNo) {
+        String itemName = strAt(mfgCoProductsTableModel, r, 0);
+        String godownName = strAt(mfgCoProductsTableModel, r, 2);
+        BigDecimal qty = parseDecimal(strAt(mfgCoProductsTableModel, r, 4));
+        BigDecimal rate = parseDecimal(strAt(mfgCoProductsTableModel, r, 5));
+        BigDecimal amt = parseDecimal(strAt(mfgCoProductsTableModel, r, 6));
+        if (itemName.isBlank() || qty.signum() <= 0) {
+            return null;
+        }
+        MasterDtos.StockItemDto item = findStockItemByName(itemName);
+        if (item == null || item.id() == null) {
+            throw new IllegalArgumentException("Unknown co-product/scrap stock item: " + itemName);
+        }
+        UUID godownId = resolveStorageGodownIdByName(godownName);
+        List<BatchAllocationDto> batches = godownId != null
+            ? List.of(new BatchAllocationDto(
+                null, godownId, godownName, null, null,
+                qty.setScale(3, RoundingMode.HALF_UP), qty.setScale(3, RoundingMode.HALF_UP),
+                rate.setScale(2, RoundingMode.HALF_UP), amt.setScale(2, RoundingMode.HALF_UP),
+                null, null, Boolean.FALSE
+            ))
+            : List.of();
+        return new VoucherInventoryLineDto(
+            null,
+            lineNo,
+            null,
+            item.id(),
+            item.name(),
+            "INWARD",
+            item.baseUomId(),
+            item.baseUomSymbol(),
+            qty.setScale(3, RoundingMode.HALF_UP),
+            qty.setScale(3, RoundingMode.HALF_UP),
+            rate.setScale(2, RoundingMode.HALF_UP),
+            BigDecimal.ZERO.setScale(2, RoundingMode.HALF_UP),
+            BigDecimal.ZERO.setScale(2, RoundingMode.HALF_UP),
+            amt.setScale(2, RoundingMode.HALF_UP),
+            null,
+            null,
+            null,
+            null,
+            Boolean.FALSE,
+            batches
+        );
+    }
+
+    private void buildPhysicalStockLines(List<VoucherInventoryLineDto> outInv) {
+        int lineNo = 1;
+        for (int r = 0; r < physicalStockTableModel.getRowCount(); r++) {
+            String itemName = strAt(physicalStockTableModel, r, 0);
+            if (itemName.isBlank()) {
+                continue;
+            }
+            MasterDtos.StockItemDto item = findStockItemByName(itemName);
+            if (item == null || item.id() == null) {
+                throw new IllegalArgumentException("Unknown stock item on Physical Stock row " + (r + 1) + ": " + itemName);
+            }
+            String godownName = strAt(physicalStockTableModel, r, 1);
+            String batchName = blankToNull(strAt(physicalStockTableModel, r, 2));
+            BigDecimal bookQty = parseDecimal(strAt(physicalStockTableModel, r, 3)).setScale(3, RoundingMode.HALF_UP);
+            BigDecimal physicalCount = parseDecimal(strAt(physicalStockTableModel, r, 4)).setScale(3, RoundingMode.HALF_UP);
+            if (physicalCount.signum() < 0) {
+                throw new IllegalArgumentException("Physical count on row " + (r + 1) + " cannot be negative.");
+            }
+            BigDecimal variance = physicalCount.subtract(bookQty).setScale(3, RoundingMode.HALF_UP);
+            String direction = variance.signum() >= 0 ? "INWARD" : "OUTWARD";
+            BigDecimal absVariance = variance.abs().setScale(3, RoundingMode.HALF_UP);
+            BigDecimal rate = parseDecimal(strAt(physicalStockTableModel, r, 7)).setScale(2, RoundingMode.HALF_UP);
+            BigDecimal varVal = parseDecimal(strAt(physicalStockTableModel, r, 8)).abs().setScale(2, RoundingMode.HALF_UP);
+            if (varVal.signum() == 0 && rate.signum() > 0 && absVariance.signum() > 0) {
+                varVal = absVariance.multiply(rate).setScale(2, RoundingMode.HALF_UP);
+            }
+            UUID godownId = resolveStorageGodownIdByName(godownName);
+            List<BatchAllocationDto> batches = godownId != null || batchName != null
+                ? List.of(new BatchAllocationDto(
+                    null, godownId, godownName, null, batchName,
+                    physicalCount, physicalCount, rate, varVal, null, null, Boolean.FALSE
+                ))
+                : List.of();
+            outInv.add(new VoucherInventoryLineDto(
+                null,
+                lineNo++,
+                null,
+                item.id(),
+                item.name(),
+                direction,
+                item.baseUomId(),
+                item.baseUomSymbol(),
+                physicalCount,
+                physicalCount,
+                rate,
+                BigDecimal.ZERO.setScale(2, RoundingMode.HALF_UP),
+                BigDecimal.ZERO.setScale(2, RoundingMode.HALF_UP),
+                varVal,
+                null,
+                null,
+                null,
+                null,
+                Boolean.FALSE,
+                batches,
+                null,
+                Boolean.FALSE,
+                physicalCount,
+                bookQty,
+                variance
+            ));
+        }
     }
 
     private void buildQuickFallbackBalancedLines(
@@ -2540,6 +3384,58 @@ public final class VoucherEntryPanel extends JPanel {
         return manufacturingHeaderPanel;
     }
 
+    public StrictMasterComboBox finishedProductCombo() {
+        return finishedProductCombo;
+    }
+
+    public JComboBox<String> bomCombo() {
+        return bomCombo;
+    }
+
+    public JComboBox<String> targetGodownCombo() {
+        return targetGodownCombo;
+    }
+
+    public JTextField mfgQtyField() {
+        return mfgQtyField;
+    }
+
+    public JLabel mfgCostSummaryLabel() {
+        return mfgCostSummaryLabel;
+    }
+
+    public DefaultTableModel mfgCoProductsTableModel() {
+        return mfgCoProductsTableModel;
+    }
+
+    public JTable mfgCoProductsTable() {
+        return mfgCoProductsTable;
+    }
+
+    public DefaultTableModel mfgAdditionalCostsTableModel() {
+        return mfgAdditionalCostsTableModel;
+    }
+
+    public JTable mfgAdditionalCostsTable() {
+        return mfgAdditionalCostsTable;
+    }
+
+    public DefaultTableModel physicalStockTableModel() {
+        return physicalStockTableModel;
+    }
+
+    public JTable physicalStockTable() {
+        return physicalStockTable;
+    }
+
+    public JLabel physicalStockSummaryLabel() {
+        return physicalStockSummaryLabel;
+    }
+
+    public JCheckBox allowOverFulfillmentCheckBox() {
+        return allowOverFulfillmentCheckBox;
+    }
+
     public List<BillAllocationDto> billAllocationsForRow(int row) {
         if (MODE_ITEM_INVOICE.equals(activeMode) || MODE_ACCOUNTING_INVOICE.equals(activeMode)) {
             return List.copyOf(partyBillAllocations);
@@ -2706,10 +3602,14 @@ public final class VoucherEntryPanel extends JPanel {
         itemPane.setBackground(BrandSwingTheme.WHITE);
         JPanel itemBar = new JPanel(new FlowLayout(FlowLayout.LEFT, 6, 2));
         itemBar.setBackground(BrandSwingTheme.PAPER);
-        itemBar.add(new JLabel("Item Grid (per/UOM auto-skips when no alternate UOM):"));
+        itemBar.add(new JLabel("Item Grid (per/UOM auto-skips; Order/Tracking/Due On):"));
         JButton addItemBtn = theme.createStyledActionButton("+ Add Item", StateTokenRole.ACTION_SECONDARY);
         addItemBtn.addActionListener(e -> addItemInvoiceRow("", BigDecimal.ONE, BigDecimal.ZERO, BigDecimal.ZERO, BigDecimal.ZERO));
+        JButton linkOrderBtn = theme.createStyledActionButton("Link Open Order [Alt+Shift+O]", StateTokenRole.ACTION_SECONDARY);
+        linkOrderBtn.addActionListener(e -> triggerOpenOrderPicker());
         itemBar.add(addItemBtn);
+        itemBar.add(linkOrderBtn);
+        itemBar.add(allowOverFulfillmentCheckBox);
         itemPane.add(itemBar, BorderLayout.NORTH);
         itemPane.add(new JScrollPane(itemGridTable), BorderLayout.CENTER);
 
@@ -2746,16 +3646,67 @@ public final class VoucherEntryPanel extends JPanel {
     }
 
     private JPanel buildManufacturingHeader() {
-        JPanel p = new JPanel(new FlowLayout(FlowLayout.LEFT, 8, 4));
-        p.setBackground(BrandSwingTheme.PAPER);
-        p.add(new JLabel("Finished Product:"));
-        p.add(finishedProductCombo);
-        p.add(new JLabel("BOM:"));
-        p.add(bomCombo);
-        p.add(new JLabel("Qty to Mfg:"));
-        p.add(mfgQtyField);
-        p.setVisible(false);
-        return p;
+        JPanel controls = new JPanel(new FlowLayout(FlowLayout.LEFT, 8, 4));
+        controls.setBackground(BrandSwingTheme.PAPER);
+        controls.add(new JLabel("Finished Product:"));
+        controls.add(finishedProductCombo);
+        controls.add(new JLabel("BOM:"));
+        controls.add(bomCombo);
+        controls.add(new JLabel("Target Godown:"));
+        controls.add(targetGodownCombo);
+        controls.add(new JLabel("Qty to Mfg:"));
+        controls.add(mfgQtyField);
+        JButton expandBomBtn = theme.createStyledActionButton("Expand BOM Preview [Alt+B]", StateTokenRole.ACTION_PRIMARY);
+        expandBomBtn.addActionListener(e -> triggerBomPreview());
+        controls.add(expandBomBtn);
+
+        JPanel wrapper = new JPanel(new BorderLayout(4, 2));
+        wrapper.setBackground(BrandSwingTheme.PAPER);
+        wrapper.setBorder(BorderFactory.createEmptyBorder(2, 6, 2, 6));
+        wrapper.add(controls, BorderLayout.NORTH);
+        wrapper.add(mfgCostSummaryLabel, BorderLayout.SOUTH);
+        wrapper.setVisible(false);
+        return wrapper;
+    }
+
+    private JPanel buildManufacturingSubTablesPanel() {
+        JPanel coProdPane = new JPanel(new BorderLayout(4, 2));
+        coProdPane.setBackground(BrandSwingTheme.WHITE);
+        JPanel coBar = new JPanel(new FlowLayout(FlowLayout.LEFT, 6, 2));
+        coBar.setBackground(BrandSwingTheme.PAPER);
+        coBar.add(new JLabel("Co-Products / By-Products / Scrap (INWARD):"));
+        JButton addCoBtn = theme.createStyledActionButton("+ Add Co-Product/Scrap", StateTokenRole.ACTION_SECONDARY);
+        addCoBtn.addActionListener(e -> {
+            mfgCoProductsTableModel.addRow(new Object[]{
+                "", "BY_PRODUCT", selectedTargetStorageGodownName(), "0.00", "1.000", "0.00", "0.00"
+            });
+            markDirty();
+        });
+        coBar.add(addCoBtn);
+        coProdPane.add(coBar, BorderLayout.NORTH);
+        coProdPane.add(new JScrollPane(mfgCoProductsTable), BorderLayout.CENTER);
+
+        JPanel addlPane = new JPanel(new BorderLayout(4, 2));
+        addlPane.setBackground(BrandSwingTheme.WHITE);
+        JPanel addlBar = new JPanel(new FlowLayout(FlowLayout.LEFT, 6, 2));
+        addlBar.setBackground(BrandSwingTheme.PAPER);
+        addlBar.add(new JLabel("Additional Manufacturing Costs:"));
+        JButton addCostBtn = theme.createStyledActionButton("+ Add Cost", StateTokenRole.ACTION_SECONDARY);
+        addCostBtn.addActionListener(e -> addManufacturingAdditionalCostRow("", "Overhead", "FIXED_AMOUNT", BigDecimal.ZERO, BigDecimal.ZERO));
+        JButton recalcBtn = theme.createStyledActionButton("Re-Preview [Alt+B]", StateTokenRole.ACTION_SECONDARY);
+        recalcBtn.addActionListener(e -> triggerBomPreview());
+        addlBar.add(addCostBtn);
+        addlBar.add(recalcBtn);
+        addlPane.add(addlBar, BorderLayout.NORTH);
+        addlPane.add(new JScrollPane(mfgAdditionalCostsTable), BorderLayout.CENTER);
+
+        JSplitPane subSplit = new JSplitPane(JSplitPane.HORIZONTAL_SPLIT, coProdPane, addlPane);
+        subSplit.setResizeWeight(0.5);
+        subSplit.setPreferredSize(new Dimension(900, 150));
+
+        JPanel container = new JPanel(new BorderLayout());
+        container.add(subSplit, BorderLayout.CENTER);
+        return container;
     }
 
     private JPanel buildStockJournalCard() {
@@ -2765,7 +3716,7 @@ public final class VoucherEntryPanel extends JPanel {
         srcBar.setBackground(BrandSwingTheme.PAPER);
         srcBar.add(new JLabel("Source (Consumption - OUTWARD)"));
         JButton addSrc = theme.createStyledActionButton("+ Add Source", StateTokenRole.ACTION_SECONDARY);
-        addSrc.addActionListener(e -> addStockSourceRow("", "", "", BigDecimal.ONE, BigDecimal.ZERO));
+        addSrc.addActionListener(e -> addStockSourceRow("", selectedTargetStorageGodownName(), "", BigDecimal.ONE, BigDecimal.ZERO));
         srcBar.add(addSrc);
         srcPane.add(srcBar, BorderLayout.NORTH);
         srcPane.add(new JScrollPane(stockSourceTable), BorderLayout.CENTER);
@@ -2776,7 +3727,7 @@ public final class VoucherEntryPanel extends JPanel {
         dstBar.setBackground(BrandSwingTheme.PAPER);
         dstBar.add(new JLabel("Destination (Production - INWARD)"));
         JButton addDst = theme.createStyledActionButton("+ Add Dest", StateTokenRole.ACTION_SECONDARY);
-        addDst.addActionListener(e -> addStockDestRow("", "", "", BigDecimal.ONE, BigDecimal.ZERO));
+        addDst.addActionListener(e -> addStockDestRow("", selectedTargetStorageGodownName(), "", BigDecimal.ONE, BigDecimal.ZERO));
         dstBar.add(addDst);
         dstPane.add(dstBar, BorderLayout.NORTH);
         dstPane.add(new JScrollPane(stockDestTable), BorderLayout.CENTER);
@@ -2788,7 +3739,32 @@ public final class VoucherEntryPanel extends JPanel {
         wrapper.setBackground(BrandSwingTheme.WHITE);
         wrapper.add(manufacturingHeaderPanel, BorderLayout.NORTH);
         wrapper.add(split, BorderLayout.CENTER);
+        wrapper.add(mfgSubTablesPanel, BorderLayout.SOUTH);
         return wrapper;
+    }
+
+    private JPanel buildPhysicalStockCard() {
+        JPanel p = new JPanel(new BorderLayout(6, 6));
+        p.setBackground(BrandSwingTheme.WHITE);
+
+        JPanel bar = new JPanel(new FlowLayout(FlowLayout.LEFT, 8, 4));
+        bar.setBackground(BrandSwingTheme.PAPER);
+        bar.add(new JLabel("Physical Stock Verification [Ctrl+F7] — Enter Actual Count (>= 0, incl. 0):"));
+        JButton addRowBtn = theme.createStyledActionButton("+ Add Stock Count", StateTokenRole.ACTION_SECONDARY);
+        addRowBtn.addActionListener(e -> addPhysicalStockRow("", selectedTargetStorageGodownName(), "", BigDecimal.ZERO));
+        JButton previewBtn = theme.createStyledActionButton("Preview Variance [Ctrl+Alt+V]", StateTokenRole.ACTION_PRIMARY);
+        previewBtn.addActionListener(e -> triggerPhysicalStockPreview());
+        bar.add(addRowBtn);
+        bar.add(previewBtn);
+
+        JPanel north = new JPanel(new BorderLayout(4, 2));
+        north.setBackground(BrandSwingTheme.PAPER);
+        north.add(bar, BorderLayout.NORTH);
+        north.add(physicalStockSummaryLabel, BorderLayout.SOUTH);
+
+        p.add(north, BorderLayout.NORTH);
+        p.add(new JScrollPane(physicalStockTable), BorderLayout.CENTER);
+        return p;
     }
 
     private JTable createGridTable(DefaultTableModel model, FocusedGrid gridKind) {
@@ -2954,6 +3930,53 @@ public final class VoucherEntryPanel extends JPanel {
         recomputeRunningTotals();
     }
 
+    private void onMfgCoProductsChanged(TableModelEvent event) {
+        if (updatingGrid || event.getType() != TableModelEvent.UPDATE || event.getFirstRow() < 0) {
+            return;
+        }
+        int row = event.getFirstRow();
+        int col = event.getColumn();
+        if (col == 4 || col == 5) {
+            updatingGrid = true;
+            try {
+                BigDecimal qty = parseDecimal(strAt(mfgCoProductsTableModel, row, 4));
+                BigDecimal rate = parseDecimal(strAt(mfgCoProductsTableModel, row, 5));
+                mfgCoProductsTableModel.setValueAt(fmtAmt(qty.multiply(rate)), row, 6);
+            } finally {
+                updatingGrid = false;
+            }
+        }
+        markDirty();
+        recomputeRunningTotals();
+    }
+
+    private void onPhysicalStockTableChanged(TableModelEvent event) {
+        if (updatingGrid || event.getType() != TableModelEvent.UPDATE || event.getFirstRow() < 0) {
+            return;
+        }
+        int row = event.getFirstRow();
+        int col = event.getColumn();
+        if (col == 4) {
+            updatingGrid = true;
+            try {
+                BigDecimal book = parseDecimal(strAt(physicalStockTableModel, row, 3));
+                BigDecimal counted = parseDecimal(strAt(physicalStockTableModel, row, 4));
+                BigDecimal variance = counted.subtract(book);
+                String dir = variance.signum() == 0
+                    ? "MATCH"
+                    : (variance.signum() > 0 ? "SURPLUS (INWARD)" : "SHORTAGE (OUTWARD)");
+                BigDecimal rate = parseDecimal(strAt(physicalStockTableModel, row, 7));
+                physicalStockTableModel.setValueAt(fmtQty(variance), row, 5);
+                physicalStockTableModel.setValueAt(dir, row, 6);
+                physicalStockTableModel.setValueAt(fmtAmt(variance.multiply(rate)), row, 8);
+            } finally {
+                updatingGrid = false;
+            }
+        }
+        markDirty();
+        recomputeRunningTotals();
+    }
+
     private void recomputeStockRowAmount(DefaultTableModel model, int row, int col) {
         if (col == 3 || col == 4) {
             updatingGrid = true;
@@ -3028,12 +4051,37 @@ public final class VoucherEntryPanel extends JPanel {
             }
             totalDr = sum.max(BigDecimal.ZERO);
             totalCr = totalDr;
+        } else if (MODE_PHYSICAL_STOCK.equals(activeMode)) {
+            BigDecimal totalVarQty = BigDecimal.ZERO;
+            BigDecimal totalVarVal = BigDecimal.ZERO;
+            for (int r = 0; r < physicalStockTableModel.getRowCount(); r++) {
+                BigDecimal variance = parseDecimal(strAt(physicalStockTableModel, r, 5));
+                BigDecimal varVal = parseDecimal(strAt(physicalStockTableModel, r, 8));
+                totalVarQty = totalVarQty.add(variance);
+                totalVarVal = totalVarVal.add(varVal);
+                if (varVal.signum() >= 0) {
+                    totalDr = totalDr.add(varVal);
+                } else {
+                    totalCr = totalCr.add(varVal.abs());
+                }
+            }
+            totalsFooterLabel.setText(
+                "Physical Stock Net Variance Qty: " + fmtQty(totalVarQty)
+                    + " | Net Variance Value: \u20B9 " + fmtAmt(totalVarVal)
+            );
+            totalsFooterLabel.setForeground(BrandSwingTheme.FOLD);
+            return;
         } else if (MODE_STOCK_JOURNAL.equals(activeMode) || MODE_MANUFACTURING_JOURNAL.equals(activeMode)) {
             for (int r = 0; r < stockSourceTableModel.getRowCount(); r++) {
                 totalCr = totalCr.add(parseDecimal(strAt(stockSourceTableModel, r, 5)));
             }
             for (int r = 0; r < stockDestTableModel.getRowCount(); r++) {
                 totalDr = totalDr.add(parseDecimal(strAt(stockDestTableModel, r, 5)));
+            }
+            if (MODE_MANUFACTURING_JOURNAL.equals(activeMode)) {
+                for (int r = 0; r < mfgCoProductsTableModel.getRowCount(); r++) {
+                    totalDr = totalDr.add(parseDecimal(strAt(mfgCoProductsTableModel, r, 6)));
+                }
             }
         } else {
             BigDecimal[] sums = computeDoubleEntrySums();
@@ -3070,10 +4118,16 @@ public final class VoucherEntryPanel extends JPanel {
             accountingServiceTableModel.setRowCount(0);
             stockSourceTableModel.setRowCount(0);
             stockDestTableModel.setRowCount(0);
+            mfgCoProductsTableModel.setRowCount(0);
+            mfgAdditionalCostsTableModel.setRowCount(0);
+            physicalStockTableModel.setRowCount(0);
             billAllocationsByRow.clear();
             costAllocationsByRow.clear();
             bankAllocationsByRow.clear();
             batchAllocationsByItemRow.clear();
+            linkedInwardAllocIdByItemRow.clear();
+            allowOverFulfillmentByItemRow.clear();
+            allowOverFulfillmentCheckBox.setSelected(false);
             singleHeaderBankAllocations = List.of();
             partyBillAllocations = List.of();
         } finally {
@@ -3113,10 +4167,67 @@ public final class VoucherEntryPanel extends JPanel {
         }
         return switch (mode.toUpperCase(Locale.ROOT)) {
             case MODE_SINGLE_ENTRY -> "SINGLE_ENTRY";
-            case MODE_ITEM_INVOICE, MODE_STOCK_JOURNAL, MODE_MANUFACTURING_JOURNAL -> "ITEM_INVOICE";
+            case MODE_STOCK_JOURNAL -> "STOCK_JOURNAL";
+            case MODE_MANUFACTURING_JOURNAL -> "MANUFACTURING_JOURNAL";
+            case MODE_ITEM_INVOICE, MODE_PHYSICAL_STOCK -> "ITEM_INVOICE";
             case MODE_ACCOUNTING_INVOICE -> "ACCOUNTING_INVOICE";
             default -> "AS_VOUCHER";
         };
+    }
+
+    private UUID resolveStorageGodownIdByName(String godownName) {
+        if (godownName != null && !godownName.isBlank()) {
+            for (MasterDtos.GodownDto g : storageGodownChoices) {
+                if (g.name() != null && g.name().equalsIgnoreCase(godownName.trim())) {
+                    return g.id();
+                }
+            }
+            for (MasterDtos.GodownDto g : loadedGodowns) {
+                if (g.name() != null && g.name().equalsIgnoreCase(godownName.trim())) {
+                    if (!g.allowStorageOfMaterials()) {
+                        throw new IllegalArgumentException(
+                            "Godown '" + g.name() + "' does not allow storage of materials."
+                        );
+                    }
+                    return g.id();
+                }
+            }
+        }
+        return storageGodownChoices.isEmpty() ? null : storageGodownChoices.get(0).id();
+    }
+
+    private String resolveGodownNameById(UUID godownId, String fallback) {
+        if (godownId != null) {
+            for (MasterDtos.GodownDto g : loadedGodowns) {
+                if (godownId.equals(g.id()) && g.name() != null) {
+                    return g.name();
+                }
+            }
+        }
+        return fallback == null ? "" : fallback;
+    }
+
+    private void selectBomById(UUID bomId) {
+        if (bomId == null) {
+            return;
+        }
+        for (int i = 0; i < filteredBoms.size(); i++) {
+            if (bomId.equals(filteredBoms.get(i).id())) {
+                bomCombo.setSelectedIndex(i + 1);
+                return;
+            }
+        }
+        for (MasterDtos.BomDto bom : loadedBoms) {
+            if (bomId.equals(bom.id())) {
+                filteredBoms.clear();
+                bomCombo.removeAllItems();
+                bomCombo.addItem("-- Select BOM --");
+                filteredBoms.add(bom);
+                bomCombo.addItem(bom.bomName() + " (" + nonNull(bom.stockItemName()) + ")");
+                bomCombo.setSelectedIndex(1);
+                return;
+            }
+        }
     }
 
     private void requestSubAllocation(Consumer<Integer> handler) {
@@ -3273,6 +4384,9 @@ public final class VoucherEntryPanel extends JPanel {
             case ACCOUNTING_SERVICE_LINES -> accountingServiceTable;
             case STOCK_SOURCE -> stockSourceTable;
             case STOCK_DEST -> stockDestTable;
+            case MFG_CO_PRODUCTS -> mfgCoProductsTable;
+            case MFG_ADDITIONAL_COSTS -> mfgAdditionalCostsTable;
+            case PHYSICAL_STOCK_LINES -> physicalStockTable;
         };
     }
 
@@ -3285,13 +4399,17 @@ public final class VoucherEntryPanel extends JPanel {
             case ACCOUNTING_SERVICE_LINES -> accountingServiceTableModel;
             case STOCK_SOURCE -> stockSourceTableModel;
             case STOCK_DEST -> stockDestTableModel;
+            case MFG_CO_PRODUCTS -> mfgCoProductsTableModel;
+            case MFG_ADDITIONAL_COSTS -> mfgAdditionalCostsTableModel;
+            case PHYSICAL_STOCK_LINES -> physicalStockTableModel;
         };
     }
 
     private void stopAllGridEditors() {
         for (JTable t : List.of(
             singleEntryTable, doubleEntryTable, itemGridTable, additionalTaxTable,
-            accountingServiceTable, stockSourceTable, stockDestTable
+            accountingServiceTable, stockSourceTable, stockDestTable,
+            mfgCoProductsTable, mfgAdditionalCostsTable, physicalStockTable
         )) {
             if (t.isEditing() && t.getCellEditor() != null) {
                 t.getCellEditor().stopCellEditing();
@@ -3514,7 +4632,7 @@ public final class VoucherEntryPanel extends JPanel {
             new VoucherTypeSpec("Receipt Note", "RECEIPT_NOTE", "Inventory", MODE_ITEM_INVOICE, List.of(MODE_ITEM_INVOICE, MODE_AS_VOUCHER), "NORMAL", true, true),
             new VoucherTypeSpec("Rejections Out", "REJECTIONS_OUT", "Inventory", MODE_ITEM_INVOICE, List.of(MODE_ITEM_INVOICE), "NORMAL", true, false),
             new VoucherTypeSpec("Rejections In", "REJECTIONS_IN", "Inventory", MODE_ITEM_INVOICE, List.of(MODE_ITEM_INVOICE), "NORMAL", true, false),
-            new VoucherTypeSpec("Physical Stock", "PHYSICAL_STOCK", "Inventory", MODE_ITEM_INVOICE, List.of(MODE_ITEM_INVOICE), "NORMAL", false, false),
+            new VoucherTypeSpec("Physical Stock", "PHYSICAL_STOCK", "Inventory", MODE_PHYSICAL_STOCK, List.of(MODE_PHYSICAL_STOCK), "NORMAL", false, false),
             new VoucherTypeSpec("Sales Order", "SALES_ORDER", "Orders", MODE_ITEM_INVOICE, List.of(MODE_ITEM_INVOICE), "NORMAL", true, false),
             new VoucherTypeSpec("Purchase Order", "PURCHASE_ORDER", "Orders", MODE_ITEM_INVOICE, List.of(MODE_ITEM_INVOICE), "NORMAL", true, true),
             new VoucherTypeSpec("Memorandum", "MEMORANDUM", "Non-Posting", MODE_AS_VOUCHER, List.of(MODE_AS_VOUCHER), "MEMORANDUM", false, false),

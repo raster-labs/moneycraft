@@ -1155,7 +1155,56 @@ describe('Phase 4 Supply Chain Masters, ITEM_INVOICE & Stock Journal Grid, Batch
       fixture.nativeElement.querySelector('[data-testid="grand-total-closing-val"]')?.textContent,
     ).toContain('46,100.00');
 
-    // Press Enter on selected Stock Item (`item-oximeter`) -> drills down to Movement Analysis
+    // Press Enter on selected Stock Item (`item-oximeter`) -> drills down to Level 3 Stock Item Monthly Summary (Wave 4 4-level drill-down)
+    window.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', cancelable: true }));
+    const monthlyReq = httpMock.expectOne(
+      (req) =>
+        req.url === `/api/v1/companies/${TEST_COMPANY_ID}/reports/stock-item-monthly` &&
+        req.params.get('stockItemId') === 'item-oximeter' &&
+        req.params.get('valuationMethod') === 'FIFO',
+    );
+    monthlyReq.flush({
+      stockItemId: 'item-oximeter',
+      stockItemName: 'Pulse Oximeter Pro',
+      uomSymbol: 'NOS',
+      costingMethod: 'FIFO',
+      fromDate: '2025-04-01',
+      toDate: '2026-03-31',
+      openingQty: '20',
+      openingRate: '900.00',
+      openingValue: '18000.00',
+      totalInwardQty: '15',
+      totalInwardValue: '15000.00',
+      totalOutwardQty: '5',
+      totalOutwardValue: '7500.00',
+      closingQty: '30',
+      closingRate: '900.00',
+      closingValue: '27000.00',
+      months: [
+        {
+          yearMonth: '2025-05',
+          monthLabel: 'May 2025',
+          periodFrom: '2025-05-01',
+          periodTo: '2025-05-31',
+          voucherCount: 1,
+          openingQty: '20',
+          openingRate: '900.00',
+          openingValue: '18000.00',
+          inwardQty: '15',
+          inwardValue: '15000.00',
+          outwardQty: '5',
+          outwardValue: '7500.00',
+          closingQty: '30',
+          closingRate: '900.00',
+          closingValue: '27000.00',
+        },
+      ],
+    });
+    await flushAsyncTicks();
+    fixture.detectChanges();
+    expect(fixture.componentInstance.activeTab()).toBe('STOCK_ITEM_MONTHLY');
+
+    // Press Enter on May 2025 month row -> drills down to Level 4 Voucher Register / Movement Analysis
     window.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', cancelable: true }));
     const movementReq = httpMock.expectOne(
       (req) =>

@@ -23,6 +23,7 @@ import com.raster.moneycraft.desktop.client.dto.GstComputePreviewDto;
 import com.raster.moneycraft.desktop.client.dto.LedgerDto;
 import com.raster.moneycraft.desktop.client.dto.MasterDtos;
 import com.raster.moneycraft.desktop.client.dto.ProfitAndLossReportDto;
+import com.raster.moneycraft.desktop.client.dto.SupplyChainDtos;
 import com.raster.moneycraft.desktop.client.dto.TrialBalanceRowDto;
 import com.raster.moneycraft.desktop.client.dto.UnusedVoucherNumberDto;
 import com.raster.moneycraft.desktop.client.dto.UpsertVoucherCommand;
@@ -358,6 +359,10 @@ public final class MoneyCraftDesktopFrame {
     private GodownBatchAllocationDialog activeGodownBatchDialog;
     private CostCentreAllocationDialog activeCostCentreDialog;
     private BankAllocationDialog activeBankAllocationDialog;
+    private OpenOrderPickerDialog activeOpenOrderPickerDialog;
+    private OrderPrecloseDialog activeOrderPrecloseDialog;
+    private ReportBasisOfValuesDialog activeBasisOfValuesDialog;
+    private ComparativeColumnDialog activeComparativeColumnDialog;
     private GstComputePreviewDto lastGstPreviewDto;
     private JButton lastInitialFocusedModalButton;
     private JTextField activeReasonInputField;
@@ -850,7 +855,28 @@ public final class MoneyCraftDesktopFrame {
     }
 
     public int comparativeColumnCount() {
+        if (VIEW_REPORTS_EXPLORER.equals(activeViewName)
+            && reportsExplorerPanel != null
+            && reportsExplorerPanel.isInventoryRouteActive()) {
+            return 1 + reportsExplorerPanel.comparativeColumns().size();
+        }
         return comparativeColumnCount;
+    }
+
+    public OpenOrderPickerDialog activeOpenOrderPickerDialog() {
+        return activeOpenOrderPickerDialog;
+    }
+
+    public OrderPrecloseDialog activeOrderPrecloseDialog() {
+        return activeOrderPrecloseDialog;
+    }
+
+    public ReportBasisOfValuesDialog activeBasisOfValuesDialog() {
+        return activeBasisOfValuesDialog;
+    }
+
+    public ComparativeColumnDialog activeComparativeColumnDialog() {
+        return activeComparativeColumnDialog;
     }
 
     public String lastOpenedTopMenu() {
@@ -2328,8 +2354,52 @@ public final class MoneyCraftDesktopFrame {
                 reportsExplorerPanel.activateRoute("STATEMENT:STATISTICS", this::loadTrialBalanceFromServerIfConnected);
                 showView(VIEW_REPORTS_EXPLORER);
             }),
-            new GoToDestination("stock-query", "Inventory", "Stock Query", "360 item hsn batch", () -> {
+            new GoToDestination("stock-query", "Inventory", "Stock Query", "360 item hsn batch atp", () -> {
                 reportsExplorerPanel.activateRoute("INV_STMT:STOCK_QUERY", this::loadTrialBalanceFromServerIfConnected);
+                showView(VIEW_REPORTS_EXPLORER);
+            }),
+            new GoToDestination("godown-summary", "Inventory", "Godown / Location Summary", "warehouse location godown", () -> {
+                reportsExplorerPanel.activateRoute("INV_STMT:GODOWN_SUMMARY", this::loadTrialBalanceFromServerIfConnected);
+                showView(VIEW_REPORTS_EXPLORER);
+            }),
+            new GoToDestination("stock-category-summary", "Inventory", "Stock Category Summary", "category inventory", () -> {
+                reportsExplorerPanel.activateRoute("INV_STMT:CATEGORY_SUMMARY", this::loadTrialBalanceFromServerIfConnected);
+                showView(VIEW_REPORTS_EXPLORER);
+            }),
+            new GoToDestination("bom-cost-estimation", "Inventory", "BOM Cost Estimation", "bom manufacturing cost margin", () -> {
+                reportsExplorerPanel.activateRoute("INV_STMT:BOM_ESTIMATION", this::loadTrialBalanceFromServerIfConnected);
+                showView(VIEW_REPORTS_EXPLORER);
+            }),
+            new GoToDestination("movement-analysis", "Inventory", "Movement Analysis", "movement group party transfer", () -> {
+                reportsExplorerPanel.activateRoute("INV_BOOK:MOVEMENT_ANALYSIS", this::loadTrialBalanceFromServerIfConnected);
+                showView(VIEW_REPORTS_EXPLORER);
+            }),
+            new GoToDestination("batch-ageing", "Inventory", "Batch & Expiry Ageing", "batch expiry expired soon fresh", () -> {
+                reportsExplorerPanel.activateRoute("INV_BOOK:BATCH_AGEING", this::loadTrialBalanceFromServerIfConnected);
+                showView(VIEW_REPORTS_EXPLORER);
+            }),
+            new GoToDestination("sales-order-outstandings", "Inventory", "Sales Order Outstandings", "sales orders pending preclose", () -> {
+                reportsExplorerPanel.activateRoute("INV_BOOK:SALES_ORDERS", this::loadTrialBalanceFromServerIfConnected);
+                showView(VIEW_REPORTS_EXPLORER);
+            }),
+            new GoToDestination("purchase-order-outstandings", "Inventory", "Purchase Order Outstandings", "purchase orders pending preclose", () -> {
+                reportsExplorerPanel.activateRoute("INV_BOOK:PURCHASE_ORDERS", this::loadTrialBalanceFromServerIfConnected);
+                showView(VIEW_REPORTS_EXPLORER);
+            }),
+            new GoToDestination("sales-bills-pending", "Inventory", "Sales Bills Pending", "delivery note unbilled tracking", () -> {
+                reportsExplorerPanel.activateRoute("INV_BOOK:SALES_BILLS_PENDING", this::loadTrialBalanceFromServerIfConnected);
+                showView(VIEW_REPORTS_EXPLORER);
+            }),
+            new GoToDestination("purchase-bills-pending", "Inventory", "Purchase Bills Pending", "receipt note grn unbilled tracking", () -> {
+                reportsExplorerPanel.activateRoute("INV_BOOK:PURCHASE_BILLS_PENDING", this::loadTrialBalanceFromServerIfConnected);
+                showView(VIEW_REPORTS_EXPLORER);
+            }),
+            new GoToDestination("stock-transfers-register", "Inventory", "Stock Transfers Register", "stock journal manufacturing register", () -> {
+                reportsExplorerPanel.activateRoute("INV_BOOK:STOCK_TRANSFERS", this::loadTrialBalanceFromServerIfConnected);
+                showView(VIEW_REPORTS_EXPLORER);
+            }),
+            new GoToDestination("physical-stock-register", "Inventory", "Physical Stock Register", "physical count variance register", () -> {
+                reportsExplorerPanel.activateRoute("INV_BOOK:PHYSICAL_STOCK", this::loadTrialBalanceFromServerIfConnected);
                 showView(VIEW_REPORTS_EXPLORER);
             }),
             new GoToDestination("gstr-1", "Statutory", "GSTR-1 Outward Supplies", "gst return b2b", () -> {
@@ -2855,12 +2925,19 @@ public final class MoneyCraftDesktopFrame {
             return;
         }
 
-        // Layer 4: Alt+G Go To stack
+        // Layer 4: Report drill-down unwind (Level 4 -> 3 -> 2 -> 1) OR Alt+G Go To stack
+        if (VIEW_REPORTS_EXPLORER.equals(activeViewName) && reportsExplorerPanel.stepUpDrillDown()) {
+            return;
+        }
         if (!goToStack.isEmpty()) {
             SavedGoToFrameState restored = goToStack.pop();
             this.activeMasterRoute = restored.masterRoute();
             this.activeVoucherType = restored.voucherType();
             this.activeVoucherTypeLabel.setText(restored.voucherType());
+            if (VIEW_REPORTS_EXPLORER.equals(restored.viewName())
+                && restored.reportRoute() != null && !restored.reportRoute().isBlank()) {
+                reportsExplorerPanel.activateRoute(restored.reportRoute(), this::loadTrialBalanceFromServerIfConnected);
+            }
             showView(restored.viewName());
             this.voucherLedgerField.setText(restored.ledgerText());
             this.voucherDebitField.setText(restored.debitText());
@@ -4235,6 +4312,9 @@ public final class MoneyCraftDesktopFrame {
         panel.setOnRequestGodownBatchDialog(this::openGodownBatchAllocationModal);
         panel.setOnRequestCostCentreDialog(this::openCostCentreAllocationModal);
         panel.setOnRequestBankAllocDialog(this::openBankAllocationModal);
+        panel.setOnRequestOpenOrderPicker(this::openOpenOrderPickerModal);
+        panel.setOnRequestBomPreview(this::executeManufacturingBomPreview);
+        panel.setOnRequestPhysicalStockPreview(this::executePhysicalStockPreview);
         return panel;
     }
 
@@ -4301,6 +4381,10 @@ public final class MoneyCraftDesktopFrame {
         panel.setOnOpenVoucherEditLog((voucherId, ref) -> openEditLogRedlineModal("VOUCHER", voucherId, ref));
         panel.setOnRequestApprovalModal(this::openApprovalQueueApproveModal);
         panel.setOnRequestRejectModal(this::openApprovalQueueRejectModal);
+        panel.setOnRequestPrecloseOrderModal(this::openOrderPrecloseModal);
+        panel.setOnRequestBasisOfValuesModal(this::openInventoryBasisOfValuesModal);
+        panel.setOnRequestAddColumnModal(() -> openComparativeColumnModal(false));
+        panel.setOnRequestStockQueryJump(this::openStockQueryOverlayForItem);
         return panel;
     }
 
@@ -5457,6 +5541,322 @@ public final class MoneyCraftDesktopFrame {
             )
         );
         return openModal("report.filters", "Bank Allocations", dialog, specs);
+    }
+
+    // -------------------------------------------------------------------------
+    // Wave 4 Supply Chain, BOM Manufacturing, Physical Stock & Report Modals
+    // -------------------------------------------------------------------------
+
+    public long openOpenOrderPickerModal() {
+        String initialOrderType = voucherEntryPanel.defaultOrderTypeForActiveCategory();
+        OpenOrderPickerDialog dialog = new OpenOrderPickerDialog(theme, initialOrderType);
+        this.activeOpenOrderPickerDialog = dialog;
+
+        java.util.function.Consumer<String> loadOrders = orderType -> {
+            if (sessionCoordinator == null || epochGuard.activeCompanyId() == null) {
+                dialog.setOrders(List.of());
+                return;
+            }
+            UUID cid = epochGuard.activeCompanyId();
+            UUID partyId = voucherEntryPanel.partyLedgerCombo().selectedId();
+            ContextEpochGuard.EpochSnapshot snap = epochGuard.captureSnapshot();
+            DesktopApiClient.deliverOnEdtIfCurrent(
+                epochGuard,
+                snap,
+                sessionCoordinator.apiClient().listOpenOrdersTyped(
+                    cid, orderType, partyId, "OPEN", null, null, activeContextDate
+                ),
+                dialog::setOrders,
+                err -> dialog.setStatusText("Failed loading open orders: " + extractErrorMessage(err)),
+                null
+            );
+        };
+
+        Runnable applySelected = () -> {
+            List<SupplyChainDtos.OpenOrderLineDto> chosen = dialog.resolveSelectedOrders();
+            if (chosen.isEmpty()) {
+                dialog.setStatusText("Select at least one open order or pending tracking line.");
+                return;
+            }
+            int imported = voucherEntryPanel.importOpenOrderLines(chosen);
+            activeOpenOrderPickerDialog = null;
+            closeModal("voucher.openOrderPicker");
+            statusBannerLabel.setText("Linked " + imported + " open order / tracking line(s)");
+        };
+
+        dialog.setOnOrderTypeChanged(loadOrders);
+        dialog.setOnApplyRequested(applySelected);
+        dialog.setOnPrecloseRequested(ord -> {
+            activeOpenOrderPickerDialog = null;
+            closeModal("voucher.openOrderPicker");
+            openOrderPrecloseModal(ord);
+        });
+
+        this.activeModalAcceptHandler = applySelected;
+        List<ModalActionSpec> specs = List.of(
+            new ModalActionSpec(
+                "voucher.openOrderPicker", "en-GB", "voucher.linkOpenOrder", "Apply Selected", 'a', 'A',
+                KeyStroke.getKeyStroke("ctrl shift A"), StateTokenRole.ACTION_PRIMARY,
+                "mc.icon.save-document", "voucher.create", () -> true, applySelected
+            ),
+            new ModalActionSpec(
+                "voucher.openOrderPicker", "en-GB", "editor.close", "Close", 'c', 'C',
+                KeyStroke.getKeyStroke("ctrl shift C"), StateTokenRole.ACTION_SECONDARY,
+                "mc.icon.close", "authenticated", () -> true,
+                () -> {
+                    activeOpenOrderPickerDialog = null;
+                    closeModal("voucher.openOrderPicker");
+                }
+            )
+        );
+        long gen = openModal("voucher.openOrderPicker", "Link Open Order / Pending Tracking [Alt+Shift+O]", dialog, specs);
+        loadOrders.accept(initialOrderType);
+        dialog.ordersTable().requestFocusInWindow();
+        return gen;
+    }
+
+    public long openOrderPrecloseModal(SupplyChainDtos.OpenOrderLineDto targetOrder) {
+        Objects.requireNonNull(targetOrder, "targetOrder must not be null");
+        OrderPrecloseDialog dialog = new OrderPrecloseDialog(theme, targetOrder, activeContextDate);
+        this.activeOrderPrecloseDialog = dialog;
+
+        Runnable submitPreclose = () -> {
+            SupplyChainDtos.PrecloseOrderRequest req = dialog.validateAndBuild();
+            if (req == null) {
+                commandRegistry.markMutationCompleted("order.precloseConfirm");
+                return;
+            }
+            if (sessionCoordinator == null || epochGuard.activeCompanyId() == null || targetOrder.orderAllocationId() == null) {
+                activeOrderPrecloseDialog = null;
+                closeModal("order.preclose");
+                commandRegistry.markMutationCompleted("order.precloseConfirm");
+                statusBannerLabel.setText("Pre-Close validated for order #" + targetOrder.orderNo());
+                return;
+            }
+            UUID cid = epochGuard.activeCompanyId();
+            ContextEpochGuard.EpochSnapshot snap = epochGuard.captureSnapshot();
+            long ver = targetOrder.versionNo() != null ? targetOrder.versionNo() : 1L;
+            String ifMatch = "\"v" + ver + "\"";
+            DesktopApiClient.deliverOnEdtIfCurrent(
+                epochGuard,
+                snap,
+                sessionCoordinator.apiClient().precloseOrder(
+                    cid, targetOrder.orderAllocationId(), req, ifMatch, UUID.randomUUID()
+                ),
+                resp -> {
+                    commandRegistry.markMutationCompleted("order.precloseConfirm");
+                    activeOrderPrecloseDialog = null;
+                    closeModal("order.preclose");
+                    statusBannerLabel.setText(
+                        "Pre-closed Order #" + targetOrder.orderNo() + " -> "
+                            + (resp.body() != null ? resp.body().status() : "PRECLOSED")
+                    );
+                    if (VIEW_REPORTS_EXPLORER.equals(activeViewName)) {
+                        reportsExplorerPanel.loadRouteFromServerIfConnected(reportsExplorerPanel.currentRoute(), null);
+                    }
+                },
+                err -> {
+                    commandRegistry.markMutationCompleted("order.precloseConfirm");
+                    dialog.errorLabel().setText("Pre-Close error: " + extractErrorMessage(err));
+                    statusBannerLabel.setText("Order Pre-Close failed: " + extractErrorMessage(err));
+                },
+                null
+            );
+        };
+
+        this.activeModalAcceptHandler = submitPreclose;
+        List<ModalActionSpec> specs = List.of(
+            new ModalActionSpec(
+                "order.preclose", "en-GB", "order.precloseConfirm", "Pre-Close", 'p', 'P',
+                KeyStroke.getKeyStroke("ctrl alt shift W"), StateTokenRole.ACTION_DANGER,
+                "mc.icon.delete", "voucher.create", () -> true, submitPreclose
+            ),
+            new ModalActionSpec(
+                "order.preclose", "en-GB", "editor.close", "Close", 'c', 'C',
+                KeyStroke.getKeyStroke("ctrl shift C"), StateTokenRole.ACTION_SECONDARY,
+                "mc.icon.close", "authenticated", () -> true,
+                () -> {
+                    activeOrderPrecloseDialog = null;
+                    closeModal("order.preclose");
+                }
+            )
+        );
+        long gen = openModal("order.preclose", "Pre-Close Open Order [Alt+W]", dialog, specs);
+        dialog.precloseQtyField().requestFocusInWindow();
+        return gen;
+    }
+
+    public void executeManufacturingBomPreview() {
+        if (sessionCoordinator == null || epochGuard.activeCompanyId() == null) {
+            statusBannerLabel.setText("BOM Preview [Alt+B]: connect to server to run live BOM explosion");
+            return;
+        }
+        SupplyChainDtos.ManufacturingPreviewRequest req;
+        try {
+            req = voucherEntryPanel.buildManufacturingPreviewRequest(activeContextDate);
+        } catch (IllegalArgumentException ex) {
+            statusBannerLabel.setText("BOM Preview error: " + ex.getMessage());
+            return;
+        }
+        UUID cid = epochGuard.activeCompanyId();
+        ContextEpochGuard.EpochSnapshot snap = epochGuard.captureSnapshot();
+        DesktopApiClient.deliverOnEdtIfCurrent(
+            epochGuard,
+            snap,
+            sessionCoordinator.apiClient().previewManufacturingBomTyped(cid, req, UUID.randomUUID()),
+            resp -> {
+                voucherEntryPanel.applyManufacturingPreview(resp.body());
+                statusBannerLabel.setText(
+                    "Expanded BOM preview: Effective Unit Cost \u20B9 "
+                        + resp.body().resolvedEffectiveUnitRate().toPlainString()
+                );
+            },
+            err -> statusBannerLabel.setText("BOM Preview failed: " + extractErrorMessage(err)),
+            null
+        );
+    }
+
+    public void executePhysicalStockPreview() {
+        if (sessionCoordinator == null || epochGuard.activeCompanyId() == null) {
+            statusBannerLabel.setText("Physical Stock Preview: connect to server to compute live book stock variance");
+            return;
+        }
+        SupplyChainDtos.PhysicalStockPreviewRequest req;
+        try {
+            req = voucherEntryPanel.buildPhysicalStockPreviewRequest(activeContextDate);
+        } catch (IllegalArgumentException ex) {
+            statusBannerLabel.setText("Physical Stock Preview error: " + ex.getMessage());
+            return;
+        }
+        if (req.lines().isEmpty()) {
+            statusBannerLabel.setText("Add at least one stock item row before previewing physical stock variance");
+            return;
+        }
+        UUID cid = epochGuard.activeCompanyId();
+        ContextEpochGuard.EpochSnapshot snap = epochGuard.captureSnapshot();
+        DesktopApiClient.deliverOnEdtIfCurrent(
+            epochGuard,
+            snap,
+            sessionCoordinator.apiClient().previewPhysicalStock(cid, req, UUID.randomUUID()),
+            resp -> {
+                voucherEntryPanel.applyPhysicalStockPreview(resp.body());
+                statusBannerLabel.setText(
+                    "Physical Stock variance previewed: Net Qty "
+                        + (resp.body().totalVarianceQty() != null ? resp.body().totalVarianceQty().toPlainString() : "0.000")
+                );
+            },
+            err -> statusBannerLabel.setText("Physical Stock Preview failed: " + extractErrorMessage(err)),
+            null
+        );
+    }
+
+    public long openInventoryBasisOfValuesModal() {
+        ReportBasisOfValuesDialog dialog = new ReportBasisOfValuesDialog(theme, reportsExplorerPanel.basisConfig());
+        this.activeBasisOfValuesDialog = dialog;
+
+        Runnable apply = () -> {
+            ReportBasisOfValuesDialog.BasisConfig cfg = dialog.validateAndBuild();
+            if (cfg != null) {
+                activeBasisOfValuesDialog = null;
+                closeModal("report.basisOfValues");
+                reportsExplorerPanel.applyBasisOfValues(cfg);
+            }
+        };
+        this.activeModalAcceptHandler = apply;
+        List<ModalActionSpec> specs = List.of(
+            new ModalActionSpec(
+                "report.basisOfValues", "en-GB", "report.applyFilters", "Apply", 'a', 'A',
+                KeyStroke.getKeyStroke("ctrl shift A"), StateTokenRole.ACTION_PRIMARY,
+                "mc.icon.filter", "report.read", () -> true, apply
+            ),
+            new ModalActionSpec(
+                "report.basisOfValues", "en-GB", "report.clearFilters", "Reset", 'r', 'R',
+                KeyStroke.getKeyStroke("ctrl shift R"), StateTokenRole.ACTION_SECONDARY,
+                "mc.icon.clear-filter", "report.read", () -> true, dialog::resetToDefaults
+            ),
+            new ModalActionSpec(
+                "report.basisOfValues", "en-GB", "editor.close", "Close", 'c', 'C',
+                KeyStroke.getKeyStroke("ctrl shift C"), StateTokenRole.ACTION_SECONDARY,
+                "mc.icon.close", "authenticated", () -> true,
+                () -> {
+                    activeBasisOfValuesDialog = null;
+                    closeModal("report.basisOfValues");
+                }
+            )
+        );
+        long gen = openModal("report.basisOfValues", "Basis of Values [Ctrl+B]", dialog, specs);
+        dialog.valuationMethodCombo().requestFocusInWindow();
+        return gen;
+    }
+
+    public long openComparativeColumnModal(boolean alterExisting) {
+        List<ComparativeColumnDialog.ColumnSpec> existing = reportsExplorerPanel.comparativeColumns();
+        ComparativeColumnDialog.ColumnSpec seed = alterExisting && !existing.isEmpty()
+            ? existing.get(existing.size() - 1)
+            : new ComparativeColumnDialog.ColumnSpec(
+                "FIFO Comparison", activeReportFromDate, activeReportToDate, "FIFO", false
+            );
+        ComparativeColumnDialog dialog = new ComparativeColumnDialog(theme, seed);
+        this.activeComparativeColumnDialog = dialog;
+
+        Runnable apply = () -> {
+            ComparativeColumnDialog.ColumnSpec spec = dialog.validateAndBuild();
+            if (spec != null) {
+                activeComparativeColumnDialog = null;
+                closeModal("report.addColumn");
+                if (alterExisting) {
+                    reportsExplorerPanel.alterLastComparativeColumn(spec);
+                } else {
+                    reportsExplorerPanel.addComparativeColumn(spec);
+                }
+            }
+        };
+        this.activeModalAcceptHandler = apply;
+        String cmdId = alterExisting ? "report.alterColumn" : "report.addColumn";
+        List<ModalActionSpec> specs = List.of(
+            new ModalActionSpec(
+                "report.addColumn", "en-GB", cmdId, alterExisting ? "Apply" : "Add", 'a', 'A',
+                KeyStroke.getKeyStroke("ctrl shift A"), StateTokenRole.ACTION_PRIMARY,
+                "mc.icon.filter", "report.read", () -> true, apply
+            ),
+            new ModalActionSpec(
+                "report.addColumn", "en-GB", "editor.close", "Close", 'c', 'C',
+                KeyStroke.getKeyStroke("ctrl shift C"), StateTokenRole.ACTION_SECONDARY,
+                "mc.icon.close", "authenticated", () -> true,
+                () -> {
+                    activeComparativeColumnDialog = null;
+                    closeModal("report.addColumn");
+                }
+            )
+        );
+        long gen = openModal(
+            "report.addColumn",
+            alterExisting ? "Alter Comparative Column [Alt+A]" : "New Comparative Column [Alt+C]",
+            dialog,
+            specs
+        );
+        dialog.labelField().requestFocusInWindow();
+        return gen;
+    }
+
+    public void openStockQueryOverlayForItem(UUID stockItemId) {
+        if (goToStack.size() < MAX_GOTO_STACK_DEPTH) {
+            Component focusOwner = KeyboardFocusManager.getCurrentKeyboardFocusManager().getFocusOwner();
+            pushCurrentFrameOntoGoToStack(focusOwner);
+        }
+        reportsExplorerPanel.openStockQueryForItem(stockItemId);
+        showView(VIEW_REPORTS_EXPLORER);
+        statusBannerLabel.setText("360\u00B0 Stock Query [Alt+S] (Esc returns)");
+    }
+
+    public void triggerStockQueryForActiveContext() {
+        UUID itemId = null;
+        if (VIEW_VOUCHER_ENTRY.equals(activeViewName)) {
+            itemId = voucherEntryPanel.focusedStockItemId();
+        } else if (VIEW_REPORTS_EXPLORER.equals(activeViewName)) {
+            itemId = reportsExplorerPanel.highlightedStockItemId();
+        }
+        openStockQueryOverlayForItem(itemId);
     }
 
     public void openGstTaxAnalysisModal() {
@@ -6867,6 +7267,8 @@ public final class MoneyCraftDesktopFrame {
                 mastersPanel.toggleCoaDetailedExpanded();
             } else if (VIEW_DAY_BOOK.equals(activeViewName)) {
                 dayBookPanel.setDetailedMode(reportDetailedMode);
+            } else if (VIEW_REPORTS_EXPLORER.equals(activeViewName) && reportsExplorerPanel.isInventoryRouteActive()) {
+                reportsExplorerPanel.toggleDetailedMode();
             }
         });
         h.put("context.date", () -> {
@@ -6912,15 +7314,37 @@ public final class MoneyCraftDesktopFrame {
         h.put("voucher.contra", () -> {
             if (VIEW_DAY_BOOK.equals(activeViewName)) {
                 openDayBookVoucherTypeFilterModal();
+            } else if (VIEW_REPORTS_EXPLORER.equals(activeViewName) && reportsExplorerPanel.isInventoryRouteActive()) {
+                reportsExplorerPanel.cycleSwitchGroupOrItem();
             } else {
                 selectVoucherType("Contra");
             }
         });
         h.put("voucher.payment", this::handleF5ShortcutOrPayment);
         h.put("report.refresh", this::handleF5ShortcutOrPayment);
-        h.put("voucher.receipt", () -> selectVoucherType("Receipt"));
-        h.put("voucher.journal", () -> selectVoucherType("Journal"));
-        h.put("voucher.sales", () -> selectVoucherType("Sales"));
+        h.put("voucher.receipt", () -> {
+            if (VIEW_REPORTS_EXPLORER.equals(activeViewName) && reportsExplorerPanel.isInventoryRouteActive()) {
+                reportsExplorerPanel.triggerF6MonthlyOrAgeing();
+            } else {
+                selectVoucherType("Receipt");
+            }
+        });
+        h.put("voucher.journal", () -> {
+            if (VIEW_REPORTS_EXPLORER.equals(activeViewName) && reportsExplorerPanel.isInventoryRouteActive()) {
+                reportsExplorerPanel.toggleShowProfit();
+            } else {
+                selectVoucherType("Journal");
+            }
+        });
+        h.put("voucher.sales", () -> {
+            if (VIEW_REPORTS_EXPLORER.equals(activeViewName)
+                && ("INV_BOOK:SALES_ORDERS".equals(reportsExplorerPanel.currentRoute())
+                    || "INV_BOOK:PURCHASE_ORDERS".equals(reportsExplorerPanel.currentRoute()))) {
+                reportsExplorerPanel.toggleAllOrdersMode();
+            } else {
+                selectVoucherType("Sales");
+            }
+        });
         h.put("voucher.purchase", () -> selectVoucherType("Purchase"));
         h.put("voucher.other", () -> {
             if (VIEW_MASTERS.equals(activeViewName) && "MASTER:COA_TREE".equals(mastersPanel.currentRoute())) {
@@ -6978,14 +7402,33 @@ public final class MoneyCraftDesktopFrame {
                     seed,
                     saved -> voucherLedgerCombo.addOrUpdateAndSelect(saved.toOption())
                 );
+            } else if (VIEW_REPORTS_EXPLORER.equals(activeViewName) && reportsExplorerPanel.isInventoryRouteActive()) {
+                openComparativeColumnModal(false);
             } else {
                 comparativeColumnCount++;
                 statusBannerLabel.setText("Comparative columns: " + comparativeColumnCount);
             }
         });
-        h.put("report.addColumn", () -> {
-            comparativeColumnCount++;
-            statusBannerLabel.setText("Comparative columns: " + comparativeColumnCount);
+        h.put("voucher.stockQuery", this::triggerStockQueryForActiveContext);
+        h.put("voucher.linkOpenOrder", () -> {
+            if (VIEW_VOUCHER_ENTRY.equals(activeViewName)) {
+                openOpenOrderPickerModal();
+            }
+        });
+        h.put("voucher.expandBomPreview", () -> {
+            if (VIEW_VOUCHER_ENTRY.equals(activeViewName)) {
+                executeManufacturingBomPreview();
+            }
+        });
+        h.put("inventory.physicalStockPreview", () -> {
+            if (VIEW_VOUCHER_ENTRY.equals(activeViewName)) {
+                executePhysicalStockPreview();
+            }
+        });
+        h.put("order.preclose", () -> {
+            if (VIEW_REPORTS_EXPLORER.equals(activeViewName)) {
+                reportsExplorerPanel.triggerPrecloseHighlightedOrder();
+            }
         });
         h.put("ledger.select", () -> openLedgerLookupModal(
             selected -> voucherLedgerField.setText(selected),
@@ -7098,10 +7541,21 @@ public final class MoneyCraftDesktopFrame {
         });
 
         // Day Book & Report row actions (Alt+A, Alt+2, Alt+I, Alt+D, Alt+X, Space, Ctrl+Space, Alt+R, Alt+U, Ctrl+U, Shift+Enter, Alt+N, Alt+Q, Ctrl+O, Ctrl+B, Ctrl+J, Ctrl+Alt+M)
-        h.put("daybook.add", () -> dayBookPanel.triggerAddAtHighlighted());
+        h.put("daybook.add", () -> {
+            if (VIEW_REPORTS_EXPLORER.equals(activeViewName) && reportsExplorerPanel.isInventoryRouteActive()) {
+                openComparativeColumnModal(true);
+            } else {
+                dayBookPanel.triggerAddAtHighlighted();
+            }
+        });
         h.put("daybook.duplicate", () -> dayBookPanel.triggerDuplicateHighlighted());
         h.put("daybook.insert", () -> dayBookPanel.triggerInsertAtHighlighted());
         h.put("daybook.delete", () -> {
+            if (VIEW_REPORTS_EXPLORER.equals(activeViewName) && reportsExplorerPanel.isInventoryRouteActive()) {
+                reportsExplorerPanel.deleteLastComparativeColumn();
+                commandRegistry.markMutationCompleted("daybook.delete");
+                return;
+            }
             if (VIEW_MASTERS.equals(activeViewName)) {
                 mastersPanel.requestDeleteSelectedMaster();
                 commandRegistry.markMutationCompleted("daybook.delete");
@@ -7171,11 +7625,15 @@ public final class MoneyCraftDesktopFrame {
         h.put("grid.selectRow", () -> {
             if (VIEW_DAY_BOOK.equals(activeViewName)) {
                 dayBookPanel.toggleSelectHighlightedRow();
+            } else if (VIEW_REPORTS_EXPLORER.equals(activeViewName) && reportsExplorerPanel.isInventoryRouteActive()) {
+                reportsExplorerPanel.toggleSelectHighlightedRow();
             }
         });
         h.put("grid.selectAll", () -> {
             if (VIEW_DAY_BOOK.equals(activeViewName)) {
                 dayBookPanel.toggleSelectAllVisibleRows();
+            } else if (VIEW_REPORTS_EXPLORER.equals(activeViewName) && reportsExplorerPanel.isInventoryRouteActive()) {
+                reportsExplorerPanel.toggleSelectAllVisibleRows();
             }
         });
         h.put("grid.removeLine", () -> {
@@ -7190,16 +7648,22 @@ public final class MoneyCraftDesktopFrame {
             }
             if (VIEW_DAY_BOOK.equals(activeViewName)) {
                 dayBookPanel.hideSelectedOrFocusedRows();
+            } else if (VIEW_REPORTS_EXPLORER.equals(activeViewName) && reportsExplorerPanel.isInventoryRouteActive()) {
+                reportsExplorerPanel.hideSelectedOrFocusedRows();
             }
         });
         h.put("grid.restoreLine", () -> {
             if (VIEW_DAY_BOOK.equals(activeViewName)) {
                 dayBookPanel.restoreLastHiddenBatch();
+            } else if (VIEW_REPORTS_EXPLORER.equals(activeViewName) && reportsExplorerPanel.isInventoryRouteActive()) {
+                reportsExplorerPanel.restoreLastHiddenBatch();
             }
         });
         h.put("grid.restoreAllLines", () -> {
             if (VIEW_DAY_BOOK.equals(activeViewName)) {
                 dayBookPanel.restoreAllHiddenRows();
+            } else if (VIEW_REPORTS_EXPLORER.equals(activeViewName) && reportsExplorerPanel.isInventoryRouteActive()) {
+                reportsExplorerPanel.restoreAllHiddenRows();
             }
         });
         h.put("report.explodeRow", () -> {
@@ -7209,12 +7673,16 @@ public final class MoneyCraftDesktopFrame {
             } else if (VIEW_DAY_BOOK.equals(activeViewName)) {
                 boolean expanded = dayBookPanel.toggleExplodeHighlightedRow();
                 statusBannerLabel.setText(expanded ? "Exploded highlighted row [Shift+Enter]" : "Collapsed highlighted row [Shift+Enter]");
+            } else if (VIEW_REPORTS_EXPLORER.equals(activeViewName) && reportsExplorerPanel.isInventoryRouteActive()) {
+                reportsExplorerPanel.toggleDetailedMode();
             } else {
                 statusBannerLabel.setText("Row exploded [Shift+Enter]");
             }
         });
         h.put("report.autoColumn", () -> {
-            if (VIEW_TRIAL_BALANCE.equals(activeViewName) || VIEW_REPORTS_EXPLORER.equals(activeViewName)) {
+            if (VIEW_REPORTS_EXPLORER.equals(activeViewName) && reportsExplorerPanel.isInventoryRouteActive()) {
+                reportsExplorerPanel.generateAutoValuationColumns();
+            } else if (VIEW_TRIAL_BALANCE.equals(activeViewName) || VIEW_REPORTS_EXPLORER.equals(activeViewName)) {
                 comparativeColumnCount += 4;
                 statusBannerLabel.setText("Auto-Column quarterly comparison added");
             } else {
@@ -7223,7 +7691,13 @@ public final class MoneyCraftDesktopFrame {
                 );
             }
         });
-        h.put("report.basisOfValues", () -> openReportFiltersModal(activeReportFromDate, activeReportToDate, null));
+        h.put("report.basisOfValues", () -> {
+            if (VIEW_REPORTS_EXPLORER.equals(activeViewName) && reportsExplorerPanel.isInventoryRouteActive()) {
+                openInventoryBasisOfValuesModal();
+            } else {
+                openReportFiltersModal(activeReportFromDate, activeReportToDate, null);
+            }
+        });
         h.put("report.exceptions", () -> {
             reportsExplorerPanel.activateRoute("EXCEPTION:NEGATIVE_STOCK", this::loadTrialBalanceFromServerIfConnected);
             showView(VIEW_REPORTS_EXPLORER);
@@ -7303,19 +7777,54 @@ public final class MoneyCraftDesktopFrame {
             Map.of("daybook.filterType", dayBookFilterHandler),
             Map.of("daybook.filterType", () -> VIEW_DAY_BOOK.equals(activeViewName))
         );
-        commandRegistry.bindScopedCommands(
-            reportsExplorerPanel,
-            Map.of(
-                "approval.reject", approvalRejectHandler,
-                "approval.post", approvalPostHandler
-            ),
-            Map.of(
-                "approval.reject", () -> VIEW_REPORTS_EXPLORER.equals(activeViewName)
-                    && "EXCEPTION:APPROVAL_QUEUE".equals(reportsExplorerPanel.currentRoute()),
-                "approval.post", () -> VIEW_REPORTS_EXPLORER.equals(activeViewName)
-                    && "EXCEPTION:APPROVAL_QUEUE".equals(reportsExplorerPanel.currentRoute())
-            )
-        );
+        Map<String, Runnable> reportPanelHandlers = new LinkedHashMap<>();
+        reportPanelHandlers.put("approval.reject", approvalRejectHandler);
+        reportPanelHandlers.put("approval.post", approvalPostHandler);
+        reportPanelHandlers.put("report.addColumn", () -> openComparativeColumnModal(false));
+        reportPanelHandlers.put("report.alterColumn", () -> openComparativeColumnModal(true));
+        reportPanelHandlers.put("report.deleteColumn", () -> reportsExplorerPanel.deleteLastComparativeColumn());
+        reportPanelHandlers.put("report.switchGroup", () -> reportsExplorerPanel.cycleSwitchGroupOrItem());
+        reportPanelHandlers.put("report.toggleItemWise", () -> reportsExplorerPanel.toggleItemWiseMode());
+        reportPanelHandlers.put("report.monthlySummary", () -> reportsExplorerPanel.triggerF6MonthlyOrAgeing());
+        reportPanelHandlers.put("report.toggleProfit", () -> reportsExplorerPanel.toggleShowProfit());
+        reportPanelHandlers.put("order.toggleAllOrders", () -> reportsExplorerPanel.toggleAllOrdersMode());
+        reportPanelHandlers.put("order.preclose", () -> reportsExplorerPanel.triggerPrecloseHighlightedOrder());
+        reportPanelHandlers.put("inventory.stockQuery", () -> reportsExplorerPanel.triggerStockQueryForHighlightedRow());
+        reportPanelHandlers.put("report.drillDown", () -> reportsExplorerPanel.drillIntoSelectedRowVoucher());
+        reportPanelHandlers.put("report.stepUp", () -> reportsExplorerPanel.stepUpDrillDown());
+
+        Map<String, java.util.function.BooleanSupplier> reportPanelPredicates = new LinkedHashMap<>();
+        reportPanelPredicates.put("approval.reject", () -> VIEW_REPORTS_EXPLORER.equals(activeViewName)
+            && "EXCEPTION:APPROVAL_QUEUE".equals(reportsExplorerPanel.currentRoute()));
+        reportPanelPredicates.put("approval.post", () -> VIEW_REPORTS_EXPLORER.equals(activeViewName)
+            && "EXCEPTION:APPROVAL_QUEUE".equals(reportsExplorerPanel.currentRoute()));
+        reportPanelPredicates.put("report.addColumn", () -> VIEW_REPORTS_EXPLORER.equals(activeViewName)
+            && reportsExplorerPanel.isInventoryRouteActive());
+        reportPanelPredicates.put("report.alterColumn", () -> VIEW_REPORTS_EXPLORER.equals(activeViewName)
+            && reportsExplorerPanel.isInventoryRouteActive());
+        reportPanelPredicates.put("report.deleteColumn", () -> VIEW_REPORTS_EXPLORER.equals(activeViewName)
+            && !reportsExplorerPanel.comparativeColumns().isEmpty());
+        reportPanelPredicates.put("report.switchGroup", () -> VIEW_REPORTS_EXPLORER.equals(activeViewName)
+            && reportsExplorerPanel.isInventoryRouteActive());
+        reportPanelPredicates.put("report.toggleItemWise", () -> VIEW_REPORTS_EXPLORER.equals(activeViewName)
+            && reportsExplorerPanel.isInventoryRouteActive());
+        reportPanelPredicates.put("report.monthlySummary", () -> VIEW_REPORTS_EXPLORER.equals(activeViewName)
+            && reportsExplorerPanel.isInventoryRouteActive());
+        reportPanelPredicates.put("report.toggleProfit", () -> VIEW_REPORTS_EXPLORER.equals(activeViewName)
+            && reportsExplorerPanel.isInventoryRouteActive());
+        reportPanelPredicates.put("order.toggleAllOrders", () -> VIEW_REPORTS_EXPLORER.equals(activeViewName)
+            && ("INV_BOOK:SALES_ORDERS".equals(reportsExplorerPanel.currentRoute())
+                || "INV_BOOK:PURCHASE_ORDERS".equals(reportsExplorerPanel.currentRoute())));
+        reportPanelPredicates.put("order.preclose", () -> VIEW_REPORTS_EXPLORER.equals(activeViewName)
+            && ("INV_BOOK:SALES_ORDERS".equals(reportsExplorerPanel.currentRoute())
+                || "INV_BOOK:PURCHASE_ORDERS".equals(reportsExplorerPanel.currentRoute())));
+        reportPanelPredicates.put("inventory.stockQuery", () -> VIEW_REPORTS_EXPLORER.equals(activeViewName)
+            && reportsExplorerPanel.isInventoryRouteActive());
+        reportPanelPredicates.put("report.drillDown", () -> VIEW_REPORTS_EXPLORER.equals(activeViewName));
+        reportPanelPredicates.put("report.stepUp", () -> VIEW_REPORTS_EXPLORER.equals(activeViewName)
+            && reportsExplorerPanel.drillStackDepth() > 0);
+
+        commandRegistry.bindScopedCommands(reportsExplorerPanel, reportPanelHandlers, reportPanelPredicates);
     }
 
     private void seedDefaultMastersAndVoucherLines() {
@@ -7334,10 +7843,15 @@ public final class MoneyCraftDesktopFrame {
         } else if (VIEW_MASTERS.equals(activeViewName)) {
             mastersPanel.loadRouteFromServerOrSeed(mastersPanel.currentRoute());
         } else if (VIEW_REPORTS_EXPLORER.equals(activeViewName)) {
-            reportsExplorerPanel.loadRouteFromServerIfConnected(
-                reportsExplorerPanel.currentRoute(),
-                this::loadTrialBalanceFromServerIfConnected
-            );
+            String activeRoute = reportsExplorerPanel.currentRoute();
+            if ("REPORT:STOCK_SUMMARY".equals(activeRoute) || "INV_BOOK:GROUP_SUMMARY".equals(activeRoute)) {
+                reportsExplorerPanel.toggleItemWiseMode();
+            } else {
+                reportsExplorerPanel.loadRouteFromServerIfConnected(
+                    activeRoute,
+                    this::loadTrialBalanceFromServerIfConnected
+                );
+            }
         } else {
             selectVoucherType("Payment");
         }

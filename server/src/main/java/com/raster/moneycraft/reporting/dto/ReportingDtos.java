@@ -496,6 +496,36 @@ public final class ReportingDtos {
     ) {
     }
 
+    public record StockQueryPendingOrderRowDto(
+        UUID orderVoucherId,
+        UUID orderAllocationId,
+        String orderNo,
+        LocalDate orderDate,
+        LocalDate dueDate,
+        String orderType,
+        UUID partyLedgerId,
+        String partyName,
+        String orderedQty,
+        String pendingQty,
+        String rate,
+        String pendingValue,
+        String status
+    ) {
+    }
+
+    public record StockQueryAlternativeItemDto(
+        UUID stockItemId,
+        String stockItemName,
+        String aliasCode,
+        String partNo,
+        String uomSymbol,
+        String closingQty,
+        String closingRate,
+        String closingValue,
+        String standardSellingPrice
+    ) {
+    }
+
     public record StockQueryReportDto(
         UUID stockItemId,
         String stockItemName,
@@ -534,7 +564,74 @@ public final class ReportingDtos {
         StockQueryLastPartyTxDto lastPurchase,
         StockQueryLastPartyTxDto lastSale,
         List<StockQueryGodownBatchRowDto> godownBatchBreakup,
-        List<StockQueryMovementRowDto> movements
+        List<StockQueryMovementRowDto> movements,
+        String marketValuationMethod,
+        String nrvUnitPrice,
+        LocalDate lastSaleDate,
+        String lastSaleParty,
+        String lastSaleQty,
+        String lastSaleRate,
+        String pendingSalesOrderQty,
+        String pendingPurchaseOrderQty,
+        String availableToPromiseQty,
+        List<StockQueryPendingOrderRowDto> pendingSalesOrders,
+        List<StockQueryPendingOrderRowDto> pendingPurchaseOrders,
+        List<StockQueryAlternativeItemDto> sameCategoryAlternatives,
+        List<StockQueryGodownBatchRowDto> godownBreakup,
+        List<StockQueryGodownBatchRowDto> batchBreakup
     ) {
+        public StockQueryReportDto(
+            UUID stockItemId,
+            String stockItemName,
+            String aliasCode,
+            String partNo,
+            UUID stockGroupId,
+            String stockGroupName,
+            UUID stockCategoryId,
+            String stockCategoryName,
+            String uomSymbol,
+            String costingMethod,
+            String hsnSacCode,
+            String gstRatePct,
+            String standardCost,
+            String standardSellingPrice,
+            LocalDate fromDate,
+            LocalDate toDate,
+            String openingQty,
+            String openingRate,
+            String openingValue,
+            String inwardQty,
+            String inwardValue,
+            String outwardQty,
+            String outwardValue,
+            String closingQty,
+            String closingRate,
+            String closingValue,
+            LocalDate lastPurchaseDate,
+            String lastPurchaseParty,
+            String lastPurchaseQty,
+            String lastPurchaseRate,
+            LocalDate lastSalesDate,
+            String lastSalesParty,
+            String lastSalesQty,
+            String lastSalesRate,
+            StockQueryLastPartyTxDto lastPurchase,
+            StockQueryLastPartyTxDto lastSale,
+            List<StockQueryGodownBatchRowDto> godownBatchBreakup,
+            List<StockQueryMovementRowDto> movements
+        ) {
+            this(
+                stockItemId, stockItemName, aliasCode, partNo, stockGroupId, stockGroupName,
+                stockCategoryId, stockCategoryName, uomSymbol, costingMethod, hsnSacCode, gstRatePct,
+                standardCost, standardSellingPrice, fromDate, toDate, openingQty, openingRate,
+                openingValue, inwardQty, inwardValue, outwardQty, outwardValue, closingQty,
+                closingRate, closingValue, lastPurchaseDate, lastPurchaseParty, lastPurchaseQty,
+                lastPurchaseRate, lastSalesDate, lastSalesParty, lastSalesQty, lastSalesRate,
+                lastPurchase, lastSale, godownBatchBreakup, movements,
+                "AVG_PRICE", null, lastSalesDate, lastSalesParty, lastSalesQty, lastSalesRate,
+                "0", "0", closingQty, List.of(), List.of(), List.of(),
+                godownBatchBreakup, godownBatchBreakup
+            );
+        }
     }
 }

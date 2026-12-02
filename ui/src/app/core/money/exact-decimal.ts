@@ -343,6 +343,24 @@ export class ExactDecimal {
     return `${isNeg ? '-' : ''}${intPart}.${fracPart}`;
   }
 
+  /**
+   * Canonical ASCII JSON wire representation with insignificant fractional trailing zeroes removed
+   * (`"5.000000"` => `"5"`, `"0.000000"` => `"0"`, `"2.500"` => `"2.5"`, `"-100.00"` => `"-100"`).
+   */
+  toStrippedWireString(scale?: number): string {
+    const wire = this.toWireString(scale);
+    const dotIdx = wire.indexOf('.');
+    if (dotIdx === -1) {
+      return wire;
+    }
+    let end = wire.length;
+    while (end > dotIdx + 1 && wire.charCodeAt(end - 1) === 48) {
+      end -= 1;
+    }
+    const stripped = end === dotIdx + 1 ? wire.slice(0, dotIdx) : wire.slice(0, end);
+    return stripped === '-0' ? '0' : stripped;
+  }
+
   toString(): string {
     return this.toWireString();
   }

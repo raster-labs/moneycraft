@@ -12,7 +12,18 @@ export type VoucherPersistedView =
   | 'SINGLE_ENTRY'
   | 'AS_VOUCHER'
   | 'ACCOUNTING_INVOICE'
-  | 'ITEM_INVOICE';
+  | 'ITEM_INVOICE'
+  | 'STOCK_JOURNAL'
+  | 'MANUFACTURING_JOURNAL';
+
+export interface ManufacturingAdditionalCostDto {
+  readonly ledgerId?: string | null;
+  readonly ledgerName?: string | null;
+  readonly description?: string | null;
+  readonly calculationBasis?: 'PERCENTAGE' | 'FIXED_AMOUNT' | string | null;
+  readonly rateOrAmount?: string | null;
+  readonly amount: string;
+}
 
 export type VoucherPostingNature =
   | 'NORMAL'
@@ -108,6 +119,7 @@ export interface VoucherBatchAllocationDto {
 }
 
 export interface VoucherInventoryLineDto {
+  readonly id?: string | null;
   readonly lineNo: number;
   readonly accountingLedgerId?: string | null;
   readonly stockItemId: string;
@@ -125,6 +137,12 @@ export interface VoucherInventoryLineDto {
   readonly orderRefNo?: string | null;
   readonly trackingNo?: string | null;
   readonly linkedInwardAllocationId?: string | null;
+  readonly allowExpiredBatch?: boolean | null;
+  readonly dueOnDate?: string | null;
+  readonly allowOverFulfillment?: boolean | null;
+  readonly physicalCountedQty?: string | null;
+  readonly bookQtyBefore?: string | null;
+  readonly varianceQty?: string | null;
   readonly batchAllocations?: readonly VoucherBatchAllocationDto[];
 }
 
@@ -134,6 +152,7 @@ export interface VoucherInventoryItemHookDto {
   readonly stockItemId: string | null;
   readonly stockItemName: string;
   readonly godownId?: string | null;
+  readonly godownName?: string | null;
   readonly batchNo?: string | null;
   readonly quantity: string;
   readonly actualQty?: string;
@@ -151,6 +170,17 @@ export interface VoucherInventoryItemHookDto {
   readonly declaredMrp?: string | null;
   readonly orderRefNo?: string | null;
   readonly trackingNo?: string | null;
+  readonly dueOnDate?: string | null;
+  readonly linkedInwardAllocationId?: string | null;
+  readonly allowOverFulfillment?: boolean | null;
+  readonly physicalCountedQty?: string | null;
+  readonly bookQtyBefore?: string | null;
+  readonly varianceQty?: string | null;
+  readonly adjustmentDirection?: 'INWARD' | 'OUTWARD' | 'NONE';
+  readonly valuationRate?: string | null;
+  readonly varianceValue?: string | null;
+  readonly componentType?: 'RAW_MATERIAL' | 'CO_PRODUCT' | 'BY_PRODUCT' | 'SCRAP' | 'COMPONENT';
+  readonly costAllocationPct?: string | null;
   readonly movementDirection?: 'INWARD' | 'OUTWARD';
   readonly rate: string;
   readonly discountPct?: string | null;
@@ -213,6 +243,8 @@ export interface UpsertVoucherRequest {
   readonly inventoryLines?: readonly VoucherInventoryLineDto[];
   readonly isPostDated?: boolean;
   readonly overrideCreditLimit?: boolean;
+  readonly bomId?: string | null;
+  readonly manufacturingAdditionalCosts?: readonly ManufacturingAdditionalCostDto[];
 }
 
 export interface VoucherDetailDto {
@@ -251,6 +283,8 @@ export interface VoucherDetailDto {
   readonly totalCredit: string;
   readonly lines: readonly VoucherLineResponse[];
   readonly inventoryLines?: readonly VoucherInventoryLineDto[];
+  readonly bomId?: string | null;
+  readonly manufacturingAdditionalCosts?: readonly ManufacturingAdditionalCostDto[];
   readonly createdBy?: string | null;
   readonly createdByName?: string | null;
   readonly approvedBy?: string | null;
@@ -529,8 +563,8 @@ export const PREDEFINED_24_VOUCHER_SPECS: readonly PredefinedVoucherSpec[] = [
     abbreviation: 'StkJrnl',
     category: 'STOCK_JOURNAL',
     shortcutKey: 'Alt+F7',
-    defaultPersistedView: 'ITEM_INVOICE',
-    allowedViews: ['ITEM_INVOICE'],
+    defaultPersistedView: 'STOCK_JOURNAL',
+    allowedViews: ['STOCK_JOURNAL', 'MANUFACTURING_JOURNAL', 'ITEM_INVOICE'],
     defaultPostingNature: 'NORMAL',
     defaultFirstSide: 'DR',
   },

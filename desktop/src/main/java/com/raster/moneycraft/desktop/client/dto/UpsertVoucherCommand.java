@@ -42,12 +42,62 @@ public record UpsertVoucherCommand(
     List<VoucherLineCommand> lines,
     List<VoucherInventoryLineDto> inventoryLines,
     Boolean isPostDated,
-    Boolean overrideCreditLimit
+    Boolean overrideCreditLimit,
+    UUID bomId,
+    List<SupplyChainDtos.ManufacturingAdditionalCostDto> manufacturingAdditionalCosts
 ) {
     public UpsertVoucherCommand {
         Objects.requireNonNull(voucherDate, "voucherDate must not be null");
         lines = lines == null ? List.of() : List.copyOf(lines);
         inventoryLines = inventoryLines == null ? List.of() : List.copyOf(inventoryLines);
+        manufacturingAdditionalCosts = manufacturingAdditionalCosts == null
+            ? List.of()
+            : List.copyOf(manufacturingAdditionalCosts);
+    }
+
+    /**
+     * Backward-compatible 30-argument constructor preserved for Wave 3 callers and tests.
+     */
+    public UpsertVoucherCommand(
+        UUID voucherTypeId,
+        String voucherTypeName,
+        UUID voucherClassId,
+        String voucherNumber,
+        LocalDate voucherDate,
+        LocalDate effectiveDate,
+        LocalDate reversingApplicableUpto,
+        String persistedView,
+        String postingNature,
+        String action,
+        String supplierInvoiceNo,
+        LocalDate supplierInvoiceDate,
+        UUID partyLedgerId,
+        UUID accountingLedgerId,
+        String placeOfSupplyState,
+        UUID companyGstinId,
+        String partyGstin,
+        String partyMailingName,
+        String partyStateCode,
+        Boolean isReverseCharge,
+        String exportType,
+        String currencyCode,
+        BigDecimal exchangeRate,
+        String narration,
+        String sourceGuid,
+        Long versionNo,
+        List<VoucherLineCommand> lines,
+        List<VoucherInventoryLineDto> inventoryLines,
+        Boolean isPostDated,
+        Boolean overrideCreditLimit
+    ) {
+        this(
+            voucherTypeId, voucherTypeName, voucherClassId, voucherNumber, voucherDate,
+            effectiveDate, reversingApplicableUpto, persistedView, postingNature, action,
+            supplierInvoiceNo, supplierInvoiceDate, partyLedgerId, accountingLedgerId,
+            placeOfSupplyState, companyGstinId, partyGstin, partyMailingName, partyStateCode,
+            isReverseCharge, exportType, currencyCode, exchangeRate, narration, sourceGuid,
+            versionNo, lines, inventoryLines, isPostDated, overrideCreditLimit, null, List.of()
+        );
     }
 
     /**

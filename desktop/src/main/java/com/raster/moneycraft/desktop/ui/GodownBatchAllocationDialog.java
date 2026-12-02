@@ -52,6 +52,7 @@ public final class GodownBatchAllocationDialog extends JPanel {
 
     private final List<MasterDtos.GodownDto> godowns = new ArrayList<>();
     private final Map<String, UUID> godownIdByName = new LinkedHashMap<>();
+    private final Map<String, MasterDtos.GodownDto> allGodownsByNameLower = new LinkedHashMap<>();
     private final List<StockBatchDto> availableBatches = new ArrayList<>();
 
     private final JLabel headerSummaryLabel;
@@ -89,6 +90,12 @@ public final class GodownBatchAllocationDialog extends JPanel {
 
         if (godowns != null) {
             for (MasterDtos.GodownDto g : godowns) {
+                if (g.name() != null) {
+                    allGodownsByNameLower.put(g.name().trim().toLowerCase(java.util.Locale.ROOT), g);
+                }
+                if (!g.allowStorageOfMaterials()) {
+                    continue;
+                }
                 this.godowns.add(g);
                 if (g.name() != null && g.id() != null) {
                     godownIdByName.put(g.name(), g.id());
@@ -227,6 +234,10 @@ public final class GodownBatchAllocationDialog extends JPanel {
         return List.copyOf(availableBatches);
     }
 
+    public List<MasterDtos.GodownDto> storageGodowns() {
+        return List.copyOf(godowns);
+    }
+
     public void applyBatchToRow(int rowIndex, StockBatchDto batch) {
         if (batch == null) {
             return;
@@ -352,6 +363,13 @@ public final class GodownBatchAllocationDialog extends JPanel {
 
         for (int r = 0; r < tableModel.getRowCount(); r++) {
             String godownName = String.valueOf(tableModel.getValueAt(r, 0)).trim();
+            MasterDtos.GodownDto matchedAny = allGodownsByNameLower.get(godownName.toLowerCase(java.util.Locale.ROOT));
+            if (matchedAny != null && !matchedAny.allowStorageOfMaterials()) {
+                errorLabel.setText(
+                    "Row " + (r + 1) + ": Godown '" + godownName + "' does not allow storage of materials."
+                );
+                return null;
+            }
             UUID godownId = godownIdByName.get(godownName);
             if (godownId == null && !godowns.isEmpty()) {
                 godownId = godowns.get(0).id();

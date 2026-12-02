@@ -356,14 +356,17 @@ public final class MastersWorkbenchPanel extends JPanel {
     private final JTextField stockItemConvNumField = new JTextField(6);
     private final JTextField stockItemConvDenField = new JTextField(6);
     private final JComboBox<String> stockItemCostingCombo = new JComboBox<>(new String[]{
-        "AVG_COST", "FIFO", "FIFO_PERPETUAL", "LIFO_ANNUAL", "LIFO_PERPETUAL",
+        "AVG_COST", "AVG_COST_MONTHLY", "FIFO", "FIFO_ANNUAL", "FIFO_PERPETUAL",
+        "LIFO", "LIFO_ANNUAL", "LIFO_PERPETUAL",
         "LAST_PURCHASE_COST", "STD_COST", "AT_ZERO_COST"
     });
     private final JComboBox<String> stockItemMarketValCombo = new JComboBox<>(new String[]{
-        "AVG_PRICE", "LAST_SALE_PRICE", "STD_PRICE", "AT_ZERO_PRICE"
+        "AVG_PRICE", "LAST_SALE_PRICE", "STD_PRICE", "STD_SELLING_PRICE",
+        "AT_ZERO_PRICE", "LOWER_OF_COST_OR_NRV", "MARK_TO_MARKET", "NONE"
     });
     private final JTextField stockItemStdCostField = new JTextField(8);
     private final JTextField stockItemStdPriceField = new JTextField(8);
+    private final JTextField stockItemNrvUnitPriceField = new JTextField(8);
     private final JCheckBox stockItemBatchesBox = new JCheckBox("Maintain Batches");
     private final JCheckBox stockItemMfgDateBox = new JCheckBox("Track Mfg Date");
     private final JCheckBox stockItemExpiryBox = new JCheckBox("Use Expiry Dates");
@@ -850,6 +853,7 @@ public final class MastersWorkbenchPanel extends JPanel {
         stockItemOpenQtyField.setFont(theme.amountFont(12));
         stockItemOpenRateField.setFont(theme.amountFont(12));
         stockItemOpenValueField.setFont(theme.amountFont(12));
+        stockItemNrvUnitPriceField.setFont(theme.amountFont(12));
         MasterFormHelpers.addPair(si, 0, 0, "Stock Item Name*:", stockItemNameField);
         MasterFormHelpers.addPair(si, 0, 1, "Part No / Alias:", MasterFormHelpers.rowFlow(stockItemPartNoField, stockItemAliasField));
         MasterFormHelpers.addPair(si, 0, 2, "Description:", stockItemDescField);
@@ -875,8 +879,8 @@ public final class MastersWorkbenchPanel extends JPanel {
         MasterFormHelpers.addPair(si, 4, 0, "Batch Tracking:", MasterFormHelpers.rowFlow(
             stockItemBatchesBox, stockItemMfgDateBox, stockItemExpiryBox
         ));
-        MasterFormHelpers.addPair(si, 4, 1, "Std Cost / Std Price:", MasterFormHelpers.rowFlow(
-            stockItemStdCostField, stockItemStdPriceField
+        MasterFormHelpers.addPair(si, 4, 1, "Std Cost / Std Price / NRV:", MasterFormHelpers.rowFlow(
+            stockItemStdCostField, stockItemStdPriceField, stockItemNrvUnitPriceField
         ));
         MasterFormHelpers.addPair(si, 4, 2, "Opening Godown:", stockItemOpenGodownCombo);
         MasterFormHelpers.addPair(si, 5, 0, "Open Qty / Rate / Value:", MasterFormHelpers.rowFlow(
@@ -1105,6 +1109,7 @@ public final class MastersWorkbenchPanel extends JPanel {
             stockGroupNameField, stockGroupAliasField, stockGroupHsnField, stockGroupGstRateField, stockGroupCessRateField,
             stockCatNameField, stockCatAliasField,
             stockItemNameField, stockItemAliasField, stockItemPartNoField, stockItemDescField,
+            stockItemStdCostField, stockItemStdPriceField, stockItemNrvUnitPriceField,
             stockItemHsnField, stockItemGstRateField, stockItemMrpField,
             priceListLevelField, priceListEffFromField, bomNameField, bomOutputQtyField,
             gstRegNameField, gstRegEffFromField, gstRegEffToField, gstRegEwbThreshField,
@@ -1620,6 +1625,7 @@ public final class MastersWorkbenchPanel extends JPanel {
                     stockItemMarketValCombo.setSelectedItem("AVG_PRICE");
                     stockItemStdCostField.setText("");
                     stockItemStdPriceField.setText("");
+                    stockItemNrvUnitPriceField.setText("");
                     stockItemBatchesBox.setSelected(false);
                     stockItemMfgDateBox.setSelected(false);
                     stockItemExpiryBox.setSelected(false);
@@ -2012,14 +2018,17 @@ public final class MastersWorkbenchPanel extends JPanel {
                 }
                 stockItemConvNumField.setText(MasterFormHelpers.optionalDecimalText(si.conversionNumerator()));
                 stockItemConvDenField.setText(MasterFormHelpers.optionalDecimalText(si.conversionDenominator()));
-                if (si.costingMethod() != null) {
+                if (si.costingMethod() != null && !si.costingMethod().isBlank()) {
+                    ensureComboItem(stockItemCostingCombo, si.costingMethod());
                     stockItemCostingCombo.setSelectedItem(si.costingMethod());
                 }
-                if (si.marketValuationMethod() != null) {
+                if (si.marketValuationMethod() != null && !si.marketValuationMethod().isBlank()) {
+                    ensureComboItem(stockItemMarketValCombo, si.marketValuationMethod());
                     stockItemMarketValCombo.setSelectedItem(si.marketValuationMethod());
                 }
                 stockItemStdCostField.setText(MasterFormHelpers.optionalDecimalText(si.standardCost()));
                 stockItemStdPriceField.setText(MasterFormHelpers.optionalDecimalText(si.standardSellingPrice()));
+                stockItemNrvUnitPriceField.setText(MasterFormHelpers.optionalDecimalText(si.nrvUnitPrice()));
                 stockItemBatchesBox.setSelected(si.maintainInBatches());
                 stockItemMfgDateBox.setSelected(si.trackDateOfMfg());
                 stockItemExpiryBox.setSelected(si.useExpiryDates());
@@ -2676,6 +2685,16 @@ public final class MastersWorkbenchPanel extends JPanel {
                 if (stockItemTobaccoMrpBox.isSelected() && (mrp == null || mrp.signum() <= 0)) {
                     throw new IllegalArgumentException("Tobacco Deemed MRP items require MRP / Unit > 0.");
                 }
+                BigDecimal nrvUnitPrice = MasterFormHelpers.parseDecimalStrict(
+                    stockItemNrvUnitPriceField.getText(), null, "NRV Unit Price"
+                );
+                if (nrvUnitPrice != null && nrvUnitPrice.signum() < 0) {
+                    throw new IllegalArgumentException("NRV Unit Price cannot be negative.");
+                }
+                MasterDtos.StockItemDto origItem = isAlter && selectedRecord != null
+                    && selectedRecord.dto() instanceof MasterDtos.StockItemDto siDto
+                    ? siDto
+                    : null;
                 MasterDtos.UpsertStockItemCommand cmd = new MasterDtos.UpsertStockItemCommand(
                     name,
                     MasterFormHelpers.blankToNull(stockItemAliasField.getText()),
@@ -2706,13 +2725,14 @@ public final class MastersWorkbenchPanel extends JPanel {
                     MasterFormHelpers.blankToNull(stockItemHsnField.getText()),
                     MasterFormHelpers.parseDecimalStrict(stockItemGstRateField.getText(), null, "GST Rate %"),
                     MasterFormHelpers.parseDecimalStrict(stockItemCessRateField.getText(), null, "Cess Rate %"),
-                    null,
+                    origItem != null ? origItem.cessPerUnit() : null,
                     stockItemTobaccoMrpBox.isSelected(),
                     mrp,
-                    null,
-                    null,
+                    origItem != null ? origItem.defaultSalesLedgerId() : null,
+                    origItem != null ? origItem.defaultPurchaseLedgerId() : null,
                     Boolean.TRUE,
-                    versionNo
+                    versionNo,
+                    nrvUnitPrice
                 );
                 yield isAlter
                     ? api.updateStockItem(companyId, targetId, cmd, ifMatch, intentionId)
@@ -4471,6 +4491,14 @@ public final class MastersWorkbenchPanel extends JPanel {
 
     public JComboBox<String> stockItemCostingCombo() {
         return stockItemCostingCombo;
+    }
+
+    public JComboBox<String> stockItemMarketValCombo() {
+        return stockItemMarketValCombo;
+    }
+
+    public JTextField stockItemNrvUnitPriceField() {
+        return stockItemNrvUnitPriceField;
     }
 
     public JTextField stockItemHsnField() {

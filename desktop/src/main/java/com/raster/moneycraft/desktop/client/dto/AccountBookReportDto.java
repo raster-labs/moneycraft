@@ -1,5 +1,6 @@
 package com.raster.moneycraft.desktop.client.dto;
 
+import com.fasterxml.jackson.annotation.JsonIgnoreProperties;
 import java.math.BigDecimal;
 import java.time.LocalDate;
 import java.util.List;
@@ -10,6 +11,7 @@ import java.util.UUID;
  * Client DTOs for Level 2/3 Account Books, Exception Reports, Statistics, Stock Query,
  * and Voucher Keyboard Navigation responses (Wave W2B).
  */
+@JsonIgnoreProperties(ignoreUnknown = true)
 public record AccountBookReportDto(
     String bookType,
     String title,
@@ -73,6 +75,7 @@ public record AccountBookReportDto(
         }
     }
 
+    @JsonIgnoreProperties(ignoreUnknown = true)
     public record StockQueryReportDto(
         UUID stockItemId,
         String stockItemName,

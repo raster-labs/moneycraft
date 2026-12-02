@@ -415,12 +415,12 @@ class Wave3InventoryBridgeParityUnitTest {
             ArgumentMatchers.anyMap()
         )).thenAnswer(inv -> inv.getArgument(0));
         Mockito.when(valuation.findMainLocationGodownId(companyId)).thenReturn(godownId);
-        Mockito.when(jdbc.queryForObject(
+        Mockito.when(jdbc.query(
             ArgumentMatchers.contains("FROM mc_godown"),
-            ArgumentMatchers.eq(Long.class),
+            ArgumentMatchers.<RowMapper<Boolean>>any(),
             ArgumentMatchers.eq(companyId),
             ArgumentMatchers.eq(godownId)
-        )).thenReturn(1L);
+        )).thenReturn(List.of(Boolean.TRUE));
     }
 
     private static VoucherInventoryBridge.InventoryPrepareCommand prepareCmd(

@@ -2117,6 +2117,7 @@ export class SecondaryMasterModalComponent {
             marketValuationMethod: orig?.marketValuationMethod ?? ('AVG_PRICE' as const),
             standardCost: orig?.standardCost ?? null,
             standardSellingPrice: orig?.standardSellingPrice ?? null,
+            nrvUnitPrice: orig?.nrvUnitPrice ?? null,
             gstApplicability:
               this.stockItemGstRate.trim()
                 ? ('APPLICABLE' as const)

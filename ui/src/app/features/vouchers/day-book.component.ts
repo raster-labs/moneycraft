@@ -1078,6 +1078,7 @@ export class DayBookComponent implements OnInit {
   readonly embeddedOverlay = input<boolean>(false);
   readonly initialLedgerId = input<string | null>(null);
   readonly initialLedgerName = input<string | null>(null);
+  readonly initialCategory = input<string | null>(null);
 
   readonly companyContext = inject(CompanyContextStore);
   private readonly voucherService = inject(VoucherService);
@@ -1369,6 +1370,21 @@ export class DayBookComponent implements OnInit {
     if (queryLedgerId) {
       this.filterLedgerId.set(queryLedgerId);
       this.activeLedgerLabel.set(queryLedgerName ?? queryLedgerId);
+    }
+
+    const rawCategory = (
+      this.initialCategory() ??
+      this.route?.snapshot.queryParamMap.get('category') ??
+      ''
+    )
+      .trim()
+      .toUpperCase();
+    if (rawCategory) {
+      const matchedSpec = PREDEFINED_24_VOUCHER_SPECS.find((s) => s.category === rawCategory);
+      if (matchedSpec) {
+        this.filterVoucherCategory.set(matchedSpec.category);
+        this.activeTypeLabel.set(matchedSpec.name);
+      }
     }
 
     const cid = this.companyContext.activeCompany()?.id ?? null;

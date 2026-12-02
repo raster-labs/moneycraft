@@ -18,6 +18,7 @@ import com.raster.moneycraft.desktop.client.dto.OpenBillDto;
 import com.raster.moneycraft.desktop.client.dto.ProfitAndLossReportDto;
 import com.raster.moneycraft.desktop.client.dto.RejectVoucherCommand;
 import com.raster.moneycraft.desktop.client.dto.StockBatchDto;
+import com.raster.moneycraft.desktop.client.dto.SupplyChainDtos;
 import com.raster.moneycraft.desktop.client.dto.SystemStatusDto;
 import com.raster.moneycraft.desktop.client.dto.TrialBalanceReportDto;
 import com.raster.moneycraft.desktop.client.dto.UnusedVoucherNumberDto;
@@ -780,6 +781,31 @@ public final class DesktopApiClient implements AutoCloseable {
     }
 
     public CompletableFuture<AccountBookReportDto.StockQueryReportDto> getStockQueryReport(
+        UUID companyId,
+        UUID stockItemId,
+        LocalDate fromDate,
+        LocalDate toDate
+    ) {
+        Objects.requireNonNull(companyId, "companyId must not be null");
+        Map<String, String> params = new LinkedHashMap<>();
+        if (stockItemId != null) {
+            params.put("stockItemId", stockItemId.toString());
+        }
+        if (fromDate != null) {
+            params.put("fromDate", fromDate.toString());
+        }
+        if (toDate != null) {
+            params.put("toDate", toDate.toString());
+        }
+        return sendGetJson(
+            buildPathWithQuery("/api/v1/companies/" + companyId + "/reports/stock-query", params),
+            true,
+            new TypeReference<>() {
+            }
+        );
+    }
+
+    public CompletableFuture<SupplyChainDtos.StockQuery360ReportDto> getStockQueryTyped(
         UUID companyId,
         UUID stockItemId,
         LocalDate fromDate,
@@ -2545,6 +2571,78 @@ public final class DesktopApiClient implements AutoCloseable {
         );
     }
 
+    public CompletableFuture<List<SupplyChainDtos.OpenOrderLineDto>> listOpenOrdersTyped(
+        UUID companyId,
+        String orderType,
+        UUID partyLedgerId,
+        String statusFilter,
+        UUID stockGroupId,
+        UUID stockItemId,
+        LocalDate asOfDate
+    ) {
+        Objects.requireNonNull(companyId, "companyId must not be null");
+        Map<String, String> params = new LinkedHashMap<>();
+        if (orderType != null && !orderType.isBlank()) {
+            params.put("orderType", orderType.trim());
+        }
+        if (partyLedgerId != null) {
+            params.put("partyLedgerId", partyLedgerId.toString());
+        }
+        if (statusFilter != null && !statusFilter.isBlank()) {
+            params.put("statusFilter", statusFilter.trim());
+        }
+        if (stockGroupId != null) {
+            params.put("stockGroupId", stockGroupId.toString());
+        }
+        if (stockItemId != null) {
+            params.put("stockItemId", stockItemId.toString());
+        }
+        if (asOfDate != null) {
+            params.put("asOfDate", asOfDate.toString());
+        }
+        return sendGetJson(
+            buildPathWithQuery("/api/v1/companies/" + companyId + "/orders/open", params),
+            true,
+            new TypeReference<>() {
+            }
+        );
+    }
+
+    public CompletableFuture<VersionedResponse<SupplyChainDtos.OpenOrderLineDto>> precloseOrder(
+        UUID companyId,
+        UUID orderAllocationId,
+        SupplyChainDtos.PrecloseOrderRequest request,
+        String ifMatchEtag,
+        UUID intentionId
+    ) {
+        Objects.requireNonNull(companyId, "companyId must not be null");
+        Objects.requireNonNull(orderAllocationId, "orderAllocationId must not be null");
+        Objects.requireNonNull(request, "request must not be null");
+        UUID resolved = intentionId == null ? UUID.randomUUID() : intentionId;
+        String key = canonicalizer.deriveIdempotencyKey("order.preclose", resolved, request);
+        return sendMutationJson(
+            resolved, "order.preclose", "POST",
+            "/api/v1/companies/" + companyId + "/orders/" + orderAllocationId + "/preclose",
+            request, key, ifMatchEtag, SupplyChainDtos.OpenOrderLineDto.class
+        );
+    }
+
+    public CompletableFuture<VersionedResponse<SupplyChainDtos.PhysicalStockPreviewResponse>> previewPhysicalStock(
+        UUID companyId,
+        SupplyChainDtos.PhysicalStockPreviewRequest request,
+        UUID intentionId
+    ) {
+        Objects.requireNonNull(companyId, "companyId must not be null");
+        Objects.requireNonNull(request, "request must not be null");
+        UUID resolved = intentionId == null ? UUID.randomUUID() : intentionId;
+        String key = canonicalizer.deriveIdempotencyKey("voucher.physicalStockPreview", resolved, request);
+        return sendMutationJson(
+            resolved, "voucher.physicalStockPreview", "POST",
+            "/api/v1/companies/" + companyId + "/vouchers/physical-stock-preview",
+            request, key, null, SupplyChainDtos.PhysicalStockPreviewResponse.class
+        );
+    }
+
     public CompletableFuture<VersionedResponse<JsonNode>> previewManufacturingBom(
         UUID companyId,
         Map<String, Object> command,
@@ -2558,6 +2656,22 @@ public final class DesktopApiClient implements AutoCloseable {
             resolved, "voucher.mfgPreview", "POST",
             "/api/v1/companies/" + companyId + "/vouchers/manufacturing-preview",
             command, key, null, JsonNode.class
+        );
+    }
+
+    public CompletableFuture<VersionedResponse<SupplyChainDtos.ManufacturingPreviewResponse>> previewManufacturingBomTyped(
+        UUID companyId,
+        SupplyChainDtos.ManufacturingPreviewRequest request,
+        UUID intentionId
+    ) {
+        Objects.requireNonNull(companyId, "companyId must not be null");
+        Objects.requireNonNull(request, "request must not be null");
+        UUID resolved = intentionId == null ? UUID.randomUUID() : intentionId;
+        String key = canonicalizer.deriveIdempotencyKey("voucher.mfgPreview", resolved, request);
+        return sendMutationJson(
+            resolved, "voucher.mfgPreview", "POST",
+            "/api/v1/companies/" + companyId + "/vouchers/manufacturing-preview",
+            request, key, null, SupplyChainDtos.ManufacturingPreviewResponse.class
         );
     }
 
@@ -2865,6 +2979,282 @@ public final class DesktopApiClient implements AutoCloseable {
         }
         return sendGetJson(
             buildPathWithQuery("/api/v1/companies/" + companyId + "/reports/batch-ageing", params),
+            true,
+            new TypeReference<>() {
+            }
+        );
+    }
+
+    // -------------------------------------------------------------------------
+    // Wave 4 Strongly-Typed Inventory Books & Statements Endpoints (GAP-W4-SWG-006)
+    // -------------------------------------------------------------------------
+
+    public CompletableFuture<SupplyChainDtos.StockSummaryReportDto> getStockSummaryTyped(
+        UUID companyId,
+        LocalDate fromDate,
+        LocalDate toDate,
+        UUID stockGroupId,
+        String valuationMethodOverride,
+        boolean includeOptional,
+        boolean includeZero,
+        boolean showProfit,
+        String groupBy
+    ) {
+        Objects.requireNonNull(companyId, "companyId must not be null");
+        Map<String, String> params = new LinkedHashMap<>();
+        if (fromDate != null) {
+            params.put("fromDate", fromDate.toString());
+        }
+        if (toDate != null) {
+            params.put("toDate", toDate.toString());
+        }
+        if (stockGroupId != null) {
+            params.put("stockGroupId", stockGroupId.toString());
+        }
+        if (valuationMethodOverride != null && !valuationMethodOverride.isBlank()) {
+            params.put("valuationMethodOverride", valuationMethodOverride.trim());
+        }
+        params.put("includeOptional", Boolean.toString(includeOptional));
+        params.put("includeZero", Boolean.toString(includeZero));
+        params.put("showProfit", Boolean.toString(showProfit));
+        if (groupBy != null && !groupBy.isBlank()) {
+            params.put("groupBy", groupBy.trim());
+        }
+        return sendGetJson(
+            buildPathWithQuery("/api/v1/companies/" + companyId + "/reports/stock-summary", params),
+            true,
+            new TypeReference<>() {
+            }
+        );
+    }
+
+    public CompletableFuture<SupplyChainDtos.StockItemMonthlyReportDto> getStockItemMonthly(
+        UUID companyId,
+        UUID stockItemId,
+        LocalDate fromDate,
+        LocalDate toDate,
+        UUID godownId,
+        String valuationMethod,
+        boolean includeOptional
+    ) {
+        Objects.requireNonNull(companyId, "companyId must not be null");
+        Objects.requireNonNull(stockItemId, "stockItemId must not be null");
+        Map<String, String> params = new LinkedHashMap<>();
+        params.put("stockItemId", stockItemId.toString());
+        if (fromDate != null) {
+            params.put("fromDate", fromDate.toString());
+        }
+        if (toDate != null) {
+            params.put("toDate", toDate.toString());
+        }
+        if (godownId != null) {
+            params.put("godownId", godownId.toString());
+        }
+        if (valuationMethod != null && !valuationMethod.isBlank()) {
+            params.put("valuationMethod", valuationMethod.trim());
+        }
+        params.put("includeOptional", Boolean.toString(includeOptional));
+        return sendGetJson(
+            buildPathWithQuery("/api/v1/companies/" + companyId + "/reports/stock-item-monthly", params),
+            true,
+            new TypeReference<>() {
+            }
+        );
+    }
+
+    public CompletableFuture<SupplyChainDtos.GodownSummaryReportDto> getGodownSummaryTyped(
+        UUID companyId,
+        UUID godownId,
+        LocalDate fromDate,
+        LocalDate asOfDate
+    ) {
+        Objects.requireNonNull(companyId, "companyId must not be null");
+        Map<String, String> params = new LinkedHashMap<>();
+        if (godownId != null) {
+            params.put("godownId", godownId.toString());
+        }
+        if (fromDate != null) {
+            params.put("fromDate", fromDate.toString());
+        }
+        if (asOfDate != null) {
+            params.put("asOfDate", asOfDate.toString());
+        }
+        return sendGetJson(
+            buildPathWithQuery("/api/v1/companies/" + companyId + "/reports/godown-summary", params),
+            true,
+            new TypeReference<>() {
+            }
+        );
+    }
+
+    public CompletableFuture<SupplyChainDtos.MovementAnalysisReportDto> getMovementAnalysisTyped(
+        UUID companyId,
+        String groupBy,
+        UUID stockItemId,
+        UUID stockGroupId,
+        UUID partyLedgerId,
+        LocalDate fromDate,
+        LocalDate toDate
+    ) {
+        Objects.requireNonNull(companyId, "companyId must not be null");
+        Map<String, String> params = new LinkedHashMap<>();
+        if (groupBy != null && !groupBy.isBlank()) {
+            params.put("groupBy", groupBy.trim());
+        }
+        if (stockItemId != null) {
+            params.put("stockItemId", stockItemId.toString());
+        }
+        if (stockGroupId != null) {
+            params.put("stockGroupId", stockGroupId.toString());
+        }
+        if (partyLedgerId != null) {
+            params.put("partyLedgerId", partyLedgerId.toString());
+        }
+        if (fromDate != null) {
+            params.put("fromDate", fromDate.toString());
+        }
+        if (toDate != null) {
+            params.put("toDate", toDate.toString());
+        }
+        return sendGetJson(
+            buildPathWithQuery("/api/v1/companies/" + companyId + "/reports/movement-analysis", params),
+            true,
+            new TypeReference<>() {
+            }
+        );
+    }
+
+    public CompletableFuture<SupplyChainDtos.BatchAgeingReportDto> getBatchAgeingTyped(
+        UUID companyId,
+        UUID stockItemId,
+        LocalDate asOfDate,
+        Integer expiryThresholdDays
+    ) {
+        Objects.requireNonNull(companyId, "companyId must not be null");
+        Map<String, String> params = new LinkedHashMap<>();
+        if (stockItemId != null) {
+            params.put("stockItemId", stockItemId.toString());
+        }
+        if (asOfDate != null) {
+            params.put("asOfDate", asOfDate.toString());
+        }
+        if (expiryThresholdDays != null) {
+            params.put("expiryThresholdDays", expiryThresholdDays.toString());
+        }
+        return sendGetJson(
+            buildPathWithQuery("/api/v1/companies/" + companyId + "/reports/batch-ageing", params),
+            true,
+            new TypeReference<>() {
+            }
+        );
+    }
+
+    public CompletableFuture<SupplyChainDtos.BillsPendingReportDto> getBillsPending(
+        UUID companyId,
+        String type,
+        LocalDate asOfDate,
+        UUID partyLedgerId
+    ) {
+        Objects.requireNonNull(companyId, "companyId must not be null");
+        Map<String, String> params = new LinkedHashMap<>();
+        if (type != null && !type.isBlank()) {
+            params.put("type", type.trim());
+        }
+        if (asOfDate != null) {
+            params.put("asOfDate", asOfDate.toString());
+        }
+        if (partyLedgerId != null) {
+            params.put("partyLedgerId", partyLedgerId.toString());
+        }
+        return sendGetJson(
+            buildPathWithQuery("/api/v1/companies/" + companyId + "/reports/bills-pending", params),
+            true,
+            new TypeReference<>() {
+            }
+        );
+    }
+
+    public CompletableFuture<SupplyChainDtos.InventoryRegisterReportDto> getInventoryRegisters(
+        UUID companyId,
+        String type,
+        LocalDate fromDate,
+        LocalDate toDate
+    ) {
+        Objects.requireNonNull(companyId, "companyId must not be null");
+        Map<String, String> params = new LinkedHashMap<>();
+        if (type != null && !type.isBlank()) {
+            params.put("type", type.trim());
+        }
+        if (fromDate != null) {
+            params.put("fromDate", fromDate.toString());
+        }
+        if (toDate != null) {
+            params.put("toDate", toDate.toString());
+        }
+        return sendGetJson(
+            buildPathWithQuery("/api/v1/companies/" + companyId + "/reports/inventory-registers", params),
+            true,
+            new TypeReference<>() {
+            }
+        );
+    }
+
+    public CompletableFuture<SupplyChainDtos.StockCategorySummaryReportDto> getStockCategorySummary(
+        UUID companyId,
+        UUID stockCategoryId,
+        LocalDate fromDate,
+        LocalDate toDate,
+        String valuationMethodOverride
+    ) {
+        Objects.requireNonNull(companyId, "companyId must not be null");
+        Map<String, String> params = new LinkedHashMap<>();
+        if (stockCategoryId != null) {
+            params.put("stockCategoryId", stockCategoryId.toString());
+        }
+        if (fromDate != null) {
+            params.put("fromDate", fromDate.toString());
+        }
+        if (toDate != null) {
+            params.put("toDate", toDate.toString());
+        }
+        if (valuationMethodOverride != null && !valuationMethodOverride.isBlank()) {
+            params.put("valuationMethodOverride", valuationMethodOverride.trim());
+        }
+        return sendGetJson(
+            buildPathWithQuery("/api/v1/companies/" + companyId + "/reports/stock-category-summary", params),
+            true,
+            new TypeReference<>() {
+            }
+        );
+    }
+
+    public CompletableFuture<SupplyChainDtos.BomCostEstimationReportDto> getBomCostEstimation(
+        UUID companyId,
+        UUID bomId,
+        UUID stockItemId,
+        UUID stockGroupId,
+        BigDecimal quantity,
+        LocalDate asOfDate
+    ) {
+        Objects.requireNonNull(companyId, "companyId must not be null");
+        Map<String, String> params = new LinkedHashMap<>();
+        if (bomId != null) {
+            params.put("bomId", bomId.toString());
+        }
+        if (stockItemId != null) {
+            params.put("stockItemId", stockItemId.toString());
+        }
+        if (stockGroupId != null) {
+            params.put("stockGroupId", stockGroupId.toString());
+        }
+        if (quantity != null) {
+            params.put("quantity", quantity.toPlainString());
+        }
+        if (asOfDate != null) {
+            params.put("asOfDate", asOfDate.toString());
+        }
+        return sendGetJson(
+            buildPathWithQuery("/api/v1/companies/" + companyId + "/reports/bom-cost-estimation", params),
             true,
             new TypeReference<>() {
             }

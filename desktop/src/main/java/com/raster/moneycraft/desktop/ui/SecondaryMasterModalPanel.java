@@ -576,7 +576,8 @@ public final class SecondaryMasterModalPanel extends JPanel {
                             new StrictMasterComboBox.MasterOption(si.baseUomId(), nonNull(si.baseUomSymbol()), null, null)
                         );
                     }
-                    if (si.costingMethod() != null) {
+                    if (si.costingMethod() != null && !si.costingMethod().isBlank()) {
+                        ensureComboItem(modeOrTypeCombo, si.costingMethod());
                         modeOrTypeCombo.setSelectedItem(si.costingMethod());
                     }
                     statutoryOrHsnField.setText(nonNull(si.hsnSacCode()));
@@ -995,7 +996,8 @@ public final class SecondaryMasterModalPanel extends JPanel {
                     orig != null ? orig.defaultSalesLedgerId() : null,
                     orig != null ? orig.defaultPurchaseLedgerId() : null,
                     orig != null ? orig.active() : Boolean.TRUE,
-                    alterMode ? loadedVersionNo : null
+                    alterMode ? loadedVersionNo : null,
+                    orig != null ? orig.nrvUnitPrice() : null
                 );
                 CompletableFuture<VersionedResponse<MasterDtos.StockItemDto>> call = alterMode && targetId != null
                     ? api.updateStockItem(companyId, targetId, cmd, ifMatch, intentionId)
@@ -1341,7 +1343,8 @@ public final class SecondaryMasterModalPanel extends JPanel {
             case LEDGER -> new String[]{"DR", "CR"};
             case ACCOUNT_GROUP -> new String[]{"ASSETS", "LIABILITIES", "INCOME", "EXPENSES"};
             case STOCK_ITEM -> new String[]{
-                "AVG_COST", "FIFO", "FIFO_PERPETUAL", "LIFO_ANNUAL", "LIFO_PERPETUAL",
+                "AVG_COST", "AVG_COST_MONTHLY", "FIFO", "FIFO_ANNUAL", "FIFO_PERPETUAL",
+                "LIFO", "LIFO_ANNUAL", "LIFO_PERPETUAL",
                 "LAST_PURCHASE_COST", "STD_COST", "AT_ZERO_COST"
             };
             case UOM -> new String[]{"SIMPLE", "COMPOUND"};
@@ -1423,5 +1426,14 @@ public final class SecondaryMasterModalPanel extends JPanel {
             return null;
         }
         return s.trim();
+    }
+
+    private static void ensureComboItem(JComboBox<String> combo, String value) {
+        for (int i = 0; i < combo.getItemCount(); i++) {
+            if (value.equals(combo.getItemAt(i))) {
+                return;
+            }
+        }
+        combo.addItem(value);
     }
 }

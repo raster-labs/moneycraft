@@ -44,8 +44,7 @@ public class InventoryVoucherBridgeService implements VoucherInventoryBridge {
         "RECEIPT_NOTE",
         "CREDIT_NOTE",
         "REJECTIONS_IN",
-        "MATERIAL_IN",
-        "PHYSICAL_STOCK"
+        "MATERIAL_IN"
     );
 
     private static final Set<String> OUTWARD_DEFAULT_CATEGORIES = Set.of(
@@ -182,7 +181,7 @@ public class InventoryVoucherBridgeService implements VoucherInventoryBridge {
                 );
             }
 
-            String direction = resolveDirection(raw.movementDirection(), cmd.baseCategory(), idx);
+            boolean isPhysicalStock = "PHYSICAL_STOCK".equals(cmd.baseCategory());
             UUID uomId = raw.uomId() != null ? raw.uomId() : item.meta().baseUomId();
             if (!uoms.containsKey(uomId)) {
                 throw new MoneyCraftException(
@@ -190,23 +189,6 @@ public class InventoryVoucherBridgeService implements VoucherInventoryBridge {
                     "MC-INV-UOM-NOT-FOUND",
                     "UOM Not Found",
                     "UOM " + uomId + " does not exist in company."
-                );
-            }
-
-            BigDecimal actualQty = ExactMoneyValidator.parseAndValidateBoundedDecimal(
-                raw.actualQty(), 6, BigDecimal.ZERO, null, false, "inventoryLines[" + idx + "].actualQty"
-            );
-            BigDecimal billedQty = raw.billedQty() == null || raw.billedQty().isBlank()
-                ? actualQty
-                : ExactMoneyValidator.parseAndValidateBoundedDecimal(
-                    raw.billedQty(), 6, BigDecimal.ZERO, null, false, "inventoryLines[" + idx + "].billedQty"
-                );
-            if (actualQty.compareTo(BigDecimal.ZERO) <= 0 && billedQty.compareTo(BigDecimal.ZERO) <= 0) {
-                throw new MoneyCraftException(
-                    HttpStatus.UNPROCESSABLE_ENTITY,
-                    "MC-INV-QTY-REQUIRED",
-                    "Positive Quantity Required",
-                    "inventoryLines[" + idx + "] must have actualQty > 0 or billedQty > 0."
                 );
             }
 
@@ -225,6 +207,52 @@ public class InventoryVoucherBridgeService implements VoucherInventoryBridge {
                 : ExactMoneyValidator.parseAndValidateBoundedDecimal(
                     raw.discountAmount(), 6, BigDecimal.ZERO, null, false, "inventoryLines[" + idx + "].discountAmount"
                 );
+            BigDecimal declaredMrp = raw.declaredMrp() == null || raw.declaredMrp().isBlank()
+                ? null
+                : ExactMoneyValidator.parseAndValidateBoundedDecimal(
+                    raw.declaredMrp(), 6, BigDecimal.ZERO, null, false, "inventoryLines[" + idx + "].declaredMrp"
+                );
+
+            int lineNo = raw.lineNo() != null && raw.lineNo() > 0 ? raw.lineNo() : autoLineNo;
+            autoLineNo = Math.max(autoLineNo + 1, lineNo + 1);
+
+            if (isPhysicalStock) {
+                PreparedInvLine physLine = preparePhysicalStockLine(
+                    cmd,
+                    idx,
+                    lineNo,
+                    raw,
+                    item,
+                    uomId,
+                    rate,
+                    discountPct,
+                    discountAmount,
+                    declaredMrp,
+                    defaultGodownId,
+                    uoms
+                );
+                preparedInvLines.add(physLine);
+                continue;
+            }
+
+            String direction = resolveDirection(raw.movementDirection(), cmd.baseCategory(), idx);
+
+            BigDecimal actualQty = ExactMoneyValidator.parseAndValidateBoundedDecimal(
+                raw.actualQty(), 6, BigDecimal.ZERO, null, false, "inventoryLines[" + idx + "].actualQty"
+            );
+            BigDecimal billedQty = raw.billedQty() == null || raw.billedQty().isBlank()
+                ? actualQty
+                : ExactMoneyValidator.parseAndValidateBoundedDecimal(
+                    raw.billedQty(), 6, BigDecimal.ZERO, null, false, "inventoryLines[" + idx + "].billedQty"
+                );
+            if (actualQty.compareTo(BigDecimal.ZERO) <= 0 && billedQty.compareTo(BigDecimal.ZERO) <= 0) {
+                throw new MoneyCraftException(
+                    HttpStatus.UNPROCESSABLE_ENTITY,
+                    "MC-INV-QTY-REQUIRED",
+                    "Positive Quantity Required",
+                    "inventoryLines[" + idx + "] must have actualQty > 0 or billedQty > 0."
+                );
+            }
 
             BigDecimal amount;
             if (raw.amount() == null || raw.amount().isBlank()) {
@@ -252,12 +280,6 @@ public class InventoryVoucherBridgeService implements VoucherInventoryBridge {
                 );
             }
 
-            BigDecimal declaredMrp = raw.declaredMrp() == null || raw.declaredMrp().isBlank()
-                ? null
-                : ExactMoneyValidator.parseAndValidateBoundedDecimal(
-                    raw.declaredMrp(), 6, BigDecimal.ZERO, null, false, "inventoryLines[" + idx + "].declaredMrp"
-                );
-
             BigDecimal baseActualQty = valuationService.convertToBaseUom(actualQty, uomId, item.meta(), uoms);
             BigDecimal baseBilledQty = valuationService.convertToBaseUom(billedQty, uomId, item.meta(), uoms);
 
@@ -279,9 +301,6 @@ public class InventoryVoucherBridgeService implements VoucherInventoryBridge {
                 raw.batchAllocations()
             );
 
-            int lineNo = raw.lineNo() != null && raw.lineNo() > 0 ? raw.lineNo() : autoLineNo;
-            autoLineNo = Math.max(autoLineNo + 1, lineNo + 1);
-
             preparedInvLines.add(new PreparedInvLine(
                 lineNo,
                 raw.accountingLedgerId(),
@@ -300,6 +319,11 @@ public class InventoryVoucherBridgeService implements VoucherInventoryBridge {
                 trimOrNull(raw.orderRefNo(), 64),
                 trimOrNull(raw.trackingNo(), 64),
                 raw.linkedInwardAllocationId(),
+                raw.dueOnDate(),
+                Boolean.TRUE.equals(raw.allowOverFulfillment()),
+                null,
+                null,
+                null,
                 batchLines
             ));
         }
@@ -452,7 +476,9 @@ public class InventoryVoucherBridgeService implements VoucherInventoryBridge {
         for (PreparedInvLine line : payload.lines()) {
             UUID allocId = UUID.randomUUID();
             UUID linkedInwardId = line.linkedInwardAllocationId();
-            if (linkedInwardId == null && "DEBIT_NOTE".equals(cmd.baseCategory()) && "OUTWARD".equals(line.direction())) {
+            if (linkedInwardId == null
+                && ("DEBIT_NOTE".equals(cmd.baseCategory()) || "REJECTIONS_OUT".equals(cmd.baseCategory()))
+                && "OUTWARD".equals(line.direction())) {
                 linkedInwardId = autoFindInwardAllocation(
                     cmd.companyId(),
                     cmd.journalId(),
@@ -460,6 +486,7 @@ public class InventoryVoucherBridgeService implements VoucherInventoryBridge {
                     cmd.effectiveDate(),
                     cmd.partyLedgerId(),
                     cmd.supplierInvoiceNo(),
+                    line.trackingNo(),
                     line.rate()
                 );
             }
@@ -475,8 +502,9 @@ public class InventoryVoucherBridgeService implements VoucherInventoryBridge {
                     id, company_id, journal_id, journal_line_id, line_no,
                     accounting_ledger_id, stock_item_id, movement_direction, uom_id,
                     actual_qty, billed_qty, rate, discount_pct, discount_amount, amount,
-                    declared_mrp, order_ref_no, tracking_no, linked_inward_allocation_id
-                ) VALUES (?, ?, ?, NULL, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                    declared_mrp, order_ref_no, tracking_no, linked_inward_allocation_id,
+                    physical_counted_qty, book_qty_before, variance_qty, due_on_date
+                ) VALUES (?, ?, ?, NULL, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                 """,
                 allocId,
                 cmd.companyId(),
@@ -495,7 +523,11 @@ public class InventoryVoucherBridgeService implements VoucherInventoryBridge {
                 line.declaredMrp(),
                 effectiveOrderRef,
                 line.trackingNo(),
-                linkedInwardId
+                linkedInwardId,
+                line.physicalCountedQty(),
+                line.bookQtyBefore(),
+                line.varianceQty(),
+                line.dueOnDate()
             );
 
             boolean skipPhysicalBatchMove = isActive && cmd.movesInventory() && isAlreadyMovedByTrackingNote(
@@ -535,14 +567,20 @@ public class InventoryVoucherBridgeService implements VoucherInventoryBridge {
                 );
 
                 if (isActive && cmd.movesInventory() && !skipPhysicalBatchMove) {
-                    BigDecimal delta = "INWARD".equals(line.direction())
-                        ? bl.baseActualQty()
-                        : bl.baseActualQty().negate();
+                    BigDecimal delta;
+                    if (bl.signedPhysicalDelta() != null) {
+                        delta = bl.signedPhysicalDelta();
+                    } else {
+                        delta = "INWARD".equals(line.direction())
+                            ? bl.baseActualQty()
+                            : bl.baseActualQty().negate();
+                    }
                     adjustStockBatchClosingQty(cmd.companyId(), stockBatchId, delta);
                 }
             }
 
             if (isActive && isOrder) {
+                LocalDate effectiveDueOnDate = line.dueOnDate() != null ? line.dueOnDate() : cmd.effectiveDate();
                 businessJdbcTemplate.update(
                     """
                     INSERT INTO mc_order_line_fulfillment (
@@ -559,7 +597,7 @@ public class InventoryVoucherBridgeService implements VoucherInventoryBridge {
                     effectiveOrderRef,
                     cmd.partyLedgerId(),
                     line.item().meta().id(),
-                    cmd.effectiveDate(),
+                    effectiveDueOnDate,
                     line.baseActualQty(),
                     line.trackingNo()
                 );
@@ -567,12 +605,14 @@ public class InventoryVoucherBridgeService implements VoucherInventoryBridge {
                 applyOrderFulfillmentProgression(
                     cmd.companyId(),
                     cmd.baseCategory(),
+                    cmd.partyLedgerId(),
                     line.item().meta().id(),
                     line.orderRefNo(),
                     line.trackingNo(),
                     line.baseActualQty(),
                     line.baseBilledQty(),
-                    BigDecimal.ONE
+                    BigDecimal.ONE,
+                    line.allowOverFulfillment()
                 );
             }
         }
@@ -615,6 +655,7 @@ public class InventoryVoucherBridgeService implements VoucherInventoryBridge {
                 String ref = a.orderRefNo() != null && !a.orderRefNo().isBlank()
                     ? a.orderRefNo()
                     : (voucherNumber != null ? voucherNumber : "ORD-" + a.id().toString().substring(0, 8));
+                LocalDate effectiveDueOnDate = a.dueOnDate() != null ? a.dueOnDate() : effectiveDate;
                 businessJdbcTemplate.update(
                     """
                     INSERT INTO mc_order_line_fulfillment (
@@ -631,7 +672,7 @@ public class InventoryVoucherBridgeService implements VoucherInventoryBridge {
                     ref,
                     partyLedgerId,
                     a.stockItemId(),
-                    effectiveDate,
+                    effectiveDueOnDate,
                     baseActual,
                     a.trackingNo()
                 );
@@ -660,12 +701,14 @@ public class InventoryVoucherBridgeService implements VoucherInventoryBridge {
             applyOrderFulfillmentProgression(
                 companyId,
                 baseCategory,
+                partyLedgerId,
                 a.stockItemId(),
                 a.orderRefNo(),
                 a.trackingNo(),
                 baseActual,
                 baseBilled,
-                BigDecimal.ONE
+                BigDecimal.ONE,
+                false
             );
         }
 
@@ -702,8 +745,9 @@ public class InventoryVoucherBridgeService implements VoucherInventoryBridge {
                     id, company_id, journal_id, journal_line_id, line_no,
                     accounting_ledger_id, stock_item_id, movement_direction, uom_id,
                     actual_qty, billed_qty, rate, discount_pct, discount_amount, amount,
-                    declared_mrp, order_ref_no, tracking_no, linked_inward_allocation_id
-                ) VALUES (?, ?, ?, NULL, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NULL)
+                    declared_mrp, order_ref_no, tracking_no, linked_inward_allocation_id,
+                    physical_counted_qty, book_qty_before, variance_qty, due_on_date
+                ) VALUES (?, ?, ?, NULL, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NULL, NULL, NULL, NULL, ?)
                 """,
                 newAllocId,
                 companyId,
@@ -721,7 +765,8 @@ public class InventoryVoucherBridgeService implements VoucherInventoryBridge {
                 a.amount(),
                 a.declaredMrp(),
                 a.orderRefNo(),
-                a.trackingNo()
+                a.trackingNo(),
+                a.dueOnDate()
             );
 
             List<StoredBatchRow> batches = loadStoredBatchRows(companyId, a.id());
@@ -826,7 +871,8 @@ public class InventoryVoucherBridgeService implements VoucherInventoryBridge {
             SELECT ia.id, ia.line_no, ia.accounting_ledger_id, ia.stock_item_id, si.name AS item_name,
                    ia.movement_direction, ia.uom_id, u.symbol AS uom_symbol,
                    ia.actual_qty, ia.billed_qty, ia.rate, ia.discount_pct, ia.discount_amount, ia.amount,
-                   ia.declared_mrp, ia.order_ref_no, ia.tracking_no, ia.linked_inward_allocation_id
+                   ia.declared_mrp, ia.order_ref_no, ia.tracking_no, ia.linked_inward_allocation_id,
+                   ia.due_on_date, ia.physical_counted_qty, ia.book_qty_before, ia.variance_qty
               FROM mc_inventory_allocation ia
               JOIN mc_stock_item si ON si.company_id = ia.company_id AND si.id = ia.stock_item_id
               JOIN mc_uom u ON u.company_id = ia.company_id AND u.id = ia.uom_id
@@ -837,6 +883,9 @@ public class InventoryVoucherBridgeService implements VoucherInventoryBridge {
                 UUID allocId = rs.getObject("id", UUID.class);
                 BigDecimal mrp = rs.getBigDecimal("declared_mrp");
                 BigDecimal discAmt = rs.getBigDecimal("discount_amount");
+                BigDecimal physCount = rs.getBigDecimal("physical_counted_qty");
+                BigDecimal bookBefore = rs.getBigDecimal("book_qty_before");
+                BigDecimal variance = rs.getBigDecimal("variance_qty");
                 return new VoucherDtos.VoucherInventoryLineDto(
                     allocId,
                     rs.getInt("line_no"),
@@ -865,7 +914,12 @@ public class InventoryVoucherBridgeService implements VoucherInventoryBridge {
                     rs.getString("tracking_no"),
                     rs.getObject("linked_inward_allocation_id", UUID.class),
                     null,
-                    batchesByAlloc.getOrDefault(allocId, List.of())
+                    batchesByAlloc.getOrDefault(allocId, List.of()),
+                    rs.getObject("due_on_date", LocalDate.class),
+                    null,
+                    physCount == null ? null : ExactMoneyValidator.formatPlainDecimal(physCount),
+                    bookBefore == null ? null : ExactMoneyValidator.formatPlainDecimal(bookBefore),
+                    variance == null ? null : ExactMoneyValidator.formatPlainDecimal(variance)
                 );
             },
             companyId,
@@ -1135,6 +1189,229 @@ public class InventoryVoucherBridgeService implements VoucherInventoryBridge {
         return netUnrounded.setScale(currencyScale, RoundingMode.HALF_UP);
     }
 
+    private PreparedInvLine preparePhysicalStockLine(
+        InventoryPrepareCommand cmd,
+        int idx,
+        int lineNo,
+        VoucherDtos.VoucherInventoryLineDto raw,
+        LockedStockItem item,
+        UUID uomId,
+        BigDecimal explicitRate,
+        BigDecimal discountPct,
+        BigDecimal discountAmount,
+        BigDecimal declaredMrp,
+        UUID defaultGodownId,
+        Map<UUID, ValuationService.UomConversionMeta> uoms
+    ) {
+        String rawCountedStr = raw.physicalCountedQty() != null && !raw.physicalCountedQty().isBlank()
+            ? raw.physicalCountedQty()
+            : raw.actualQty();
+        if (rawCountedStr == null || rawCountedStr.isBlank()) {
+            throw new MoneyCraftException(
+                HttpStatus.UNPROCESSABLE_ENTITY,
+                "MC-INV-QTY-REQUIRED",
+                "Physical Counted Quantity Required",
+                "inventoryLines[" + idx + "] must specify physicalCountedQty (or actualQty >= 0)."
+            );
+        }
+        BigDecimal countedQty = ExactMoneyValidator.parseAndValidateBoundedDecimal(
+            rawCountedStr, 6, BigDecimal.ZERO, null, false, "inventoryLines[" + idx + "].physicalCountedQty"
+        );
+        BigDecimal baseCountedQty = valuationService.convertToBaseUom(countedQty, uomId, item.meta(), uoms);
+
+        BigDecimal effectiveUnitRate;
+        if (explicitRate.compareTo(BigDecimal.ZERO) > 0) {
+            effectiveUnitRate = explicitRate;
+        } else if ("AT_ZERO_COST".equals(ValuationService.normalizeCostingMethod(item.meta().costingMethod()))) {
+            effectiveUnitRate = BigDecimal.ZERO.setScale(cmd.currencyScale(), RoundingMode.HALF_UP);
+        } else {
+            effectiveUnitRate = valuationService.resolveUnitCostAsOf(
+                cmd.companyId(),
+                item.meta(),
+                cmd.effectiveDate(),
+                cmd.currencyScale()
+            );
+        }
+
+        List<VoucherDtos.BatchAllocationDto> rawBatches = raw.batchAllocations();
+        List<PreparedBatchLine> preparedBatches = new ArrayList<>();
+        BigDecimal totalBookBefore = BigDecimal.ZERO;
+        BigDecimal totalVariance = BigDecimal.ZERO;
+        BigDecimal totalAmount = BigDecimal.ZERO;
+
+        if (rawBatches == null || rawBatches.isEmpty()) {
+            if (item.maintainInBatches() && cmd.movesInventory()) {
+                throw new MoneyCraftException(
+                    HttpStatus.UNPROCESSABLE_ENTITY,
+                    "MC-INV-BATCH-NAME-REQUIRED",
+                    "Batch Name Required",
+                    "Stock item '" + item.meta().name()
+                        + "' requires explicit batch allocations with non-blank batchName."
+                );
+            }
+            assertGodownExists(cmd.companyId(), defaultGodownId, true);
+            BigDecimal bookBefore = valuationService.computeBatchBookQtyAsOf(
+                cmd.companyId(),
+                item.meta().id(),
+                defaultGodownId,
+                "Primary Batch",
+                cmd.effectiveDate(),
+                cmd.excludeJournalId()
+            );
+            BigDecimal variance = ValuationService.normalizeQtyScale6(baseCountedQty.subtract(bookBefore));
+            BigDecimal absVar = variance.abs();
+            BigDecimal amt = absVar.multiply(effectiveUnitRate, HIGH_PREC)
+                .setScale(cmd.currencyScale(), RoundingMode.HALF_UP);
+            totalBookBefore = bookBefore;
+            totalVariance = variance;
+            totalAmount = amt;
+            preparedBatches.add(new PreparedBatchLine(
+                defaultGodownId,
+                "Primary Batch",
+                absVar,
+                absVar,
+                effectiveUnitRate,
+                amt,
+                null,
+                null,
+                variance
+            ));
+        } else {
+            List<BigDecimal> parsedBatchCounted = new ArrayList<>(rawBatches.size());
+            BigDecimal sumBatchCounted = BigDecimal.ZERO;
+            for (int i = 0; i < rawBatches.size(); i++) {
+                VoucherDtos.BatchAllocationDto b = rawBatches.get(i);
+                if (b == null) {
+                    throw new MoneyCraftException(
+                        HttpStatus.UNPROCESSABLE_ENTITY,
+                        "MC-INV-BATCH-INVALID",
+                        "Invalid Batch Allocation",
+                        "batchAllocations[" + i + "] must not be null."
+                    );
+                }
+                if (item.maintainInBatches() && (b.batchName() == null || b.batchName().isBlank())) {
+                    throw new MoneyCraftException(
+                        HttpStatus.UNPROCESSABLE_ENTITY,
+                        "MC-INV-BATCH-NAME-REQUIRED",
+                        "Batch Name Required",
+                        "Stock item '" + item.meta().name()
+                            + "' has maintainInBatches enabled; batchAllocations[" + i + "].batchName is required."
+                    );
+                }
+                BigDecimal bCountedRaw = ExactMoneyValidator.parseAndValidateBoundedDecimal(
+                    b.actualQty(), 6, BigDecimal.ZERO, null, false, "batchAllocations[" + i + "].actualQty"
+                );
+                parsedBatchCounted.add(bCountedRaw);
+                sumBatchCounted = sumBatchCounted.add(bCountedRaw);
+            }
+            boolean matchesLineQty = sumBatchCounted.compareTo(countedQty) == 0;
+            boolean matchesBaseQty = sumBatchCounted.compareTo(baseCountedQty) == 0;
+            if (!matchesLineQty && !matchesBaseQty) {
+                throw new MoneyCraftException(
+                    HttpStatus.UNPROCESSABLE_ENTITY,
+                    "MC-INV-BATCH-QTY-MISMATCH",
+                    "Batch Quantity Mismatch",
+                    "Sum of batchAllocations.actualQty (" + sumBatchCounted.toPlainString()
+                        + ") must equal physicalCountedQty (" + countedQty.toPlainString() + ")."
+                );
+            }
+            boolean batchesInLineUom = matchesLineQty;
+
+            for (int i = 0; i < rawBatches.size(); i++) {
+                VoucherDtos.BatchAllocationDto b = rawBatches.get(i);
+                UUID gId = b.godownId() != null ? b.godownId() : defaultGodownId;
+                assertGodownExists(cmd.companyId(), gId, true);
+                String bName = b.batchName() == null || b.batchName().isBlank()
+                    ? "Primary Batch"
+                    : b.batchName().trim();
+                if (b.mfgDate() != null && b.expiryDate() != null && b.expiryDate().isBefore(b.mfgDate())) {
+                    throw new MoneyCraftException(
+                        HttpStatus.UNPROCESSABLE_ENTITY,
+                        "MC-INV-BATCH-DATE-ORDER",
+                        "Invalid Batch Dates",
+                        "Batch expiryDate must be on or after mfgDate."
+                    );
+                }
+
+                BigDecimal bCountedRaw = parsedBatchCounted.get(i);
+                BigDecimal bBaseCounted = batchesInLineUom
+                    ? valuationService.convertToBaseUom(bCountedRaw, uomId, item.meta(), uoms)
+                    : ValuationService.normalizeQtyScale6(bCountedRaw);
+                BigDecimal bBookBefore = valuationService.computeBatchBookQtyAsOf(
+                    cmd.companyId(),
+                    item.meta().id(),
+                    gId,
+                    bName,
+                    cmd.effectiveDate(),
+                    cmd.excludeJournalId()
+                );
+                BigDecimal bVariance = ValuationService.normalizeQtyScale6(bBaseCounted.subtract(bBookBefore));
+                BigDecimal bAbsVar = bVariance.abs();
+                BigDecimal bRate = b.rate() != null && !b.rate().isBlank()
+                    ? ExactMoneyValidator.parseAndValidateBoundedDecimal(
+                        b.rate(), 6, BigDecimal.ZERO, null, false, "batchAllocations[" + i + "].rate"
+                    )
+                    : effectiveUnitRate;
+                BigDecimal bAmt = bAbsVar.multiply(bRate, HIGH_PREC)
+                    .setScale(cmd.currencyScale(), RoundingMode.HALF_UP);
+
+                totalBookBefore = totalBookBefore.add(bBookBefore);
+                totalVariance = totalVariance.add(bVariance);
+                totalAmount = totalAmount.add(bAmt);
+
+                preparedBatches.add(new PreparedBatchLine(
+                    gId,
+                    bName,
+                    bAbsVar,
+                    bAbsVar,
+                    bRate,
+                    bAmt,
+                    b.mfgDate(),
+                    b.expiryDate(),
+                    bVariance
+                ));
+            }
+        }
+
+        String direction = totalVariance.compareTo(BigDecimal.ZERO) < 0 ? "OUTWARD" : "INWARD";
+        BigDecimal absTotalVariance = ValuationService.normalizeQtyScale6(totalVariance.abs());
+        BigDecimal finalAmount = totalAmount.setScale(cmd.currencyScale(), RoundingMode.HALF_UP);
+        if (raw.amount() != null && !raw.amount().isBlank()) {
+            BigDecimal suppliedAmt = ExactMoneyValidator.parseAndValidateExactScale(
+                raw.amount(), cmd.currencyScale(), "inventoryLines[" + idx + "].amount"
+            );
+            if (suppliedAmt.compareTo(BigDecimal.ZERO) > 0) {
+                finalAmount = suppliedAmt;
+            }
+        }
+
+        return new PreparedInvLine(
+            lineNo,
+            raw.accountingLedgerId(),
+            item,
+            direction,
+            item.meta().baseUomId(),
+            absTotalVariance,
+            absTotalVariance,
+            absTotalVariance,
+            absTotalVariance,
+            effectiveUnitRate,
+            discountPct,
+            discountAmount,
+            finalAmount,
+            declaredMrp,
+            trimOrNull(raw.orderRefNo(), 64),
+            trimOrNull(raw.trackingNo(), 64),
+            raw.linkedInwardAllocationId(),
+            raw.dueOnDate(),
+            false,
+            ValuationService.normalizeQtyScale6(baseCountedQty),
+            ValuationService.normalizeQtyScale6(totalBookBefore),
+            ValuationService.normalizeQtyScale6(totalVariance),
+            preparedBatches
+        );
+    }
+
     private List<PreparedBatchLine> prepareBatchLines(
         UUID companyId,
         LocalDate voucherDate,
@@ -1162,6 +1439,9 @@ public class InventoryVoucherBridgeService implements VoucherInventoryBridge {
                         + "' requires explicit batch allocations with non-blank batchName."
                 );
             }
+            if (movesInventory) {
+                assertGodownExists(companyId, defaultGodownId, true);
+            }
             checkBatchExpiryIfOutward(
                 companyId,
                 voucherDate,
@@ -1179,6 +1459,7 @@ public class InventoryVoucherBridgeService implements VoucherInventoryBridge {
                 baseBilledQty,
                 lineRate,
                 lineAmount,
+                null,
                 null,
                 null
             ));
@@ -1228,7 +1509,7 @@ public class InventoryVoucherBridgeService implements VoucherInventoryBridge {
         for (int i = 0; i < rawBatches.size(); i++) {
             VoucherDtos.BatchAllocationDto b = rawBatches.get(i);
             UUID godownId = b.godownId() != null ? b.godownId() : defaultGodownId;
-            assertGodownExists(companyId, godownId);
+            assertGodownExists(companyId, godownId, movesInventory);
             String batchName = b.batchName() == null || b.batchName().isBlank()
                 ? "Primary Batch"
                 : b.batchName().trim();
@@ -1287,7 +1568,8 @@ public class InventoryVoucherBridgeService implements VoucherInventoryBridge {
                 bRate,
                 bAmt,
                 b.mfgDate(),
-                b.expiryDate()
+                b.expiryDate(),
+                null
             ));
         }
         return list;
@@ -1344,6 +1626,14 @@ public class InventoryVoucherBridgeService implements VoucherInventoryBridge {
         if (isOrder) {
             return;
         }
+        List<UUID> partyIds = businessJdbcTemplate.query(
+            "SELECT party_ledger_id FROM mc_journal WHERE company_id = ? AND id = ?",
+            (rs, rowNum) -> rs.getObject("party_ledger_id", UUID.class),
+            companyId,
+            journalId
+        );
+        UUID partyLedgerId = partyIds.isEmpty() ? null : partyIds.getFirst();
+
         List<StoredAllocRow> allocs = loadStoredAllocRows(companyId, journalId);
         Map<UUID, ValuationService.UomConversionMeta> uoms = valuationService.loadCompanyUoms(companyId);
 
@@ -1378,12 +1668,14 @@ public class InventoryVoucherBridgeService implements VoucherInventoryBridge {
             applyOrderFulfillmentProgression(
                 companyId,
                 baseCategory,
+                partyLedgerId,
                 a.stockItemId(),
                 a.orderRefNo(),
                 a.trackingNo(),
                 baseActual,
                 baseBilled,
-                BigDecimal.ONE.negate()
+                BigDecimal.ONE.negate(),
+                true
             );
         }
     }
@@ -1391,18 +1683,31 @@ public class InventoryVoucherBridgeService implements VoucherInventoryBridge {
     private void applyOrderFulfillmentProgression(
         UUID companyId,
         String baseCategory,
+        UUID partyLedgerId,
         UUID stockItemId,
         String orderRefNo,
         String trackingNo,
         BigDecimal baseActualQty,
         BigDecimal baseBilledQty,
-        BigDecimal sign
+        BigDecimal sign,
+        boolean allowOverFulfillment
     ) {
         if ((orderRefNo == null || orderRefNo.isBlank()) && (trackingNo == null || trackingNo.isBlank())) {
             return;
         }
+        String expectedOrderCategory = resolveExpectedOrderCategory(baseCategory);
+        if (expectedOrderCategory == null) {
+            return;
+        }
 
-        List<OrderFulfillRow> targets = findMatchingOrderLines(companyId, stockItemId, orderRefNo, trackingNo);
+        List<OrderFulfillRow> targets = findMatchingOrderLines(
+            companyId,
+            expectedOrderCategory,
+            partyLedgerId,
+            stockItemId,
+            orderRefNo,
+            trackingNo
+        );
         if (targets.isEmpty()) {
             return;
         }
@@ -1431,7 +1736,9 @@ public class InventoryVoucherBridgeService implements VoucherInventoryBridge {
             }
             case "CREDIT_NOTE", "DEBIT_NOTE" -> {
                 billed = billed.subtract(baseBilledQty.multiply(sign)).max(BigDecimal.ZERO);
-                deliv = deliv.subtract(baseActualQty.multiply(sign)).max(BigDecimal.ZERO);
+                if (trackingNo == null || trackingNo.isBlank()) {
+                    deliv = deliv.subtract(baseActualQty.multiply(sign)).max(BigDecimal.ZERO);
+                }
             }
             default -> {
                 return;
@@ -1439,14 +1746,41 @@ public class InventoryVoucherBridgeService implements VoucherInventoryBridge {
         }
 
         BigDecimal netDeliv = deliv.subtract(rejected).max(BigDecimal.ZERO);
+        BigDecimal maxFulfillable = row.orderedQty().subtract(row.preclosedQty()).max(BigDecimal.ZERO);
+        if (sign.signum() > 0 && !allowOverFulfillment) {
+            boolean exceedsDeliv = ("DELIVERY_NOTE".equals(baseCategory)
+                || "RECEIPT_NOTE".equals(baseCategory)
+                || "MATERIAL_OUT".equals(baseCategory)
+                || "MATERIAL_IN".equals(baseCategory)
+                || (("SALES".equals(baseCategory) || "PURCHASE".equals(baseCategory))
+                    && (trackingNo == null || trackingNo.isBlank())))
+                && netDeliv.compareTo(maxFulfillable) > 0;
+            boolean exceedsBilled = ("SALES".equals(baseCategory) || "PURCHASE".equals(baseCategory))
+                && billed.compareTo(maxFulfillable) > 0;
+            if (exceedsDeliv || exceedsBilled) {
+                throw new MoneyCraftException(
+                    HttpStatus.UNPROCESSABLE_ENTITY,
+                    "MC-INV-ORDER-OVERFULFILLED",
+                    "Order Quantity Over-Fulfilled",
+                    "Fulfillment exceeds remaining open order quantity ("
+                        + maxFulfillable.toPlainString() + ") on order reference '"
+                        + (orderRefNo != null ? orderRefNo : trackingNo) + "'."
+                );
+            }
+        }
+
         boolean fullyDelivered = netDeliv.add(row.preclosedQty()).compareTo(row.orderedQty()) >= 0;
         boolean fullyBilled = billed.add(row.preclosedQty()).compareTo(row.orderedQty()) >= 0;
         String nextStatus;
-        if ("PRECLOSED".equals(row.status())) {
+        if (row.preclosedQty().compareTo(BigDecimal.ZERO) > 0 && fullyDelivered && fullyBilled) {
+            nextStatus = "PRECLOSED";
+        } else if ("PRECLOSED".equals(row.status()) && row.preclosedQty().compareTo(BigDecimal.ZERO) > 0) {
             nextStatus = "PRECLOSED";
         } else if (fullyDelivered && fullyBilled) {
             nextStatus = "FULFILLED";
-        } else if (netDeliv.compareTo(BigDecimal.ZERO) > 0 || billed.compareTo(BigDecimal.ZERO) > 0) {
+        } else if (netDeliv.compareTo(BigDecimal.ZERO) > 0
+            || billed.compareTo(BigDecimal.ZERO) > 0
+            || row.preclosedQty().compareTo(BigDecimal.ZERO) > 0) {
             nextStatus = "PARTIAL";
         } else {
             nextStatus = "OPEN";
@@ -1473,8 +1807,23 @@ public class InventoryVoucherBridgeService implements VoucherInventoryBridge {
         );
     }
 
+    static String resolveExpectedOrderCategory(String voucherBaseCategory) {
+        if (voucherBaseCategory == null) {
+            return null;
+        }
+        return switch (voucherBaseCategory) {
+            case "DELIVERY_NOTE", "SALES", "REJECTIONS_IN", "CREDIT_NOTE" -> "SALES_ORDER";
+            case "RECEIPT_NOTE", "PURCHASE", "REJECTIONS_OUT", "DEBIT_NOTE" -> "PURCHASE_ORDER";
+            case "MATERIAL_OUT" -> "JOB_WORK_OUT_ORDER";
+            case "MATERIAL_IN" -> "JOB_WORK_IN_ORDER";
+            default -> null;
+        };
+    }
+
     private List<OrderFulfillRow> findMatchingOrderLines(
         UUID companyId,
+        String expectedOrderCategory,
+        UUID partyLedgerId,
         UUID stockItemId,
         String orderRefNo,
         String trackingNo
@@ -1482,16 +1831,27 @@ public class InventoryVoucherBridgeService implements VoucherInventoryBridge {
         if (orderRefNo != null && !orderRefNo.isBlank()) {
             List<OrderFulfillRow> byOrder = businessJdbcTemplate.query(
                 """
-                SELECT id, ordered_qty, delivered_received_qty, billed_qty,
-                       rejected_qty, preclosed_qty, tracking_no, status
-                  FROM mc_order_line_fulfillment
-                 WHERE company_id = ? AND stock_item_id = ? AND lower(order_ref_no) = lower(?)
-                 ORDER BY updated_at ASC
-                   FOR UPDATE
+                SELECT olf.id, olf.ordered_qty, olf.delivered_received_qty, olf.billed_qty,
+                       olf.rejected_qty, olf.preclosed_qty, olf.tracking_no, olf.status
+                  FROM mc_order_line_fulfillment olf
+                  JOIN mc_journal j
+                    ON j.company_id = olf.company_id AND j.id = olf.order_journal_id
+                  JOIN mc_voucher_type vt
+                    ON vt.company_id = j.company_id AND vt.id = j.voucher_type_id
+                 WHERE olf.company_id = ?
+                   AND olf.stock_item_id = ?
+                   AND vt.base_category = ?
+                   AND (?::uuid IS NULL OR olf.party_ledger_id IS NULL OR olf.party_ledger_id = ?::uuid)
+                   AND lower(olf.order_ref_no) = lower(?)
+                 ORDER BY olf.updated_at ASC
+                   FOR UPDATE OF olf
                 """,
                 (rs, rowNum) -> mapOrderRow(rs),
                 companyId,
                 stockItemId,
+                expectedOrderCategory,
+                partyLedgerId,
+                partyLedgerId,
                 orderRefNo.trim()
             );
             if (!byOrder.isEmpty()) {
@@ -1501,16 +1861,27 @@ public class InventoryVoucherBridgeService implements VoucherInventoryBridge {
         if (trackingNo != null && !trackingNo.isBlank()) {
             return businessJdbcTemplate.query(
                 """
-                SELECT id, ordered_qty, delivered_received_qty, billed_qty,
-                       rejected_qty, preclosed_qty, tracking_no, status
-                  FROM mc_order_line_fulfillment
-                 WHERE company_id = ? AND stock_item_id = ? AND lower(tracking_no) = lower(?)
-                 ORDER BY updated_at ASC
-                   FOR UPDATE
+                SELECT olf.id, olf.ordered_qty, olf.delivered_received_qty, olf.billed_qty,
+                       olf.rejected_qty, olf.preclosed_qty, olf.tracking_no, olf.status
+                  FROM mc_order_line_fulfillment olf
+                  JOIN mc_journal j
+                    ON j.company_id = olf.company_id AND j.id = olf.order_journal_id
+                  JOIN mc_voucher_type vt
+                    ON vt.company_id = j.company_id AND vt.id = j.voucher_type_id
+                 WHERE olf.company_id = ?
+                   AND olf.stock_item_id = ?
+                   AND vt.base_category = ?
+                   AND (?::uuid IS NULL OR olf.party_ledger_id IS NULL OR olf.party_ledger_id = ?::uuid)
+                   AND lower(olf.tracking_no) = lower(?)
+                 ORDER BY olf.updated_at ASC
+                   FOR UPDATE OF olf
                 """,
                 (rs, rowNum) -> mapOrderRow(rs),
                 companyId,
                 stockItemId,
+                expectedOrderCategory,
+                partyLedgerId,
+                partyLedgerId,
                 trackingNo.trim()
             );
         }
@@ -1581,8 +1952,41 @@ public class InventoryVoucherBridgeService implements VoucherInventoryBridge {
         LocalDate effectiveDate,
         UUID partyLedgerId,
         String supplierInvoiceNo,
+        String trackingNo,
         BigDecimal returnRate
     ) {
+        if (trackingNo != null && !trackingNo.isBlank()) {
+            List<UUID> byTracking = businessJdbcTemplate.query(
+                """
+                SELECT ia.id
+                  FROM mc_inventory_allocation ia
+                  JOIN mc_journal j ON j.company_id = ia.company_id AND j.id = ia.journal_id
+                  JOIN mc_voucher_type vt ON vt.company_id = j.company_id AND vt.id = j.voucher_type_id
+                 WHERE ia.company_id = ?
+                   AND ia.journal_id <> ?
+                   AND ia.stock_item_id = ?
+                   AND ia.movement_direction = 'INWARD'
+                   AND j.status = 'POSTED'
+                   AND j.posting_nature = 'NORMAL'
+                   AND j.is_post_dated = false
+                   AND vt.base_category IN ('RECEIPT_NOTE', 'PURCHASE')
+                   AND j.effective_date <= ?
+                   AND lower(COALESCE(ia.tracking_no, '')) = lower(?)
+                 ORDER BY j.effective_date DESC, ia.id DESC
+                 LIMIT 1
+                """,
+                (rs, rowNum) -> rs.getObject("id", UUID.class),
+                companyId,
+                excludeJournalId,
+                stockItemId,
+                effectiveDate,
+                trackingNo.trim()
+            );
+            if (!byTracking.isEmpty()) {
+                return byTracking.getFirst();
+            }
+        }
+
         if (supplierInvoiceNo != null && !supplierInvoiceNo.isBlank()) {
             List<UUID> byInv = businessJdbcTemplate.query(
                 """
@@ -1740,11 +2144,14 @@ public class InventoryVoucherBridgeService implements VoucherInventoryBridge {
                        si.alternate_uom_id, si.conversion_numerator, si.conversion_denominator,
                        si.costing_method, si.standard_cost,
                        si.opening_qty, si.opening_rate, si.opening_value,
+                       si.stock_category_id, sc.name AS category_name,
+                       si.market_valuation_method, si.standard_selling_price, si.nrv_unit_price,
                        si.maintain_in_batches, si.use_expiry_dates,
                        si.default_sales_ledger_id, si.default_purchase_ledger_id, si.active
                   FROM mc_stock_item si
                   JOIN mc_uom u ON u.company_id = si.company_id AND u.id = si.base_uom_id
                   LEFT JOIN mc_stock_group sg ON sg.company_id = si.company_id AND sg.id = si.stock_group_id
+                  LEFT JOIN mc_stock_category sc ON sc.company_id = si.company_id AND sc.id = si.stock_category_id
                  WHERE si.company_id = ? AND si.id = ?
                    FOR UPDATE OF si
                 """,
@@ -1764,7 +2171,12 @@ public class InventoryVoucherBridgeService implements VoucherInventoryBridge {
                         rs.getBigDecimal("standard_cost"),
                         rs.getBigDecimal("opening_qty"),
                         rs.getBigDecimal("opening_rate"),
-                        rs.getBigDecimal("opening_value")
+                        rs.getBigDecimal("opening_value"),
+                        rs.getObject("stock_category_id", UUID.class),
+                        rs.getString("category_name"),
+                        rs.getString("market_valuation_method"),
+                        rs.getBigDecimal("standard_selling_price"),
+                        rs.getBigDecimal("nrv_unit_price")
                     ),
                     rs.getBoolean("maintain_in_batches"),
                     rs.getBoolean("use_expiry_dates"),
@@ -1806,19 +2218,27 @@ public class InventoryVoucherBridgeService implements VoucherInventoryBridge {
         }
     }
 
-    private void assertGodownExists(UUID companyId, UUID godownId) {
-        Long cnt = businessJdbcTemplate.queryForObject(
-            "SELECT COUNT(*) FROM mc_godown WHERE company_id = ? AND id = ? AND active = true",
-            Long.class,
+    private void assertGodownExists(UUID companyId, UUID godownId, boolean requireStorage) {
+        List<Boolean> rows = businessJdbcTemplate.query(
+            "SELECT allow_storage_of_materials FROM mc_godown WHERE company_id = ? AND id = ? AND active = true",
+            (rs, rowNum) -> rs.getBoolean("allow_storage_of_materials"),
             companyId,
             godownId
         );
-        if (cnt == null || cnt == 0) {
+        if (rows.isEmpty()) {
             throw new MoneyCraftException(
                 HttpStatus.UNPROCESSABLE_ENTITY,
                 "MC-INV-GODOWN-NOT-FOUND",
                 "Godown Not Found",
                 "Godown " + godownId + " does not exist in company."
+            );
+        }
+        if (requireStorage && !Boolean.TRUE.equals(rows.getFirst())) {
+            throw new MoneyCraftException(
+                HttpStatus.UNPROCESSABLE_ENTITY,
+                "MC-INV-GODOWN-NO-STORAGE",
+                "Godown Does Not Allow Material Storage",
+                "Godown " + godownId + " has allowStorageOfMaterials=false and cannot store stock."
             );
         }
     }
@@ -1842,6 +2262,9 @@ public class InventoryVoucherBridgeService implements VoucherInventoryBridge {
         if (OUTWARD_DEFAULT_CATEGORIES.contains(baseCategory)) {
             return "OUTWARD";
         }
+        if ("PHYSICAL_STOCK".equals(baseCategory)) {
+            return "INWARD";
+        }
         throw new MoneyCraftException(
             HttpStatus.UNPROCESSABLE_ENTITY,
             "MC-INV-DIRECTION-REQUIRED",
@@ -1855,7 +2278,7 @@ public class InventoryVoucherBridgeService implements VoucherInventoryBridge {
             """
             SELECT id, line_no, accounting_ledger_id, stock_item_id, movement_direction, uom_id,
                    actual_qty, billed_qty, rate, discount_pct, discount_amount, amount,
-                   declared_mrp, order_ref_no, tracking_no
+                   declared_mrp, order_ref_no, tracking_no, due_on_date
               FROM mc_inventory_allocation
              WHERE company_id = ? AND journal_id = ?
              ORDER BY line_no ASC, id ASC
@@ -1875,7 +2298,8 @@ public class InventoryVoucherBridgeService implements VoucherInventoryBridge {
                 rs.getBigDecimal("amount"),
                 rs.getBigDecimal("declared_mrp"),
                 rs.getString("order_ref_no"),
-                rs.getString("tracking_no")
+                rs.getString("tracking_no"),
+                rs.getObject("due_on_date", LocalDate.class)
             ),
             companyId,
             journalId
@@ -1933,7 +2357,8 @@ public class InventoryVoucherBridgeService implements VoucherInventoryBridge {
         BigDecimal rate,
         BigDecimal amount,
         LocalDate mfgDate,
-        LocalDate expiryDate
+        LocalDate expiryDate,
+        BigDecimal signedPhysicalDelta
     ) {
     }
 
@@ -1955,6 +2380,11 @@ public class InventoryVoucherBridgeService implements VoucherInventoryBridge {
         String orderRefNo,
         String trackingNo,
         UUID linkedInwardAllocationId,
+        LocalDate dueOnDate,
+        boolean allowOverFulfillment,
+        BigDecimal physicalCountedQty,
+        BigDecimal bookQtyBefore,
+        BigDecimal varianceQty,
         List<PreparedBatchLine> batchLines
     ) {
     }
@@ -1977,7 +2407,8 @@ public class InventoryVoucherBridgeService implements VoucherInventoryBridge {
         BigDecimal amount,
         BigDecimal declaredMrp,
         String orderRefNo,
-        String trackingNo
+        String trackingNo,
+        LocalDate dueOnDate
     ) {
     }
 

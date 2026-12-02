@@ -46,15 +46,17 @@ public class TallyLevel3ReportingService {
         "bank occ a/c"
     );
 
-    private static final Map<String, String> REGISTER_BOOK_TO_CATEGORY = Map.of(
-        "SALES_REGISTER", "SALES",
-        "PURCHASE_REGISTER", "PURCHASE",
-        "JOURNAL_REGISTER", "JOURNAL",
-        "CONTRA_REGISTER", "CONTRA",
-        "PAYMENT_REGISTER", "PAYMENT",
-        "RECEIPT_REGISTER", "RECEIPT",
-        "DEBIT_NOTE_REGISTER", "DEBIT_NOTE",
-        "CREDIT_NOTE_REGISTER", "CREDIT_NOTE"
+    private static final Map<String, String> REGISTER_BOOK_TO_CATEGORY = Map.ofEntries(
+        Map.entry("SALES_REGISTER", "SALES"),
+        Map.entry("PURCHASE_REGISTER", "PURCHASE"),
+        Map.entry("JOURNAL_REGISTER", "JOURNAL"),
+        Map.entry("CONTRA_REGISTER", "CONTRA"),
+        Map.entry("PAYMENT_REGISTER", "PAYMENT"),
+        Map.entry("RECEIPT_REGISTER", "RECEIPT"),
+        Map.entry("DEBIT_NOTE_REGISTER", "DEBIT_NOTE"),
+        Map.entry("CREDIT_NOTE_REGISTER", "CREDIT_NOTE"),
+        Map.entry("STOCK_TRANSFERS_REGISTER", "STOCK_JOURNAL"),
+        Map.entry("PHYSICAL_STOCK_REGISTER", "PHYSICAL_STOCK")
     );
 
     private static final Map<String, String> BOOK_TITLES = Map.ofEntries(
@@ -69,7 +71,9 @@ public class TallyLevel3ReportingService {
         Map.entry("PAYMENT_REGISTER", "Payment Register"),
         Map.entry("RECEIPT_REGISTER", "Receipt Register"),
         Map.entry("DEBIT_NOTE_REGISTER", "Debit Note Register"),
-        Map.entry("CREDIT_NOTE_REGISTER", "Credit Note Register")
+        Map.entry("CREDIT_NOTE_REGISTER", "Credit Note Register"),
+        Map.entry("STOCK_TRANSFERS_REGISTER", "Stock Transfers Register"),
+        Map.entry("PHYSICAL_STOCK_REGISTER", "Physical Stock Register")
     );
 
     private final RbacAuthorizationService rbacGuard;
@@ -1236,6 +1240,37 @@ public class TallyLevel3ReportingService {
                 ))
                 .toList();
 
+            List<SupplyChainReportDtos.OpenOrderLineDto> openSales = valuationService.listOpenOrders(
+                principal, companyId, "SALES_ORDER", null, "OPEN", null, item.id(), toDate
+            );
+            List<SupplyChainReportDtos.OpenOrderLineDto> openPurchases = valuationService.listOpenOrders(
+                principal, companyId, "PURCHASE_ORDER", null, "OPEN", null, item.id(), toDate
+            );
+
+            List<ReportingDtos.StockQueryPendingOrderRowDto> pendingSalesOrders =
+                mapPendingOrderRows(openSales, scale);
+            List<ReportingDtos.StockQueryPendingOrderRowDto> pendingPurchaseOrders =
+                mapPendingOrderRows(openPurchases, scale);
+
+            BigDecimal pendingSoQty = sumOrderPendingQty(openSales);
+            BigDecimal pendingPoQty = sumOrderPendingQty(openPurchases);
+            BigDecimal closingQtyBd = new BigDecimal(closeQty);
+            BigDecimal atpQty = closingQtyBd.add(pendingPoQty).subtract(pendingSoQty);
+
+            Map<UUID, SupplyChainReportDtos.StockSummaryItemDto> summaryByItemId = new HashMap<>();
+            for (SupplyChainReportDtos.StockSummaryItemDto candidate : summary.items()) {
+                summaryByItemId.put(candidate.stockItemId(), candidate);
+            }
+            List<ReportingDtos.StockQueryAlternativeItemDto> sameCategoryAlternatives =
+                loadSameCategoryAlternatives(companyId, item, summaryByItemId, scale);
+            List<ReportingDtos.StockQueryGodownBatchRowDto> godownBreakup =
+                aggregateGodownBreakup(godownBatchRows, scale);
+
+            LocalDate lastSaleDateVal = lastSale != null ? lastSale.voucherDate() : null;
+            String lastSalePartyVal = lastSale != null ? lastSale.partyName() : null;
+            String lastSaleQtyVal = lastSale != null ? lastSale.quantity() : null;
+            String lastSaleRateVal = lastSale != null ? lastSale.rate() : null;
+
             return new ReportingDtos.StockQueryReportDto(
                 item.id(),
                 item.name(),
@@ -1267,16 +1302,163 @@ public class TallyLevel3ReportingService {
                 lastPurchase != null ? lastPurchase.partyName() : null,
                 lastPurchase != null ? lastPurchase.quantity() : null,
                 lastPurchase != null ? lastPurchase.rate() : null,
-                lastSale != null ? lastSale.voucherDate() : null,
-                lastSale != null ? lastSale.partyName() : null,
-                lastSale != null ? lastSale.quantity() : null,
-                lastSale != null ? lastSale.rate() : null,
+                lastSaleDateVal,
+                lastSalePartyVal,
+                lastSaleQtyVal,
+                lastSaleRateVal,
                 lastPurchase,
                 lastSale,
                 godownBatchRows,
-                movements
+                movements,
+                item.marketValuationMethod() != null ? item.marketValuationMethod() : "AVG_PRICE",
+                item.nrvUnitPrice() != null ? fmt(item.nrvUnitPrice(), scale) : null,
+                lastSaleDateVal,
+                lastSalePartyVal,
+                lastSaleQtyVal,
+                lastSaleRateVal,
+                ExactMoneyValidator.formatPlainDecimal(pendingSoQty),
+                ExactMoneyValidator.formatPlainDecimal(pendingPoQty),
+                ExactMoneyValidator.formatPlainDecimal(atpQty),
+                pendingSalesOrders,
+                pendingPurchaseOrders,
+                sameCategoryAlternatives,
+                godownBreakup,
+                godownBatchRows
             );
         });
+    }
+
+    private List<ReportingDtos.StockQueryPendingOrderRowDto> mapPendingOrderRows(
+        List<SupplyChainReportDtos.OpenOrderLineDto> openOrders,
+        int scale
+    ) {
+        if (openOrders == null || openOrders.isEmpty()) {
+            return List.of();
+        }
+        List<ReportingDtos.StockQueryPendingOrderRowDto> rows = new ArrayList<>(openOrders.size());
+        for (SupplyChainReportDtos.OpenOrderLineDto o : openOrders) {
+            BigDecimal pendQty = o.pendingQty() != null ? new BigDecimal(o.pendingQty()) : BigDecimal.ZERO;
+            BigDecimal pendVal = o.pendingValue() != null ? new BigDecimal(o.pendingValue()) : BigDecimal.ZERO;
+            BigDecimal rate = pendQty.compareTo(BigDecimal.ZERO) > 0
+                ? pendVal.divide(pendQty, scale, RoundingMode.HALF_UP)
+                : BigDecimal.ZERO.setScale(scale, RoundingMode.HALF_UP);
+            rows.add(new ReportingDtos.StockQueryPendingOrderRowDto(
+                o.orderVoucherId(),
+                o.orderAllocationId(),
+                o.orderNo(),
+                o.orderDate(),
+                o.dueDate(),
+                o.orderType(),
+                o.partyLedgerId(),
+                o.partyLedgerName(),
+                o.orderedQty(),
+                o.pendingQty(),
+                o.rate() != null && !o.rate().isBlank() ? o.rate() : fmt(rate, scale),
+                o.pendingValue() != null ? o.pendingValue() : fmt(BigDecimal.ZERO, scale),
+                o.status()
+            ));
+        }
+        return rows;
+    }
+
+    private static BigDecimal sumOrderPendingQty(List<SupplyChainReportDtos.OpenOrderLineDto> openOrders) {
+        BigDecimal total = BigDecimal.ZERO;
+        if (openOrders == null) {
+            return total;
+        }
+        for (SupplyChainReportDtos.OpenOrderLineDto o : openOrders) {
+            if (o.pendingQty() != null && !o.pendingQty().isBlank()) {
+                total = total.add(new BigDecimal(o.pendingQty()));
+            }
+        }
+        return total;
+    }
+
+    private List<ReportingDtos.StockQueryAlternativeItemDto> loadSameCategoryAlternatives(
+        UUID companyId,
+        StockItemHeader item,
+        Map<UUID, SupplyChainReportDtos.StockSummaryItemDto> summaryByItemId,
+        int scale
+    ) {
+        if (item.stockCategoryId() == null) {
+            return List.of();
+        }
+        return businessJdbcTemplate.query(
+            """
+            SELECT si.id, si.name, si.alias_code, si.part_no, u.symbol AS uom_symbol,
+                   si.standard_selling_price
+              FROM mc_stock_item si
+              JOIN mc_uom u
+                ON u.company_id = si.company_id AND u.id = si.base_uom_id
+             WHERE si.company_id = ?
+               AND si.stock_category_id = ?
+               AND si.id <> ?
+               AND si.active = true
+             ORDER BY lower(si.name) ASC, si.id ASC
+             LIMIT 20
+            """,
+            (rs, rowNum) -> {
+                UUID altId = rs.getObject("id", UUID.class);
+                SupplyChainReportDtos.StockSummaryItemDto sumItem = summaryByItemId.get(altId);
+                BigDecimal ssp = rs.getBigDecimal("standard_selling_price");
+                return new ReportingDtos.StockQueryAlternativeItemDto(
+                    altId,
+                    rs.getString("name"),
+                    rs.getString("alias_code"),
+                    rs.getString("part_no"),
+                    rs.getString("uom_symbol"),
+                    sumItem != null ? sumItem.closingQty() : "0",
+                    sumItem != null ? sumItem.closingRate() : fmt(BigDecimal.ZERO, scale),
+                    sumItem != null ? sumItem.closingValue() : fmt(BigDecimal.ZERO, scale),
+                    ssp != null ? fmt(ssp, scale) : null
+                );
+            },
+            companyId,
+            item.stockCategoryId(),
+            item.id()
+        );
+    }
+
+    private List<ReportingDtos.StockQueryGodownBatchRowDto> aggregateGodownBreakup(
+        List<ReportingDtos.StockQueryGodownBatchRowDto> batchRows,
+        int scale
+    ) {
+        if (batchRows.isEmpty()) {
+            return List.of();
+        }
+        Map<UUID, BigDecimal[]> qtyValByGodown = new LinkedHashMap<>();
+        Map<UUID, String> nameByGodown = new LinkedHashMap<>();
+        for (ReportingDtos.StockQueryGodownBatchRowDto r : batchRows) {
+            UUID gId = r.godownId();
+            nameByGodown.putIfAbsent(gId, r.godownName());
+            BigDecimal[] pair = qtyValByGodown.computeIfAbsent(
+                gId,
+                ignored -> new BigDecimal[] { BigDecimal.ZERO, BigDecimal.ZERO }
+            );
+            pair[0] = pair[0].add(new BigDecimal(r.closingQty()));
+            pair[1] = pair[1].add(new BigDecimal(r.closingValue()));
+        }
+        List<ReportingDtos.StockQueryGodownBatchRowDto> out = new ArrayList<>(qtyValByGodown.size());
+        for (Map.Entry<UUID, BigDecimal[]> e : qtyValByGodown.entrySet()) {
+            BigDecimal qty = e.getValue()[0];
+            BigDecimal val = e.getValue()[1].setScale(scale, RoundingMode.HALF_UP);
+            BigDecimal rate = qty.signum() != 0
+                ? val.abs().divide(qty.abs(), scale, RoundingMode.HALF_UP)
+                : BigDecimal.ZERO.setScale(scale, RoundingMode.HALF_UP);
+            out.add(new ReportingDtos.StockQueryGodownBatchRowDto(
+                e.getKey(),
+                nameByGodown.get(e.getKey()),
+                null,
+                null,
+                null,
+                null,
+                false,
+                ExactMoneyValidator.formatPlainDecimal(qty),
+                fmt(rate, scale),
+                fmt(val, scale)
+            ));
+        }
+        return out;
     }
 
     // =========================================================================
@@ -1421,6 +1603,8 @@ public class TallyLevel3ReportingService {
                    sc.name AS stock_category_name,
                    u.symbol AS uom_symbol,
                    si.costing_method,
+                   si.market_valuation_method,
+                   si.nrv_unit_price,
                    si.hsn_sac_code,
                    si.gst_rate_pct,
                    si.standard_cost,
@@ -1468,6 +1652,8 @@ public class TallyLevel3ReportingService {
             rs.getString("stock_category_name"),
             rs.getString("uom_symbol"),
             rs.getString("costing_method"),
+            rs.getString("market_valuation_method"),
+            rs.getBigDecimal("nrv_unit_price"),
             rs.getString("hsn_sac_code"),
             rs.getBigDecimal("gst_rate_pct"),
             rs.getBigDecimal("standard_cost"),
@@ -1920,6 +2106,8 @@ public class TallyLevel3ReportingService {
         String stockCategoryName,
         String uomSymbol,
         String costingMethod,
+        String marketValuationMethod,
+        BigDecimal nrvUnitPrice,
         String hsnSacCode,
         BigDecimal gstRatePct,
         BigDecimal standardCost,

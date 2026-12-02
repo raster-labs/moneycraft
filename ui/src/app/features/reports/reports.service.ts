@@ -936,38 +936,187 @@ export class ReportsService {
       }),
     );
 
-    const rawGodowns = Array.isArray(raw['godownBatchBreakup'])
-      ? (raw['godownBatchBreakup'] as Record<string, unknown>[])
-      : Array.isArray(raw['godownBreakup'])
-        ? (raw['godownBreakup'] as Record<string, unknown>[])
-        : Array.isArray(raw['godowns'])
-          ? (raw['godowns'] as Record<string, unknown>[])
-          : [];
-    const godownBreakup: StockQueryGodownRowDto[] = rawGodowns.map((g) => ({
-      godownName: String(g['godownName'] ?? g['name'] ?? 'Main Location'),
-      batchName: String(g['batchName'] ?? 'Primary Batch'),
-      closingQty: safeWire(g['closingQty'] ?? g['quantity'], 4),
-      closingValue: safeWire(g['closingValue'] ?? g['value'], 2),
-    }));
+    const mapGodownBatchRows = (
+      rawList: unknown,
+    ): StockQueryGodownRowDto[] => {
+      if (!Array.isArray(rawList)) return [];
+      return (rawList as Record<string, unknown>[]).map((g) => ({
+        godownId: g['godownId'] ? String(g['godownId']) : null,
+        godownName: String(g['godownName'] ?? g['name'] ?? 'Main Location'),
+        batchId: g['batchId'] ? String(g['batchId']) : null,
+        batchName: String(g['batchName'] ?? 'Primary Batch'),
+        mfgDate: g['mfgDate'] ? String(g['mfgDate']) : null,
+        expiryDate: g['expiryDate'] ? String(g['expiryDate']) : null,
+        expired: Boolean(g['expired'] ?? g['isExpired'] ?? false),
+        closingQty: safeWire(g['closingQty'] ?? g['quantity'], 4),
+        closingRate: safeWire(g['closingRate'] ?? g['rate'], 2),
+        closingValue: safeWire(g['closingValue'] ?? g['value'], 2),
+      }));
+    };
+
+    const godownBreakup = mapGodownBatchRows(
+      raw['godownBreakup'] ?? raw['godownBatchBreakup'] ?? raw['godowns'],
+    );
+    const batchBreakup = mapGodownBatchRows(
+      raw['batchBreakup'] ?? raw['godownBatchBreakup'] ?? raw['godownBreakup'],
+    );
+
+    const mapLastTx = (rawTx: unknown): StockQueryReportDto['lastPurchase'] => {
+      if (!rawTx || typeof rawTx !== 'object') return null;
+      const t = rawTx as Record<string, unknown>;
+      return {
+        voucherId: t['voucherId'] ? String(t['voucherId']) : null,
+        voucherDate: t['voucherDate'] ? String(t['voucherDate']) : null,
+        voucherTypeName: t['voucherTypeName'] ? String(t['voucherTypeName']) : null,
+        voucherNumber: t['voucherNumber'] ? String(t['voucherNumber']) : null,
+        partyLedgerId: t['partyLedgerId'] ? String(t['partyLedgerId']) : null,
+        partyName: String(t['partyName'] ?? '—'),
+        quantity: safeWire(t['quantity'], 4),
+        uomSymbol: t['uomSymbol'] ? String(t['uomSymbol']) : null,
+        rate: safeWire(t['rate'], 2),
+        discountPct: t['discountPct'] !== null && t['discountPct'] !== undefined ? safeWire(t['discountPct'], 2) : null,
+        amount: safeWire(t['amount'], 2),
+      };
+    };
+
+    const mapPendingOrders = (
+      rawOrders: unknown,
+    ): NonNullable<StockQueryReportDto['pendingSalesOrders']> => {
+      if (!Array.isArray(rawOrders)) return [];
+      return (rawOrders as Record<string, unknown>[]).map((o) => ({
+        orderVoucherId: o['orderVoucherId'] ? String(o['orderVoucherId']) : null,
+        orderAllocationId: o['orderAllocationId'] ? String(o['orderAllocationId']) : null,
+        orderNo: String(o['orderNo'] ?? ''),
+        orderDate: String(o['orderDate'] ?? ''),
+        dueDate: o['dueDate'] ? String(o['dueDate']) : null,
+        orderType: String(o['orderType'] ?? ''),
+        partyLedgerId: o['partyLedgerId'] ? String(o['partyLedgerId']) : null,
+        partyName: String(o['partyName'] ?? o['partyLedgerName'] ?? '—'),
+        orderedQty: safeWire(o['orderedQty'], 4),
+        pendingQty: safeWire(o['pendingQty'], 4),
+        rate: safeWire(o['rate'], 2),
+        pendingValue: safeWire(o['pendingValue'], 2),
+        status: String(o['status'] ?? 'OPEN'),
+      }));
+    };
+
+    const sameCategoryAlternatives = Array.isArray(raw['sameCategoryAlternatives'])
+      ? (raw['sameCategoryAlternatives'] as Record<string, unknown>[]).map((a) => ({
+          stockItemId: String(a['stockItemId'] ?? ''),
+          stockItemName: String(a['stockItemName'] ?? ''),
+          aliasCode: a['aliasCode'] ? String(a['aliasCode']) : null,
+          partNo: a['partNo'] ? String(a['partNo']) : null,
+          uomSymbol: String(a['uomSymbol'] ?? 'NOS'),
+          closingQty: safeWire(a['closingQty'], 4),
+          closingRate: safeWire(a['closingRate'], 2),
+          closingValue: safeWire(a['closingValue'], 2),
+          standardSellingPrice:
+            a['standardSellingPrice'] !== null && a['standardSellingPrice'] !== undefined
+              ? safeWire(a['standardSellingPrice'], 2)
+              : null,
+        }))
+      : [];
+
+    const movements = Array.isArray(raw['movements'])
+      ? (raw['movements'] as Record<string, unknown>[]).map((m) => ({
+          voucherId: String(m['voucherId'] ?? ''),
+          voucherDate: String(m['voucherDate'] ?? ''),
+          voucherTypeName: String(m['voucherTypeName'] ?? ''),
+          voucherNumber: String(m['voucherNumber'] ?? ''),
+          particulars: String(m['particulars'] ?? ''),
+          movementDirection: String(m['movementDirection'] ?? 'INWARD'),
+          quantity: safeWire(m['quantity'], 4),
+          rate: safeWire(m['rate'], 2),
+          value: safeWire(m['value'], 2),
+        }))
+      : [];
+
+    const lastSalesParty = String(raw['lastSaleParty'] ?? raw['lastSalesParty'] ?? '—');
+    const lastSalesRate = safeWire(raw['lastSaleRate'] ?? raw['lastSalesRate'], 2);
+    const lastSalesDate = raw['lastSaleDate']
+      ? String(raw['lastSaleDate'])
+      : raw['lastSalesDate']
+        ? String(raw['lastSalesDate'])
+        : null;
+    const lastSalesQty =
+      raw['lastSaleQty'] !== null && raw['lastSaleQty'] !== undefined
+        ? safeWire(raw['lastSaleQty'], 4)
+        : raw['lastSalesQty'] !== null && raw['lastSalesQty'] !== undefined
+          ? safeWire(raw['lastSalesQty'], 4)
+          : null;
+
+    const closingQty = safeWire(raw['closingQty'], 4);
 
     return {
       stockItemId: String(raw['stockItemId'] ?? query.stockItemId ?? ''),
       stockItemName: String(raw['stockItemName'] ?? raw['name'] ?? ''),
+      aliasCode: raw['aliasCode'] ? String(raw['aliasCode']) : null,
+      partNo: raw['partNo'] ? String(raw['partNo']) : null,
+      stockGroupId: raw['stockGroupId'] ? String(raw['stockGroupId']) : null,
+      stockGroupName: raw['stockGroupName'] ? String(raw['stockGroupName']) : null,
+      stockCategoryId: raw['stockCategoryId'] ? String(raw['stockCategoryId']) : null,
+      stockCategoryName: raw['stockCategoryName'] ? String(raw['stockCategoryName']) : null,
       uomSymbol: String(raw['uomSymbol'] ?? raw['baseUomSymbol'] ?? 'NOS'),
       costingMethod: String(raw['costingMethod'] ?? 'AVG_COST'),
+      marketValuationMethod: raw['marketValuationMethod'] ? String(raw['marketValuationMethod']) : null,
+      nrvUnitPrice:
+        raw['nrvUnitPrice'] !== null && raw['nrvUnitPrice'] !== undefined
+          ? safeWire(raw['nrvUnitPrice'], 2)
+          : null,
+      hsnSacCode: raw['hsnSacCode'] ? String(raw['hsnSacCode']) : null,
+      gstRatePct:
+        raw['gstRatePct'] !== null && raw['gstRatePct'] !== undefined
+          ? safeWire(raw['gstRatePct'], 2)
+          : null,
+      standardCost:
+        raw['standardCost'] !== null && raw['standardCost'] !== undefined
+          ? safeWire(raw['standardCost'], 2)
+          : null,
+      standardSellingPrice:
+        raw['standardSellingPrice'] !== null && raw['standardSellingPrice'] !== undefined
+          ? safeWire(raw['standardSellingPrice'], 2)
+          : null,
+      fromDate: String(raw['fromDate'] ?? query.fromDate),
+      toDate: String(raw['toDate'] ?? query.toDate),
       openingQty: safeWire(raw['openingQty'], 4),
+      openingRate: safeWire(raw['openingRate'], 2),
       openingValue: safeWire(raw['openingValue'], 2),
       inwardQty: safeWire(raw['inwardQty'], 4),
       inwardValue: safeWire(raw['inwardValue'], 2),
       outwardQty: safeWire(raw['outwardQty'], 4),
       outwardValue: safeWire(raw['outwardValue'], 2),
-      closingQty: safeWire(raw['closingQty'], 4),
+      closingQty,
+      closingRate: safeWire(raw['closingRate'], 2),
       closingValue: safeWire(raw['closingValue'], 2),
+      lastPurchaseDate: raw['lastPurchaseDate'] ? String(raw['lastPurchaseDate']) : null,
       lastPurchaseParty: String(raw['lastPurchaseParty'] ?? '—'),
+      lastPurchaseQty:
+        raw['lastPurchaseQty'] !== null && raw['lastPurchaseQty'] !== undefined
+          ? safeWire(raw['lastPurchaseQty'], 4)
+          : null,
       lastPurchaseRate: safeWire(raw['lastPurchaseRate'], 2),
-      lastSalesParty: String(raw['lastSalesParty'] ?? '—'),
-      lastSalesRate: safeWire(raw['lastSalesRate'], 2),
+      lastSalesDate,
+      lastSalesParty,
+      lastSalesQty,
+      lastSalesRate,
+      lastSaleDate: lastSalesDate,
+      lastSaleParty: lastSalesParty,
+      lastSaleQty: lastSalesQty,
+      lastSaleRate: lastSalesRate,
+      lastPurchase: mapLastTx(raw['lastPurchase']),
+      lastSale: mapLastTx(raw['lastSale']),
+      pendingSalesOrderQty: safeWire(raw['pendingSalesOrderQty'], 4),
+      pendingPurchaseOrderQty: safeWire(raw['pendingPurchaseOrderQty'], 4),
+      availableToPromiseQty:
+        raw['availableToPromiseQty'] !== null && raw['availableToPromiseQty'] !== undefined
+          ? safeWire(raw['availableToPromiseQty'], 4)
+          : closingQty,
+      pendingSalesOrders: mapPendingOrders(raw['pendingSalesOrders']),
+      pendingPurchaseOrders: mapPendingOrders(raw['pendingPurchaseOrders']),
+      sameCategoryAlternatives,
       godownBreakup,
+      batchBreakup,
+      movements,
     };
   }
 }

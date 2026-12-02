@@ -88,6 +88,11 @@ function compareDayBookCanonical(a: VoucherSummaryDto, b: VoucherSummaryDto): nu
             @if (detailedMode()) {
               <span class="mc-badge mc-badge-slate">Detailed</span>
             }
+            @if (selectedRowIds().size > 0) {
+              <span class="mc-badge mc-badge-jade" data-testid="daybook-selected-count">
+                {{ selectedRowIds().size }} selected
+              </span>
+            }
           </div>
           <p class="mc-daybook-subtitle">
             Canonical voucher register sorted by Date &rarr; Voucher Type &rarr; Voucher No.
@@ -132,9 +137,17 @@ function compareDayBookCanonical(a: VoucherSummaryDto, b: VoucherSummaryDto): nu
             type="button"
             class="mc-btn"
             data-testid="daybook-add-btn"
-            (click)="addOrInsertVoucher()"
+            (click)="addVoucher()"
           >
             Add Vch (<span class="mc-key-alt">A</span>)
+          </button>
+          <button
+            type="button"
+            class="mc-btn"
+            data-testid="daybook-insert-btn"
+            (click)="insertVoucher()"
+          >
+            Insert Vch (<span class="mc-key-alt">I</span>)
           </button>
           <button
             type="button"
@@ -158,6 +171,15 @@ function compareDayBookCanonical(a: VoucherSummaryDto, b: VoucherSummaryDto): nu
             (click)="openCancelConfirmation()"
           >
             Cancel Vch (<span class="mc-key-alt">X</span>)
+          </button>
+          <button
+            type="button"
+            class="mc-btn"
+            data-testid="daybook-delete-btn"
+            [disabled]="!selectedVoucher() || companyContext.quarantined() || busyAction()"
+            (click)="openDeleteConfirmation()"
+          >
+            Delete (<span class="mc-key-alt">D</span>)
           </button>
           <button
             type="button"
@@ -206,6 +228,18 @@ function compareDayBookCanonical(a: VoucherSummaryDto, b: VoucherSummaryDto): nu
             <table class="mc-daybook-table" role="grid" aria-label="Day Book Vouchers">
               <thead>
                 <tr>
+                  <th scope="col" class="mc-col-sel">
+                    <input
+                      type="checkbox"
+                      aria-label="Select all visible vouchers"
+                      data-testid="daybook-select-all-checkbox"
+                      [checked]="
+                        visibleVouchers().length > 0 &&
+                        selectedRowIds().size === visibleVouchers().length
+                      "
+                      (click)="selectAllVisibleRows(); $event.stopPropagation()"
+                    />
+                  </th>
                   <th scope="col" class="mc-col-date">Date</th>
                   <th scope="col" class="mc-col-particulars">Particulars</th>
                   <th scope="col" class="mc-col-vchtype">Vch Type</th>
@@ -219,12 +253,23 @@ function compareDayBookCanonical(a: VoucherSummaryDto, b: VoucherSummaryDto): nu
                   <tr
                     class="mc-daybook-row"
                     [class.mc-daybook-row-selected]="idx === selectedIndex()"
+                    [class.mc-daybook-row-checked]="selectedRowIds().has(vch.id)"
                     [class.mc-daybook-row-cancelled]="vch.status === 'CANCELLED'"
                     [attr.aria-selected]="idx === selectedIndex()"
+                    [attr.data-checked-row]="selectedRowIds().has(vch.id) ? 'true' : 'false'"
                     [attr.data-testid]="'daybook-row-' + idx"
                     (click)="selectRow(idx)"
                     (dblclick)="drillIntoVoucher(vch)"
                   >
+                    <td class="mc-col-sel">
+                      <input
+                        type="checkbox"
+                        [attr.data-testid]="'daybook-row-checkbox-' + idx"
+                        [attr.aria-label]="'Select voucher ' + vch.voucherNumber"
+                        [checked]="selectedRowIds().has(vch.id)"
+                        (click)="toggleRowSelectionById(vch.id, $event)"
+                      />
+                    </td>
                     <td class="mc-code mc-col-date">{{ vch.voucherDate }}</td>
                     <td class="mc-col-particulars">
                       <div class="mc-particulars-primary">
@@ -240,22 +285,40 @@ function compareDayBookCanonical(a: VoucherSummaryDto, b: VoucherSummaryDto): nu
                           </span>
                         } @else if (vch.postingNature === 'MEMORANDUM') {
                           <span class="mc-badge mc-badge-slate">Memorandum</span>
+                        } @else if (vch.postingNature === 'REVERSING_JOURNAL') {
+                          <span class="mc-badge mc-badge-slate">Reversing</span>
+                        }
+
+                        @if (vch.isPostDated) {
+                          <span class="mc-badge mc-badge-optional" data-testid="daybook-postdated-badge">
+                            Post-Dated
+                          </span>
                         }
 
                         @if (vch.status === 'CANCELLED') {
                           <span class="mc-badge mc-badge-danger" data-testid="daybook-cancelled-badge">
                             Cancelled
                           </span>
+                        } @else if (vch.status === 'DRAFT' && vch.approvalPolicy === 'FOUR_EYES') {
+                          <span class="mc-badge mc-badge-pending" data-testid="daybook-pending-badge">
+                            Pending Approval
+                          </span>
+                        } @else if (vch.status === 'APPROVED') {
+                          <span class="mc-badge mc-badge-jade" data-testid="daybook-approved-badge">
+                            Approved
+                          </span>
+                        } @else if (vch.status === 'REJECTED') {
+                          <span class="mc-badge mc-badge-danger" data-testid="daybook-rejected-badge">
+                            Rejected
+                          </span>
                         } @else if (vch.status === 'DRAFT') {
                           <span class="mc-badge mc-badge-slate">Draft</span>
-                        } @else if (vch.status === 'PENDING_APPROVAL') {
-                          <span class="mc-badge mc-badge-pending">Pending Approval</span>
                         } @else if (vch.status === 'REVERSED') {
                           <span class="mc-badge mc-badge-slate">Reversed</span>
                         }
                       </div>
 
-                      @if (detailedMode()) {
+                      @if (detailedMode() || explodedRowIds().has(vch.id)) {
                         @if ((vch.lineBreakups?.length ?? 0) > 0) {
                           <div class="mc-daybook-detail-breakup" data-testid="daybook-detail-breakup">
                             @for (line of vch.lineBreakups; track (line.lineNo ?? $index) + '-' + line.ledgerName) {
@@ -289,7 +352,7 @@ function compareDayBookCanonical(a: VoucherSummaryDto, b: VoucherSummaryDto): nu
                   </tr>
                 } @empty {
                   <tr>
-                    <td colspan="6" class="mc-empty-records">No matching records</td>
+                    <td colspan="7" class="mc-empty-records">No matching records</td>
                   </tr>
                 }
               </tbody>
@@ -501,6 +564,24 @@ function compareDayBookCanonical(a: VoucherSummaryDto, b: VoucherSummaryDto): nu
                   [(ngModel)]="draftIncludeCancelled"
                 />
               </label>
+              <label class="mc-basis-toggle-row">
+                <span>Include Post-Dated Vouchers</span>
+                <input
+                  type="checkbox"
+                  name="draftIncludePostDated"
+                  data-testid="basis-postdated-checkbox"
+                  [(ngModel)]="draftIncludePostDated"
+                />
+              </label>
+              <label class="mc-basis-toggle-row">
+                <span>Include Optional / Memo / Post-Dated in Footer Totals</span>
+                <input
+                  type="checkbox"
+                  name="draftIncludeNonPostingInTotals"
+                  data-testid="basis-nonposting-totals-checkbox"
+                  [(ngModel)]="draftIncludeNonPostingInTotals"
+                />
+              </label>
             </div>
             <div class="mc-modal-footer">
               <button type="button" class="mc-btn" (click)="basisModalOpen.set(false)">
@@ -560,6 +641,7 @@ function compareDayBookCanonical(a: VoucherSummaryDto, b: VoucherSummaryDto): nu
             </div>
             <div class="mc-modal-footer">
               <button
+                #cancelNoBtn
                 type="button"
                 class="mc-btn"
                 data-testid="daybook-cancel-no-btn"
@@ -575,6 +657,61 @@ function compareDayBookCanonical(a: VoucherSummaryDto, b: VoucherSummaryDto): nu
                 [disabled]="busyAction()"
               >
                 {{ busyAction() ? 'Cancelling...' : 'Yes, Cancel Voucher (Enter / Y)' }}
+              </button>
+            </div>
+          </form>
+        </div>
+      }
+
+      <!-- =================================================================== -->
+      <!-- Delete Voucher Confirmation Dialog (Alt+D)                          -->
+      <!-- =================================================================== -->
+      @if (deleteModalOpen() && selectedVoucher(); as deleteTarget) {
+        <div
+          class="mc-modal-backdrop"
+          role="dialog"
+          aria-modal="true"
+          aria-label="Delete Voucher Confirmation"
+        >
+          <form
+            class="mc-modal-dialog mc-daybook-modal"
+            data-testid="daybook-delete-dialog"
+            (ngSubmit)="confirmDeleteSelectedVoucher()"
+            (keydown)="onDeleteModalKeyDown($event)"
+          >
+            <div class="mc-modal-header">
+              <span>Delete Voucher (<span class="mc-key-alt">D</span>)</span>
+              <button type="button" class="mc-btn" (click)="deleteModalOpen.set(false)">Esc</button>
+            </div>
+            <div class="mc-modal-body mc-daybook-form-stack">
+              <p class="mc-cancel-prompt-text">
+                Permanently delete <strong>{{ deleteTarget.voucherTypeName }}</strong> voucher
+                <mc-code-badge [code]="deleteTarget.voucherNumber" /> dated
+                <span class="mc-code">{{ deleteTarget.voucherDate }}</span>?
+              </p>
+              <p class="mc-cancel-hint">
+                Eligible Draft, Rejected, Optional, Memorandum, Reversing, and unposted Post-Dated
+                vouchers can be deleted. Posted normal vouchers are protected under MCA Edit Log (use
+                Alt+X to Cancel).
+              </p>
+            </div>
+            <div class="mc-modal-footer">
+              <button
+                #deleteNoBtn
+                type="button"
+                class="mc-btn mc-btn-secondary"
+                data-testid="daybook-delete-no-btn"
+                (click)="deleteModalOpen.set(false)"
+              >
+                No (Esc / N)
+              </button>
+              <button
+                type="submit"
+                class="mc-btn mc-btn-danger"
+                data-testid="daybook-delete-yes-btn"
+                [disabled]="busyAction()"
+              >
+                {{ busyAction() ? 'Deleting...' : 'Yes, Delete Voucher (Y)' }}
               </button>
             </div>
           </form>
@@ -711,9 +848,19 @@ function compareDayBookCanonical(a: VoucherSummaryDto, b: VoucherSummaryDto): nu
       background: var(--mc-color-teal-50);
     }
 
+    .mc-daybook-row-checked {
+      background: #e6f7f4;
+      box-shadow: inset 3px 0 0 var(--mc-color-verdigris-teal);
+    }
+
     .mc-daybook-row-selected {
       background: var(--mc-color-verdigris-teal) !important;
       color: var(--mc-color-surface);
+    }
+
+    .mc-col-sel {
+      width: 34px;
+      text-align: center;
     }
 
     .mc-daybook-row-selected .mc-particulars-narration,
@@ -948,7 +1095,8 @@ export class DayBookComponent implements OnInit {
   private readonly typeSearchInputRef = viewChild<ElementRef<HTMLInputElement>>('typeSearchInput');
   private readonly basisOptionalRef =
     viewChild<ElementRef<HTMLInputElement>>('basisOptionalCheckbox');
-  private readonly cancelYesBtnRef = viewChild<ElementRef<HTMLButtonElement>>('cancelYesBtn');
+  private readonly cancelNoBtnRef = viewChild<ElementRef<HTMLButtonElement>>('cancelNoBtn');
+  private readonly deleteNoBtnRef = viewChild<ElementRef<HTMLButtonElement>>('deleteNoBtn');
 
   readonly fromDate = signal<string>(this.companyContext.periodFrom());
   readonly toDate = signal<string>(this.companyContext.periodTo());
@@ -960,6 +1108,8 @@ export class DayBookComponent implements OnInit {
 
   readonly includeOptional = signal<boolean>(true);
   readonly includeCancelled = signal<boolean>(true);
+  readonly includePostDated = signal<boolean>(true);
+  readonly includeNonPostingInTotals = signal<boolean>(false);
   readonly detailedMode = signal<boolean>(false);
 
   readonly rawVouchers = signal<readonly VoucherSummaryDto[]>([]);
@@ -972,19 +1122,26 @@ export class DayBookComponent implements OnInit {
   readonly statusBanner = signal<string | null>(null);
 
   readonly selectedIndex = signal<number>(0);
-  readonly removedIdsStack = signal<readonly string[]>([]);
+  readonly removedBatchesStack = signal<readonly (readonly string[])[]>([]);
+  readonly removedIdsStack = computed<readonly string[]>(() =>
+    this.removedBatchesStack().flat(),
+  );
   readonly selectedRowIds = signal<ReadonlySet<string>>(new Set());
+  readonly explodedRowIds = signal<ReadonlySet<string>>(new Set());
 
   // Local modals
   readonly periodModalOpen = signal<boolean>(false);
   readonly typeFilterModalOpen = signal<boolean>(false);
   readonly basisModalOpen = signal<boolean>(false);
   readonly cancelModalOpen = signal<boolean>(false);
+  readonly deleteModalOpen = signal<boolean>(false);
 
   draftFromDate = '';
   draftToDate = '';
   draftIncludeOptional = true;
   draftIncludeCancelled = true;
+  draftIncludePostDated = true;
+  draftIncludeNonPostingInTotals = false;
   cancelReasonInput = '';
 
   readonly typeFilterQuery = signal<string>('');
@@ -1013,6 +1170,7 @@ export class DayBookComponent implements OnInit {
     const hiddenSet = new Set(this.removedIdsStack());
     const includeOpt = this.includeOptional();
     const includeCanc = this.includeCancelled();
+    const includePd = this.includePostDated();
     const catFilter = this.filterVoucherCategory();
     const vtFilter = this.filterVoucherTypeId();
 
@@ -1020,6 +1178,7 @@ export class DayBookComponent implements OnInit {
       if (hiddenSet.has(v.id)) return false;
       if (!includeOpt && v.postingNature === 'OPTIONAL') return false;
       if (!includeCanc && v.status === 'CANCELLED') return false;
+      if (!includePd && v.isPostDated) return false;
       if (vtFilter && v.voucherTypeId && v.voucherTypeId !== vtFilter) return false;
       if (!vtFilter && catFilter && v.voucherCategory && v.voucherCategory !== catFilter) {
         return false;
@@ -1039,11 +1198,20 @@ export class DayBookComponent implements OnInit {
 
   readonly footerTotals = computed(() => {
     const scale = this.companyContext.currencyScale();
+    const includeNonPosting = this.includeNonPostingInTotals();
     let dr = ExactDecimal.zero(scale);
     let cr = ExactDecimal.zero(scale);
 
     for (const vch of this.visibleVouchers()) {
-      if (vch.status === 'CANCELLED') {
+      if (vch.status === 'CANCELLED' || vch.status === 'REJECTED') {
+        continue;
+      }
+      const isNonPosting =
+        vch.postingNature === 'OPTIONAL' ||
+        vch.postingNature === 'MEMORANDUM' ||
+        vch.postingNature === 'REVERSING_JOURNAL' ||
+        Boolean(vch.isPostDated);
+      if (isNonPosting && !includeNonPosting) {
         continue;
       }
       const d = ExactDecimal.tryParse(vch.debitAmount, scale, 'HALF_UP');
@@ -1219,6 +1387,7 @@ export class DayBookComponent implements OnInit {
       !this.typeFilterModalOpen() &&
       !this.basisModalOpen() &&
       !this.cancelModalOpen() &&
+      !this.deleteModalOpen() &&
       (!this.navStack.hasOverlays() || this.embeddedOverlay());
 
     const disposers: (() => void)[] = [
@@ -1255,13 +1424,13 @@ export class DayBookComponent implements OnInit {
       this.shortcutRegistry.bindHandler(
         'register.addVoucher',
         'SCREEN',
-        () => this.addOrInsertVoucher(),
+        () => this.addVoucher(),
         screenActive,
       ),
       this.shortcutRegistry.bindHandler(
         'register.insertVoucher',
         'SCREEN',
-        () => this.addOrInsertVoucher(),
+        () => this.insertVoucher(),
         screenActive,
       ),
       this.shortcutRegistry.bindHandler(
@@ -1276,6 +1445,12 @@ export class DayBookComponent implements OnInit {
         'register.cancelVoucher',
         'SCREEN',
         () => this.openCancelConfirmation(),
+        screenActive,
+      ),
+      this.shortcutRegistry.bindHandler(
+        'register.deleteVoucher',
+        'SCREEN',
+        () => this.openDeleteConfirmation(),
         screenActive,
       ),
       this.shortcutRegistry.bindHandler(
@@ -1317,7 +1492,7 @@ export class DayBookComponent implements OnInit {
       this.shortcutRegistry.bindHandler(
         'report.explodeRow',
         'SCREEN',
-        () => this.toggleDetailedMode(),
+        () => this.toggleExplodeCurrentRow(),
         screenActive,
       ),
       this.shortcutRegistry.bindHandler(
@@ -1343,6 +1518,10 @@ export class DayBookComponent implements OnInit {
             this.outputModalOpen.set(false);
             return true;
           }
+          if (this.deleteModalOpen()) {
+            this.deleteModalOpen.set(false);
+            return true;
+          }
           if (this.cancelModalOpen()) {
             this.cancelModalOpen.set(false);
             return true;
@@ -1366,6 +1545,7 @@ export class DayBookComponent implements OnInit {
           this.typeFilterModalOpen() ||
           this.basisModalOpen() ||
           this.cancelModalOpen() ||
+          this.deleteModalOpen() ||
           this.outputModalOpen(),
       ),
     ];
@@ -1391,21 +1571,38 @@ export class DayBookComponent implements OnInit {
   }
 
   restoreAllRemovedLines(): void {
-    if (this.removedIdsStack().length > 0) {
-      this.removedIdsStack.set([]);
+    if (this.removedBatchesStack().length > 0) {
+      this.removedBatchesStack.set([]);
     }
+  }
+
+  toggleRowSelectionById(id: string, event?: Event): void {
+    event?.stopPropagation();
+    const next = new Set(this.selectedRowIds());
+    if (next.has(id)) {
+      next.delete(id);
+    } else {
+      next.add(id);
+    }
+    this.selectedRowIds.set(next);
   }
 
   toggleSelectCurrentRow(): void {
     const vch = this.selectedVoucher();
     if (!vch) return;
-    const next = new Set(this.selectedRowIds());
+    this.toggleRowSelectionById(vch.id);
+  }
+
+  toggleExplodeCurrentRow(): void {
+    const vch = this.selectedVoucher();
+    if (!vch) return;
+    const next = new Set(this.explodedRowIds());
     if (next.has(vch.id)) {
       next.delete(vch.id);
     } else {
       next.add(vch.id);
     }
-    this.selectedRowIds.set(next);
+    this.explodedRowIds.set(next);
   }
 
   selectAllVisibleRows(): void {
@@ -1469,7 +1666,8 @@ export class DayBookComponent implements OnInit {
       this.periodModalOpen() ||
       this.typeFilterModalOpen() ||
       this.basisModalOpen() ||
-      this.cancelModalOpen()
+      this.cancelModalOpen() ||
+      this.deleteModalOpen()
     ) {
       return;
     }
@@ -1482,7 +1680,7 @@ export class DayBookComponent implements OnInit {
 
     if (event.altKey && !event.ctrlKey && !event.metaKey && event.key === 'Enter') {
       event.preventDefault();
-      this.toggleDetailedMode();
+      this.toggleExplodeCurrentRow();
       return;
     }
 
@@ -1571,12 +1769,15 @@ export class DayBookComponent implements OnInit {
         ledgerId: this.filterLedgerId() ?? undefined,
         includeOptional: this.includeOptional(),
         includeCancelled: this.includeCancelled(),
+        includePostDated: this.includePostDated(),
         limit: 200,
       });
       this.rawVouchers.set(page.items);
       this.nextCursor.set(page.nextCursor);
       this.hasMore.set(page.hasMore);
-      this.removedIdsStack.set([]);
+      this.removedBatchesStack.set([]);
+      this.selectedRowIds.set(new Set());
+      this.explodedRowIds.set(new Set());
       this.selectedIndex.set(0);
     } catch (err: unknown) {
       this.errorBanner.set(err instanceof Error ? err.message : 'Unable to load Day Book');
@@ -1600,6 +1801,7 @@ export class DayBookComponent implements OnInit {
         ledgerId: this.filterLedgerId() ?? undefined,
         includeOptional: this.includeOptional(),
         includeCancelled: this.includeCancelled(),
+        includePostDated: this.includePostDated(),
         limit: 200,
         cursor,
       });
@@ -1707,6 +1909,8 @@ export class DayBookComponent implements OnInit {
   openBasisModal(): void {
     this.draftIncludeOptional = this.includeOptional();
     this.draftIncludeCancelled = this.includeCancelled();
+    this.draftIncludePostDated = this.includePostDated();
+    this.draftIncludeNonPostingInTotals = this.includeNonPostingInTotals();
     this.basisModalOpen.set(true);
     queueMicrotask(() => {
       this.basisOptionalRef()?.nativeElement.focus();
@@ -1722,6 +1926,8 @@ export class DayBookComponent implements OnInit {
   applyBasisModal(): void {
     this.includeOptional.set(this.draftIncludeOptional);
     this.includeCancelled.set(this.draftIncludeCancelled);
+    this.includePostDated.set(this.draftIncludePostDated);
+    this.includeNonPostingInTotals.set(this.draftIncludeNonPostingInTotals);
     this.basisModalOpen.set(false);
     void this.reloadVouchers();
   }
@@ -1731,10 +1937,10 @@ export class DayBookComponent implements OnInit {
   }
 
   // ---------------------------------------------------------------------------
-  // Add / Insert (Alt+A / Alt+I), Duplicate (Alt+2), Cancel (Alt+X)
+  // Add (Alt+A), Insert (Alt+I), Duplicate (Alt+2), Cancel (Alt+X), Delete (Alt+D)
   // ---------------------------------------------------------------------------
 
-  addOrInsertVoucher(): void {
+  addVoucher(): void {
     const highlighted = this.selectedVoucher();
     this.voucherService.stageSeedParams({
       voucherDate: highlighted?.voucherDate ?? this.fromDate(),
@@ -1745,6 +1951,29 @@ export class DayBookComponent implements OnInit {
       this.navStack.clear();
     }
     void this.router.navigate(['/app/vouchers/new']);
+  }
+
+  insertVoucher(): void {
+    const highlighted = this.selectedVoucher();
+    this.voucherService.stageSeedParams({
+      voucherDate: highlighted?.voucherDate ?? this.fromDate(),
+      voucherTypeId: highlighted?.voucherTypeId || undefined,
+      voucherCategory: highlighted?.voucherCategory,
+      insertBeforeVoucherId: highlighted?.id ?? null,
+      insertBeforeVoucherNumber: highlighted?.voucherNumber ?? null,
+    });
+    if (this.embeddedOverlay()) {
+      this.navStack.clear();
+    }
+    void this.router.navigate(['/app/vouchers/new'], {
+      queryParams: highlighted
+        ? { mode: 'insert', insertBefore: highlighted.id }
+        : { mode: 'insert' },
+    });
+  }
+
+  addOrInsertVoucher(): void {
+    this.addVoucher();
   }
 
   async duplicateSelectedVoucher(): Promise<void> {
@@ -1779,9 +2008,79 @@ export class DayBookComponent implements OnInit {
     }
     this.cancelReasonInput = '';
     this.cancelModalOpen.set(true);
+    // Doc 59 §4: Safe initial focus on No / Cancel button
     queueMicrotask(() => {
-      this.cancelYesBtnRef()?.nativeElement.focus();
+      this.cancelNoBtnRef()?.nativeElement.focus();
     });
+  }
+
+  openDeleteConfirmation(): void {
+    const row = this.selectedVoucher();
+    if (!row || this.companyContext.quarantined()) {
+      return;
+    }
+    this.errorBanner.set(null);
+    this.deleteModalOpen.set(true);
+    // Doc 59 §4: Safe initial focus on No / Cancel button
+    queueMicrotask(() => {
+      this.deleteNoBtnRef()?.nativeElement.focus();
+    });
+  }
+
+  onDeleteModalKeyDown(event: KeyboardEvent): void {
+    if (event.key === 'Escape') {
+      event.preventDefault();
+      event.stopPropagation();
+      this.deleteModalOpen.set(false);
+      return;
+    }
+    if (!isEditableTextElement(event.target)) {
+      if (event.key === 'n' || event.key === 'N') {
+        event.preventDefault();
+        this.deleteModalOpen.set(false);
+      } else if (event.key === 'y' || event.key === 'Y') {
+        event.preventDefault();
+        void this.confirmDeleteSelectedVoucher();
+      }
+    }
+  }
+
+  async confirmDeleteSelectedVoucher(): Promise<void> {
+    const cid = this.companyContext.activeCompany()?.id;
+    const row = this.selectedVoucher();
+    if (!cid || !row || this.busyAction()) {
+      return;
+    }
+
+    this.busyAction.set(true);
+    this.errorBanner.set(null);
+    try {
+      await this.voucherService.deleteVoucher(cid, row.id, row.versionNo);
+      this.rawVouchers.set(this.rawVouchers().filter((v) => v.id !== row.id));
+      const nextSel = new Set(this.selectedRowIds());
+      nextSel.delete(row.id);
+      this.selectedRowIds.set(nextSel);
+      const nextExp = new Set(this.explodedRowIds());
+      nextExp.delete(row.id);
+      this.explodedRowIds.set(nextExp);
+      const remaining = this.visibleVouchers().length;
+      if (this.selectedIndex() >= remaining && remaining > 0) {
+        this.selectedIndex.set(remaining - 1);
+      }
+      this.deleteModalOpen.set(false);
+      this.statusBanner.set(
+        `Deleted ${row.voucherTypeName} voucher #${row.voucherNumber}.`,
+      );
+    } catch (err: unknown) {
+      this.deleteModalOpen.set(false);
+      this.errorBanner.set(
+        err instanceof Error
+          ? err.message
+          : 'Unable to delete voucher. Posted normal vouchers require Alt+X Cancel.',
+      );
+    } finally {
+      this.busyAction.set(false);
+    }
   }
 
   onCancelModalKeyDown(event: KeyboardEvent): void {
@@ -1843,9 +2142,26 @@ export class DayBookComponent implements OnInit {
   // ---------------------------------------------------------------------------
 
   removeSelectedLine(): void {
-    const row = this.selectedVoucher();
-    if (!row) return;
-    this.removedIdsStack.set([...this.removedIdsStack(), row.id]);
+    const visible = this.visibleVouchers();
+    const checked = this.selectedRowIds();
+    const targetsToHide =
+      checked.size > 0
+        ? visible.filter((v) => checked.has(v.id)).map((v) => v.id)
+        : this.selectedVoucher()
+          ? [this.selectedVoucher()!.id]
+          : [];
+
+    if (targetsToHide.length === 0) return;
+
+    this.removedBatchesStack.set([...this.removedBatchesStack(), targetsToHide]);
+    if (checked.size > 0) {
+      const remainingSel = new Set(checked);
+      for (const id of targetsToHide) {
+        remainingSel.delete(id);
+      }
+      this.selectedRowIds.set(remainingSel);
+    }
+
     const remaining = this.visibleVouchers().length;
     if (this.selectedIndex() >= remaining && remaining > 0) {
       this.selectedIndex.set(remaining - 1);
@@ -1853,8 +2169,8 @@ export class DayBookComponent implements OnInit {
   }
 
   restoreLastRemovedLine(): void {
-    const stack = this.removedIdsStack();
+    const stack = this.removedBatchesStack();
     if (stack.length === 0) return;
-    this.removedIdsStack.set(stack.slice(0, -1));
+    this.removedBatchesStack.set(stack.slice(0, -1));
   }
 }

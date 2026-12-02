@@ -41,6 +41,12 @@ public class CompanyMasterSequenceHelper {
         CompanyRole.SENIOR_ACCOUNTANT
     );
 
+    public static final Set<CompanyRole> APPROVER_ROLES = Set.of(
+        CompanyRole.COMPANY_ADMIN,
+        CompanyRole.AUDITOR_APPROVER,
+        CompanyRole.SENIOR_ACCOUNTANT
+    );
+
     private final JdbcTemplate businessJdbcTemplate;
 
     public CompanyMasterSequenceHelper(
@@ -94,7 +100,9 @@ public class CompanyMasterSequenceHelper {
             locked.baseCurrencyCode(),
             locked.defaultApprovalPolicy(),
             locked.nextMasterSeqId(),
-            locked.nextAlterId()
+            locked.nextAlterId(),
+            locked.booksBeginningFrom(),
+            locked.mcaEditLogEnforced()
         );
     }
 
@@ -117,7 +125,9 @@ public class CompanyMasterSequenceHelper {
             locked.baseCurrencyCode(),
             locked.defaultApprovalPolicy(),
             locked.nextMasterSeqId(),
-            locked.nextAlterId()
+            locked.nextAlterId(),
+            locked.booksBeginningFrom(),
+            locked.mcaEditLogEnforced()
         );
     }
 
@@ -184,7 +194,8 @@ public class CompanyMasterSequenceHelper {
         List<LockedCompanyRow> rows = businessJdbcTemplate.query(
             """
             SELECT currency_scale, trim(base_currency_code) AS base_ccy,
-                   default_approval_policy, next_master_seq_id, next_alter_id
+                   default_approval_policy, next_master_seq_id, next_alter_id,
+                   books_beginning_from, mca_edit_log_enforced
               FROM mc_company
              WHERE id = ?
                FOR UPDATE
@@ -194,7 +205,9 @@ public class CompanyMasterSequenceHelper {
                 rs.getString("base_ccy"),
                 rs.getString("default_approval_policy"),
                 rs.getLong("next_master_seq_id"),
-                rs.getLong("next_alter_id")
+                rs.getLong("next_alter_id"),
+                rs.getObject("books_beginning_from", LocalDate.class),
+                rs.getBoolean("mca_edit_log_enforced")
             ),
             companyId
         );
@@ -214,7 +227,9 @@ public class CompanyMasterSequenceHelper {
         String baseCurrencyCode,
         String defaultApprovalPolicy,
         long nextMasterSeqId,
-        long nextAlterId
+        long nextAlterId,
+        LocalDate booksBeginningFrom,
+        boolean mcaEditLogEnforced
     ) {
     }
 
@@ -230,7 +245,26 @@ public class CompanyMasterSequenceHelper {
         String baseCurrencyCode,
         String defaultApprovalPolicy,
         long masterSeqId,
-        long alterId
+        long alterId,
+        LocalDate booksBeginningFrom,
+        boolean mcaEditLogEnforced
     ) {
+        public AllocatedMasterSeq(
+            int currencyScale,
+            String baseCurrencyCode,
+            String defaultApprovalPolicy,
+            long masterSeqId,
+            long alterId
+        ) {
+            this(
+                currencyScale,
+                baseCurrencyCode,
+                defaultApprovalPolicy,
+                masterSeqId,
+                alterId,
+                null,
+                false
+            );
+        }
     }
 }

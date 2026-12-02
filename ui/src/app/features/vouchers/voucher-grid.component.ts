@@ -55,6 +55,7 @@ import { ReportsService } from '../reports/reports.service';
 import {
   GstComputePreviewResponse,
   GstLineBreakupDto,
+  GstRegistrationMaster,
   GstSlabTotalDto,
   GstSuggestedTaxLineDto,
 } from '../statutory/statutory.models';
@@ -71,6 +72,7 @@ import {
   CostAllocationDto,
   PREDEFINED_24_VOUCHER_SPECS,
   PredefinedVoucherSpec,
+  UnusedVoucherNumberDto,
   UpsertVoucherRequest,
   VoucherBatchAllocationDto,
   VoucherDetailDto,
@@ -238,7 +240,6 @@ function invoicePartyAndRevenueSides(category: VoucherBaseCategory): {
       class="mc-vch-shell"
       data-testid="voucher-grid-root"
       data-mc-accept-ctrl-a="true"
-      (keydown)="onVoucherShellKeyDown($event)"
     >
       <!-- Top Voucher Type Ribbon & Mode / Optional Badges -->
       <header class="mc-vch-topbar">
@@ -286,6 +287,12 @@ function invoicePartyAndRevenueSides(category: VoucherBaseCategory): {
             </span>
           }
 
+          @if (insertBeforeVoucherNumber(); as insNo) {
+            <span class="mc-badge mc-vch-optional-badge" data-testid="voucher-insert-banner">
+              Insert Mode (Before #{{ insNo }})
+            </span>
+          }
+
           <span class="mc-vch-mode-label" data-testid="voucher-persisted-view">
             Mode: <strong>{{ persistedViewLabel() }}</strong>
           </span>
@@ -315,7 +322,7 @@ function invoicePartyAndRevenueSides(category: VoucherBaseCategory): {
               data-testid="btn-toggle-postdated"
               (click)="togglePostDated()"
             >
-              <span class="mc-key-ctrl">T</span>: {{ isPostDated() ? 'Current' : 'Post-Dated' }}
+              <span class="mc-key-alt">T</span>: {{ isPostDated() ? 'Current' : 'Post-Dated' }}
             </button>
             <button
               type="button"
@@ -341,6 +348,14 @@ function invoicePartyAndRevenueSides(category: VoucherBaseCategory): {
                 (click)="openVoucherEditLog()"
               >
                 <span class="mc-key-alt">Q</span>: Edit Log
+              </button>
+              <button
+                type="button"
+                class="mc-btn"
+                data-testid="btn-voucher-delete"
+                (click)="deleteOrClearVoucherDraft()"
+              >
+                <span class="mc-key-alt">D</span>: Delete
               </button>
             }
             <button
@@ -503,13 +518,13 @@ function invoicePartyAndRevenueSides(category: VoucherBaseCategory): {
                 />
               </div>
 
-              @if (selectedHeaderAccountLedger(); as acctLed) {
+              @if (headerAccountCurrentBalance(); as acctBal) {
                 @if (companyContext.f12Config().showLedgerCurrentBalance) {
-                  <div class="mc-vch-curbal-pill">
+                  <div class="mc-vch-curbal-pill" data-testid="single-entry-cur-bal">
                     <span>Cur Bal:</span>
                     <strong class="mc-amount">
-                      {{ acctLed.openingBalance | mcIndianCurrency: companyContext.currencyScale() : true }}
-                      {{ acctLed.openingSide }}
+                      {{ acctBal.balance | mcIndianCurrency: companyContext.currencyScale() : true }}
+                      {{ acctBal.side }}
                     </strong>
                     @if (headerBankAllocations().length > 0) {
                       <mc-code-badge [code]="headerBankAllocations()[0].transactionType" />
@@ -538,12 +553,23 @@ function invoicePartyAndRevenueSides(category: VoucherBaseCategory): {
                   (createRequested)="openInlineLedgerCreate('HEADER_PARTY', -1, $event)"
                   (alterRequested)="openInlineLedgerAlter('HEADER_PARTY', -1, $event)"
                 />
+                @if (partyCurrentBalance(); as partyBal) {
+                  @if (companyContext.f12Config().showLedgerCurrentBalance) {
+                    <div class="mc-vch-curbal-pill" data-testid="party-cur-bal">
+                      <span>Cur Bal:</span>
+                      <strong class="mc-amount">
+                        {{ partyBal.balance | mcIndianCurrency: companyContext.currencyScale() : true }}
+                        {{ partyBal.side }}
+                      </strong>
+                    </div>
+                  }
+                }
               </div>
 
               @if (persistedView() === 'ITEM_INVOICE') {
                 <div>
                   <label class="mc-field-label" for="vch-accounting-ledger">
-                    {{ isOutwardInvoice() ? 'Sales Ledger' : 'Purchase Ledger' }}
+                    {{ isSalesSideInvoice() ? 'Sales Ledger' : 'Purchase Ledger' }}
                   </label>
                   <mc-typeahead-select
                     inputId="vch-accounting-ledger"
@@ -567,11 +593,31 @@ function invoicePartyAndRevenueSides(category: VoucherBaseCategory): {
                     data-testid="vch-price-level-select"
                     mcGridCellNav
                     [ngModel]="selectedPriceLevel()"
-                    (ngModelChange)="selectedPriceLevel.set($event); markDirty()"
+                    (ngModelChange)="onPriceLevelChange($event)"
                   >
                     <option value="">Not Applicable</option>
                     @for (pl of availablePriceLevels(); track pl) {
                       <option [value]="pl">{{ pl }}</option>
+                    }
+                  </select>
+                </div>
+              }
+
+              @if (companyGstRegistrations().length > 0) {
+                <div>
+                  <label class="mc-field-label" for="vch-company-gstin">Company GSTIN</label>
+                  <select
+                    id="vch-company-gstin"
+                    class="mc-select mc-code"
+                    data-testid="vch-company-gstin-select"
+                    mcGridCellNav
+                    [ngModel]="companyGstinId() ?? ''"
+                    (ngModelChange)="onCompanyGstinChange($event)"
+                  >
+                    @for (reg of companyGstRegistrations(); track reg.id) {
+                      <option [value]="reg.id">
+                        {{ reg.gstin }} ({{ reg.stateCode }}{{ reg.registrationName ? ' — ' + reg.registrationName : '' }})
+                      </option>
                     }
                   </select>
                 </div>
@@ -771,7 +817,11 @@ function invoicePartyAndRevenueSides(category: VoucherBaseCategory): {
                   </thead>
                   <tbody>
                     @for (src of itemHookRows(); track src.rowId; let sIdx = $index) {
-                      <tr>
+                      <tr
+                        data-grid-section="ITEM"
+                        [attr.data-grid-row-index]="sIdx"
+                        (focusin)="setActiveGridCell('ITEM', sIdx)"
+                      >
                         <td>
                           <mc-typeahead-select
                             [inputId]="'stkj-src-item-' + sIdx"
@@ -835,7 +885,11 @@ function invoicePartyAndRevenueSides(category: VoucherBaseCategory): {
                   </thead>
                   <tbody>
                     @for (dst of stockJournalDestRows(); track dst.rowId; let dIdx = $index) {
-                      <tr>
+                      <tr
+                        data-grid-section="STOCK_DEST"
+                        [attr.data-grid-row-index]="dIdx"
+                        (focusin)="setActiveGridCell('STOCK_DEST', dIdx)"
+                      >
                         <td>
                           <mc-typeahead-select
                             [inputId]="'stkj-dst-item-' + dIdx"
@@ -927,6 +981,7 @@ function invoicePartyAndRevenueSides(category: VoucherBaseCategory): {
                   <th class="mc-vch-col-uom">per</th>
                   @if (showDiscountCol()) {
                     <th class="mc-vch-col-ratepct mc-amount">Disc %</th>
+                    <th class="mc-vch-col-ratepct mc-amount">Disc Amt</th>
                   }
                   @if (hasAnyTobaccoMrpItem()) {
                     <th class="mc-vch-col-rate mc-amount">MRP/Unit</th>
@@ -937,15 +992,23 @@ function invoicePartyAndRevenueSides(category: VoucherBaseCategory): {
               </thead>
               <tbody>
                 @for (item of itemHookRows(); track item.rowId; let iIdx = $index) {
-                  <tr [attr.data-testid]="'item-inv-row-' + iIdx">
+                  <tr
+                    data-grid-section="ITEM"
+                    [attr.data-grid-row-index]="iIdx"
+                    [attr.data-testid]="'item-inv-row-' + iIdx"
+                    (focusin)="setActiveGridCell('ITEM', iIdx)"
+                  >
                     <td>
                       <mc-typeahead-select
+                        #itemNameSelect
                         [inputId]="'item-select-' + iIdx"
                         listTitle="List of Stock Items"
                         [options]="inventoryStore.stockItemOptions()"
                         [selectedId]="item.stockItemId"
                         [allowInlineCreate]="true"
+                        [allowEmptyOnEnter]="hasPopulatedItemRow() || iIdx > 0"
                         (optionSelected)="onStockItemSelected(iIdx, $event)"
+                        (emptyConfirmed)="onEmptyItemRowAdvanceToLedgers(iIdx)"
                         (createRequested)="openInlineStockItemCreate(iIdx, $event)"
                         (alterRequested)="openInlineStockItemAlter(iIdx, $event)"
                       />
@@ -1027,7 +1090,17 @@ function invoicePartyAndRevenueSides(category: VoucherBaseCategory): {
                           mcGridCellNav
                           [attr.data-testid]="'item-disc-' + iIdx"
                           [ngModel]="item.discountPct ?? '0'"
-                          (ngModelChange)="onItemHookQtyOrRateChange(iIdx, item.quantity, item.rate, $event)"
+                          (ngModelChange)="onItemHookQtyOrRateChange(iIdx, item.quantity, item.rate, $event, item.discountAmount)"
+                        />
+                      </td>
+                      <td>
+                        <input
+                          type="text"
+                          class="mc-input mc-amount"
+                          mcGridCellNav
+                          [attr.data-testid]="'item-disc-amt-' + iIdx"
+                          [ngModel]="item.discountAmount ?? '0'"
+                          (ngModelChange)="onItemHookDiscountAmountChange(iIdx, $event)"
                         />
                       </td>
                     }
@@ -1082,14 +1155,78 @@ function invoicePartyAndRevenueSides(category: VoucherBaseCategory): {
         <div class="mc-vch-grid-wrap">
           @if (persistedView() === 'AS_VOUCHER') {
             @if (gridLines().length > 50) {
-              <cdk-virtual-scroll-viewport itemSize="40" class="mc-vch-virtual-viewport">
+              <div class="mc-vch-virtual-head" role="row">
+                <span class="mc-vch-col-side">{{ useCrDrFormat() ? 'Dr/Cr' : 'By/To' }}</span>
+                <span>Particulars (<span class="mc-key-alt">C</span> = Create Ledger)</span>
+                <span class="mc-vch-col-amt mc-amount">Debit</span>
+                <span class="mc-vch-col-amt mc-amount">Credit</span>
+                <span class="mc-vch-col-act"></span>
+              </div>
+              <cdk-virtual-scroll-viewport itemSize="48" class="mc-vch-virtual-viewport">
                 <div
                   *cdkVirtualFor="let row of gridLines(); let idx = index; trackBy: trackLineById"
                   class="mc-vch-virtual-row"
+                  data-grid-section="LEDGER"
+                  [attr.data-grid-row-index]="idx"
+                  [attr.data-testid]="'vch-line-row-' + idx"
+                  (focusin)="setActiveGridCell('LEDGER', idx)"
                 >
-                  <span class="mc-code">{{ row.side }}</span>
-                  <span>{{ row.ledgerName || 'Select Ledger' }}</span>
-                  <span class="mc-amount">{{ row.amount | mcIndianCurrency: companyContext.currencyScale() : true }}</span>
+                  <select
+                    class="mc-select mc-code mc-vch-side-select"
+                    [attr.data-testid]="'vch-side-' + idx"
+                    [ngModel]="row.side"
+                    (ngModelChange)="onLineSideChange(idx, $event)"
+                    aria-label="Debit or Credit"
+                  >
+                    <option value="DR">{{ useCrDrFormat() ? 'Dr' : 'By' }}</option>
+                    <option value="CR">{{ useCrDrFormat() ? 'Cr' : 'To' }}</option>
+                  </select>
+                  <mc-typeahead-select
+                    #lineLedgerSelect
+                    [inputId]="'vch-ledger-' + idx"
+                    listTitle="List of Ledger Accounts"
+                    [options]="asVoucherLedgerOptions()"
+                    [selectedId]="row.ledgerId"
+                    [allowInlineCreate]="true"
+                    [allowEmptyOnEnter]="idx > 0 && totals().isBalancedAndPositive"
+                    (optionSelected)="onLineLedgerSelected(idx, $event)"
+                    (emptyConfirmed)="onEmptyLineEnterJumpToNarration(idx)"
+                    (createRequested)="openInlineLedgerCreate('LINE', idx, $event)"
+                    (alterRequested)="openInlineLedgerAlter('LINE', idx, $event)"
+                  />
+                  @if (row.side === 'DR') {
+                    <mc-amount-cell
+                      #lineAmountCell
+                      [inputId]="'vch-dr-amt-' + idx"
+                      [scale]="companyContext.currencyScale()"
+                      [currencySymbol]="companyContext.currencySymbol()"
+                      [advanceFocusOnEnter]="false"
+                      [ngModel]="row.amount"
+                      (ngModelChange)="onLineAmountChange(idx, $event)"
+                      (enterPressed)="onLineAmountEnter(idx, $event)"
+                    />
+                    <span class="mc-vch-blank-cell">—</span>
+                  } @else {
+                    <span class="mc-vch-blank-cell">—</span>
+                    <mc-amount-cell
+                      #lineAmountCell
+                      [inputId]="'vch-cr-amt-' + idx"
+                      [scale]="companyContext.currencyScale()"
+                      [currencySymbol]="companyContext.currencySymbol()"
+                      [advanceFocusOnEnter]="false"
+                      [ngModel]="row.amount"
+                      (ngModelChange)="onLineAmountChange(idx, $event)"
+                      (enterPressed)="onLineAmountEnter(idx, $event)"
+                    />
+                  }
+                  <button
+                    type="button"
+                    class="mc-btn mc-vch-row-del"
+                    (click)="removeGridLine(idx)"
+                    title="Remove voucher line"
+                  >
+                    &times;
+                  </button>
                 </div>
               </cdk-virtual-scroll-viewport>
             } @else {
@@ -1105,7 +1242,12 @@ function invoicePartyAndRevenueSides(category: VoucherBaseCategory): {
                 </thead>
                 <tbody>
                   @for (row of gridLines(); track row.rowId; let idx = $index) {
-                    <tr [attr.data-testid]="'vch-line-row-' + idx">
+                    <tr
+                      data-grid-section="LEDGER"
+                      [attr.data-grid-row-index]="idx"
+                      [attr.data-testid]="'vch-line-row-' + idx"
+                      (focusin)="setActiveGridCell('LEDGER', idx)"
+                    >
                       <td>
                         <select
                           class="mc-select mc-code mc-vch-side-select"
@@ -1245,7 +1387,12 @@ function invoicePartyAndRevenueSides(category: VoucherBaseCategory): {
               </thead>
               <tbody>
                 @for (row of gridLines(); track row.rowId; let idx = $index) {
-                  <tr [attr.data-testid]="'vch-single-row-' + idx">
+                  <tr
+                    data-grid-section="LEDGER"
+                    [attr.data-grid-row-index]="idx"
+                    [attr.data-testid]="'vch-single-row-' + idx"
+                    (focusin)="setActiveGridCell('LEDGER', idx)"
+                  >
                     <td>
                       <mc-typeahead-select
                         #lineLedgerSelect
@@ -1347,7 +1494,12 @@ function invoicePartyAndRevenueSides(category: VoucherBaseCategory): {
               </thead>
               <tbody>
                 @for (row of gridLines(); track row.rowId; let idx = $index) {
-                  <tr [attr.data-testid]="'vch-inv-row-' + idx">
+                  <tr
+                    data-grid-section="LEDGER"
+                    [attr.data-grid-row-index]="idx"
+                    [attr.data-testid]="'vch-inv-row-' + idx"
+                    (focusin)="setActiveGridCell('LEDGER', idx)"
+                  >
                     <td>
                       <mc-typeahead-select
                         #lineLedgerSelect
@@ -1583,7 +1735,7 @@ function invoicePartyAndRevenueSides(category: VoucherBaseCategory): {
         >
           <div class="mc-modal-dialog mc-vch-other-modal">
             <div class="mc-modal-header">
-              <span>Pending Open Orders ({{ isOutwardInvoice() ? 'Sales Orders' : 'Purchase Orders' }})</span>
+              <span>Pending Open Orders ({{ isSalesSideInvoice() ? 'Sales Orders' : 'Purchase Orders' }})</span>
               <button
                 type="button"
                 class="mc-btn mc-btn-secondary"
@@ -1648,6 +1800,16 @@ function invoicePartyAndRevenueSides(category: VoucherBaseCategory): {
               </button>
               <button
                 type="button"
+                class="mc-btn"
+                data-testid="accept-save-draft-btn"
+                (click)="confirmAcceptSaveDraft()"
+              >
+                <mc-icon name="save-document" [size]="16" />
+                <span>Save Draft</span>
+              </button>
+              <button
+                #acceptReturnBtn
+                type="button"
                 class="mc-btn mc-btn-secondary"
                 data-testid="accept-no-btn"
                 (click)="dismissAcceptPrompt()"
@@ -1657,6 +1819,184 @@ function invoicePartyAndRevenueSides(category: VoucherBaseCategory): {
                 @if (postConfirmHint('editor.close', 'R/r'); as rHint) {
                   <span class="mc-action-key-badge" aria-hidden="true">[{{ rHint }}]</span>
                 }
+              </button>
+            </div>
+          </div>
+        </div>
+      }
+
+      <!-- ======================================================================= -->
+      <!-- Delete Saved Voucher Confirmation Dialog (Alt+D)                        -->
+      <!-- ======================================================================= -->
+      @if (deleteModalOpen()) {
+        <div
+          class="mc-modal-backdrop"
+          role="dialog"
+          aria-modal="true"
+          data-testid="voucher-delete-modal"
+          aria-label="Delete Voucher Confirmation"
+          (keydown)="onDeleteModalKeyDown($event)"
+        >
+          <div class="mc-modal-dialog mc-vch-small-modal">
+            <div class="mc-modal-header">
+              <span>Delete Voucher (<span class="mc-key-alt">D</span>)</span>
+              <button type="button" class="mc-btn" (click)="deleteModalOpen.set(false)">Esc</button>
+            </div>
+            <div class="mc-vch-tax-body">
+              <p>
+                Permanently delete <strong>{{ activeVoucherTypeName() }}</strong> voucher
+                <mc-code-badge [code]="voucherNumber() || 'Draft'" />?
+              </p>
+              <p class="mc-vch-meta-lbl">
+                Posted normal vouchers cannot be deleted under MCA Edit Log (use Alt+X to Cancel).
+              </p>
+            </div>
+            <div class="mc-modal-footer">
+              <button
+                #deleteVoucherNoBtn
+                type="button"
+                class="mc-btn mc-btn-secondary"
+                data-testid="voucher-delete-no-btn"
+                (click)="deleteModalOpen.set(false)"
+              >
+                No (Esc / N)
+              </button>
+              <button
+                type="button"
+                class="mc-btn mc-btn-danger"
+                data-testid="voucher-delete-yes-btn"
+                [disabled]="saving()"
+                (click)="confirmDeleteSavedVoucher()"
+              >
+                {{ saving() ? 'Deleting...' : 'Yes, Delete (Y)' }}
+              </button>
+            </div>
+          </div>
+        </div>
+      }
+
+      <!-- ======================================================================= -->
+      <!-- Dirty Adjacent Navigation Guard Modal (PageUp / PageDown)               -->
+      <!-- ======================================================================= -->
+      @if (dirtyNavPromptOpen()) {
+        <div
+          class="mc-modal-backdrop"
+          role="dialog"
+          aria-modal="true"
+          data-testid="voucher-dirty-nav-modal"
+          aria-label="Unsaved Voucher Changes"
+          (keydown)="onDirtyNavModalKeyDown($event)"
+        >
+          <div class="mc-modal-dialog mc-vch-small-modal">
+            <div class="mc-modal-header">
+              <span>Unsaved Voucher Changes</span>
+              <button type="button" class="mc-btn" (click)="cancelDirtyNavPrompt()">Esc</button>
+            </div>
+            <div class="mc-vch-tax-body">
+              <p>
+                You have unsaved edits on this voucher. Save as Draft or Discard before navigating to
+                the {{ pendingDirtyNavDirection() === 'PREV' ? 'previous' : 'next' }} voucher?
+              </p>
+            </div>
+            <div class="mc-modal-footer">
+              <button
+                type="button"
+                class="mc-btn mc-btn-primary"
+                data-testid="dirty-nav-save-btn"
+                (click)="saveDraftAndProceedDirtyNav()"
+              >
+                Save Draft [S]
+              </button>
+              <button
+                type="button"
+                class="mc-btn mc-btn-danger"
+                data-testid="dirty-nav-discard-btn"
+                (click)="discardAndProceedDirtyNav()"
+              >
+                Discard [D]
+              </button>
+              <button
+                #dirtyNavCancelBtn
+                type="button"
+                class="mc-btn mc-btn-secondary"
+                data-testid="dirty-nav-cancel-btn"
+                (click)="cancelDirtyNavPrompt()"
+              >
+                Cancel [C]
+              </button>
+            </div>
+          </div>
+        </div>
+      }
+
+      <!-- ======================================================================= -->
+      <!-- Statutory / TDS / Payroll Autofill Modal (Ctrl+Alt+F Non-Invoice)       -->
+      <!-- ======================================================================= -->
+      @if (statutoryAutofillModalOpen()) {
+        <div
+          class="mc-modal-backdrop"
+          role="dialog"
+          aria-modal="true"
+          data-testid="statutory-autofill-modal"
+          aria-label="Statutory & TDS Autofill (Ctrl+Alt+F)"
+          (keydown.escape)="statutoryAutofillModalOpen.set(false)"
+        >
+          <div class="mc-modal-dialog mc-vch-small-modal">
+            <div class="mc-modal-header">
+              <span>Statutory / TDS / Payroll Autofill (Ctrl+Alt+F)</span>
+              <button type="button" class="mc-btn" (click)="statutoryAutofillModalOpen.set(false)">
+                Esc
+              </button>
+            </div>
+            <div class="mc-vch-tax-body">
+              <div>
+                <label class="mc-field-label" for="autofill-kind">Type of Transaction</label>
+                <select
+                  id="autofill-kind"
+                  class="mc-select"
+                  data-testid="autofill-kind-select"
+                  [ngModel]="statutoryAutofillType()"
+                  (ngModelChange)="statutoryAutofillType.set($event)"
+                >
+                  <option value="TDS_DEDUCTION">TDS Deduction / Statutory Payment</option>
+                  <option value="GST_STAT_PAYMENT">GST Statutory Payment</option>
+                  <option value="PAYROLL_SALARY">Employee Payroll Autofill</option>
+                </select>
+              </div>
+              <div>
+                <label class="mc-field-label" for="autofill-base">Base / Gross Amount</label>
+                <input
+                  id="autofill-base"
+                  type="text"
+                  class="mc-input mc-amount"
+                  data-testid="autofill-base-input"
+                  [ngModel]="statutoryAutofillBaseAmount()"
+                  (ngModelChange)="statutoryAutofillBaseAmount.set($event)"
+                />
+              </div>
+              <div>
+                <label class="mc-field-label" for="autofill-rate">Rate (%)</label>
+                <input
+                  id="autofill-rate"
+                  type="text"
+                  class="mc-input mc-amount"
+                  data-testid="autofill-rate-input"
+                  [ngModel]="statutoryAutofillRatePct()"
+                  (ngModelChange)="statutoryAutofillRatePct.set($event)"
+                />
+              </div>
+            </div>
+            <div class="mc-modal-footer">
+              <button
+                type="button"
+                class="mc-btn mc-btn-primary"
+                data-testid="autofill-apply-btn"
+                (click)="applyStatutoryAutofill()"
+              >
+                Apply Autofill
+              </button>
+              <button type="button" class="mc-btn" (click)="statutoryAutofillModalOpen.set(false)">
+                Cancel (Esc)
               </button>
             </div>
           </div>
@@ -1814,14 +2154,19 @@ function invoicePartyAndRevenueSides(category: VoucherBaseCategory): {
               @if (unusedNumbersLoading()) {
                 <li class="mc-empty-records">Checking sequence gaps...</li>
               } @else {
-                @for (uNum of unusedVoucherNumbers(); track uNum) {
+                @for (uNum of unusedVoucherNumberEntries(); track uNum.id ?? uNum.voucherNumber) {
                   <li
                     role="option"
                     class="mc-vch-modal-item"
-                    [attr.data-testid]="'unused-vch-num-' + uNum"
-                    (click)="selectUnusedVoucherNumber(uNum)"
+                    [attr.data-testid]="'unused-vch-num-' + uNum.voucherNumber"
+                    (click)="selectUnusedVoucherNumber(uNum.voucherNumber)"
                   >
-                    <mc-code-badge [code]="uNum" />
+                    <div>
+                      <mc-code-badge [code]="uNum.voucherNumber" />
+                      @if (uNum.releasedReason) {
+                        <span class="mc-vch-meta-lbl"> &bull; {{ uNum.releasedReason }}</span>
+                      }
+                    </div>
                     <span class="mc-badge mc-badge-jade">Use Number</span>
                   </li>
                 } @empty {
@@ -2313,15 +2658,29 @@ function invoicePartyAndRevenueSides(category: VoucherBaseCategory): {
       overflow: visible;
     }
 
+    .mc-vch-virtual-head {
+      display: grid;
+      grid-template-columns: 96px 1fr 175px 175px 38px;
+      gap: 6px;
+      align-items: center;
+      padding: 0.45rem var(--mc-space-3);
+      background: var(--mc-color-canvas);
+      border-bottom: var(--mc-border-subtle);
+      font-size: var(--mc-font-size-xs);
+      font-weight: 700;
+      color: var(--mc-color-slate-700);
+    }
+
     .mc-vch-virtual-viewport {
       height: 360px;
       width: 100%;
     }
 
     .mc-vch-virtual-row {
-      height: 40px;
+      height: 48px;
       display: grid;
-      grid-template-columns: 70px 1fr 180px;
+      grid-template-columns: 96px 1fr 175px 175px 38px;
+      gap: 6px;
       align-items: center;
       padding: 0 var(--mc-space-3);
       border-bottom: 1px solid var(--mc-color-slate-100);
@@ -2457,7 +2816,7 @@ function invoicePartyAndRevenueSides(category: VoucherBaseCategory): {
     }
 
     .mc-vch-accept-box {
-      width: 260px;
+      width: min(440px, 94vw);
       background: var(--mc-color-surface);
       border: 2px solid var(--mc-color-deep-ledger-slate);
       border-radius: var(--mc-radius-sm);
@@ -2476,6 +2835,7 @@ function invoicePartyAndRevenueSides(category: VoucherBaseCategory): {
     .mc-vch-accept-btns {
       display: flex;
       justify-content: center;
+      flex-wrap: wrap;
       gap: var(--mc-space-2);
     }
 
@@ -2666,8 +3026,11 @@ export class VoucherGridComponent implements OnInit {
   private readonly singleAccountSelectRef = viewChild<TypeaheadSelectComponent>('singleAccountSelect');
   private readonly partyAccountSelectRef = viewChild<TypeaheadSelectComponent>('partyAccountSelect');
   private readonly narrationInputRef = viewChild<ElementRef<HTMLInputElement>>('narrationInput');
-  private readonly acceptYesBtnRef = viewChild<ElementRef<HTMLButtonElement>>('acceptYesBtn');
+  private readonly acceptReturnBtnRef = viewChild<ElementRef<HTMLButtonElement>>('acceptReturnBtn');
+  private readonly deleteVoucherNoBtnRef = viewChild<ElementRef<HTMLButtonElement>>('deleteVoucherNoBtn');
+  private readonly dirtyNavCancelBtnRef = viewChild<ElementRef<HTMLButtonElement>>('dirtyNavCancelBtn');
   private readonly otherVchSearchInputRef = viewChild<ElementRef<HTMLInputElement>>('otherVchSearchInput');
+  private readonly itemNameSelectRefs = viewChildren<TypeaheadSelectComponent>('itemNameSelect');
   private readonly lineLedgerSelectRefs = viewChildren<TypeaheadSelectComponent>('lineLedgerSelect');
   private readonly lineAmountCellRefs = viewChildren<AmountCellComponent>('lineAmountCell');
   private readonly allTypeaheadChildren = viewChildren(TypeaheadSelectComponent);
@@ -2706,6 +3069,14 @@ export class VoucherGridComponent implements OnInit {
   private lastSavedNarrationMemory = '';
   readonly persistedView = signal<VoucherPersistedView>('SINGLE_ENTRY');
   readonly postingNature = signal<VoucherPostingNature>('NORMAL');
+  readonly companyGstinId = signal<string | null>(null);
+  readonly companyGstRegistrations = signal<readonly GstRegistrationMaster[]>([]);
+  readonly insertBeforeVoucherId = signal<string | null>(null);
+  readonly insertBeforeVoucherNumber = signal<string | null>(null);
+
+  // Active Focused Grid Cell Tracking (for Ctrl+D focused-row delete)
+  readonly activeGridSection = signal<'LEDGER' | 'ITEM' | 'STOCK_DEST'>('LEDGER');
+  readonly activeGridRowIndex = signal<number>(0);
 
   // Commercial / Single-Entry Header Signals
   readonly supplierInvoiceNo = signal<string>('');
@@ -2743,6 +3114,15 @@ export class VoucherGridComponent implements OnInit {
   readonly openOrderModalOpen = signal<boolean>(false);
   readonly openOrderLines = signal<readonly OpenOrderLineDto[]>([]);
   readonly acceptPromptOpen = signal<boolean>(false);
+  readonly deleteModalOpen = signal<boolean>(false);
+  readonly dirtyNavPromptOpen = signal<boolean>(false);
+  readonly pendingDirtyNavDirection = signal<'PREV' | 'NEXT' | null>(null);
+  readonly statutoryAutofillModalOpen = signal<boolean>(false);
+  readonly statutoryAutofillType = signal<'TDS_DEDUCTION' | 'GST_STAT_PAYMENT' | 'PAYROLL_SALARY'>(
+    'TDS_DEDUCTION',
+  );
+  readonly statutoryAutofillBaseAmount = signal<string>('0.00');
+  readonly statutoryAutofillRatePct = signal<string>('10');
   readonly changeModeModalOpen = signal<boolean>(false);
   readonly changeModeHighlightIdx = signal<number>(0);
   readonly otherVouchersModalOpen = signal<boolean>(false);
@@ -2750,7 +3130,10 @@ export class VoucherGridComponent implements OnInit {
   readonly otherVouchersHighlightIdx = signal<number>(0);
   readonly otherVouchersShowInactive = signal<boolean>(true);
   readonly unusedNumbersModalOpen = signal<boolean>(false);
-  readonly unusedVoucherNumbers = signal<readonly string[]>([]);
+  readonly unusedVoucherNumberEntries = signal<readonly UnusedVoucherNumberDto[]>([]);
+  readonly unusedVoucherNumbers = computed<readonly string[]>(() =>
+    this.unusedVoucherNumberEntries().map((u) => u.voucherNumber),
+  );
   readonly unusedNumbersLoading = signal<boolean>(false);
   readonly statAdjustmentModalOpen = signal<boolean>(false);
   readonly statAdjustmentNature = signal<string>('Reversal of Input Tax Credit');
@@ -2771,6 +3154,10 @@ export class VoucherGridComponent implements OnInit {
   // ---------------------------------------------------------------------------
 
   readonly isPureWarehouseVch = computed(() => isPureWarehouseCategory(this.activeCategory()));
+
+  readonly hasPopulatedItemRow = computed<boolean>(() =>
+    this.itemHookRows().some((r) => Boolean(r.stockItemId || r.stockItemName.trim())),
+  );
 
   readonly showSeparateActualQty = computed<boolean>(() =>
     this.companyContext.isActualBilledQtySplit(),
@@ -2831,7 +3218,7 @@ export class VoucherGridComponent implements OnInit {
     if (this.activeCategory() === 'PHYSICAL_STOCK') {
       return 'INWARD';
     }
-    return this.isOutwardInvoice() ? 'OUTWARD' : 'INWARD';
+    return this.isOutwardStockMovement() ? 'OUTWARD' : 'INWARD';
   });
 
   readonly isPurchaseOrDebitNote = computed(() => {
@@ -2839,16 +3226,51 @@ export class VoucherGridComponent implements OnInit {
     return cat === 'PURCHASE' || cat === 'DEBIT_NOTE' || cat === 'PURCHASE_ORDER' || cat === 'RECEIPT_NOTE';
   });
 
-  readonly isOutwardInvoice = computed(() => {
+  /**
+   * Commercial side for Sales vs Purchase ledger defaults, Order linking, and Party group defaults.
+   * Credit Note is a Sales Return (Sales Ledger / Sundry Debtors); Debit Note is a Purchase Return.
+   */
+  readonly isSalesSideInvoice = computed(() => {
     const cat = this.activeCategory();
-    return cat === 'SALES' || cat === 'CREDIT_NOTE' || cat === 'SALES_ORDER' || cat === 'DELIVERY_NOTE' || cat === 'REJECTIONS_OUT' || cat === 'MATERIAL_OUT';
+    return (
+      cat === 'SALES' ||
+      cat === 'CREDIT_NOTE' ||
+      cat === 'SALES_ORDER' ||
+      cat === 'DELIVERY_NOTE' ||
+      cat === 'REJECTIONS_IN' ||
+      cat === 'JOB_WORK_OUT_ORDER' ||
+      cat === 'MATERIAL_OUT'
+    );
   });
+
+  /**
+   * Physical inventory movement direction (`GAP-W3-WEB-002`):
+   * - OUTWARD: Sales, Debit Note (Purchase Return), Delivery Note, Rejections Out, Material Out, Sales Order, Job Work Out Order.
+   * - INWARD:  Purchase, Credit Note (Sales Return), Receipt Note, Rejections In, Material In, Purchase Order, Job Work In Order.
+   */
+  readonly isOutwardStockMovement = computed(() => {
+    const cat = this.activeCategory();
+    return (
+      cat === 'SALES' ||
+      cat === 'DEBIT_NOTE' ||
+      cat === 'DELIVERY_NOTE' ||
+      cat === 'REJECTIONS_OUT' ||
+      cat === 'MATERIAL_OUT' ||
+      cat === 'SALES_ORDER' ||
+      cat === 'JOB_WORK_OUT_ORDER'
+    );
+  });
+
+  readonly isOutwardInvoice = this.isOutwardStockMovement;
 
   readonly isManualNumbering = computed(() => {
     const vtId = this.activeVoucherTypeId();
     if (!vtId) return false;
     const vt = this.coaStore.voucherTypes().find((t) => t.id === vtId);
-    return vt?.numberingMethod === 'MANUAL';
+    return (
+      vt?.numberingMethod === 'MANUAL' ||
+      vt?.numberingMethod === 'AUTOMATIC_MANUAL_OVERRIDE'
+    );
   });
 
   readonly availableViewsForCategory = computed<readonly VoucherPersistedView[]>(() => {
@@ -2930,6 +3352,87 @@ export class VoucherGridComponent implements OnInit {
     const id = this.partyLedgerId();
     return id ? (this.coaStore.ledgers().find((l) => l.id === id) ?? null) : null;
   });
+
+  private computeLiveBalanceForLedger(
+    ledger: Ledger | null,
+    deltaDr: ExactDecimal,
+    deltaCr: ExactDecimal,
+  ): { readonly balance: string; readonly side: BalanceSide } | null {
+    if (!ledger) return null;
+    const scale = this.companyContext.currencyScale();
+    const zero = ExactDecimal.zero(scale);
+    const liveMap = this.coaStore.ledgerBalances().get(ledger.id);
+    const baseAmtRaw =
+      liveMap?.balance ??
+      (ledger.currentBalance !== undefined && ledger.currentBalance !== null
+        ? ledger.currentBalance
+        : ledger.openingBalance);
+    const baseSide: BalanceSide =
+      liveMap?.side ??
+      (ledger.currentBalance !== undefined && ledger.currentBalance !== null
+        ? (ledger.currentBalanceSide ?? ledger.openingSide)
+        : ledger.openingSide);
+    const baseAmt = ExactDecimal.tryParse(baseAmtRaw ?? '0', scale, 'HALF_UP') ?? zero;
+    let signedDr = baseSide === 'CR' ? zero.sub(baseAmt) : baseAmt;
+    signedDr = signedDr.add(deltaDr).sub(deltaCr);
+    if (signedDr.compare(zero) < 0) {
+      return { balance: signedDr.abs().toWireString(scale), side: 'CR' };
+    }
+    return { balance: signedDr.toWireString(scale), side: 'DR' };
+  }
+
+  /**
+   * Live running Current Balance for Single-Entry header Cash/Bank account (`GAP-W3-WEB-005`).
+   * Uses live balance from `/ledgers/typeahead` (or `ledger.currentBalance`) plus unsaved voucher impact.
+   */
+  readonly headerAccountCurrentBalance = computed<{
+    readonly balance: string;
+    readonly side: BalanceSide;
+  } | null>(() => {
+    const led = this.selectedHeaderAccountLedger();
+    if (!led) return null;
+    const scale = this.companyContext.currencyScale();
+    const zero = ExactDecimal.zero(scale);
+    if (this.editingVoucherId()) {
+      return this.computeLiveBalanceForLedger(led, zero, zero);
+    }
+    const tot = this.totals();
+    const isPayment = this.activeCategory() === 'PAYMENT';
+    const deltaDr = isPayment ? zero : tot.totalDebit;
+    const deltaCr = isPayment ? tot.totalCredit : zero;
+    return this.computeLiveBalanceForLedger(led, deltaDr, deltaCr);
+  });
+
+  /**
+   * Live running Current Balance for Invoice Party A/c (`GAP-W3-WEB-005`).
+   */
+  readonly partyCurrentBalance = computed<{
+    readonly balance: string;
+    readonly side: BalanceSide;
+  } | null>(() => {
+    const led = this.selectedPartyLedger();
+    if (!led) return null;
+    const scale = this.companyContext.currencyScale();
+    const zero = ExactDecimal.zero(scale);
+    if (this.editingVoucherId()) {
+      return this.computeLiveBalanceForLedger(led, zero, zero);
+    }
+    const tot = this.totals();
+    const { partySide } = invoicePartyAndRevenueSides(this.activeCategory());
+    const deltaDr = partySide === 'DR' ? tot.totalDebit : zero;
+    const deltaCr = partySide === 'CR' ? tot.totalCredit : zero;
+    return this.computeLiveBalanceForLedger(led, deltaDr, deltaCr);
+  });
+
+  async refreshLiveLedgerBalance(ledgerId: string): Promise<void> {
+    const led = this.coaStore.ledgers().find((l) => l.id === ledgerId);
+    if (!led) return;
+    try {
+      await this.coaStore.refreshLedgerLiveBalance(led.name);
+    } catch {
+      // Keep cached live balance or opening balance when offline
+    }
+  }
 
   private resolveCategoryRequiredFeature(
     category: VoucherBaseCategory,
@@ -3237,6 +3740,9 @@ export class VoucherGridComponent implements OnInit {
       !this.openOrderModalOpen() &&
       !this.secondaryMasterModal.isOpen() &&
       !this.acceptPromptOpen() &&
+      !this.deleteModalOpen() &&
+      !this.dirtyNavPromptOpen() &&
+      !this.statutoryAutofillModalOpen() &&
       !this.changeModeModalOpen() &&
       !this.otherVouchersModalOpen() &&
       !this.unusedNumbersModalOpen() &&
@@ -3256,6 +3762,9 @@ export class VoucherGridComponent implements OnInit {
           this.changeModeModalOpen() ||
           this.taxAnalysisModalOpen() ||
           this.openOrderModalOpen() ||
+          this.deleteModalOpen() ||
+          this.dirtyNavPromptOpen() ||
+          this.statutoryAutofillModalOpen() ||
           this.acceptPromptOpen(),
       ),
       this.shortcutRegistry.bindHandler(
@@ -3404,9 +3913,27 @@ export class VoucherGridComponent implements OnInit {
       ),
       this.shortcutRegistry.bindHandler(
         'voucher.repeatNarration',
-        'SCREEN',
-        () => {
+        'VOUCHER',
+        (event) => {
+          // Alt+R alias repeats narration strictly inside Voucher Entry narration/grid (`GAP-W3-WEB-009`).
+          if (event.altKey && !event.ctrlKey && !event.metaKey) {
+            const activeEl =
+              event.target instanceof Element
+                ? event.target
+                : typeof document !== 'undefined'
+                  ? document.activeElement
+                  : null;
+            const inVoucherSurface =
+              activeEl === null ||
+              activeEl.tagName === 'BODY' ||
+              activeEl.id === 'voucher-narration-input' ||
+              activeEl.closest('[data-testid="voucher-grid-root"]') !== null;
+            if (!inVoucherSurface) {
+              return false;
+            }
+          }
           void this.repeatLastNarration();
+          return true;
         },
         noModalGuard,
       ),
@@ -3429,14 +3956,14 @@ export class VoucherGridComponent implements OnInit {
       this.shortcutRegistry.bindHandler(
         'voucher.deleteRow',
         'EDITOR',
-        () => this.deleteLastActiveGridRow(),
+        () => this.deleteActiveGridRow(),
         noModalGuard,
       ),
       this.shortcutRegistry.bindHandler(
         'voucher.autofill',
         'SCREEN',
         () => {
-          this.autofillVoucherLines();
+          void this.autofillVoucherLines();
         },
         noModalGuard,
       ),
@@ -3535,6 +4062,13 @@ export class VoucherGridComponent implements OnInit {
         : Promise.resolve([]),
     ]);
 
+    if (
+      this.companyContext.activeCompany()?.features?.multiGstinEnabled &&
+      this.coaStore.loadedFromApi()
+    ) {
+      await this.loadCompanyGstRegistrations();
+    }
+
     // Check Alteration Mode (`/vouchers/:voucherId`)
     const routeVoucherId =
       this.initialVoucherId() ?? this.route.snapshot.paramMap.get('voucherId');
@@ -3550,12 +4084,22 @@ export class VoucherGridComponent implements OnInit {
       return;
     }
 
-    // Check Seeded Category / Date from Gateway, F4-F9, or Day Book Alt+A / Alt+I
+    // Check Seeded Category / Date / Insert position from Gateway, F4-F9, or Day Book Alt+A / Alt+I
     const stagedSeed = this.voucherService.consumeSeedParams();
     const queryCat = (this.route.snapshot.queryParamMap.get('category') ??
       stagedSeed?.voucherCategory ??
       this.initialCategory()) as VoucherBaseCategory | null;
     const queryDate = this.route.snapshot.queryParamMap.get('date') ?? stagedSeed?.voucherDate;
+    const insertBeforeId =
+      this.route.snapshot.queryParamMap.get('insertBefore') ??
+      stagedSeed?.insertBeforeVoucherId ??
+      null;
+    const insertBeforeNo =
+      this.route.snapshot.queryParamMap.get('insertBeforeNo') ??
+      stagedSeed?.insertBeforeVoucherNumber ??
+      null;
+    this.insertBeforeVoucherId.set(insertBeforeId);
+    this.insertBeforeVoucherNumber.set(insertBeforeNo);
     if (queryDate) {
       this.voucherDate.set(queryDate);
       this.supplierInvoiceDate.set(queryDate);
@@ -3570,6 +4114,11 @@ export class VoucherGridComponent implements OnInit {
 
   markDirty(): void {
     this.companyContext.setHasUnsavedDraft(true);
+  }
+
+  setActiveGridCell(section: 'LEDGER' | 'ITEM' | 'STOCK_DEST', idx: number): void {
+    this.activeGridSection.set(section);
+    this.activeGridRowIndex.set(idx);
   }
 
   // ---------------------------------------------------------------------------
@@ -3587,9 +4136,37 @@ export class VoucherGridComponent implements OnInit {
       alternateUomId: null,
       rate: zeroWire,
       discountPct: '0',
+      discountAmount: '0',
       amount: zeroWire,
+      accountingLedgerId: null,
       batchAllocations: [],
     };
+  }
+
+  private resolveDefaultViewForCategory(
+    category: VoucherBaseCategory,
+    matchedVt: { readonly defaultEntryMode?: string | null } | undefined,
+  ): VoucherPersistedView {
+    const spec = resolveVoucherSpecByCategory(category);
+    const rawMode = matchedVt?.defaultEntryMode;
+    let resolved: VoucherPersistedView =
+      rawMode === 'DOUBLE_ENTRY'
+        ? 'AS_VOUCHER'
+        : ((rawMode as VoucherPersistedView | undefined) ?? spec.defaultPersistedView);
+
+    if (
+      resolved === 'ITEM_INVOICE' &&
+      (category === 'SALES' ||
+        category === 'PURCHASE' ||
+        category === 'DEBIT_NOTE' ||
+        category === 'CREDIT_NOTE')
+    ) {
+      const feats = this.companyContext.activeCompany()?.features;
+      if (feats && (feats.maintainInventory === false || feats.inventoryIntegrated === false)) {
+        resolved = 'ACCOUNTING_INVOICE';
+      }
+    }
+    return resolved;
   }
 
   initializeBlankVoucher(category: VoucherBaseCategory): void {
@@ -3597,11 +4174,7 @@ export class VoucherGridComponent implements OnInit {
     const matchedVt = this.coaStore
       .voucherTypes()
       .find((vt) => vt.baseCategory === category && vt.isSystemVoucherType);
-    const rawEntryMode = matchedVt?.defaultEntryMode;
-    const initialView: VoucherPersistedView =
-      rawEntryMode === 'DOUBLE_ENTRY'
-        ? 'AS_VOUCHER'
-        : (rawEntryMode ?? spec.defaultPersistedView);
+    const initialView = this.resolveDefaultViewForCategory(category, matchedVt);
 
     this.editingVoucherId.set(null);
     this.editingVersionNo.set(1);
@@ -3614,6 +4187,9 @@ export class VoucherGridComponent implements OnInit {
     this.postingNature.set(
       matchedVt?.makeOptionalByDefault ? 'OPTIONAL' : spec.defaultPostingNature,
     );
+    this.isPostDated.set(false);
+    this.activeGridSection.set(initialView === 'ITEM_INVOICE' ? 'ITEM' : 'LEDGER');
+    this.activeGridRowIndex.set(0);
 
     this.supplierInvoiceNo.set('');
     this.supplierInvoiceDate.set(this.voucherDate());
@@ -3661,11 +4237,7 @@ export class VoucherGridComponent implements OnInit {
     const matchedVt = this.coaStore
       .voucherTypes()
       .find((vt) => vt.baseCategory === category && vt.isSystemVoucherType);
-    const rawTargetMode = matchedVt?.defaultEntryMode;
-    const targetView: VoucherPersistedView =
-      rawTargetMode === 'DOUBLE_ENTRY'
-        ? 'AS_VOUCHER'
-        : (rawTargetMode ?? spec.defaultPersistedView);
+    const targetView = this.resolveDefaultViewForCategory(category, matchedVt);
 
     this.activeCategory.set(category);
     this.activeVoucherTypeId.set(matchedVt?.id ?? null);
@@ -3855,18 +4427,7 @@ export class VoucherGridComponent implements OnInit {
         );
       }
     } else if (nextView === 'ITEM_INVOICE' && this.itemHookRows().length === 0) {
-      this.itemHookRows.set([
-        {
-          rowId: `item-${this.rowCounter++}`,
-          stockItemId: null,
-          stockItemName: '',
-          quantity: '1',
-          uomCode: 'NOS',
-          alternateUomId: null,
-          rate: zeroWire,
-          amount: zeroWire,
-        },
-      ]);
+      this.itemHookRows.set([this.makeBlankInventoryRow(zeroWire)]);
     } else if (this.gridLines().length === 0) {
       const spec = resolveVoucherSpecByCategory(this.activeCategory());
       this.gridLines.set([this.makeBlankLine(this.defaultLineSideForView(nextView, spec), zeroWire)]);
@@ -3891,6 +4452,18 @@ export class VoucherGridComponent implements OnInit {
   }
 
   private dismissOpenVoucherModalOnEscape(): boolean {
+    if (this.deleteModalOpen()) {
+      this.deleteModalOpen.set(false);
+      return true;
+    }
+    if (this.dirtyNavPromptOpen()) {
+      this.cancelDirtyNavPrompt();
+      return true;
+    }
+    if (this.statutoryAutofillModalOpen()) {
+      this.statutoryAutofillModalOpen.set(false);
+      return true;
+    }
     if (this.otherVouchersModalOpen()) {
       this.otherVouchersModalOpen.set(false);
       return true;
@@ -3977,12 +4550,12 @@ export class VoucherGridComponent implements OnInit {
           cid,
           this.activeVoucherTypeId(),
         );
-        this.unusedVoucherNumbers.set(list);
+        this.unusedVoucherNumberEntries.set(list);
       } else {
-        this.unusedVoucherNumbers.set([]);
+        this.unusedVoucherNumberEntries.set([]);
       }
     } catch {
-      this.unusedVoucherNumbers.set([]);
+      this.unusedVoucherNumberEntries.set([]);
     } finally {
       this.unusedNumbersLoading.set(false);
     }
@@ -4028,6 +4601,29 @@ export class VoucherGridComponent implements OnInit {
     }
   }
 
+  async loadCompanyGstRegistrations(): Promise<void> {
+    const cid = this.companyContext.activeCompany()?.id;
+    if (!cid) return;
+    try {
+      const regs = await this.statutoryService.listGstRegistrations(cid);
+      this.companyGstRegistrations.set(regs);
+      const primary = regs.find((r) => r.isPrimary) ?? regs[0] ?? null;
+      if (primary && !this.companyGstinId()) {
+        this.companyGstinId.set(primary.id);
+      }
+    } catch {
+      // Keep default company state when registrations endpoint unavailable
+    }
+  }
+
+  onCompanyGstinChange(gstinId: string): void {
+    this.companyGstinId.set(gstinId || null);
+    this.markDirty();
+    if (!this.editingVoucherId()) {
+      void this.refreshNextVoucherNumber();
+    }
+  }
+
   private async refreshNextVoucherNumber(): Promise<void> {
     if (this.editingVoucherId()) return;
     const cid = this.companyContext.activeCompany()?.id;
@@ -4040,6 +4636,7 @@ export class VoucherGridComponent implements OnInit {
         cid,
         vtId,
         this.voucherDate(),
+        this.companyGstinId(),
       );
       if (nextNo) {
         this.voucherNumber.set(nextNo);
@@ -4057,6 +4654,9 @@ export class VoucherGridComponent implements OnInit {
     this.headerAccountLedgerId.set(opt.id);
     this.headerBankAllocations.set([]);
     this.markDirty();
+    if (this.coaStore.loadedFromApi()) {
+      void this.refreshLiveLedgerBalance(opt.id);
+    }
     queueMicrotask(() => {
       this.lineLedgerSelectRefs()[0]?.focusInput();
     });
@@ -4072,6 +4672,9 @@ export class VoucherGridComponent implements OnInit {
       this.partyStateCode.set(led.stateCode);
       if (led.stateCode) {
         this.placeOfSupplyState.set(led.stateCode);
+      }
+      if (this.coaStore.loadedFromApi()) {
+        void this.refreshLiveLedgerBalance(opt.id);
       }
     }
     this.markDirty();
@@ -4094,6 +4697,8 @@ export class VoucherGridComponent implements OnInit {
     const groups = this.coaStore.groups();
     const view = this.persistedView();
     const scale = this.companyContext.currencyScale();
+    let shouldRefineGenericGstFromServer = false;
+    let genericDutyHead: 'CGST' | 'SGST_UTGST' | 'IGST' | 'CESS' | null = null;
 
     this.gridLines.set(
       this.gridLines().map((r, i) => {
@@ -4136,6 +4741,26 @@ export class VoucherGridComponent implements OnInit {
               nextAmount = taxAmt.toWireString(scale);
               computedTax = nextAmount;
             }
+          } else if (
+            role === 'TAX' &&
+            led.taxType === 'GST' &&
+            (led.dutyHead === 'CGST' ||
+              led.dutyHead === 'SGST_UTGST' ||
+              led.dutyHead === 'IGST' ||
+              led.dutyHead === 'CESS')
+          ) {
+            // Generic multi-slab GST duty ledger (e.g. CGST/SGST/IGST without fixed gstRatePct)
+            genericDutyHead = led.dutyHead;
+            const preview = this.computeClientSideGstFallback();
+            const match = preview.suggestedTaxLines.find((s) => s.dutyHead === led.dutyHead);
+            if (match) {
+              nextAmount = match.amount;
+              computedTax = match.amount;
+              if (match.ratePct) {
+                nextRatePct = match.ratePct;
+              }
+            }
+            shouldRefineGenericGstFromServer = true;
           }
         }
 
@@ -4155,6 +4780,32 @@ export class VoucherGridComponent implements OnInit {
         };
       }),
     );
+
+    if (shouldRefineGenericGstFromServer && genericDutyHead && this.coaStore.loadedFromApi()) {
+      const cid = this.companyContext.activeCompany()?.id;
+      const dutyHeadToMatch = genericDutyHead;
+      if (cid) {
+        void this.statutoryService
+          .computeGstPreview(cid, this.buildSafePreviewRequest())
+          .then((res) => {
+            const match = res.suggestedTaxLines.find((s) => s.dutyHead === dutyHeadToMatch);
+            if (!match) return;
+            this.gridLines.update((rows) =>
+              rows.map((row, i) =>
+                i === idx && row.ledgerId === opt.id && !row.isGstOverridden
+                  ? {
+                      ...row,
+                      amount: match.amount,
+                      computedTaxAmount: match.amount,
+                      ratePct: row.ratePct || match.ratePct || '',
+                    }
+                  : row,
+              ),
+            );
+          })
+          .catch(() => undefined);
+      }
+    }
 
     this.markDirty();
     queueMicrotask(() => {
@@ -4548,9 +5199,11 @@ export class VoucherGridComponent implements OnInit {
     billedQtyRaw: string,
     rateRaw: string,
     discountPctRaw: string | null | undefined,
-     fallbackAmount: string,
+    fallbackAmount: string,
+    discountAmtRaw?: string | null,
   ): string {
     const scale = this.companyContext.currencyScale();
+    const zero = ExactDecimal.zero(scale);
     const qtyDec = ExactDecimal.tryParse(billedQtyRaw.trim(), 6, 'HALF_UP');
     const rateDec = ExactDecimal.tryParse(rateRaw.trim(), 6, 'HALF_UP');
     if (!qtyDec || !rateDec) {
@@ -4560,15 +5213,83 @@ export class VoucherGridComponent implements OnInit {
     const discDec = discountPctRaw
       ? ExactDecimal.tryParse(discountPctRaw.trim(), 4, 'HALF_UP')
       : null;
-    if (discDec && discDec.isPositive()) {
-      const hundred = ExactDecimal.fromInt(100, 4);
-      const netFactor = hundred.sub(discDec);
-      return gross
-        .mulScaled(netFactor, 8, 'HALF_UP')
-        .divHalfUp(hundred, scale)
-        .toWireString(scale);
+    let net =
+      discDec && discDec.isPositive()
+        ? gross
+            .mulScaled(ExactDecimal.fromInt(100, 4).sub(discDec), 8, 'HALF_UP')
+            .divHalfUp(ExactDecimal.fromInt(100, 4), scale)
+        : gross.rescale(scale, 'HALF_UP');
+
+    const discAmtDec = discountAmtRaw
+      ? ExactDecimal.tryParse(discountAmtRaw.trim(), scale, 'HALF_UP')
+      : null;
+    if (discAmtDec && discAmtDec.isPositive()) {
+      net = net.sub(discAmtDec);
+      if (net.compare(zero) < 0) {
+        net = zero;
+      }
     }
-    return gross.rescale(scale, 'HALF_UP').toWireString(scale);
+    return net.toWireString(scale);
+  }
+
+  onPriceLevelChange(level: string): void {
+    this.selectedPriceLevel.set(level);
+    this.markDirty();
+    if (!level.trim()) {
+      return;
+    }
+    const rows = this.itemHookRows();
+    rows.forEach((row, idx) => {
+      if (row.stockItemId) {
+        void this.lookupAndApplyPriceLevel(idx, row.quantity);
+      }
+    });
+  }
+
+  async lookupAndApplyPriceLevel(idx: number, qtyOverride?: string): Promise<void> {
+    const level = this.selectedPriceLevel().trim();
+    const cid = this.companyContext.activeCompany()?.id;
+    const row = this.itemHookRows()[idx];
+    if (!level || !cid || !row?.stockItemId) {
+      return;
+    }
+    const qty = (qtyOverride ?? row.quantity ?? '1').trim() || '1';
+    try {
+      const resp = await this.inventoryService.lookupPrice(
+        cid,
+        level,
+        row.stockItemId,
+        qty,
+        this.voucherDate(),
+      );
+      if (!resp || (!resp.rate && !resp.discountPct)) {
+        return;
+      }
+      this.itemHookRows.update((rows) =>
+        rows.map((r, i) => {
+          if (i !== idx || r.stockItemId !== row.stockItemId) return r;
+          const nextRate = resp.rate || r.rate;
+          const nextDiscPct = resp.discountPct ?? r.discountPct ?? '0';
+          const nextAmt = this.computeExactItemLineAmount(
+            r.quantity,
+            nextRate,
+            nextDiscPct,
+            r.amount,
+            r.discountAmount,
+          );
+          return {
+            ...r,
+            rate: nextRate,
+            discountPct: nextDiscPct,
+            amount: nextAmt,
+          };
+        }),
+      );
+      this.recomputeDownstreamInvoiceTaxLines();
+      this.markDirty();
+    } catch {
+      // Keep item default rate if price tier not defined for this item/level
+    }
   }
 
   private recomputeDownstreamInvoiceTaxLines(): void {
@@ -4665,7 +5386,7 @@ export class VoucherGridComponent implements OnInit {
     const zeroWire = ExactDecimal.zero(scale).toWireString(scale);
     const master = this.inventoryStore.stockItems().find((i) => i.id === opt.id);
     const defaultRate = master
-      ? (this.isOutwardInvoice()
+      ? (this.isSalesSideInvoice()
           ? master.standardSellingPrice ?? master.openingRate ?? zeroWire
           : master.standardCost ?? master.openingRate ?? zeroWire)
       : zeroWire;
@@ -4673,7 +5394,8 @@ export class VoucherGridComponent implements OnInit {
     const currentRow = this.itemHookRows()[idx];
     const qty = currentRow?.quantity || '1';
     const disc = currentRow?.discountPct ?? '0';
-    const computedAmt = this.computeExactItemLineAmount(qty, defaultRate, disc, zeroWire);
+    const discAmt = currentRow?.discountAmount ?? '0';
+    const computedAmt = this.computeExactItemLineAmount(qty, defaultRate, disc, zeroWire, discAmt);
 
     this.itemHookRows.set(
       this.itemHookRows().map((r, i) =>
@@ -4695,7 +5417,13 @@ export class VoucherGridComponent implements OnInit {
               declaredMrp: master?.mrpPerUnit ?? null,
               gstRatePct: master?.gstRatePct ?? null,
               rate: defaultRate,
+              discountAmount: discAmt,
               amount: computedAmt,
+              accountingLedgerId:
+                (this.isSalesSideInvoice()
+                  ? master?.defaultSalesLedgerId
+                  : master?.defaultPurchaseLedgerId) ??
+                this.accountingLedgerId(),
               batchAllocations: [],
             }
           : r,
@@ -4703,12 +5431,16 @@ export class VoucherGridComponent implements OnInit {
     );
 
     if (!this.accountingLedgerId() && master) {
-      const defLed = this.isOutwardInvoice()
+      const defLed = this.isSalesSideInvoice()
         ? master.defaultSalesLedgerId
         : master.defaultPurchaseLedgerId;
       if (defLed) {
         this.accountingLedgerId.set(defLed);
       }
+    }
+
+    if (this.selectedPriceLevel().trim()) {
+      void this.lookupAndApplyPriceLevel(idx, qty);
     }
 
     this.recomputeDownstreamInvoiceTaxLines();
@@ -4735,14 +5467,19 @@ export class VoucherGridComponent implements OnInit {
     qtyRaw: string,
     rateRaw: string,
     discountPctRaw?: string | null,
+    discountAmtRaw?: string | null,
   ): void {
     const existing = this.itemHookRows()[idx];
+    const qtyChanged = existing !== undefined && qtyRaw !== existing.quantity;
     const disc = discountPctRaw !== undefined ? (discountPctRaw ?? '0') : (existing?.discountPct ?? '0');
+    const discAmt =
+      discountAmtRaw !== undefined ? (discountAmtRaw ?? '0') : (existing?.discountAmount ?? '0');
     const computedAmt = this.computeExactItemLineAmount(
       qtyRaw,
       rateRaw,
       disc,
       existing?.amount ?? '0.00',
+      discAmt,
     );
 
     this.itemHookRows.set(
@@ -4754,13 +5491,29 @@ export class VoucherGridComponent implements OnInit {
               actualQty: !r.actualQty || r.actualQty === r.quantity ? qtyRaw : r.actualQty,
               rate: rateRaw,
               discountPct: disc,
+              discountAmount: discAmt,
               amount: computedAmt,
             }
           : r,
       ),
     );
+    if (qtyChanged && existing?.stockItemId && this.selectedPriceLevel().trim()) {
+      void this.lookupAndApplyPriceLevel(idx, qtyRaw);
+    }
     this.recomputeDownstreamInvoiceTaxLines();
     this.markDirty();
+  }
+
+  onItemHookDiscountAmountChange(idx: number, discAmtRaw: string): void {
+    const existing = this.itemHookRows()[idx];
+    if (!existing) return;
+    this.onItemHookQtyOrRateChange(
+      idx,
+      existing.quantity,
+      existing.rate,
+      existing.discountPct,
+      discAmtRaw,
+    );
   }
 
   onItemUomChange(idx: number, nextUomId: string): void {
@@ -4787,12 +5540,50 @@ export class VoucherGridComponent implements OnInit {
     this.markDirty();
   }
 
+  /**
+   * Amount -> Rate back-calculation (`GAP-W3-WEB-005`) via exact `ExactDecimal` math:
+   * `gross = (amount + discountAmount) * 100 / (100 - discountPct)`, `rate = gross / billedQty`.
+   */
   onItemHookAmountOverride(idx: number, amountWire: string): void {
+    const scale = this.companyContext.currencyScale();
     this.itemHookRows.set(
-      this.itemHookRows().map((r, i) => (i === idx ? { ...r, amount: amountWire } : r)),
+      this.itemHookRows().map((r, i) => {
+        if (i !== idx) return r;
+        let nextRate = r.rate;
+        const amtDec = ExactDecimal.tryParse(amountWire.trim(), scale, 'HALF_UP');
+        const qtyDec = ExactDecimal.tryParse((r.quantity || '').trim(), 6, 'HALF_UP');
+        const discPctDec =
+          ExactDecimal.tryParse((r.discountPct || '0').trim(), 4, 'HALF_UP') ??
+          ExactDecimal.zero(4);
+        const discAmtDec =
+          ExactDecimal.tryParse((r.discountAmount || '0').trim(), scale, 'HALF_UP') ??
+          ExactDecimal.zero(scale);
+        const hundred = ExactDecimal.fromInt(100, 4);
+        const netFactor = hundred.sub(discPctDec);
+        if (amtDec && qtyDec && qtyDec.isPositive() && netFactor.isPositive()) {
+          const beforeDiscAmt = amtDec.add(discAmtDec);
+          const gross = beforeDiscAmt
+            .mulScaled(hundred, 6, 'HALF_UP')
+            .divHalfUp(netFactor, 6);
+          nextRate = gross.divHalfUp(qtyDec, scale).toWireString(scale);
+        }
+        return { ...r, amount: amountWire, rate: nextRate };
+      }),
     );
     this.recomputeDownstreamInvoiceTaxLines();
     this.markDirty();
+  }
+
+  onEmptyItemRowAdvanceToLedgers(emptyIdx: number): void {
+    const rows = this.itemHookRows();
+    const target = rows[emptyIdx];
+    if (rows.length > 1 && target && !target.stockItemId && !target.stockItemName.trim()) {
+      this.itemHookRows.set(rows.filter((_, i) => i !== emptyIdx));
+    }
+    this.setActiveGridCell('LEDGER', 0);
+    queueMicrotask(() => {
+      this.lineLedgerSelectRefs()[0]?.focusInput();
+    });
   }
 
   onItemAmountEnter(idx: number): void {
@@ -4800,6 +5591,13 @@ export class VoucherGridComponent implements OnInit {
     if (!row) return;
     if (row.maintainInBatches && (!row.batchAllocations || row.batchAllocations.length === 0)) {
       this.openItemBatchModal('SOURCE', idx);
+      return;
+    }
+    if (idx === this.itemHookRows().length - 1 && (row.stockItemId || row.stockItemName.trim())) {
+      this.addItemHookRow();
+      queueMicrotask(() => {
+        this.itemNameSelectRefs()[idx + 1]?.focusInput();
+      });
     }
   }
 
@@ -5024,7 +5822,7 @@ export class VoucherGridComponent implements OnInit {
   async openOrderLinkerModal(): Promise<void> {
     const cid = this.companyContext.activeCompany()?.id;
     if (!cid) return;
-    const orderType: OrderVoucherKind = this.isOutwardInvoice() ? 'SALES_ORDER' : 'PURCHASE_ORDER';
+    const orderType: OrderVoucherKind = this.isSalesSideInvoice() ? 'SALES_ORDER' : 'PURCHASE_ORDER';
     try {
       const orders = await this.inventoryService.listOpenOrders(
         cid,
@@ -5117,7 +5915,7 @@ export class VoucherGridComponent implements OnInit {
     if (target === 'HEADER_ACCOUNT') {
       defaultGrpId = groups.find((g) => g.name === 'Bank Accounts')?.id ?? null;
     } else if (target === 'HEADER_PARTY') {
-      const targetName = this.isOutwardInvoice() ? 'Sundry Debtors' : 'Sundry Creditors';
+      const targetName = this.isSalesSideInvoice() ? 'Sundry Debtors' : 'Sundry Creditors';
       defaultGrpId = groups.find((g) => g.name === targetName)?.id ?? null;
     }
 
@@ -5321,25 +6119,33 @@ export class VoucherGridComponent implements OnInit {
     this.flushAllPendingCellEdits();
     this.errorBanner.set(null);
     this.acceptPromptOpen.set(true);
-    const focusYes = (): void => {
-      this.acceptYesBtnRef()?.nativeElement.focus();
+    // Safe initial focus on Return [R] per Doc 59 §4 (`GAP-W3-WEB-006`) so stray Enter never posts.
+    const focusSafeReturn = (): void => {
+      this.acceptReturnBtnRef()?.nativeElement.focus();
     };
-    queueMicrotask(focusYes);
+    queueMicrotask(focusSafeReturn);
     if (typeof requestAnimationFrame === 'function') {
-      requestAnimationFrame(focusYes);
+      requestAnimationFrame(focusSafeReturn);
     }
-    setTimeout(focusYes, 25);
+    setTimeout(focusSafeReturn, 25);
   }
 
   onAcceptPromptKeyDown(event: KeyboardEvent): void {
     const allowChars = this.shortcutRegistry.effectiveDispatchMode() === 'CHARACTER';
-    if (event.key === 'Escape' || (allowChars && event.key.toLowerCase() === 'n')) {
+    const key = event.key.toLowerCase();
+    if (
+      event.key === 'Escape' ||
+      (allowChars && !event.ctrlKey && !event.altKey && !event.metaKey && (key === 'n' || key === 'r'))
+    ) {
       event.preventDefault();
       event.stopPropagation();
       this.dismissAcceptPrompt();
       return;
     }
-    if (event.key === 'Enter' || (allowChars && event.key.toLowerCase() === 'y')) {
+    if (
+      ((event.ctrlKey || event.metaKey) && !event.altKey && key === 'a') ||
+      (allowChars && !event.ctrlKey && !event.altKey && !event.metaKey && (key === 'y' || key === 'p'))
+    ) {
       event.preventDefault();
       event.stopPropagation();
       this.confirmAcceptYes();
@@ -5358,6 +6164,11 @@ export class VoucherGridComponent implements OnInit {
     void this.submitVoucher();
   }
 
+  confirmAcceptSaveDraft(): void {
+    this.acceptPromptOpen.set(false);
+    void this.submitVoucher('SAVE_DRAFT');
+  }
+
   private mapHookRowToInventoryLineDto(
     row: VoucherInventoryItemHookDto,
     lineNo: number,
@@ -5370,10 +6181,12 @@ export class VoucherGridComponent implements OnInit {
     const amt = (
       ExactDecimal.tryParse(row.amount, scale, 'HALF_UP') ?? ExactDecimal.zero(scale)
     ).toWireString(scale);
+    const discAmt = (row.discountAmount ?? '0').trim();
+    const discAmtDec = ExactDecimal.tryParse(discAmt, scale, 'HALF_UP');
 
     return {
       lineNo,
-      accountingLedgerId,
+      accountingLedgerId: row.accountingLedgerId ?? accountingLedgerId,
       stockItemId: row.stockItemId!,
       movementDirection: direction,
       uomId: row.uomId ?? row.baseUomId ?? null,
@@ -5381,6 +6194,7 @@ export class VoucherGridComponent implements OnInit {
       billedQty: billed,
       rate: (row.rate || '0').trim(),
       discountPct: (row.discountPct ?? '0').trim(),
+      discountAmount: discAmtDec && discAmtDec.isPositive() ? discAmtDec.toWireString(scale) : '0',
       amount: amt,
       declaredMrp: row.isTobaccoMrpItem && row.declaredMrp ? row.declaredMrp.trim() : null,
       orderRefNo: row.orderRefNo ?? null,
@@ -5535,7 +6349,7 @@ export class VoucherGridComponent implements OnInit {
       }
 
       if (view === 'ITEM_INVOICE') {
-        const invDir: 'INWARD' | 'OUTWARD' = this.isOutwardInvoice() ? 'OUTWARD' : 'INWARD';
+        const invDir: 'INWARD' | 'OUTWARD' = this.isOutwardStockMovement() ? 'OUTWARD' : 'INWARD';
         let invSeq = 1;
         for (const item of this.itemHookRows()) {
           if (!item.stockItemId) continue;
@@ -5660,9 +6474,12 @@ export class VoucherGridComponent implements OnInit {
           if (!led || !led.checkCreditDaysDuringVoucher || !led.creditLimit) continue;
           const limitDec = ExactDecimal.tryParse(led.creditLimit, scale, 'HALF_UP');
           if (!limitDec || !limitDec.isPositive()) continue;
+          const liveEntry = this.coaStore.ledgerBalances().get(led.id);
+          const baseBalStr = liveEntry?.balance ?? led.currentBalance ?? led.openingBalance;
+          const baseSide = liveEntry?.side ?? led.currentBalanceSide ?? led.openingSide;
           const openDec =
-            ExactDecimal.tryParse(led.openingBalance, scale, 'HALF_UP') ?? ExactDecimal.zero(scale);
-          const signedOpenDr = led.openingSide === 'CR' ? ExactDecimal.zero(scale).sub(openDec) : openDec;
+            ExactDecimal.tryParse(baseBalStr, scale, 'HALF_UP') ?? ExactDecimal.zero(scale);
+          const signedOpenDr = baseSide === 'CR' ? ExactDecimal.zero(scale).sub(openDec) : openDec;
           const projectedDr = signedOpenDr.add(netDr);
           if (projectedDr.compare(limitDec) > 0) {
             throw new Error(
@@ -5689,6 +6506,8 @@ export class VoucherGridComponent implements OnInit {
           : null,
       persistedView: view,
       postingNature: this.postingNature(),
+      isPostDated: this.isPostDated(),
+      overrideCreditLimit: this.overrideCreditLimit() ? true : undefined,
       action,
       supplierInvoiceNo: this.isPurchaseOrDebitNote()
         ? this.supplierInvoiceNo().trim() || null
@@ -5710,6 +6529,7 @@ export class VoucherGridComponent implements OnInit {
         (view === 'ACCOUNTING_INVOICE' || view === 'ITEM_INVOICE') && !pureWarehouseVch
           ? this.placeOfSupplyState() || null
           : null,
+      companyGstinId: this.companyGstinId() || null,
       partyGstin: pureWarehouseVch ? null : this.partyGstin(),
       partyMailingName: pureWarehouseVch ? null : this.partyMailingName(),
       partyStateCode: pureWarehouseVch ? null : this.partyStateCode(),
@@ -5728,19 +6548,6 @@ export class VoucherGridComponent implements OnInit {
     }
     for (const amt of this.allAmountCellChildren()) {
       amt.flushPendingCommit();
-    }
-  }
-
-  onVoucherShellKeyDown(event: KeyboardEvent): void {
-    if (
-      (event.ctrlKey || event.metaKey) &&
-      !event.altKey &&
-      !event.shiftKey &&
-      event.key.toLowerCase() === 't'
-    ) {
-      event.preventDefault();
-      event.stopPropagation();
-      this.togglePostDated();
     }
   }
 
@@ -5819,6 +6626,26 @@ export class VoucherGridComponent implements OnInit {
   }
 
   async navigateAdjacentVoucher(direction: 'PREV' | 'NEXT'): Promise<void> {
+    if (this.companyContext.hasUnsavedDraft()) {
+      if (this.draftCoordinator.hasDirtyGuardPromptHandler()) {
+        this.draftCoordinator.requestGuardedNavigation(() => {
+          void this.performNavigateAdjacentVoucher(direction);
+        });
+      } else {
+        this.pendingDirtyNavDirection.set(direction);
+        this.dirtyNavPromptOpen.set(true);
+        const focusCancel = (): void => {
+          this.dirtyNavCancelBtnRef()?.nativeElement.focus();
+        };
+        queueMicrotask(focusCancel);
+        setTimeout(focusCancel, 20);
+      }
+      return;
+    }
+    await this.performNavigateAdjacentVoucher(direction);
+  }
+
+  private async performNavigateAdjacentVoucher(direction: 'PREV' | 'NEXT'): Promise<void> {
     const cid = this.companyContext.activeCompany()?.id;
     if (!cid) return;
     const adj = await this.voucherService.getAdjacentVoucher(cid, {
@@ -5832,22 +6659,109 @@ export class VoucherGridComponent implements OnInit {
     }
   }
 
-  deleteLastActiveGridRow(): boolean {
+  async saveDraftAndProceedDirtyNav(): Promise<void> {
+    const dir = this.pendingDirtyNavDirection();
+    this.dirtyNavPromptOpen.set(false);
+    this.pendingDirtyNavDirection.set(null);
+    const saved = await this.submitVoucher('SAVE_DRAFT');
+    if (saved && dir) {
+      await this.performNavigateAdjacentVoucher(dir);
+    }
+  }
+
+  async discardAndProceedDirtyNav(): Promise<void> {
+    const dir = this.pendingDirtyNavDirection();
+    this.dirtyNavPromptOpen.set(false);
+    this.pendingDirtyNavDirection.set(null);
+    this.companyContext.setHasUnsavedDraft(false);
+    if (dir) {
+      await this.performNavigateAdjacentVoucher(dir);
+    }
+  }
+
+  cancelDirtyNavPrompt(): void {
+    this.dirtyNavPromptOpen.set(false);
+    this.pendingDirtyNavDirection.set(null);
+  }
+
+  onDirtyNavModalKeyDown(event: KeyboardEvent): void {
+    const key = event.key.toLowerCase();
+    if (event.key === 'Escape' || key === 'c') {
+      event.preventDefault();
+      event.stopPropagation();
+      this.cancelDirtyNavPrompt();
+    } else if (key === 's') {
+      event.preventDefault();
+      event.stopPropagation();
+      void this.saveDraftAndProceedDirtyNav();
+    } else if (key === 'd') {
+      event.preventDefault();
+      event.stopPropagation();
+      void this.discardAndProceedDirtyNav();
+    }
+  }
+
+  /**
+   * Deletes the currently focused row in the active grid section (`ITEM`, `STOCK_DEST`, or `LEDGER`)
+   * (`GAP-W3-WEB-004`). Every row updates `activeGridSection` / `activeGridRowIndex` via `(focusin)`.
+   */
+  deleteActiveGridRow(): boolean {
+    const section = this.activeGridSection();
+    const rowIndex = this.activeGridRowIndex();
+
+    if (section === 'ITEM') {
+      const rows = this.itemHookRows();
+      if (rows.length <= 1) return false;
+      const targetIdx = rowIndex >= 0 && rowIndex < rows.length ? rowIndex : rows.length - 1;
+      this.itemHookRows.set(rows.filter((_, i) => i !== targetIdx));
+      this.activeGridRowIndex.set(Math.min(targetIdx, this.itemHookRows().length - 1));
+      this.recomputeDownstreamInvoiceTaxLines();
+      this.markDirty();
+      return true;
+    }
+
+    if (section === 'STOCK_DEST') {
+      const rows = this.stockJournalDestRows();
+      if (rows.length <= 1) return false;
+      const targetIdx = rowIndex >= 0 && rowIndex < rows.length ? rowIndex : rows.length - 1;
+      this.stockJournalDestRows.set(rows.filter((_, i) => i !== targetIdx));
+      this.activeGridRowIndex.set(Math.min(targetIdx, this.stockJournalDestRows().length - 1));
+      this.markDirty();
+      return true;
+    }
+
     const lines = this.gridLines();
     if (lines.length <= 1) {
       return false;
     }
-    this.gridLines.set(lines.slice(0, -1));
+    const targetIdx = rowIndex >= 0 && rowIndex < lines.length ? rowIndex : lines.length - 1;
+    this.gridLines.set(lines.filter((_, i) => i !== targetIdx));
+    this.activeGridRowIndex.set(Math.min(targetIdx, this.gridLines().length - 1));
     this.markDirty();
     return true;
+  }
+
+  deleteLastActiveGridRow(): boolean {
+    return this.deleteActiveGridRow();
   }
 
   deleteOrClearVoucherDraft(): void {
     this.errorBanner.set(null);
     this.savedBanner.set(null);
+    const vid = this.editingVoucherId();
+    if (!vid) {
+      const cat = this.activeCategory();
+      const view = this.persistedView();
+      this.initializeBlankVoucher(cat);
+      this.persistedView.set(view);
+      this.savedBanner.set('Cleared current voucher draft (Alt+D).');
+      return;
+    }
+
     if (
-      this.editingVoucherId() &&
       this.editingStatus() === 'POSTED' &&
+      this.postingNature() === 'NORMAL' &&
+      !this.isPostDated() &&
       this.companyContext.activeCompany()?.features?.mcaEditLogEnforced !== false
     ) {
       this.errorBanner.set(
@@ -5855,11 +6769,56 @@ export class VoucherGridComponent implements OnInit {
       );
       return;
     }
+
+    this.deleteModalOpen.set(true);
+    const focusSafeNo = (): void => {
+      this.deleteVoucherNoBtnRef()?.nativeElement.focus();
+    };
+    queueMicrotask(focusSafeNo);
+    setTimeout(focusSafeNo, 20);
+  }
+
+  onDeleteModalKeyDown(event: KeyboardEvent): void {
+    const key = event.key.toLowerCase();
+    if (event.key === 'Escape' || key === 'n') {
+      event.preventDefault();
+      event.stopPropagation();
+      this.deleteModalOpen.set(false);
+    } else if (key === 'y') {
+      event.preventDefault();
+      event.stopPropagation();
+      void this.confirmDeleteSavedVoucher();
+    }
+  }
+
+  async confirmDeleteSavedVoucher(): Promise<void> {
+    const cid = this.companyContext.activeCompany()?.id;
+    const vid = this.editingVoucherId();
+    if (!cid || !vid || this.saving()) return;
+
+    this.saving.set(true);
+    this.errorBanner.set(null);
+    this.savedBanner.set(null);
+    const deletedTypeName = this.activeVoucherTypeName();
+    const deletedNo = this.voucherNumber() || vid;
     const cat = this.activeCategory();
     const view = this.persistedView();
-    this.initializeBlankVoucher(cat);
-    this.persistedView.set(view);
-    this.savedBanner.set('Cleared current voucher draft (Alt+D).');
+    try {
+      await this.voucherService.deleteVoucher(cid, vid, this.editingVersionNo());
+      this.deleteModalOpen.set(false);
+      this.initializeBlankVoucher(cat);
+      this.persistedView.set(view);
+      this.savedBanner.set(`Deleted ${deletedTypeName} #${deletedNo} (Alt+D).`);
+    } catch (err: unknown) {
+      this.deleteModalOpen.set(false);
+      const httpErr = err as { readonly error?: { readonly detail?: string }; readonly message?: string };
+      this.errorBanner.set(
+        httpErr?.error?.detail ??
+          (err instanceof Error ? err.message : 'Unable to delete voucher.'),
+      );
+    } finally {
+      this.saving.set(false);
+    }
   }
 
   duplicateCurrentVoucherInPlace(): void {
@@ -5875,15 +6834,34 @@ export class VoucherGridComponent implements OnInit {
     this.savedBanner.set('Switched to Voucher Duplication Mode (Alt+2).');
   }
 
-  autofillVoucherLines(): void {
+  async autofillVoucherLines(): Promise<void> {
     this.errorBanner.set(null);
     const view = this.persistedView();
     if (view !== 'ACCOUNTING_INVOICE' && view !== 'ITEM_INVOICE') {
-      this.savedBanner.set('Autofill (Ctrl+Alt+F) is ready for Invoice GST & Statutory lines.');
+      const cat = this.activeCategory();
+      this.statutoryAutofillType.set(cat === 'PAYROLL' ? 'PAYROLL_SALARY' : 'TDS_DEDUCTION');
+      const curTot = this.totals().totalDebitWire;
+      this.statutoryAutofillBaseAmount.set(curTot !== '0.00' ? curTot : '10000.00');
+      this.statutoryAutofillRatePct.set(cat === 'PAYROLL' ? '100' : '10');
+      this.statutoryAutofillModalOpen.set(true);
       return;
     }
 
-    const preview = this.computeClientSideGstFallback();
+    const cid = this.companyContext.activeCompany()?.id;
+    let preview: GstComputePreviewResponse;
+    try {
+      if (cid) {
+        preview = await this.statutoryService.computeGstPreview(
+          cid,
+          this.buildSafePreviewRequest(),
+        );
+      } else {
+        preview = this.computeClientSideGstFallback();
+      }
+    } catch {
+      preview = this.computeClientSideGstFallback();
+    }
+
     const suggested = preview.suggestedTaxLines.filter((s) => Boolean(s.ledgerId));
     if (suggested.length === 0) {
       this.errorBanner.set(
@@ -5898,7 +6876,7 @@ export class VoucherGridComponent implements OnInit {
       const led = this.coaStore.ledgers().find((l) => l.id === s.ledgerId);
       return {
         rowId: `vline-${this.rowCounter++}`,
-        side: revenueExpenseSide,
+        side: s.side ?? revenueExpenseSide,
         lineRole: 'TAX',
         ledgerId: s.ledgerId ?? null,
         ledgerName: led?.name ?? s.ledgerName,
@@ -5916,7 +6894,62 @@ export class VoucherGridComponent implements OnInit {
     this.gridLines.set([...nonTaxLines, ...autofilledTaxLines]);
     this.markDirty();
     this.savedBanner.set(
-      `Autofilled ${autofilledTaxLines.length} GST tax ledger line(s) (Ctrl+Alt+F).`,
+      `Autofilled ${autofilledTaxLines.length} GST tax ledger line(s) via live GST engine (Ctrl+Alt+F).`,
+    );
+  }
+
+  applyStatutoryAutofill(): void {
+    const scale = this.companyContext.currencyScale();
+    const baseDec = ExactDecimal.tryParse(this.statutoryAutofillBaseAmount().trim(), scale, 'HALF_UP');
+    const rateDec = ExactDecimal.tryParse(this.statutoryAutofillRatePct().trim(), 4, 'HALF_UP');
+    if (!baseDec || !baseDec.isPositive() || !rateDec || !rateDec.isPositive()) {
+      this.errorBanner.set('Enter positive Base Amount and Rate % for Statutory Autofill.');
+      return;
+    }
+    const hundred = ExactDecimal.fromInt(100, 4);
+    const kind = this.statutoryAutofillType();
+    const computedAmt =
+      kind === 'PAYROLL_SALARY'
+        ? baseDec.toWireString(scale)
+        : baseDec.mulScaled(rateDec, 6, 'HALF_UP').divHalfUp(hundred, scale).toWireString(scale);
+
+    const ledgers = this.coaStore.ledgers();
+    const matchedLedger =
+      kind === 'TDS_DEDUCTION'
+        ? (ledgers.find((l) => l.taxType === 'TDS' || l.name.toLowerCase().includes('tds')) ??
+          ledgers[0] ??
+          null)
+        : kind === 'GST_STAT_PAYMENT'
+          ? (ledgers.find((l) => l.taxType === 'GST') ?? ledgers[0] ?? null)
+          : (ledgers.find((l) => l.name.toLowerCase().includes('salary') || l.name.toLowerCase().includes('payroll')) ??
+            ledgers[0] ??
+            null);
+
+    const lineSide: BalanceSide =
+      kind === 'TDS_DEDUCTION' && this.activeCategory() === 'JOURNAL' ? 'CR' : 'DR';
+
+    const newLine: EditableVoucherLine = {
+      rowId: `vline-${this.rowCounter++}`,
+      side: lineSide,
+      lineRole: kind === 'PAYROLL_SALARY' ? 'LEDGER' : 'TAX',
+      ledgerId: matchedLedger?.id ?? null,
+      ledgerName: matchedLedger?.name ?? kind,
+      ratePct: this.statutoryAutofillRatePct().trim(),
+      computedTaxAmount: computedAmt,
+      isGstOverridden: false,
+      amount: computedAmt,
+      lineNarration: `[Autofill: ${kind} @ ${this.statutoryAutofillRatePct().trim()}%]`,
+      billAllocations: [],
+      costAllocations: [],
+      bankAllocations: [],
+    };
+
+    const existing = this.gridLines().filter((l) => Boolean(l.ledgerId));
+    this.gridLines.set([...existing, newLine]);
+    this.statutoryAutofillModalOpen.set(false);
+    this.markDirty();
+    this.savedBanner.set(
+      `Applied ${kind} autofill line (${computedAmt}) via Ctrl+Alt+F.`,
     );
   }
 
@@ -6039,7 +7072,9 @@ export class VoucherGridComponent implements OnInit {
       quantity: inv.billedQty,
       rate: inv.rate,
       discountPct: inv.discountPct ?? '0',
+      discountAmount: inv.discountAmount ?? '0',
       amount: inv.amount,
+      accountingLedgerId: inv.accountingLedgerId ?? null,
       orderRefNo: inv.orderRefNo ?? null,
       trackingNo: inv.trackingNo ?? null,
       movementDirection: inv.movementDirection,
@@ -6075,6 +7110,8 @@ export class VoucherGridComponent implements OnInit {
     this.reversingApplicableUpto.set(detail.reversingApplicableUpto ?? '');
     this.persistedView.set(detail.persistedView);
     this.postingNature.set(detail.postingNature);
+    this.isPostDated.set(Boolean(detail.isPostDated));
+    this.companyGstinId.set(detail.companyGstinId ?? this.companyGstinId());
     this.supplierInvoiceNo.set(asDuplicateNew ? '' : detail.supplierInvoiceNo ?? '');
     this.supplierInvoiceDate.set(detail.supplierInvoiceDate ?? detail.voucherDate);
     const resolvedPartyId =
@@ -6269,6 +7306,8 @@ export class VoucherGridComponent implements OnInit {
       voucherDate: this.voucherDate(),
       persistedView: this.persistedView(),
       postingNature: this.postingNature(),
+      isPostDated: this.isPostDated(),
+      companyGstinId: this.companyGstinId(),
       supplierInvoiceNo: this.supplierInvoiceNo(),
       supplierInvoiceDate: this.supplierInvoiceDate(),
       headerAccountLedgerId: this.headerAccountLedgerId(),
@@ -6304,6 +7343,12 @@ export class VoucherGridComponent implements OnInit {
     }
     if (typeof s['postingNature'] === 'string') {
       this.postingNature.set(s['postingNature'] as VoucherPostingNature);
+    }
+    if (typeof s['isPostDated'] === 'boolean') {
+      this.isPostDated.set(s['isPostDated']);
+    }
+    if (typeof s['companyGstinId'] === 'string' || s['companyGstinId'] === null) {
+      this.companyGstinId.set(s['companyGstinId'] as string | null);
     }
     if (typeof s['supplierInvoiceNo'] === 'string') {
       this.supplierInvoiceNo.set(s['supplierInvoiceNo']);
@@ -6569,6 +7614,7 @@ export class VoucherGridComponent implements OnInit {
     }
 
     const totTax = totCgst.add(totSgst, 2).add(totIgst, 2).add(totCess, 2);
+    const { revenueExpenseSide } = invoicePartyAndRevenueSides(this.activeCategory());
     const suggested: GstSuggestedTaxLineDto[] = [];
     const findDutyLedger = (head: 'CGST' | 'SGST_UTGST' | 'IGST' | 'CESS'): Ledger | undefined =>
       this.coaStore.ledgers().find((l) => l.taxType === 'GST' && l.dutyHead === head);
@@ -6581,6 +7627,7 @@ export class VoucherGridComponent implements OnInit {
         ledgerName: led?.name ?? 'CGST',
         ratePct: '',
         amount: totCgst.toWireString(2),
+        side: revenueExpenseSide,
       });
     }
     if (totSgst.isPositive()) {
@@ -6591,6 +7638,7 @@ export class VoucherGridComponent implements OnInit {
         ledgerName: led?.name ?? 'SGST',
         ratePct: '',
         amount: totSgst.toWireString(2),
+        side: revenueExpenseSide,
       });
     }
     if (totIgst.isPositive()) {
@@ -6601,6 +7649,7 @@ export class VoucherGridComponent implements OnInit {
         ledgerName: led?.name ?? 'IGST',
         ratePct: '',
         amount: totIgst.toWireString(2),
+        side: revenueExpenseSide,
       });
     }
     if (totCess.isPositive()) {
@@ -6611,6 +7660,7 @@ export class VoucherGridComponent implements OnInit {
         ledgerName: led?.name ?? 'GST Cess',
         ratePct: '',
         amount: totCess.toWireString(2),
+        side: revenueExpenseSide,
       });
     }
 
@@ -6630,15 +7680,18 @@ export class VoucherGridComponent implements OnInit {
     };
   }
 
+  /**
+   * Applies GST suggested tax lines with exact statutory side (`GAP-W3-WEB-002`):
+   * `SALES` -> `CR`, `PURCHASE` -> `DR`, `CREDIT_NOTE` -> `DR`, `DEBIT_NOTE` -> `CR`.
+   */
   applySuggestedGstLines(preview: GstComputePreviewResponse): void {
-    const revSide: BalanceSide =
-      this.activeCategory() === 'PURCHASE' || this.activeCategory() === 'DEBIT_NOTE' ? 'DR' : 'CR';
+    const { revenueExpenseSide } = invoicePartyAndRevenueSides(this.activeCategory());
     const kept = this.gridLines().filter((l) => l.lineRole !== 'TAX' && l.ledgerId !== null);
     const added: EditableVoucherLine[] = preview.suggestedTaxLines
       .filter((s) => Boolean(s.ledgerId))
       .map((s) => ({
         rowId: `row-${this.rowCounter++}`,
-        side: s.side ?? revSide,
+        side: s.side ?? revenueExpenseSide,
         lineRole: 'TAX' as VoucherLineRole,
         ledgerId: s.ledgerId ?? null,
         ledgerName: s.ledgerName,

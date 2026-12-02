@@ -655,12 +655,14 @@ public class ValuationService {
         String orderType = rawOrderType == null ? "" : rawOrderType.trim().toUpperCase(Locale.ROOT);
         if (!orderType.isEmpty()
             && !"SALES_ORDER".equals(orderType)
-            && !"PURCHASE_ORDER".equals(orderType)) {
+            && !"PURCHASE_ORDER".equals(orderType)
+            && !"JOB_WORK_OUT_ORDER".equals(orderType)
+            && !"JOB_WORK_IN_ORDER".equals(orderType)) {
             throw new MoneyCraftException(
                 HttpStatus.UNPROCESSABLE_ENTITY,
                 "MC-INV-INVALID-ORDER-TYPE",
                 "Invalid Order Type",
-                "orderType must be SALES_ORDER or PURCHASE_ORDER."
+                "orderType must be SALES_ORDER, PURCHASE_ORDER, JOB_WORK_OUT_ORDER, or JOB_WORK_IN_ORDER."
             );
         }
 
@@ -690,6 +692,7 @@ public class ValuationService {
              WHERE olf.company_id = ?
                AND j.status = 'POSTED'
                AND j.posting_nature = 'NORMAL'
+               AND j.is_post_dated = false
                AND olf.status IN ('OPEN', 'PARTIAL')
             """
         );
@@ -757,6 +760,9 @@ public class ValuationService {
         int scale,
         List<SupplyChainReportDtos.OpenOrderLineDto> out
     ) {
+        if ("JOB_WORK_OUT_ORDER".equals(orderType) || "JOB_WORK_IN_ORDER".equals(orderType)) {
+            return;
+        }
         StringBuilder sql = new StringBuilder(
             """
             SELECT j.id AS note_journal_id, ia.id AS note_alloc_id,
@@ -777,6 +783,7 @@ public class ValuationService {
                AND ia.order_ref_no IS NULL
                AND j.status = 'POSTED'
                AND j.posting_nature = 'NORMAL'
+               AND j.is_post_dated = false
                AND vt.base_category IN ('DELIVERY_NOTE', 'RECEIPT_NOTE')
                AND NOT EXISTS (
                    SELECT 1
@@ -788,6 +795,7 @@ public class ValuationService {
                       AND lower(COALESCE(inv.tracking_no, '')) = lower(ia.tracking_no)
                       AND ij.status = 'POSTED'
                       AND ij.posting_nature = 'NORMAL'
+                      AND ij.is_post_dated = false
                       AND ivt.base_category IN ('SALES', 'PURCHASE')
                )
             """
@@ -1945,6 +1953,7 @@ public class ValuationService {
                AND ia.stock_item_id = ?
                AND j.status = 'POSTED'
                AND j.posting_nature = 'NORMAL'
+               AND j.is_post_dated = false
                AND vt.moves_inventory = true
             """
         );
@@ -1999,6 +2008,7 @@ public class ValuationService {
              WHERE ia.company_id = ?
                AND j.status = 'POSTED'
                AND j.posting_nature = 'NORMAL'
+               AND j.is_post_dated = false
                AND vt.moves_inventory = true
                AND j.effective_date <= ?
              ORDER BY j.effective_date ASC,
@@ -2084,6 +2094,7 @@ public class ValuationService {
              WHERE ba.company_id = ?
                AND j.status = 'POSTED'
                AND j.posting_nature = 'NORMAL'
+               AND j.is_post_dated = false
                AND vt.moves_inventory = true
                AND j.effective_date <= ?
             """,
@@ -2157,6 +2168,7 @@ public class ValuationService {
                AND ba.stock_batch_id IS NOT NULL
                AND j.status = 'POSTED'
                AND j.posting_nature = 'NORMAL'
+               AND j.is_post_dated = false
                AND vt.moves_inventory = true
                AND j.effective_date <= ?
             """
@@ -2207,6 +2219,7 @@ public class ValuationService {
                AND ia.tracking_no IS NOT NULL
                AND j.status = 'POSTED'
                AND j.posting_nature = 'NORMAL'
+               AND j.is_post_dated = false
                AND vt.base_category = ?
                AND j.effective_date <= ?
             """,

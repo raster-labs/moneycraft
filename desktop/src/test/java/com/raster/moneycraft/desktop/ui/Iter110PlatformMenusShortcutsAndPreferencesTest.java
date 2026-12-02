@@ -11,6 +11,7 @@ import com.raster.moneycraft.desktop.client.DesktopApiClient;
 import com.raster.moneycraft.desktop.client.DesktopClientConfig;
 import com.raster.moneycraft.desktop.client.VersionedResponse;
 import com.raster.moneycraft.desktop.client.dto.AccountBookReportDto;
+import com.raster.moneycraft.desktop.client.dto.VoucherSummaryDto;
 import com.raster.moneycraft.desktop.device.PrintAttemptLedger;
 import com.raster.moneycraft.desktop.device.ScaleAndBarcodeCaptureManager;
 import com.raster.moneycraft.desktop.help.ContextualHelpCatalog;
@@ -252,16 +253,22 @@ class Iter110PlatformMenusShortcutsAndPreferencesTest {
         assertTrue(frame.dispatchKeyToActiveModal(stayEvent, frame.rootPane(), false, dirtyGen));
         assertEquals(MoneyCraftDesktopFrame.VIEW_VOUCHER_ENTRY, frame.activeViewName());
 
-        // Voucher intra-screen shortcuts: Ctrl+H mode, Ctrl+L optional, Ctrl+T post-dated, PageDown/Up, Ctrl+A accept
+        // Voucher intra-screen shortcuts: Ctrl+H mode, Ctrl+L optional, Ctrl+T post-dated, dirty PageDown guard, Ctrl+A accept
         fireKeyStroke(shell, KeyStroke.getKeyStroke(KeyEvent.VK_H, InputEvent.CTRL_DOWN_MASK));
         assertEquals("ACCOUNTING_INVOICE", frame.activeVoucherMode());
         fireKeyStroke(shell, KeyStroke.getKeyStroke(KeyEvent.VK_L, InputEvent.CTRL_DOWN_MASK));
         assertTrue(frame.isOptionalVoucherFlag());
         fireKeyStroke(shell, KeyStroke.getKeyStroke(KeyEvent.VK_T, InputEvent.CTRL_DOWN_MASK));
         assertTrue(frame.isPostDatedVoucherFlag());
+        // Wave 3 GAP-W3-SWG-005: PageDown/PageUp while dirty guards via editor.dirty instead of fabricating VCH-0002
         fireKeyStroke(shell, KeyStroke.getKeyStroke(KeyEvent.VK_PAGE_DOWN, 0));
-        assertEquals("VCH-0002", frame.voucherNumberField().getText());
-        fireKeyStroke(shell, KeyStroke.getKeyStroke(KeyEvent.VK_PAGE_UP, 0));
+        assertEquals("editor.dirty", frame.commandRegistry().activeModalContextId().orElseThrow());
+        long pgDirtyGen = frame.commandRegistry().currentGeneration();
+        KeyEvent escDirtyEvent = new KeyEvent(
+            frame.rootPane(), KeyEvent.KEY_PRESSED, System.currentTimeMillis(), 0, KeyEvent.VK_ESCAPE, KeyEvent.CHAR_UNDEFINED
+        );
+        assertTrue(frame.dispatchKeyToActiveModal(escDirtyEvent, frame.rootPane(), false, pgDirtyGen));
+        assertTrue(frame.commandRegistry().activeModalContextId().isEmpty());
         assertEquals("VCH-0001", frame.voucherNumberField().getText());
 
         // Ctrl+A flushes comma-formatted "1,25,500.50" into canonical "125500.50" BigDecimal and clears dirty flag
@@ -274,20 +281,39 @@ class Iter110PlatformMenusShortcutsAndPreferencesTest {
         fireKeyStroke(shell, KeyStroke.getKeyStroke(KeyEvent.VK_R, InputEvent.CTRL_DOWN_MASK));
         assertEquals("Invoice #INV-2026-09", frame.voucherNarrationField().getText());
 
-        // Day Book row selection, hide/restore, duplicate, cancel & MCA Edit Log shortcuts
+        // Day Book starts empty (zero fake seeded rows — GAP-W3-SWG-006); populate 2 rows and verify shortcuts
         frame.showView(MoneyCraftDesktopFrame.VIEW_DAY_BOOK);
+        assertEquals(0, frame.dayBookVisibleRowCount());
+        frame.populateDayBookRows(java.util.List.of(
+            new VoucherSummaryDto(
+                UUID.randomUUID(), LocalDate.of(2026, 4, 15), LocalDate.of(2026, 4, 15),
+                UUID.randomUUID(), "Sales", "SALES", "SLS-0001", "POSTED", "NORMAL", "ITEM_INVOICE",
+                "Acme Traders", new BigDecimal("15000.00"), new BigDecimal("15000.00"), "Invoice #1", 1L
+            ),
+            new VoucherSummaryDto(
+                UUID.randomUUID(), LocalDate.of(2026, 4, 16), LocalDate.of(2026, 4, 16),
+                UUID.randomUUID(), "Payment", "PAYMENT", "PAY-0001", "POSTED", "NORMAL", "SINGLE_ENTRY",
+                "Cash", new BigDecimal("5000.00"), new BigDecimal("5000.00"), "Rent payment", 1L
+            )
+        ));
         assertEquals(2, frame.dayBookVisibleRowCount());
         fireKeyStroke(shell, KeyStroke.getKeyStroke(KeyEvent.VK_SPACE, 0));
         assertEquals(1, frame.selectedDayBookRowIndices().size());
         fireKeyStroke(shell, KeyStroke.getKeyStroke(KeyEvent.VK_SPACE, InputEvent.CTRL_DOWN_MASK));
         assertEquals(2, frame.selectedDayBookRowIndices().size());
+        // Alt+R hides ALL selected rows; Alt+U restores them
         fireKeyStroke(shell, KeyStroke.getKeyStroke(KeyEvent.VK_R, InputEvent.ALT_DOWN_MASK));
-        assertEquals(1, frame.dayBookVisibleRowCount());
+        assertEquals(0, frame.dayBookVisibleRowCount());
         fireKeyStroke(shell, KeyStroke.getKeyStroke(KeyEvent.VK_U, InputEvent.ALT_DOWN_MASK));
         assertEquals(2, frame.dayBookVisibleRowCount());
-        fireKeyStroke(shell, KeyStroke.getKeyStroke(KeyEvent.VK_2, InputEvent.ALT_DOWN_MASK));
-        assertEquals(3, frame.dayBookVisibleRowCount());
+        // Alt+X opens Cancel confirmation modal -> confirm [Y/y] marks CANCELLED
         fireKeyStroke(shell, KeyStroke.getKeyStroke(KeyEvent.VK_X, InputEvent.ALT_DOWN_MASK));
+        assertEquals("journal.postConfirm", frame.commandRegistry().activeModalContextId().orElseThrow());
+        long cancelGen = frame.commandRegistry().currentGeneration();
+        KeyEvent confirmCancel = new KeyEvent(
+            frame.rootPane(), KeyEvent.KEY_PRESSED, System.currentTimeMillis(), 0, KeyEvent.VK_Y, 'y'
+        );
+        assertTrue(frame.dispatchKeyToActiveModal(confirmCancel, frame.rootPane(), false, cancelGen));
         assertEquals("CANCELLED", frame.dayBookRowStatus(0));
         fireKeyStroke(shell, KeyStroke.getKeyStroke(KeyEvent.VK_Q, InputEvent.ALT_DOWN_MASK));
         assertTrue(frame.statusBannerLabel().getText().contains("Edit Log"));

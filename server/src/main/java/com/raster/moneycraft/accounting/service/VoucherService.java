@@ -77,9 +77,27 @@ public class VoucherService {
     );
 
     private static final Set<String> VALID_BANK_TXN_TYPES = Set.of(
-        "CHEQUE", "NEFT", "RTGS", "IMPS", "UPI",
-        "CASH_DEPOSIT", "CARD", "ECS_NACH", "BANK_CHARGES", "OTHERS"
+        "CHEQUE",
+        "E_FUND_TRANSFER",
+        "NEFT",
+        "RTGS",
+        "IMPS",
+        "UPI",
+        "DD",
+        "CASH_DEPOSIT",
+        "CASH",
+        "CARD",
+        "ECS_NACH",
+        "ECS",
+        "ATM",
+        "BANK_CHARGES",
+        "OTHERS"
     );
+
+    private static final String NATURAL_VOUCHER_NUMBER_SQL =
+        "regexp_replace("
+            + "regexp_replace(COALESCE(j.voucher_number, ''), '([0-9]+)', '00000000000000000000000000000000\\\\1', 'g'), "
+            + "'0*([0-9]{32})', '\\\\1', 'g')";
 
     private static final Set<String> VALID_EXPORT_TYPES = Set.of(
         "WPAY", "WOPAY", "SEZ_WPAY", "SEZ_WOPAY", "DEEMED_EXPORT"
@@ -221,6 +239,23 @@ public class VoucherService {
             LocalDate voucherDate = request.voucherDate();
             LocalDate effectiveDate = request.effectiveDate() == null ? voucherDate : request.effectiveDate();
 
+            if ("LIVE".equals(origin)
+                && seq.booksBeginningFrom() != null
+                && voucherDate.isBefore(seq.booksBeginningFrom())) {
+                throw new MoneyCraftException(
+                    HttpStatus.UNPROCESSABLE_ENTITY,
+                    "MC-ACC-DATE-BEFORE-BOOKS-BEGINNING",
+                    "Voucher Date Before Books Beginning",
+                    "Voucher date " + voucherDate + " cannot be earlier than company books beginning date "
+                        + seq.booksBeginningFrom() + "."
+                );
+            }
+
+            boolean overrideCreditLimit = Boolean.TRUE.equals(request.overrideCreditLimit());
+            if (overrideCreditLimit) {
+                rbacGuard.requireCompanyRole(actor, companyId, CompanyMasterSequenceHelper.MASTER_ADMIN_ROLES);
+            }
+
             // 2. MCJ1-TXN-01 step: lock mc_period FOR SHARE & assert OPEN
             LockedPeriodRow period = lockAndRequireOpenPeriod(companyId, effectiveDate);
 
@@ -232,7 +267,7 @@ public class VoucherService {
             if ("LIVE".equals(origin)) {
                 rbacGuard.requireVoucherTypeAllowed(actor, companyId, vt.name(), vt.baseCategory());
                 LocalDate latestDate = businessJdbcTemplate.queryForObject(
-                    "SELECT MAX(voucher_date) FROM mc_journal WHERE company_id = ? AND status = 'POSTED'",
+                    "SELECT MAX(voucher_date) FROM mc_journal WHERE company_id = ? AND status = 'POSTED' AND is_post_dated = false",
                     LocalDate.class,
                     companyId
                 );
@@ -301,7 +336,13 @@ public class VoucherService {
             BigDecimal totalCr = sumSide(preparedLines, "CR");
 
             if ("LIVE".equals(origin)
-                && shouldHoldActiveGl(header.status(), header.postingNature(), vt.postsAccountingEntries())
+                && !overrideCreditLimit
+                && shouldHoldActiveGl(
+                    header.status(),
+                    header.postingNature(),
+                    header.isPostDated(),
+                    vt.postsAccountingEntries()
+                )
                 && ("SALES".equals(vt.baseCategory()) || "DEBIT_NOTE".equals(vt.baseCategory()))) {
                 enforcePartyCreditLimits(companyId, null, seq.currencyScale(), preparedLines, lockedLedgers);
             }
@@ -322,7 +363,8 @@ public class VoucherService {
                 period.fiscalYearId(),
                 resolvedCompanyGstinId,
                 request.voucherNumber(),
-                preserveExplicitNumber
+                preserveExplicitNumber,
+                voucherDate
             );
 
             runExtensionValidation(
@@ -342,7 +384,12 @@ public class VoucherService {
                 request
             );
 
-            boolean postActiveGl = shouldHoldActiveGl(header.status(), header.postingNature(), vt.postsAccountingEntries());
+            boolean postActiveGl = shouldHoldActiveGl(
+                header.status(),
+                header.postingNature(),
+                header.isPostDated(),
+                vt.postsAccountingEntries()
+            );
             int postingBatchNo = postActiveGl ? 1 : 0;
             Long postSeq = "POSTED".equals(header.status()) ? seq.alterId() : null;
             UUID postedBy = "POSTED".equals(header.status()) ? actor.principalId() : null;
@@ -352,7 +399,7 @@ public class VoucherService {
                 INSERT INTO mc_journal (
                     id, company_id, period_id, fiscal_year_id, voucher_type_id,
                     voucher_class_id, number_series_id, status, posting_nature,
-                    persisted_view, approval_policy, voucher_number, voucher_seq_no, post_seq,
+                    persisted_view, approval_policy, is_post_dated, voucher_number, voucher_seq_no, post_seq,
                     supplier_invoice_no, supplier_invoice_date, voucher_date, effective_date,
                     reversing_applicable_upto, party_ledger_id, accounting_ledger_id,
                     place_of_supply_state, company_gstin_id, party_gstin, party_mailing_name,
@@ -363,7 +410,7 @@ public class VoucherService {
                 ) VALUES (
                     ?, ?, ?, ?, ?,
                     ?, ?, ?, ?,
-                    ?, ?, ?, ?, ?,
+                    ?, ?, ?, ?, ?, ?,
                     ?, ?, ?, ?,
                     ?, ?, ?,
                     ?, ?, ?, ?,
@@ -384,6 +431,7 @@ public class VoucherService {
                 header.postingNature(),
                 header.persistedView(),
                 header.approvalPolicy(),
+                header.isPostDated(),
                 allocatedNumber.voucherNumber(),
                 allocatedNumber.voucherSeqNo(),
                 postSeq,
@@ -432,6 +480,7 @@ public class VoucherService {
                         effectiveDate,
                         header.status(),
                         header.postingNature(),
+                        header.isPostDated(),
                         vt.baseCategory(),
                         vt.movesInventory(),
                         request.partyLedgerId(),
@@ -441,7 +490,10 @@ public class VoucherService {
                 );
             }
 
-            if (statBridge != null && "POSTED".equals(header.status()) && "NORMAL".equals(header.postingNature())) {
+            if (statBridge != null
+                && "POSTED".equals(header.status())
+                && "NORMAL".equals(header.postingNature())
+                && !header.isPostDated()) {
                 statBridge.computeAndPersistJournalStatutory(companyId, journalId);
             }
 
@@ -527,6 +579,21 @@ public class VoucherService {
             LocalDate voucherDate = request.voucherDate();
             LocalDate effectiveDate = request.effectiveDate() == null ? voucherDate : request.effectiveDate();
 
+            if (seq.booksBeginningFrom() != null && voucherDate.isBefore(seq.booksBeginningFrom())) {
+                throw new MoneyCraftException(
+                    HttpStatus.UNPROCESSABLE_ENTITY,
+                    "MC-ACC-DATE-BEFORE-BOOKS-BEGINNING",
+                    "Voucher Date Before Books Beginning",
+                    "Voucher date " + voucherDate + " cannot be earlier than company books beginning date "
+                        + seq.booksBeginningFrom() + "."
+                );
+            }
+
+            boolean overrideCreditLimit = Boolean.TRUE.equals(request.overrideCreditLimit());
+            if (overrideCreditLimit) {
+                rbacGuard.requireCompanyRole(actor, companyId, CompanyMasterSequenceHelper.MASTER_ADMIN_ROLES);
+            }
+
             // Read existing journal period first so we can lock both old & new periods in canonical order
             UUID priorPeriodId = findExistingJournalPeriodId(companyId, voucherId);
             LockedPeriodRow newPeriod = findPeriodForDate(companyId, effectiveDate);
@@ -562,7 +629,7 @@ public class VoucherService {
             }
             rbacGuard.requireVoucherTypeAllowed(actor, companyId, vt.name(), vt.baseCategory());
             LocalDate latestDate = businessJdbcTemplate.queryForObject(
-                "SELECT MAX(voucher_date) FROM mc_journal WHERE company_id = ? AND status = 'POSTED'",
+                "SELECT MAX(voucher_date) FROM mc_journal WHERE company_id = ? AND status = 'POSTED' AND is_post_dated = false",
                 LocalDate.class,
                 companyId
             );
@@ -610,6 +677,7 @@ public class VoucherService {
                     voucherId,
                     existing.status(),
                     existing.postingNature(),
+                    existing.isPostDated(),
                     priorVt.baseCategory(),
                     priorVt.movesInventory()
                 );
@@ -666,7 +734,13 @@ public class VoucherService {
             BigDecimal totalDr = sumSide(preparedLines, "DR");
             BigDecimal totalCr = sumSide(preparedLines, "CR");
 
-            if (shouldHoldActiveGl(header.status(), header.postingNature(), vt.postsAccountingEntries())
+            if (!overrideCreditLimit
+                && shouldHoldActiveGl(
+                    header.status(),
+                    header.postingNature(),
+                    header.isPostDated(),
+                    vt.postsAccountingEntries()
+                )
                 && ("SALES".equals(vt.baseCategory()) || "DEBIT_NOTE".equals(vt.baseCategory()))) {
                 enforcePartyCreditLimits(companyId, voucherId, seq.currencyScale(), preparedLines, lockedLedgers);
             }
@@ -703,7 +777,9 @@ public class VoucherService {
                     vt.preventDuplicateNumbers(),
                     newPeriod.fiscalYearId(),
                     resolvedCompanyGstinId,
-                    request.voucherNumber()
+                    request.voucherNumber(),
+                    false,
+                    voucherDate
                 );
                 resolvedSeriesId = alloc.numberSeriesId();
                 resolvedNumber = alloc.voucherNumber();
@@ -733,7 +809,12 @@ public class VoucherService {
                 insertCompensatingReversalEntries(companyId, voucherId, nextBatch, activeNetSlices);
             }
 
-            boolean postActiveGl = shouldHoldActiveGl(header.status(), header.postingNature(), vt.postsAccountingEntries());
+            boolean postActiveGl = shouldHoldActiveGl(
+                header.status(),
+                header.postingNature(),
+                header.isPostDated(),
+                vt.postsAccountingEntries()
+            );
             if (postActiveGl) {
                 nextBatch = nextBatch + 1;
                 insertActiveGlEntries(companyId, voucherId, newPeriod.id(), effectiveDate, nextBatch, preparedLines);
@@ -743,6 +824,8 @@ public class VoucherService {
             UUID postedBy = "POSTED".equals(header.status())
                 ? (existing.postedBy() != null ? existing.postedBy() : actor.principalId())
                 : existing.postedBy();
+            boolean clearRejection = "REJECTED".equals(existing.status()) && !"REJECTED".equals(header.status());
+            boolean clearApproval = "DRAFT".equals(header.status()) && "FOUR_EYES".equals(header.approvalPolicy());
 
             businessJdbcTemplate.update(
                 """
@@ -756,6 +839,7 @@ public class VoucherService {
                        posting_nature = ?,
                        persisted_view = ?,
                        approval_policy = ?,
+                       is_post_dated = ?,
                        voucher_number = ?,
                        voucher_seq_no = ?,
                        supplier_invoice_no = ?,
@@ -782,6 +866,11 @@ public class VoucherService {
                        current_posting_batch_no = ?,
                        version_no = ?,
                        updated_by = ?,
+                       approved_by = CASE WHEN ? THEN NULL ELSE approved_by END,
+                       approved_at = CASE WHEN ? THEN NULL ELSE approved_at END,
+                       rejected_by = CASE WHEN ? THEN NULL ELSE rejected_by END,
+                       rejected_at = CASE WHEN ? THEN NULL ELSE rejected_at END,
+                       rejection_reason = CASE WHEN ? THEN NULL ELSE rejection_reason END,
                        posted_by = ?,
                        posted_at = CASE
                            WHEN ? = 'POSTED' AND posted_at IS NULL THEN clock_timestamp()
@@ -799,6 +888,7 @@ public class VoucherService {
                 header.postingNature(),
                 header.persistedView(),
                 header.approvalPolicy(),
+                header.isPostDated(),
                 resolvedNumber,
                 resolvedSeqNo,
                 header.supplierInvoiceNo(),
@@ -825,6 +915,11 @@ public class VoucherService {
                 nextBatch,
                 nextVersion,
                 actor.principalId(),
+                clearApproval,
+                clearApproval,
+                clearRejection,
+                clearRejection,
+                clearRejection,
                 postedBy,
                 header.status(),
                 companyId,
@@ -851,6 +946,7 @@ public class VoucherService {
                         effectiveDate,
                         header.status(),
                         header.postingNature(),
+                        header.isPostDated(),
                         vt.baseCategory(),
                         vt.movesInventory(),
                         request.partyLedgerId(),
@@ -860,7 +956,10 @@ public class VoucherService {
                 );
             }
 
-            if (statBridge != null && "POSTED".equals(header.status()) && "NORMAL".equals(header.postingNature())) {
+            if (statBridge != null
+                && "POSTED".equals(header.status())
+                && "NORMAL".equals(header.postingNature())
+                && !header.isPostDated()) {
                 statBridge.computeAndPersistJournalStatutory(companyId, voucherId);
             }
 
@@ -912,7 +1011,7 @@ public class VoucherService {
         VoucherDtos.ApproveVoucherRequest request
     ) {
         authorityGuard.assertActiveLease();
-        rbacGuard.requireCompanyRole(actor, companyId, CompanyMasterSequenceHelper.MASTER_ADMIN_ROLES);
+        rbacGuard.requireCompanyRole(actor, companyId, CompanyMasterSequenceHelper.APPROVER_ROLES);
         Long expectedVersion = parseOptionalIfMatch(ifMatchHeader);
 
         return businessTxTemplate.execute(tx -> {
@@ -958,7 +1057,12 @@ public class VoucherService {
             String targetStatus = postImmediately ? "POSTED" : "APPROVED";
             int nextBatch = existing.currentPostingBatchNo();
 
-            if (postImmediately && shouldHoldActiveGl(targetStatus, existing.postingNature(), vt.postsAccountingEntries())) {
+            if (postImmediately && shouldHoldActiveGl(
+                targetStatus,
+                existing.postingNature(),
+                existing.isPostDated(),
+                vt.postsAccountingEntries()
+            )) {
                 nextBatch = nextBatch + 1;
                 insertActiveGlEntriesFromStoredLines(companyId, voucherId, existing.periodId(), existing.effectiveDate(), nextBatch);
             }
@@ -972,6 +1076,9 @@ public class VoucherService {
                    SET status = ?,
                        approved_by = ?,
                        approved_at = clock_timestamp(),
+                       rejected_by = NULL,
+                       rejected_at = NULL,
+                       rejection_reason = NULL,
                        posted_by = COALESCE(?, posted_by),
                        posted_at = CASE WHEN ?::uuid IS NOT NULL THEN clock_timestamp() ELSE posted_at END,
                        post_seq = CASE WHEN ?::uuid IS NOT NULL THEN ? ELSE post_seq END,
@@ -996,7 +1103,10 @@ public class VoucherService {
                 voucherId
             );
 
-            if (postImmediately && "NORMAL".equals(existing.postingNature()) && invBridge != null) {
+            if (postImmediately
+                && "NORMAL".equals(existing.postingNature())
+                && !existing.isPostDated()
+                && invBridge != null) {
                 invBridge.activateStoredJournalInventoryOnPost(
                     companyId,
                     voucherId,
@@ -1008,7 +1118,10 @@ public class VoucherService {
                 );
             }
             VoucherStatutoryBridge statBridge = statutoryBridgeProvider.getIfAvailable();
-            if (postImmediately && "NORMAL".equals(existing.postingNature()) && statBridge != null) {
+            if (postImmediately
+                && "NORMAL".equals(existing.postingNature())
+                && !existing.isPostDated()
+                && statBridge != null) {
                 statBridge.computeAndPersistJournalStatutory(companyId, voucherId);
             }
 
@@ -1020,7 +1133,7 @@ public class VoucherService {
                 afterSnapshot.masterSeqId(),
                 afterSnapshot.alterId(),
                 afterSnapshot.versionNo(),
-                "ALTER",
+                "APPROVE",
                 actor.principalId(),
                 actor.username(),
                 afterSnapshot.voucherNumber(),
@@ -1034,6 +1147,119 @@ public class VoucherService {
                 actor.principalId(),
                 actor.kind(),
                 "VOUCHER_APPROVE",
+                "VOUCHER",
+                voucherId.toString(),
+                "SUCCESS",
+                null,
+                Map.of(
+                    "voucherNumber", afterSnapshot.voucherNumber() == null ? "" : afterSnapshot.voucherNumber(),
+                    "status", afterSnapshot.status(),
+                    "versionNo", afterSnapshot.versionNo()
+                )
+            );
+            return afterSnapshot;
+        });
+    }
+
+    public VoucherDtos.VoucherDetailDto rejectVoucher(
+        MoneyCraftPrincipal actor,
+        UUID companyId,
+        UUID voucherId,
+        String ifMatchHeader,
+        VoucherDtos.RejectVoucherRequest request
+    ) {
+        authorityGuard.assertActiveLease();
+        rbacGuard.requireCompanyRole(actor, companyId, CompanyMasterSequenceHelper.APPROVER_ROLES);
+        Long expectedVersion = parseOptionalIfMatch(ifMatchHeader);
+
+        String trimmedReason = request == null || request.reason() == null ? "" : request.reason().trim();
+        if (trimmedReason.isEmpty()) {
+            throw new MoneyCraftException(
+                HttpStatus.UNPROCESSABLE_ENTITY,
+                "MC-ACC-REJECTION-REASON-REQUIRED",
+                "Rejection Reason Required",
+                "Field 'reason' must be non-blank when rejecting a voucher."
+            );
+        }
+        String persistedReason = trimmedReason.length() <= 500 ? trimmedReason : trimmedReason.substring(0, 500);
+
+        return businessTxTemplate.execute(tx -> {
+            CompanyMasterSequenceHelper.AllocatedMasterSeq seq =
+                sequenceHelper.allocateForAlterOrDelete(companyId, false);
+
+            UUID periodId = findExistingJournalPeriodId(companyId, voucherId);
+            lockAndRequireOpenPeriodsInOrder(companyId, periodId, periodId);
+
+            LockedJournalRow existing = lockJournalById(companyId, voucherId);
+            if (expectedVersion != null) {
+                CompanyMasterSequenceHelper.assertExpectedVersion(expectedVersion, existing.versionNo(), "voucher");
+            }
+            if (!"DRAFT".equals(existing.status()) && !"APPROVED".equals(existing.status())) {
+                throw new MoneyCraftException(
+                    HttpStatus.CONFLICT,
+                    "MC-ACC-VOUCHER-NOT-REJECTABLE",
+                    "Voucher Cannot Be Rejected",
+                    "Only DRAFT or APPROVED vouchers can be rejected (current status: " + existing.status() + ")."
+                );
+            }
+            if (actor.principalId().equals(existing.createdBy())) {
+                throw new MoneyCraftException(
+                    HttpStatus.FORBIDDEN,
+                    "MC-ACC-SOD-SELF-REJECT",
+                    "Four-Eyes Maker-Checker Violation",
+                    "Creator principal cannot self-reject a voucher; a distinct checker is required."
+                );
+            }
+
+            VoucherDtos.VoucherDetailDto beforeSnapshot = loadVoucherDetail(companyId, voucherId, seq.currencyScale());
+            long nextVersion = existing.versionNo() + 1L;
+
+            businessJdbcTemplate.update(
+                """
+                UPDATE mc_journal
+                   SET status = 'REJECTED',
+                       approved_by = NULL,
+                       approved_at = NULL,
+                       rejected_by = ?,
+                       rejected_at = clock_timestamp(),
+                       rejection_reason = ?,
+                       alter_id = ?,
+                       version_no = ?,
+                       updated_by = ?,
+                       updated_at = clock_timestamp()
+                 WHERE company_id = ? AND id = ?
+                """,
+                actor.principalId(),
+                persistedReason,
+                seq.alterId(),
+                nextVersion,
+                actor.principalId(),
+                companyId,
+                voucherId
+            );
+
+            VoucherDtos.VoucherDetailDto afterSnapshot = loadVoucherDetail(companyId, voucherId, seq.currencyScale());
+            editLogSnapshotService.recordVersion(
+                companyId,
+                "VOUCHER",
+                voucherId,
+                afterSnapshot.masterSeqId(),
+                afterSnapshot.alterId(),
+                afterSnapshot.versionNo(),
+                "REJECT",
+                actor.principalId(),
+                actor.username(),
+                afterSnapshot.voucherNumber(),
+                afterSnapshot.voucherDate(),
+                beforeSnapshot,
+                afterSnapshot
+            );
+
+            auditChainService.appendCompanyEvent(
+                companyId,
+                actor.principalId(),
+                actor.kind(),
+                "VOUCHER_REJECT",
                 "VOUCHER",
                 voucherId.toString(),
                 "SUCCESS",
@@ -1077,7 +1303,17 @@ public class VoucherService {
                     "Voucher in state " + existing.status() + " cannot be posted."
                 );
             }
-            if ("POSTED".equals(existing.status()) && "NORMAL".equals(existing.postingNature())) {
+            if ("REJECTED".equals(existing.status())) {
+                throw new MoneyCraftException(
+                    HttpStatus.CONFLICT,
+                    "MC-ACC-VOUCHER-REJECTED-MUST-AMEND",
+                    "Rejected Voucher Cannot Be Posted Directly",
+                    "Voucher was rejected; amend and resubmit it as DRAFT before approving or posting."
+                );
+            }
+            if ("POSTED".equals(existing.status())
+                && "NORMAL".equals(existing.postingNature())
+                && !existing.isPostDated()) {
                 throw new MoneyCraftException(
                     HttpStatus.CONFLICT,
                     "MC-ACC-VOUCHER-ALREADY-POSTED",
@@ -1086,7 +1322,13 @@ public class VoucherService {
                 );
             }
 
+            VoucherTypeMeta vt = resolveVoucherType(companyId, existing.voucherTypeId(), null);
+            String targetNature = ("MEMORANDUM".equals(vt.baseCategory()) || "REVERSING_JOURNAL".equals(vt.baseCategory()))
+                ? existing.postingNature()
+                : "NORMAL";
+
             if ("FOUR_EYES".equals(existing.approvalPolicy())
+                && "NORMAL".equals(targetNature)
                 && (existing.approvedBy() == null || existing.approvedBy().equals(existing.createdBy()))) {
                 throw new MoneyCraftException(
                     HttpStatus.FORBIDDEN,
@@ -1097,7 +1339,6 @@ public class VoucherService {
             }
 
             VoucherDtos.VoucherDetailDto beforeSnapshot = loadVoucherDetail(companyId, voucherId, seq.currencyScale());
-            VoucherTypeMeta vt = resolveVoucherType(companyId, existing.voucherTypeId(), null);
 
             Set<UUID> ledgerIds = collectSnapshotLedgerIds(beforeSnapshot);
             Map<UUID, LockedLedgerMeta> lockedLedgers = lockLedgersInCanonicalOrder(companyId, ledgerIds);
@@ -1107,11 +1348,7 @@ public class VoucherService {
                 invBridge.lockJournalStockItemsAndBatches(companyId, voucherId);
             }
 
-            String targetNature = ("MEMORANDUM".equals(vt.baseCategory()) || "REVERSING_JOURNAL".equals(vt.baseCategory()))
-                ? existing.postingNature()
-                : "NORMAL";
-
-            // Verify bill-wise discipline when promoting OPTIONAL/DRAFT -> NORMAL
+            // Verify bill-wise discipline when promoting OPTIONAL/DRAFT/POST_DATED -> active NORMAL
             if ("NORMAL".equals(targetNature)) {
                 for (VoucherDtos.VoucherLineDetailDto line : beforeSnapshot.lines()) {
                     LockedLedgerMeta lm = lockedLedgers.get(line.ledgerId());
@@ -1127,7 +1364,7 @@ public class VoucherService {
             }
 
             int nextBatch = existing.currentPostingBatchNo();
-            if (shouldHoldActiveGl("POSTED", targetNature, vt.postsAccountingEntries())) {
+            if (shouldHoldActiveGl("POSTED", targetNature, false, vt.postsAccountingEntries())) {
                 nextBatch = nextBatch + 1;
                 insertActiveGlEntriesFromStoredLines(
                     companyId,
@@ -1144,6 +1381,10 @@ public class VoucherService {
                 UPDATE mc_journal
                    SET status = 'POSTED',
                        posting_nature = ?,
+                       is_post_dated = false,
+                       rejected_by = NULL,
+                       rejected_at = NULL,
+                       rejection_reason = NULL,
                        posted_by = ?,
                        posted_at = clock_timestamp(),
                        post_seq = ?,
@@ -1248,12 +1489,14 @@ public class VoucherService {
             if (expectedVersion != null) {
                 CompanyMasterSequenceHelper.assertExpectedVersion(expectedVersion, existing.versionNo(), "voucher");
             }
-            if (!"POSTED".equals(existing.status()) || !"NORMAL".equals(existing.postingNature())) {
+            if (!"POSTED".equals(existing.status())
+                || !"NORMAL".equals(existing.postingNature())
+                || existing.isPostDated()) {
                 throw new MoneyCraftException(
                     HttpStatus.CONFLICT,
                     "MC-ACC-REVERSE-REQUIRES-POSTED",
                     "Reversal Requires Posted Normal Voucher",
-                    "Only POSTED vouchers with NORMAL posting nature can be reversed."
+                    "Only active POSTED vouchers with NORMAL posting nature can be reversed."
                 );
             }
 
@@ -1496,6 +1739,7 @@ public class VoucherService {
                     voucherId,
                     existing.status(),
                     existing.postingNature(),
+                    existing.isPostDated(),
                     vt.baseCategory(),
                     vt.movesInventory()
                 );
@@ -1596,6 +1840,215 @@ public class VoucherService {
         });
     }
 
+    public void deleteVoucher(
+        MoneyCraftPrincipal actor,
+        UUID companyId,
+        UUID voucherId,
+        String ifMatchHeader
+    ) {
+        authorityGuard.assertActiveLease();
+        CompanyMasterSequenceHelper.requireInventoryWriteRole(rbacGuard, actor, companyId);
+        Long expectedVersion = parseOptionalIfMatch(ifMatchHeader);
+
+        businessTxTemplate.executeWithoutResult(tx -> {
+            // 1. MCJ1-TXN-01 lock order: mc_company -> mc_period -> mc_journal -> mc_ledger -> mc_stock -> mc_number_series -> mc_audit_tail
+            CompanyMasterSequenceHelper.AllocatedMasterSeq seq =
+                sequenceHelper.allocateForAlterOrDelete(companyId, false);
+
+            UUID periodId = findExistingJournalPeriodId(companyId, voucherId);
+            lockAndRequireOpenPeriodsInOrder(companyId, periodId, periodId);
+
+            LockedJournalRow existing = lockJournalById(companyId, voucherId);
+            if (expectedVersion != null) {
+                CompanyMasterSequenceHelper.assertExpectedVersion(expectedVersion, existing.versionNo(), "voucher");
+            }
+
+            VoucherTypeMeta vt = resolveVoucherType(companyId, existing.voucherTypeId(), null);
+            if (vt.postsAccountingEntries()) {
+                CompanyMasterSequenceHelper.requireMasterWriteRole(rbacGuard, actor, companyId);
+            }
+
+            if ("CANCELLED".equals(existing.status()) || "REVERSED".equals(existing.status())) {
+                throw new MoneyCraftException(
+                    HttpStatus.CONFLICT,
+                    "MC-ACC-VOUCHER-DELETE-PROTECTED",
+                    "Voucher Protected From Deletion",
+                    "Vouchers in state " + existing.status()
+                        + " are retained for statutory audit and GSTR-1 Table 13 Document Summary."
+                );
+            }
+
+            if ("POSTED".equals(existing.status())
+                && "NORMAL".equals(existing.postingNature())
+                && !existing.isPostDated()) {
+                String mcaNote = seq.mcaEditLogEnforced()
+                    ? " while MCA Edit Log is enforced"
+                    : "";
+                throw new MoneyCraftException(
+                    HttpStatus.CONFLICT,
+                    "MC-ACC-VOUCHER-DELETE-PROTECTED",
+                    "Posted Voucher Protected From Deletion",
+                    "POSTED NORMAL vouchers cannot be physically deleted" + mcaNote
+                        + "; use Alt+X Cancel to zero GL impact while preserving voucher numbering and audit trail."
+                );
+            }
+
+            if (countHistoricalEntries(companyId, voucherId) > 0L) {
+                throw new MoneyCraftException(
+                    HttpStatus.CONFLICT,
+                    "MC-ACC-VOUCHER-DELETE-PROTECTED",
+                    "Voucher With Immutable GL Entries Protected",
+                    "Voucher already has append-only mc_entry postings and cannot be deleted; use Alt+X Cancel instead."
+                );
+            }
+
+            if (hasProtectedExternalReferences(companyId, voucherId)) {
+                throw new MoneyCraftException(
+                    HttpStatus.CONFLICT,
+                    "MC-ACC-VOUCHER-DELETE-PROTECTED",
+                    "Voucher Referenced By Statutory or Reversal Records",
+                    "Voucher is referenced by statutory e-Invoice/e-Way Bill/TDS challan or reversal records; use Alt+X Cancel instead."
+                );
+            }
+
+            VoucherDtos.VoucherDetailDto beforeSnapshot = loadVoucherDetail(companyId, voucherId, seq.currencyScale());
+
+            Set<UUID> ledgerIds = collectSnapshotLedgerIds(beforeSnapshot);
+            lockLedgersInCanonicalOrder(companyId, ledgerIds);
+
+            VoucherStatutoryBridge statBridge = statutoryBridgeProvider.getIfAvailable();
+            if (statBridge != null) {
+                statBridge.clearJournalStatutoryAllocations(companyId, voucherId);
+            }
+
+            clearNullableStagingReferences(companyId, voucherId);
+
+            VoucherInventoryBridge invBridge = inventoryBridgeProvider.getIfAvailable();
+            Set<UUID> touchedInventoryItems = Set.of();
+            if (invBridge != null) {
+                invBridge.lockJournalStockItemsAndBatches(companyId, voucherId);
+                touchedInventoryItems = invBridge.clearAndReverseJournalInventory(
+                    companyId,
+                    voucherId,
+                    existing.status(),
+                    existing.postingNature(),
+                    existing.isPostDated(),
+                    vt.baseCategory(),
+                    vt.movesInventory()
+                );
+            }
+
+            deleteSubLedgersAndLines(companyId, voucherId);
+
+            long deleteVersion = existing.versionNo() + 1L;
+            Map<String, Object> deletedSnapshot = new LinkedHashMap<>();
+            deletedSnapshot.put("id", voucherId);
+            deletedSnapshot.put("voucherNumber", beforeSnapshot.voucherNumber());
+            deletedSnapshot.put("voucherDate", beforeSnapshot.voucherDate());
+            deletedSnapshot.put("status", "DELETED");
+            deletedSnapshot.put("postingNature", beforeSnapshot.postingNature());
+            deletedSnapshot.put("isPostDated", beforeSnapshot.isPostDated());
+            deletedSnapshot.put("deleted", true);
+
+            editLogSnapshotService.recordVersion(
+                companyId,
+                "VOUCHER",
+                voucherId,
+                beforeSnapshot.masterSeqId(),
+                seq.alterId(),
+                deleteVersion,
+                "DELETE",
+                actor.principalId(),
+                actor.username(),
+                beforeSnapshot.voucherNumber(),
+                beforeSnapshot.voucherDate(),
+                beforeSnapshot,
+                deletedSnapshot
+            );
+
+            businessJdbcTemplate.update(
+                "DELETE FROM mc_journal WHERE company_id = ? AND id = ?",
+                companyId,
+                voucherId
+            );
+
+            if ("AUTOMATIC_RETAIN_NUMBERS".equals(vt.numberingMethod())
+                && existing.numberSeriesId() != null
+                && existing.voucherNumber() != null
+                && !existing.voucherNumber().isBlank()) {
+                numberingService.releaseDeletedNumberForReuse(
+                    companyId,
+                    existing.numberSeriesId(),
+                    existing.voucherTypeId(),
+                    voucherId,
+                    existing.voucherNumber(),
+                    existing.voucherSeqNo(),
+                    "Deleted " + existing.status() + " voucher via Alt+D"
+                );
+            }
+
+            if (invBridge != null && !touchedInventoryItems.isEmpty()) {
+                invBridge.syncCostLayers(companyId, touchedInventoryItems);
+            }
+
+            auditChainService.appendCompanyEvent(
+                companyId,
+                actor.principalId(),
+                actor.kind(),
+                "VOUCHER_DELETE",
+                "VOUCHER",
+                voucherId.toString(),
+                "SUCCESS",
+                null,
+                Map.of(
+                    "voucherNumber", beforeSnapshot.voucherNumber() == null ? "" : beforeSnapshot.voucherNumber(),
+                    "priorStatus", beforeSnapshot.status(),
+                    "postingNature", beforeSnapshot.postingNature(),
+                    "deletedVersionNo", deleteVersion
+                )
+            );
+        });
+    }
+
+    private boolean hasProtectedExternalReferences(UUID companyId, UUID journalId) {
+        Long cnt = businessJdbcTemplate.queryForObject(
+            """
+            SELECT (
+                (SELECT COUNT(*) FROM mc_journal WHERE company_id = ? AND reversal_of_journal_id = ?)
+                + (SELECT COUNT(*) FROM mc_einvoice_irn WHERE company_id = ? AND journal_id = ?)
+                + (SELECT COUNT(*) FROM mc_eway_bill WHERE company_id = ? AND journal_id = ?)
+                + (SELECT COUNT(*) FROM mc_tds_challan WHERE company_id = ? AND payment_journal_id = ?)
+                + (SELECT COUNT(*) FROM mc_bill_allocation WHERE company_id = ? AND forex_swept_journal_id = ?)
+            )
+            """,
+            Long.class,
+            companyId, journalId,
+            companyId, journalId,
+            companyId, journalId,
+            companyId, journalId,
+            companyId, journalId
+        );
+        return cnt != null && cnt > 0L;
+    }
+
+    private void clearNullableStagingReferences(UUID companyId, UUID journalId) {
+        businessJdbcTemplate.update(
+            "UPDATE mc_ims_inward_invoice SET matched_journal_id = NULL WHERE company_id = ? AND matched_journal_id = ?",
+            companyId,
+            journalId
+        );
+        businessJdbcTemplate.update(
+            "UPDATE mc_imported_doc_staging SET promoted_journal_id = NULL WHERE company_id = ? AND promoted_journal_id = ?",
+            companyId,
+            journalId
+        );
+        businessJdbcTemplate.update(
+            "UPDATE mc_cheque_leaf SET journal_id = NULL WHERE company_id = ? AND journal_id = ?",
+            companyId,
+            journalId
+        );
+    }
+
     public CursorPage<VoucherDtos.VoucherSummaryDto> listVouchers(
         MoneyCraftPrincipal principal,
         UUID companyId,
@@ -1610,6 +2063,38 @@ public class VoucherService {
         Integer rawLimit,
         String cursor
     ) {
+        return listVouchers(
+            principal,
+            companyId,
+            fromDate,
+            toDate,
+            voucherTypeId,
+            voucherCategory,
+            ledgerId,
+            status,
+            includeOptional,
+            includeCancelled,
+            null,
+            rawLimit,
+            cursor
+        );
+    }
+
+    public CursorPage<VoucherDtos.VoucherSummaryDto> listVouchers(
+        MoneyCraftPrincipal principal,
+        UUID companyId,
+        LocalDate fromDate,
+        LocalDate toDate,
+        UUID voucherTypeId,
+        String voucherCategory,
+        UUID ledgerId,
+        String status,
+        Boolean includeOptional,
+        Boolean includeCancelled,
+        Boolean includePostDated,
+        Integer rawLimit,
+        String cursor
+    ) {
         rbacGuard.requireCompanyAccess(principal, companyId);
         int pageSize = CompanyMasterSequenceHelper.normalizePageLimit(rawLimit, 50, 200);
         CompanyMasterSequenceHelper.CompanyCurrencyMeta companyMeta = sequenceHelper.readCompanyCurrencyMeta(companyId);
@@ -1617,6 +2102,7 @@ public class VoucherService {
 
         boolean showOptional = includeOptional == null || includeOptional;
         boolean showCancelled = includeCancelled == null || includeCancelled;
+        boolean showPostDated = includePostDated == null || includePostDated;
         String normCat = voucherCategory == null ? "" : voucherCategory.trim().toUpperCase(Locale.ROOT);
         String normStatus = status == null ? "" : status.trim().toUpperCase(Locale.ROOT);
 
@@ -1627,7 +2113,8 @@ public class VoucherService {
             + "|" + (ledgerId == null ? "" : ledgerId)
             + "|" + normStatus
             + "|" + showOptional
-            + "|" + showCancelled;
+            + "|" + showCancelled
+            + "|" + showPostDated;
         String filterHash = JcsCanonicalizer.toHex(
             jcsCanonicalizer.sha256(filterFingerprint.getBytes(StandardCharsets.UTF_8))
         ).substring(0, 16);
@@ -1682,6 +2169,9 @@ public class VoucherService {
         if (!showOptional) {
             where.append(" AND j.posting_nature <> 'OPTIONAL'");
         }
+        if (!showPostDated) {
+            where.append(" AND j.is_post_dated = false");
+        }
 
         if (cursor != null && !cursor.isBlank()) {
             CursorPayload decoded = cursorCodec.decodeAndVerify(
@@ -1697,15 +2187,15 @@ public class VoucherService {
                  AND (
                      j.voucher_date,
                      vt.name,
-                     COALESCE(j.voucher_seq_no, 9223372036854775807),
+                     %s,
                      COALESCE(j.voucher_number, ''),
                      j.id
                  ) > (?::date, ?, ?, ?, ?::uuid)
-                """
+                """.formatted(NATURAL_VOUCHER_NUMBER_SQL)
             );
             params.add(sortTuple.voucherDate());
             params.add(sortTuple.voucherTypeName());
-            params.add(sortTuple.seqOrMax());
+            params.add(sortTuple.naturalVoucherNumber());
             params.add(sortTuple.voucherNumber());
             params.add(decoded.lastEntityId());
         }
@@ -1714,12 +2204,18 @@ public class VoucherService {
         String sql = """
             SELECT j.id, j.voucher_date, j.effective_date,
                    j.voucher_type_id, vt.name AS voucher_type_name, vt.base_category,
-                   j.voucher_number, j.voucher_seq_no, j.status, j.posting_nature, j.persisted_view,
+                   j.voucher_number, j.status, j.posting_nature, j.persisted_view,
                    COALESCE(pl.name, fl.first_ledger_name, fil.first_item_name, '') AS primary_particulars,
-                   j.total_debit, j.total_credit, j.narration, j.version_no, j.alter_id
+                   j.total_debit, j.total_credit, j.narration, j.version_no, j.alter_id,
+                   j.created_by,
+                   COALESCE(NULLIF(trim(cp.display_name), ''), cp.username::text, '') AS created_by_name,
+                   j.approved_by, j.posted_by, j.approval_policy,
+                   j.rejected_by, j.rejected_at, j.rejection_reason, j.is_post_dated
               FROM mc_journal j
               JOIN mc_voucher_type vt
                 ON vt.company_id = j.company_id AND vt.id = j.voucher_type_id
+              LEFT JOIN mc_principal_projection cp
+                ON cp.principal_id = j.created_by
               LEFT JOIN mc_ledger pl
                 ON pl.company_id = j.company_id AND pl.id = j.party_ledger_id
               LEFT JOIN LATERAL (
@@ -1745,20 +2241,20 @@ public class VoucherService {
              WHERE %s
              ORDER BY j.voucher_date ASC,
                       vt.name ASC,
-                      COALESCE(j.voucher_seq_no, 9223372036854775807) ASC,
+                      %s ASC,
                       COALESCE(j.voucher_number, '') ASC,
                       j.id ASC
              LIMIT ?
-            """.formatted(where.toString());
+            """.formatted(where.toString(), NATURAL_VOUCHER_NUMBER_SQL);
 
-        List<SummaryWithSeq> fetched = businessJdbcTemplate.query(
+        List<VoucherDtos.VoucherSummaryDto> fetched = businessJdbcTemplate.query(
             sql,
             (rs, rowNum) -> {
                 String st = rs.getString("status");
                 String particulars = "CANCELLED".equals(st)
                     ? "Cancelled"
                     : rs.getString("primary_particulars");
-                VoucherDtos.VoucherSummaryDto dto = new VoucherDtos.VoucherSummaryDto(
+                return new VoucherDtos.VoucherSummaryDto(
                     rs.getObject("id", UUID.class),
                     rs.getObject("voucher_date", LocalDate.class),
                     rs.getObject("effective_date", LocalDate.class),
@@ -1774,20 +2270,27 @@ public class VoucherService {
                     ExactMoneyValidator.formatExactScale(rs.getBigDecimal("total_credit"), scale),
                     rs.getString("narration"),
                     rs.getLong("version_no"),
-                    rs.getLong("alter_id")
+                    rs.getLong("alter_id"),
+                    List.of(),
+                    rs.getObject("created_by", UUID.class),
+                    rs.getString("created_by_name"),
+                    rs.getObject("approved_by", UUID.class),
+                    rs.getObject("posted_by", UUID.class),
+                    rs.getString("approval_policy"),
+                    rs.getObject("rejected_by", UUID.class),
+                    toInstant(rs, "rejected_at"),
+                    rs.getString("rejection_reason"),
+                    rs.getBoolean("is_post_dated")
                 );
-                Long rawSeq = rs.getObject("voucher_seq_no", Long.class);
-                return new SummaryWithSeq(dto, rawSeq == null ? Long.MAX_VALUE : rawSeq);
             },
             params.toArray()
         );
 
         boolean hasMore = fetched.size() > pageSize;
-        List<SummaryWithSeq> pageSlice = hasMore ? fetched.subList(0, pageSize) : fetched;
+        List<VoucherDtos.VoucherSummaryDto> pageSlice = hasMore ? fetched.subList(0, pageSize) : fetched;
         Map<UUID, List<VoucherDtos.DayBookLineBreakupDto>> breakupsByJournalId =
             loadDayBookLineBreakups(companyId, pageSlice, scale);
         List<VoucherDtos.VoucherSummaryDto> items = pageSlice.stream()
-            .map(SummaryWithSeq::summary)
             .map(s -> new VoucherDtos.VoucherSummaryDto(
                 s.id(),
                 s.voucherDate(),
@@ -1805,20 +2308,29 @@ public class VoucherService {
                 s.narration(),
                 s.versionNo(),
                 s.alterId(),
-                breakupsByJournalId.getOrDefault(s.id(), List.of())
+                breakupsByJournalId.getOrDefault(s.id(), List.of()),
+                s.createdBy(),
+                s.createdByName(),
+                s.approvedBy(),
+                s.postedBy(),
+                s.approvalPolicy(),
+                s.rejectedBy(),
+                s.rejectedAt(),
+                s.rejectionReason(),
+                s.isPostDated()
             ))
             .toList();
 
         String nextCursor = null;
         if (hasMore && !pageSlice.isEmpty()) {
-            SummaryWithSeq last = pageSlice.getLast();
-            VoucherDtos.VoucherSummaryDto lastDto = last.summary();
+            VoucherDtos.VoucherSummaryDto lastDto = pageSlice.getLast();
+            String rawNum = lastDto.voucherNumber() == null ? "" : lastDto.voucherNumber();
             String encodedSortTuple = encodeDayBookSortTuple(
                 new DayBookSortTuple(
                     lastDto.voucherDate(),
                     lastDto.voucherTypeName(),
-                    last.seqOrMax(),
-                    lastDto.voucherNumber() == null ? "" : lastDto.voucherNumber()
+                    canonicalVoucherNumberSortKey(rawNum),
+                    rawNum
                 )
             );
             nextCursor = cursorCodec.encode(
@@ -1837,7 +2349,7 @@ public class VoucherService {
 
     private Map<UUID, List<VoucherDtos.DayBookLineBreakupDto>> loadDayBookLineBreakups(
         UUID companyId,
-        List<SummaryWithSeq> pageSlice,
+        List<VoucherDtos.VoucherSummaryDto> pageSlice,
         int scale
     ) {
         if (pageSlice.isEmpty()) {
@@ -1846,8 +2358,8 @@ public class VoucherService {
         String placeholders = String.join(", ", pageSlice.stream().map(x -> "?").toList());
         List<Object> queryParams = new ArrayList<>(pageSlice.size() + 1);
         queryParams.add(companyId);
-        for (SummaryWithSeq item : pageSlice) {
-            queryParams.add(item.summary().id());
+        for (VoucherDtos.VoucherSummaryDto item : pageSlice) {
+            queryParams.add(item.id());
         }
         String sql = """
             SELECT jl.journal_id, jl.line_no, l.name AS ledger_name, jl.side, jl.amount
@@ -1928,6 +2440,7 @@ public class VoucherService {
                AND j.id <> ?
                AND j.status = 'POSTED'
                AND j.posting_nature = 'NORMAL'
+               AND j.is_post_dated = false
                AND ba.allocation_type IN ('NEW_REF', 'AGST_REF', 'ADVANCE')
              GROUP BY ba.company_id, ba.ledger_id, ba.bill_name
             HAVING SUM(CASE WHEN ba.side = 'DR' THEN ba.amount ELSE -ba.amount END) <> 0
@@ -1947,6 +2460,24 @@ public class VoucherService {
         String voucherTypeName,
         LocalDate voucherDate
     ) {
+        return previewNextVoucherNumber(
+            principal,
+            companyId,
+            voucherTypeId,
+            voucherTypeName,
+            voucherDate,
+            null
+        );
+    }
+
+    public VoucherDtos.NextVoucherNumberResponse previewNextVoucherNumber(
+        MoneyCraftPrincipal principal,
+        UUID companyId,
+        UUID voucherTypeId,
+        String voucherTypeName,
+        LocalDate voucherDate,
+        UUID gstRegistrationId
+    ) {
         rbacGuard.requireCompanyAccess(principal, companyId);
         VoucherTypeMeta vt = resolveVoucherType(companyId, voucherTypeId, voucherTypeName);
         return numberingService.previewNextNumber(
@@ -1954,7 +2485,8 @@ public class VoucherService {
             vt.id(),
             vt.name(),
             vt.numberingMethod(),
-            voucherDate
+            voucherDate,
+            gstRegistrationId
         );
     }
 
@@ -2088,7 +2620,16 @@ public class VoucherService {
             status = "POSTED";
         }
 
-        return buildCommonHeaderFields(req, vt.approvalPolicy(), persistedView, postingNature, status, baseCurrencyCode);
+        boolean isPostDated = Boolean.TRUE.equals(req.isPostDated());
+        return buildCommonHeaderFields(
+            req,
+            vt.approvalPolicy(),
+            persistedView,
+            postingNature,
+            status,
+            isPostDated,
+            baseCurrencyCode
+        );
     }
 
     private HeaderSpec normalizeHeaderSpecForUpdate(
@@ -2120,16 +2661,33 @@ public class VoucherService {
                 status = "DRAFT";
             } else if ("FOUR_EYES".equals(vt.approvalPolicy())
                 && "NORMAL".equals(postingNature)
-                && existing.approvedBy() == null) {
+                && (existing.approvedBy() == null || existing.approvedBy().equals(existing.createdBy()))) {
                 status = "DRAFT";
             } else {
                 status = "POSTED";
             }
+        } else if ("REJECTED".equals(existing.status())) {
+            status = "DRAFT";
         } else {
             status = existing.status();
+            if ("FOUR_EYES".equals(vt.approvalPolicy())
+                && "NORMAL".equals(postingNature)
+                && ("APPROVED".equals(status) || "POSTED".equals(status))
+                && (existing.approvedBy() == null || existing.approvedBy().equals(existing.createdBy()))) {
+                status = "DRAFT";
+            }
         }
 
-        return buildCommonHeaderFields(req, vt.approvalPolicy(), persistedView, postingNature, status, baseCurrencyCode);
+        boolean isPostDated = req.isPostDated() != null ? req.isPostDated() : existing.isPostDated();
+        return buildCommonHeaderFields(
+            req,
+            vt.approvalPolicy(),
+            persistedView,
+            postingNature,
+            status,
+            isPostDated,
+            baseCurrencyCode
+        );
     }
 
     private HeaderSpec buildCommonHeaderFields(
@@ -2138,6 +2696,7 @@ public class VoucherService {
         String persistedView,
         String postingNature,
         String status,
+        boolean isPostDated,
         String baseCurrencyCode
     ) {
         String ccy = req.currencyCode() == null || req.currencyCode().isBlank()
@@ -2186,6 +2745,7 @@ public class VoucherService {
             postingNature,
             persistedView,
             approvalPolicy,
+            isPostDated,
             trimOrNull(req.supplierInvoiceNo(), 64),
             trimOrNull(req.placeOfSupplyState(), 4),
             req.companyGstinId(),
@@ -2358,7 +2918,7 @@ public class VoucherService {
                 effectiveDate,
                 currencyScale,
                 baseCurrencyCode,
-                header.postingNature(),
+                header.isPostDated() ? "OPTIONAL" : header.postingNature(),
                 ledger,
                 side,
                 lineMoney,
@@ -3027,6 +3587,7 @@ public class VoucherService {
                AND (?::uuid IS NULL OR j.id <> ?::uuid)
                AND j.status = 'POSTED'
                AND j.posting_nature = 'NORMAL'
+               AND j.is_post_dated = false
                AND ba.allocation_type IN ('NEW_REF', 'AGST_REF', 'ADVANCE')
             """,
             (rs, rowNum) -> new OpenBillForexSnapshot(
@@ -3231,6 +3792,7 @@ public class VoucherService {
                     ba.instrumentDate(),
                     ba.bankersDate(),
                     trimOrNull(ba.favouringName(), 200),
+                    trimOrNull(ba.bankName(), 160),
                     trimOrNull(ba.transferModeRef(), 80),
                     side,
                     amt
@@ -3334,8 +3896,8 @@ public class VoucherService {
                     INSERT INTO mc_bank_allocation (
                         id, company_id, journal_id, journal_line_id, bank_ledger_id,
                         transaction_type, instrument_no, instrument_date, bankers_date,
-                        favouring_name, transfer_mode_ref, side, amount, reconciliation_status
-                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'UNRECONCILED')
+                        favouring_name, bank_name, transfer_mode_ref, side, amount, reconciliation_status
+                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'UNRECONCILED')
                     """,
                     bka.id(),
                     companyId,
@@ -3347,6 +3909,7 @@ public class VoucherService {
                     bka.instrumentDate(),
                     bka.bankersDate(),
                     bka.favouringName(),
+                    bka.bankName(),
                     bka.transferModeRef(),
                     bka.side(),
                     bka.amount()
@@ -3605,6 +4168,7 @@ public class VoucherService {
             SELECT j.id, j.company_id, j.period_id, j.fiscal_year_id,
                    j.voucher_type_id, vt.name AS voucher_type_name, vt.base_category,
                    j.voucher_class_id, j.status, j.posting_nature, j.persisted_view, j.approval_policy,
+                   j.is_post_dated,
                    j.voucher_number, j.voucher_seq_no, j.voucher_date, j.effective_date,
                    j.reversing_applicable_upto, j.supplier_invoice_no, j.supplier_invoice_date,
                    j.party_ledger_id, pl.name AS party_ledger_name,
@@ -3614,11 +4178,16 @@ public class VoucherService {
                    trim(j.currency_code) AS currency_code, j.exchange_rate,
                    j.total_debit, j.total_credit, j.narration, j.reversal_of_journal_id,
                    j.master_seq_id, j.alter_id, j.current_posting_batch_no, j.version_no,
-                   j.created_by, j.approved_by, j.posted_by, j.cancelled_by,
-                   j.created_at, j.updated_at, j.approved_at, j.posted_at, j.cancelled_at
+                   j.created_by,
+                   COALESCE(NULLIF(trim(cp.display_name), ''), cp.username::text, '') AS created_by_name,
+                   j.approved_by, j.posted_by, j.cancelled_by, j.rejected_by,
+                   j.created_at, j.updated_at, j.approved_at, j.posted_at, j.cancelled_at,
+                   j.rejected_at, j.rejection_reason
               FROM mc_journal j
               JOIN mc_voucher_type vt
                 ON vt.company_id = j.company_id AND vt.id = j.voucher_type_id
+              LEFT JOIN mc_principal_projection cp
+                ON cp.principal_id = j.created_by
               LEFT JOIN mc_ledger pl
                 ON pl.company_id = j.company_id AND pl.id = j.party_ledger_id
               LEFT JOIN mc_ledger al
@@ -3638,6 +4207,7 @@ public class VoucherService {
                 rs.getString("posting_nature"),
                 rs.getString("persisted_view"),
                 rs.getString("approval_policy"),
+                rs.getBoolean("is_post_dated"),
                 rs.getString("voucher_number"),
                 rs.getObject("voucher_seq_no", Long.class),
                 rs.getObject("voucher_date", LocalDate.class),
@@ -3667,14 +4237,19 @@ public class VoucherService {
                 rs.getInt("current_posting_batch_no"),
                 rs.getLong("version_no"),
                 rs.getObject("created_by", UUID.class),
+                rs.getString("created_by_name"),
                 rs.getObject("approved_by", UUID.class),
                 rs.getObject("posted_by", UUID.class),
                 rs.getObject("cancelled_by", UUID.class),
+                rs.getObject("rejected_by", UUID.class),
                 toInstant(rs, "created_at"),
                 toInstant(rs, "updated_at"),
                 toInstant(rs, "approved_at"),
                 toInstant(rs, "posted_at"),
                 toInstant(rs, "cancelled_at"),
+                toInstant(rs, "rejected_at"),
+                rs.getString("rejection_reason"),
+                List.of(),
                 List.of()
             ),
             companyId,
@@ -3708,6 +4283,7 @@ public class VoucherService {
             hdr.postingNature(),
             hdr.persistedView(),
             hdr.approvalPolicy(),
+            hdr.isPostDated(),
             hdr.voucherNumber(),
             hdr.voucherSeqNo(),
             hdr.voucherDate(),
@@ -3737,14 +4313,18 @@ public class VoucherService {
             hdr.currentPostingBatchNo(),
             hdr.versionNo(),
             hdr.createdBy(),
+            hdr.createdByName(),
             hdr.approvedBy(),
             hdr.postedBy(),
             hdr.cancelledBy(),
+            hdr.rejectedBy(),
             hdr.createdAt(),
             hdr.updatedAt(),
             hdr.approvedAt(),
             hdr.postedAt(),
             hdr.cancelledAt(),
+            hdr.rejectedAt(),
+            hdr.rejectionReason(),
             lines,
             inventoryLines
         );
@@ -3819,7 +4399,7 @@ public class VoucherService {
         businessJdbcTemplate.query(
             """
             SELECT id, journal_line_id, bank_ledger_id, transaction_type, instrument_no,
-                   instrument_date, bankers_date, favouring_name, transfer_mode_ref,
+                   instrument_date, bankers_date, favouring_name, bank_name, transfer_mode_ref,
                    trim(side) AS side, amount, reconciliation_status
               FROM mc_bank_allocation
              WHERE company_id = ? AND journal_id = ?
@@ -3836,6 +4416,7 @@ public class VoucherService {
                         rs.getObject("instrument_date", LocalDate.class),
                         rs.getObject("bankers_date", LocalDate.class),
                         rs.getString("favouring_name"),
+                        rs.getString("bank_name"),
                         rs.getString("transfer_mode_ref"),
                         rs.getString("side"),
                         ExactMoneyValidator.formatExactScale(rs.getBigDecimal("amount"), scale),
@@ -4052,7 +4633,7 @@ public class VoucherService {
     private static String journalLockSelectSql(boolean forUpdate) {
         return """
             SELECT id, period_id, fiscal_year_id, voucher_type_id, number_series_id,
-                   status, posting_nature, persisted_view, approval_policy,
+                   status, posting_nature, persisted_view, approval_policy, is_post_dated,
                    voucher_number, voucher_seq_no, effective_date,
                    current_posting_batch_no, version_no, created_by, approved_by, posted_by
               FROM mc_journal
@@ -4071,6 +4652,7 @@ public class VoucherService {
             rs.getString("posting_nature"),
             rs.getString("persisted_view"),
             rs.getString("approval_policy"),
+            rs.getBoolean("is_post_dated"),
             rs.getString("voucher_number"),
             rs.getObject("voucher_seq_no", Long.class),
             rs.getObject("effective_date", LocalDate.class),
@@ -4141,13 +4723,42 @@ public class VoucherService {
         );
     }
 
+    public static String canonicalVoucherNumberSortKey(String voucherNumber) {
+        if (voucherNumber == null || voucherNumber.isEmpty()) {
+            return "";
+        }
+        StringBuilder out = new StringBuilder(voucherNumber.length() + 32);
+        int i = 0;
+        int len = voucherNumber.length();
+        while (i < len) {
+            char c = voucherNumber.charAt(i);
+            if (c >= '0' && c <= '9') {
+                int start = i;
+                while (i < len && voucherNumber.charAt(i) >= '0' && voucherNumber.charAt(i) <= '9') {
+                    i++;
+                }
+                int digitLen = i - start;
+                if (digitLen < 32) {
+                    out.append("0".repeat(32 - digitLen));
+                    out.append(voucherNumber, start, i);
+                } else {
+                    out.append(voucherNumber, i - 32, i);
+                }
+            } else {
+                out.append(c);
+                i++;
+            }
+        }
+        return out.toString();
+    }
+
     private String encodeDayBookSortTuple(DayBookSortTuple tuple) {
         try {
             return objectMapper.writeValueAsString(
                 List.of(
                     tuple.voucherDate().toString(),
                     tuple.voucherTypeName(),
-                    Long.toString(tuple.seqOrMax()),
+                    tuple.naturalVoucherNumber(),
                     tuple.voucherNumber()
                 )
             );
@@ -4165,7 +4776,7 @@ public class VoucherService {
             return new DayBookSortTuple(
                 LocalDate.parse(arr.get(0).asString()),
                 arr.get(1).asString(),
-                Long.parseLong(arr.get(2).asString()),
+                arr.get(2).asString(),
                 arr.get(3).asString()
             );
         } catch (RuntimeException ex) {
@@ -4178,12 +4789,16 @@ public class VoucherService {
         }
     }
 
-    private static boolean shouldHoldActiveGl(
+    static boolean shouldHoldActiveGl(
         String status,
         String postingNature,
+        boolean isPostDated,
         boolean voucherTypePostsEntries
     ) {
-        return "POSTED".equals(status) && "NORMAL".equals(postingNature) && voucherTypePostsEntries;
+        return "POSTED".equals(status)
+            && "NORMAL".equals(postingNature)
+            && !isPostDated
+            && voucherTypePostsEntries;
     }
 
     private static BigDecimal sumSide(List<PreparedLine> lines, String side) {
@@ -4241,6 +4856,7 @@ public class VoucherService {
         String postingNature,
         String persistedView,
         String approvalPolicy,
+        boolean isPostDated,
         String supplierInvoiceNo,
         String placeOfSupplyState,
         UUID companyGstinId,
@@ -4276,6 +4892,7 @@ public class VoucherService {
         String postingNature,
         String persistedView,
         String approvalPolicy,
+        boolean isPostDated,
         String voucherNumber,
         Long voucherSeqNo,
         LocalDate effectiveDate,
@@ -4426,6 +5043,7 @@ public class VoucherService {
         LocalDate instrumentDate,
         LocalDate bankersDate,
         String favouringName,
+        String bankName,
         String transferModeRef,
         String side,
         BigDecimal amount
@@ -4464,14 +5082,8 @@ public class VoucherService {
     private record DayBookSortTuple(
         LocalDate voucherDate,
         String voucherTypeName,
-        long seqOrMax,
+        String naturalVoucherNumber,
         String voucherNumber
-    ) {
-    }
-
-    private record SummaryWithSeq(
-        VoucherDtos.VoucherSummaryDto summary,
-        long seqOrMax
     ) {
     }
 

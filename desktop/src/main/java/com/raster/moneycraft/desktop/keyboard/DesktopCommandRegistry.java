@@ -73,6 +73,24 @@ public final class DesktopCommandRegistry {
         return Collections.unmodifiableMap(definitions);
     }
 
+    /**
+     * Returns context-scoped alias chords per Doc 59 (e.g. {@code Alt+N} for Calculator outside
+     * comparative reports, {@code Alt+R} for Repeat Narration inside Voucher Entry and Reject in
+     * Approval Queue, {@code Alt+P} for Post in Approval Queue, {@code F4} for Filter Voucher Type
+     * in Day Book, and {@code Ctrl+O} for MCA Edit Log) without introducing shell-scope collisions.
+     */
+    public Map<String, List<KeyStroke>> contextualAliasBindings() {
+        Map<String, List<KeyStroke>> aliases = new LinkedHashMap<>();
+        aliases.put("audit.editLog", List.of(KeyStroke.getKeyStroke("ctrl O")));
+        aliases.put("shell.calculator", List.of(KeyStroke.getKeyStroke("alt N")));
+        aliases.put("voucher.repeatNarration", List.of(KeyStroke.getKeyStroke("alt R")));
+        aliases.put("voucher.toggleOptional", List.of(KeyStroke.getKeyStroke("alt L")));
+        aliases.put("daybook.filterType", List.of(KeyStroke.getKeyStroke(KeyEvent.VK_F4, 0)));
+        aliases.put("approval.reject", List.of(KeyStroke.getKeyStroke("alt R")));
+        aliases.put("approval.post", List.of(KeyStroke.getKeyStroke("alt P")));
+        return Collections.unmodifiableMap(aliases);
+    }
+
     public long currentGeneration() {
         return contextGeneration.get();
     }
@@ -186,6 +204,51 @@ public final class DesktopCommandRegistry {
         boundComponents.removeIf(existing -> existing.container() == container);
         boundComponents.add(target);
         installScopedBindings(target);
+    }
+
+    /**
+     * Returns whether at least one bound Swing component currently has an explicit handler registered
+     * for {@code commandId} ({@code DEFECT-W3-004}).
+     */
+    public synchronized boolean hasBoundHandler(String commandId) {
+        if (commandId == null || commandId.isBlank()) {
+            return false;
+        }
+        for (ScopedBindingTarget target : boundComponents) {
+            if (target.handlers().containsKey(commandId)) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    /**
+     * Invokes the bound {@link Action} for {@code commandId} across registered scoped targets
+     * (preferring the most specific panel-scoped binding first), respecting enablement and modal
+     * guards ({@code DEFECT-W3-004}).
+     */
+    public synchronized boolean triggerBoundCommand(String commandId) {
+        if (commandId == null || commandId.isBlank()) {
+            return false;
+        }
+        for (int i = boundComponents.size() - 1; i >= 0; i--) {
+            ScopedBindingTarget target = boundComponents.get(i);
+            if (!target.handlers().containsKey(commandId)) {
+                continue;
+            }
+            BooleanSupplier enabled = target.enablementPredicates().getOrDefault(commandId, () -> true);
+            if (!enabled.getAsBoolean()) {
+                continue;
+            }
+            javax.swing.Action action = target.container().getActionMap().get(commandId);
+            if (action != null) {
+                action.actionPerformed(new ActionEvent(
+                    target.container(), ActionEvent.ACTION_PERFORMED, commandId
+                ));
+                return true;
+            }
+        }
+        return false;
     }
 
     /**
@@ -769,7 +832,8 @@ public final class DesktopCommandRegistry {
         registerCommand(new DesktopCommandDefinition(
             "shell.calculator", "Commercial calculator", "authenticated", StateTokenRole.ACTION_SECONDARY,
             null, false, KeyStroke.getKeyStroke("ctrl N"),
-            KeyStroke.getKeyStroke("ctrl alt N"), "Utilities > Calculator", List.of()
+            KeyStroke.getKeyStroke("ctrl alt N"), "Utilities > Calculator",
+            List.of("Alt+N contextual alias outside comparative reports (Doc 59 §1.3)")
         ));
         registerCommand(new DesktopCommandDefinition(
             "menu.company", "Company menu", "authenticated", StateTokenRole.ACTION_SECONDARY,
@@ -919,7 +983,8 @@ public final class DesktopCommandRegistry {
         registerCommand(new DesktopCommandDefinition(
             "voucher.repeatNarration", "Repeat narration", "voucher.create", StateTokenRole.ACTION_SECONDARY,
             null, false, KeyStroke.getKeyStroke("ctrl R"),
-            KeyStroke.getKeyStroke("ctrl shift R"), "Vouchers > Repeat Narration", List.of()
+            KeyStroke.getKeyStroke("ctrl shift R"), "Vouchers > Repeat Narration",
+            List.of("Alt+R contextual alias inside Voucher Entry (Doc 59 §1.3)")
         ));
         registerCommand(new DesktopCommandDefinition(
             "voucher.prev", "Previous voucher", "voucher.read", StateTokenRole.ACTION_SECONDARY,
@@ -979,7 +1044,12 @@ public final class DesktopCommandRegistry {
         registerCommand(new DesktopCommandDefinition(
             "grid.restoreLine", "Restore last hidden line", "report.read", StateTokenRole.ACTION_SECONDARY,
             null, false, KeyStroke.getKeyStroke("alt U"),
-            KeyStroke.getKeyStroke("ctrl alt U"), "Grid > Restore Last Hidden Row", List.of()
+            KeyStroke.getKeyStroke("alt shift U"), "Grid > Restore Last Hidden Row", List.of()
+        ));
+        registerCommand(new DesktopCommandDefinition(
+            "voucher.unusedNumbers", "Unused voucher numbers", "voucher.read", StateTokenRole.ACTION_SECONDARY,
+            null, false, KeyStroke.getKeyStroke("ctrl alt U"),
+            null, "Vouchers > Unused Voucher Numbers", List.of()
         ));
         registerCommand(new DesktopCommandDefinition(
             "grid.restoreAllLines", "Restore all hidden lines", "report.read", StateTokenRole.ACTION_SECONDARY,
@@ -1004,7 +1074,8 @@ public final class DesktopCommandRegistry {
         registerCommand(new DesktopCommandDefinition(
             "audit.editLog", "MCA Edit Log viewer", "report.read", StateTokenRole.ACTION_SECONDARY,
             "mc.icon.details", false, KeyStroke.getKeyStroke("alt Q"),
-            KeyStroke.getKeyStroke("ctrl alt Q"), "Audit > Edit Log Redline", List.of()
+            KeyStroke.getKeyStroke("ctrl O"), "Audit > Edit Log Redline",
+            List.of("Alt+Q and Ctrl+O (Related Reports > Edit Log, Doc 59 §3.2)")
         ));
         registerCommand(new DesktopCommandDefinition(
             "search.smartFind", "SmartFind global search", "authenticated", StateTokenRole.ACTION_SECONDARY,
@@ -1040,6 +1111,24 @@ public final class DesktopCommandRegistry {
             "banking.autoMatch", "Auto BRS Matching", "voucher.create", StateTokenRole.ACTION_SECONDARY,
             "mc.icon.refresh", true, KeyStroke.getKeyStroke("ctrl alt M"),
             null, "Banking > Auto BRS", List.of()
+        ));
+        registerCommand(new DesktopCommandDefinition(
+            "daybook.filterType", "Filter Day Book by voucher type", "voucher.read", StateTokenRole.ACTION_SECONDARY,
+            "mc.icon.filter", false, KeyStroke.getKeyStroke(KeyEvent.VK_F4, 0),
+            null, "Day Book > Filter Voucher Type",
+            List.of("Panel-scoped F4 in Day Book; F4 switches to Contra in Voucher Entry")
+        ));
+        registerCommand(new DesktopCommandDefinition(
+            "approval.reject", "Reject voucher in Approval Queue", "voucher.approve", StateTokenRole.ACTION_DANGER,
+            "mc.icon.close", true, KeyStroke.getKeyStroke("alt R"),
+            null, "Approval Queue > Reject Voucher",
+            List.of("Panel-scoped Alt+R in Approval Queue")
+        ));
+        registerCommand(new DesktopCommandDefinition(
+            "approval.post", "Post approved voucher in Approval Queue", "voucher.post", StateTokenRole.ACTION_PRIMARY,
+            "mc.icon.post-ledger", true, KeyStroke.getKeyStroke("alt P"),
+            null, "Approval Queue > Post Voucher",
+            List.of("Panel-scoped Alt+P in Approval Queue")
         ));
     }
 
@@ -1082,7 +1171,8 @@ public final class DesktopCommandRegistry {
             synchronized (DesktopCommandRegistry.this) {
                 boolean allowedInsideModal = "editor.close".equals(commandId)
                     || "help.open".equals(commandId)
-                    || "voucher.accept".equals(commandId);
+                    || "voucher.accept".equals(commandId)
+                    || "voucher.deleteLine".equals(commandId);
                 if (!modalStack.isEmpty() && !allowedInsideModal) {
                     return;
                 }

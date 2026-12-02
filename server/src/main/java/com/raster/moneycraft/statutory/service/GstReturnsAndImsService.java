@@ -1309,6 +1309,7 @@ public class GstReturnsAndImsService {
              WHERE ta.company_id = ?
                AND j.status = 'POSTED'
                AND j.posting_nature = 'NORMAL'
+               AND j.is_post_dated = false
                AND j.voucher_date BETWEEN ? AND ?
                AND vt.base_category IN ('SALES', 'CREDIT_NOTE', 'DEBIT_NOTE')
                AND ta.itc_eligibility = 'NOT_APPLICABLE'
@@ -1372,6 +1373,7 @@ public class GstReturnsAndImsService {
                 ON vt.company_id = j.company_id AND vt.id = j.voucher_type_id
              WHERE j.company_id = ?
                AND j.posting_nature = 'NORMAL'
+               AND j.is_post_dated = false
                AND j.voucher_number IS NOT NULL
                AND j.voucher_date BETWEEN ? AND ?
                AND vt.base_category IN ('SALES', 'CREDIT_NOTE', 'DEBIT_NOTE', 'DELIVERY_NOTE')
@@ -1431,6 +1433,7 @@ public class GstReturnsAndImsService {
              WHERE ta.company_id = ?
                AND j.status = 'POSTED'
                AND j.posting_nature = 'NORMAL'
+               AND j.is_post_dated = false
                AND j.voucher_date BETWEEN ? AND ?
                AND ta.is_rcm = true
                AND ta.is_uncertain_transaction = false
@@ -1489,6 +1492,7 @@ public class GstReturnsAndImsService {
              WHERE ta.company_id = ?
                AND j.status = 'POSTED'
                AND j.posting_nature = 'NORMAL'
+               AND j.is_post_dated = false
                AND j.voucher_date BETWEEN ? AND ?
                AND ta.is_rcm = false
                AND ta.is_uncertain_transaction = false
@@ -1733,6 +1737,7 @@ public class GstReturnsAndImsService {
              WHERE j.company_id = ?
                AND j.status = 'POSTED'
                AND j.posting_nature = 'NORMAL'
+               AND j.is_post_dated = false
                AND vt.base_category IN ('PURCHASE', 'DEBIT_NOTE', 'JOURNAL')
                AND upper(COALESCE(j.party_gstin, '')) = ?
             """,
@@ -1883,6 +1888,7 @@ public class GstReturnsAndImsService {
              WHERE ta.company_id = ?
                AND j.status = 'POSTED'
                AND j.posting_nature = 'NORMAL'
+               AND j.is_post_dated = false
                AND j.voucher_date BETWEEN ? AND ?
                AND vt.base_category = 'PURCHASE'
                AND ta.is_uncertain_transaction = false

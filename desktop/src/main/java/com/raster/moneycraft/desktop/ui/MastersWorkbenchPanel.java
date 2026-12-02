@@ -149,6 +149,7 @@ public final class MastersWorkbenchPanel extends JPanel {
     private DeleteConfirmationHandler deleteConfirmationHandler;
     private Consumer<EditLogTarget> editLogModalOpener;
     private Consumer<StrictMasterComboBox.SpellingErrorEvent> spellingErrorHandler;
+    private Runnable onMasterMutatedCallback;
 
     // -------------------------------------------------------------------------
     // Dynamic Domain Form Controls (All 14 Master Domains)
@@ -1167,6 +1168,10 @@ public final class MastersWorkbenchPanel extends JPanel {
 
     public void setSpellingErrorHandler(Consumer<StrictMasterComboBox.SpellingErrorEvent> handler) {
         this.spellingErrorHandler = handler;
+    }
+
+    public void setOnMasterMutatedCallback(Runnable callback) {
+        this.onMasterMutatedCallback = callback;
     }
 
     public String currentRoute() {
@@ -2265,6 +2270,9 @@ public final class MastersWorkbenchPanel extends JPanel {
                 if (!isAlter) {
                     resetFormFieldsForRoute(currentRoute);
                 }
+                if (onMasterMutatedCallback != null) {
+                    onMasterMutatedCallback.run();
+                }
                 if (onServerConfirmedSuccess != null) {
                     onServerConfirmedSuccess.run();
                 }
@@ -3040,6 +3048,9 @@ public final class MastersWorkbenchPanel extends JPanel {
                     loadRouteFromServerOrSeed(currentRoute);
                 }
                 resetCurrentFormToCreateMode();
+                if (onMasterMutatedCallback != null) {
+                    onMasterMutatedCallback.run();
+                }
             },
             err -> {
                 String msg = MasterFormHelpers.extractErrorMessage(err);

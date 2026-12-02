@@ -11,6 +11,7 @@ import com.raster.moneycraft.foundation.security.MoneyCraftPrincipal;
 import com.raster.moneycraft.foundation.security.RbacAuthorizationService;
 import com.raster.moneycraft.statutory.dto.StatutoryDtos;
 import java.math.BigDecimal;
+import java.math.MathContext;
 import java.math.RoundingMode;
 import java.sql.ResultSet;
 import java.sql.SQLException;
@@ -52,8 +53,8 @@ public class GstAndTdsComputationService implements VoucherStatutoryBridge {
         "SALES", "PURCHASE", "CREDIT_NOTE", "DEBIT_NOTE"
     );
 
-    private static final Set<String> OUTWARD_VOUCHER_CATEGORIES = Set.of(
-        "SALES", "CREDIT_NOTE"
+    private static final Set<String> CREDIT_TAX_SIDE_CATEGORIES = Set.of(
+        "SALES", "DEBIT_NOTE"
     );
 
     private static final Set<String> REGISTERED_PARTY_TYPES = Set.of(
@@ -121,6 +122,7 @@ public class GstAndTdsComputationService implements VoucherStatutoryBridge {
              WHERE j.company_id = ?
                AND j.status = 'POSTED'
                AND j.posting_nature = 'NORMAL'
+               AND j.is_post_dated = false
                AND j.reversal_of_journal_id IS NULL
                AND p.state = 'OPEN'
                AND (
@@ -161,6 +163,7 @@ public class GstAndTdsComputationService implements VoucherStatutoryBridge {
         List<StoredJournalHeader> headers = businessJdbcTemplate.query(
             """
             SELECT j.id, j.voucher_date, j.effective_date, j.status, j.posting_nature,
+                   j.is_post_dated,
                    j.party_ledger_id, j.accounting_ledger_id, j.place_of_supply_state,
                    j.company_gstin_id, j.party_gstin, j.party_state_code,
                    j.is_reverse_charge, j.export_type, j.reversal_of_journal_id,
@@ -182,6 +185,7 @@ public class GstAndTdsComputationService implements VoucherStatutoryBridge {
         StoredJournalHeader hdr = headers.getFirst();
         if (!"POSTED".equals(hdr.status())
             || !"NORMAL".equals(hdr.postingNature())
+            || hdr.isPostDated()
             || hdr.reversalOfJournalId() != null) {
             return;
         }
@@ -1078,11 +1082,36 @@ public class GstAndTdsComputationService implements VoucherStatutoryBridge {
                     : ((il.actualQty() != null && !il.actualQty().isBlank())
                         ? new BigDecimal(il.actualQty().trim())
                         : BigDecimal.ONE);
-                BigDecimal commAmt = ExactMoneyValidator.parseAndValidateExactScale(
-                    il.amount(),
-                    scale,
-                    "inventoryLines.amount"
-                );
+                BigDecimal commAmt;
+                if (il.amount() != null && !il.amount().isBlank()) {
+                    commAmt = ExactMoneyValidator.parseAndValidateExactScale(
+                        il.amount(),
+                        scale,
+                        "inventoryLines.amount"
+                    );
+                } else {
+                    BigDecimal rate = (il.rate() == null || il.rate().isBlank())
+                        ? BigDecimal.ZERO
+                        : new BigDecimal(il.rate().trim());
+                    BigDecimal discPct = (il.discountPct() == null || il.discountPct().isBlank())
+                        ? BigDecimal.ZERO
+                        : new BigDecimal(il.discountPct().trim());
+                    BigDecimal discAmt = (il.discountAmount() == null || il.discountAmount().isBlank())
+                        ? BigDecimal.ZERO
+                        : new BigDecimal(il.discountAmount().trim());
+                    BigDecimal gross = qty.multiply(rate, MathContext.DECIMAL128);
+                    BigDecimal pctFactor = HUNDRED.subtract(discPct).divide(HUNDRED, MathContext.DECIMAL128);
+                    BigDecimal net = gross.multiply(pctFactor, MathContext.DECIMAL128).subtract(discAmt);
+                    if (net.signum() < 0) {
+                        throw new MoneyCraftException(
+                            HttpStatus.UNPROCESSABLE_ENTITY,
+                            "MC-INV-DISCOUNT-EXCEEDS-AMOUNT",
+                            "Discount Exceeds Line Amount",
+                            "inventoryLines[" + (idx - 1) + "] dual discount exceeds gross amount."
+                        );
+                    }
+                    commAmt = net.setScale(scale, RoundingMode.HALF_UP);
+                }
                 BigDecimal reqMrp = (il.declaredMrp() == null || il.declaredMrp().isBlank())
                     ? null
                     : new BigDecimal(il.declaredMrp().trim());
@@ -1672,6 +1701,7 @@ public class GstAndTdsComputationService implements VoucherStatutoryBridge {
         LocalDate effectiveDate,
         String status,
         String postingNature,
+        boolean isPostDated,
         UUID partyLedgerId,
         UUID accountingLedgerId,
         String placeOfSupplyState,
@@ -1879,6 +1909,7 @@ public class GstAndTdsComputationService implements VoucherStatutoryBridge {
             rs.getObject("effective_date", LocalDate.class),
             rs.getString("status"),
             rs.getString("posting_nature"),
+            rs.getBoolean("is_post_dated"),
             rs.getObject("party_ledger_id", UUID.class),
             rs.getObject("accounting_ledger_id", UUID.class),
             rs.getString("place_of_supply_state"),
@@ -2611,15 +2642,15 @@ public class GstAndTdsComputationService implements VoucherStatutoryBridge {
         return validLengths.contains(trimmed.length());
     }
 
-    private static String determineTaxSide(String baseCategory, LedgerTaxMeta partyMeta) {
-        if (OUTWARD_VOUCHER_CATEGORIES.contains(baseCategory)) {
-            return "SALES".equals(baseCategory) ? "CR" : "DR";
-        }
-        if ("DEBIT_NOTE".equals(baseCategory) && partyMeta != null
-            && "sundry debtors".equalsIgnoreCase(partyMeta.groupName())) {
+    static String determineTaxSide(String baseCategory) {
+        if (baseCategory != null && CREDIT_TAX_SIDE_CATEGORIES.contains(baseCategory)) {
             return "CR";
         }
         return "DR";
+    }
+
+    private static String determineTaxSide(String baseCategory, LedgerTaxMeta partyMeta) {
+        return determineTaxSide(baseCategory);
     }
 
     private static TdsNatureRow matchTdsNature(List<TdsNatureRow> rows, String desiredSection) {

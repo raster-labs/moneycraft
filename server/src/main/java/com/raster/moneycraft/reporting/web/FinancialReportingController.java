@@ -46,9 +46,17 @@ public class FinancialReportingController {
         @PathVariable UUID companyId,
         @RequestParam(required = false) @DateTimeFormat(iso = DateTimeFormat.ISO.DATE) LocalDate fromDate,
         @RequestParam(required = false) @DateTimeFormat(iso = DateTimeFormat.ISO.DATE) LocalDate toDate,
-        @RequestParam(defaultValue = "false") boolean includeOptional
+        @RequestParam(defaultValue = "false") boolean includeOptional,
+        @RequestParam(defaultValue = "false") boolean includePostDated,
+        @RequestParam(required = false) String basis
     ) {
-        return financialStatementService.getTrialBalance(principal, companyId, fromDate, toDate, includeOptional);
+        boolean effOptional = includeOptional || "INCLUDE_OPTIONAL".equalsIgnoreCase(basis);
+        boolean effPostDated = includePostDated
+            || "INCLUDE_POST_DATED".equalsIgnoreCase(basis)
+            || "POST_DATED".equalsIgnoreCase(basis);
+        return financialStatementService.getTrialBalance(
+            principal, companyId, fromDate, toDate, effOptional, effPostDated
+        );
     }
 
     @GetMapping("/profit-and-loss")
@@ -57,9 +65,17 @@ public class FinancialReportingController {
         @PathVariable UUID companyId,
         @RequestParam(required = false) @DateTimeFormat(iso = DateTimeFormat.ISO.DATE) LocalDate fromDate,
         @RequestParam(required = false) @DateTimeFormat(iso = DateTimeFormat.ISO.DATE) LocalDate toDate,
-        @RequestParam(defaultValue = "false") boolean includeOptional
+        @RequestParam(defaultValue = "false") boolean includeOptional,
+        @RequestParam(defaultValue = "false") boolean includePostDated,
+        @RequestParam(required = false) String basis
     ) {
-        return financialStatementService.getProfitAndLoss(principal, companyId, fromDate, toDate, includeOptional);
+        boolean effOptional = includeOptional || "INCLUDE_OPTIONAL".equalsIgnoreCase(basis);
+        boolean effPostDated = includePostDated
+            || "INCLUDE_POST_DATED".equalsIgnoreCase(basis)
+            || "POST_DATED".equalsIgnoreCase(basis);
+        return financialStatementService.getProfitAndLoss(
+            principal, companyId, fromDate, toDate, effOptional, effPostDated
+        );
     }
 
     @GetMapping("/balance-sheet")
@@ -68,9 +84,17 @@ public class FinancialReportingController {
         @PathVariable UUID companyId,
         @RequestParam(required = false) @DateTimeFormat(iso = DateTimeFormat.ISO.DATE) LocalDate asOfDate,
         @RequestParam(defaultValue = "HORIZONTAL") String format,
-        @RequestParam(defaultValue = "false") boolean includeOptional
+        @RequestParam(defaultValue = "false") boolean includeOptional,
+        @RequestParam(defaultValue = "false") boolean includePostDated,
+        @RequestParam(required = false) String basis
     ) {
-        return financialStatementService.getBalanceSheet(principal, companyId, asOfDate, format, includeOptional);
+        boolean effOptional = includeOptional || "INCLUDE_OPTIONAL".equalsIgnoreCase(basis);
+        boolean effPostDated = includePostDated
+            || "INCLUDE_POST_DATED".equalsIgnoreCase(basis)
+            || "POST_DATED".equalsIgnoreCase(basis);
+        return financialStatementService.getBalanceSheet(
+            principal, companyId, asOfDate, format, effOptional, effPostDated
+        );
     }
 
     @GetMapping("/schedule-iii")

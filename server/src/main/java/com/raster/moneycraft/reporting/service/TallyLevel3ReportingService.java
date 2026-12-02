@@ -117,7 +117,7 @@ public class TallyLevel3ReportingService {
                        vt.base_category,
                        vt.shortcut_key,
                        COUNT(j.id) FILTER (
-                           WHERE j.status = 'POSTED' AND j.posting_nature <> 'OPTIONAL'
+                           WHERE j.status = 'POSTED' AND j.posting_nature <> 'OPTIONAL' AND j.is_post_dated = false
                        ) AS posted_cnt,
                        COUNT(j.id) FILTER (
                            WHERE j.status <> 'CANCELLED' AND j.posting_nature = 'OPTIONAL'
@@ -290,6 +290,10 @@ public class TallyLevel3ReportingService {
                 case "REVERSING_JOURNALS" -> buildVoucherExceptions(
                     companyId, "REVERSING_JOURNALS", "Reversing Journals", fromDate, toDate, asOfDate, scale,
                     "j.status <> 'CANCELLED' AND (vt.base_category = 'REVERSING_JOURNAL' OR j.posting_nature = 'REVERSING_JOURNAL')"
+                );
+                case "POST_DATED_VOUCHERS", "POST_DATED_SUMMARY" -> buildVoucherExceptions(
+                    companyId, "POST_DATED_VOUCHERS", "Post-Dated Vouchers", fromDate, toDate, asOfDate, scale,
+                    "j.status <> 'CANCELLED' AND j.is_post_dated = true"
                 );
                 case "APPROVAL_QUEUE" -> buildVoucherExceptions(
                     companyId, "APPROVAL_QUEUE", "Voucher Approval Queue", fromDate, toDate, asOfDate, scale,
@@ -505,6 +509,7 @@ public class TallyLevel3ReportingService {
                    j.voucher_number,
                    j.status,
                    j.posting_nature,
+                   j.is_post_dated,
                    j.total_debit,
                    j.total_credit,
                    j.narration,
@@ -543,7 +548,17 @@ public class TallyLevel3ReportingService {
                 totals[1] = totals[1].add(cr);
                 String status = rs.getString("status");
                 String nature = rs.getString("posting_nature");
-                String badge = "OPTIONAL".equals(nature) && !"CANCELLED".equals(status) ? "OPTIONAL" : status;
+                boolean isPostDated = rs.getBoolean("is_post_dated");
+                String badge;
+                if ("CANCELLED".equals(status)) {
+                    badge = status;
+                } else if (isPostDated) {
+                    badge = "POST_DATED";
+                } else if ("OPTIONAL".equals(nature)) {
+                    badge = "OPTIONAL";
+                } else {
+                    badge = status;
+                }
                 rows.add(new ReportingDtos.ExceptionReportRowDto(
                     rs.getObject("id", UUID.class),
                     "VOUCHER",
@@ -688,6 +703,7 @@ public class TallyLevel3ReportingService {
                AND vt.base_category = ?
                AND j.status = 'POSTED'
                AND j.posting_nature = 'NORMAL'
+               AND j.is_post_dated = false
                AND j.voucher_date >= ?
                AND j.voucher_date <= ?
             """
@@ -1312,6 +1328,7 @@ public class TallyLevel3ReportingService {
                AND ia.stock_item_id = ?
                AND j.status = 'POSTED'
                AND j.posting_nature = 'NORMAL'
+               AND j.is_post_dated = false
                AND j.voucher_date <= ?
                AND (vt.base_category = ? OR vt.base_category = ?)
              ORDER BY j.voucher_date DESC, j.master_seq_id DESC, ia.line_no DESC
@@ -1355,6 +1372,7 @@ public class TallyLevel3ReportingService {
                AND ia.stock_item_id = ?
                AND j.status = 'POSTED'
                AND j.posting_nature = 'NORMAL'
+               AND j.is_post_dated = false
                AND j.voucher_date <= ?
                AND ia.movement_direction = ?
              ORDER BY j.voucher_date DESC, j.master_seq_id DESC, ia.line_no DESC
@@ -1488,6 +1506,7 @@ public class TallyLevel3ReportingService {
              WHERE jl.company_id = ?
                AND j.status = 'POSTED'
                AND j.posting_nature = 'NORMAL'
+               AND j.is_post_dated = false
                AND j.voucher_date < ?
              GROUP BY jl.ledger_id, jl.side
             """,
@@ -1546,6 +1565,7 @@ public class TallyLevel3ReportingService {
              WHERE j.company_id = ?
                AND j.status = 'POSTED'
                AND j.posting_nature = 'NORMAL'
+               AND j.is_post_dated = false
                AND j.voucher_date >= ?
                AND j.voucher_date <= ?
              ORDER BY j.voucher_date ASC, j.master_seq_id ASC, j.id ASC, jl.line_no ASC

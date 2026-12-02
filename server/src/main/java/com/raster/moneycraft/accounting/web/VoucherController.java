@@ -11,6 +11,7 @@ import java.util.List;
 import java.util.UUID;
 import org.springframework.format.annotation.DateTimeFormat;
 import org.springframework.http.ResponseEntity;
+import org.springframework.web.bind.annotation.DeleteMapping;
 import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.PathVariable;
 import org.springframework.web.bind.annotation.PostMapping;
@@ -66,6 +67,7 @@ public class VoucherController {
         @RequestParam(name = "status", required = false) String status,
         @RequestParam(name = "includeOptional", required = false) Boolean includeOptional,
         @RequestParam(name = "includeCancelled", required = false) Boolean includeCancelled,
+        @RequestParam(name = "includePostDated", required = false) Boolean includePostDated,
         @RequestParam(name = "limit", required = false) Integer limit,
         @RequestParam(name = "cursor", required = false) String cursor
     ) {
@@ -81,6 +83,7 @@ public class VoucherController {
             status,
             includeOptional,
             includeCancelled,
+            includePostDated,
             limit,
             cursor
         );
@@ -92,15 +95,19 @@ public class VoucherController {
         @RequestParam(name = "voucherTypeId", required = false) UUID voucherTypeId,
         @RequestParam(name = "voucherTypeName", required = false) String voucherTypeName,
         @RequestParam(name = "voucherDate", required = false)
-        @DateTimeFormat(iso = DateTimeFormat.ISO.DATE) LocalDate voucherDate
+        @DateTimeFormat(iso = DateTimeFormat.ISO.DATE) LocalDate voucherDate,
+        @RequestParam(name = "gstRegistrationId", required = false) UUID gstRegistrationId,
+        @RequestParam(name = "companyGstinId", required = false) UUID companyGstinId
     ) {
         MoneyCraftPrincipal principal = rbacAuthorizationService.requireAuthenticatedPrincipal();
+        UUID effectiveGstinId = gstRegistrationId != null ? gstRegistrationId : companyGstinId;
         return voucherService.previewNextVoucherNumber(
             principal,
             companyId,
             voucherTypeId,
             voucherTypeName,
-            voucherDate
+            voucherDate,
+            effectiveGstinId
         );
     }
 
@@ -190,6 +197,17 @@ public class VoucherController {
             .body(updated);
     }
 
+    @DeleteMapping("/vouchers/{voucherId:[0-9a-fA-F-]{36}}")
+    public ResponseEntity<Void> deleteVoucher(
+        @PathVariable UUID companyId,
+        @PathVariable UUID voucherId,
+        @RequestHeader(name = "If-Match", required = false) String ifMatchHeader
+    ) {
+        MoneyCraftPrincipal actor = rbacAuthorizationService.requireAuthenticatedPrincipal();
+        voucherService.deleteVoucher(actor, companyId, voucherId, ifMatchHeader);
+        return ResponseEntity.noContent().build();
+    }
+
     @PostMapping("/vouchers/{voucherId:[0-9a-fA-F-]{36}}/approve")
     public ResponseEntity<VoucherDtos.VoucherDetailDto> approveVoucher(
         @PathVariable UUID companyId,
@@ -208,6 +226,26 @@ public class VoucherController {
         return ResponseEntity.ok()
             .eTag("v" + approved.versionNo())
             .body(approved);
+    }
+
+    @PostMapping("/vouchers/{voucherId:[0-9a-fA-F-]{36}}/reject")
+    public ResponseEntity<VoucherDtos.VoucherDetailDto> rejectVoucher(
+        @PathVariable UUID companyId,
+        @PathVariable UUID voucherId,
+        @RequestHeader(name = "If-Match", required = false) String ifMatchHeader,
+        @RequestBody(required = false) VoucherDtos.RejectVoucherRequest payload
+    ) {
+        MoneyCraftPrincipal actor = rbacAuthorizationService.requireAuthenticatedPrincipal();
+        VoucherDtos.VoucherDetailDto rejected = voucherService.rejectVoucher(
+            actor,
+            companyId,
+            voucherId,
+            ifMatchHeader,
+            payload
+        );
+        return ResponseEntity.ok()
+            .eTag("v" + rejected.versionNo())
+            .body(rejected);
     }
 
     @PostMapping("/vouchers/{voucherId:[0-9a-fA-F-]{36}}/post")

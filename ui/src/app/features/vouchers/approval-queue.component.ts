@@ -27,10 +27,16 @@ import { CodeBadgeComponent } from '../../shared/components/code-badge/code-badg
 import { SemanticIconComponent } from '../../shared/components/semantic-icon/semantic-icon.component';
 import { CompanyContextStore } from '../../state/company-context.store';
 import { NavigationStackStore } from '../../state/navigation-stack.store';
+import { EditLogModalService } from '../statutory/edit-log-modal.service';
 import { VoucherService } from './voucher.service';
 import { VoucherSummaryDto } from './vouchers.models';
 
-export type QueueStatusTab = 'ALL_UNPOSTED' | 'PENDING_APPROVAL' | 'DRAFT';
+export type QueueStatusTab =
+  | 'ALL_UNPOSTED'
+  | 'PENDING_APPROVAL'
+  | 'APPROVED'
+  | 'DRAFT'
+  | 'REJECTED';
 
 @Component({
   selector: 'mc-approval-queue',
@@ -67,6 +73,7 @@ export type QueueStatusTab = 'ALL_UNPOSTED' | 'PENDING_APPROVAL' | 'DRAFT';
               type="button"
               role="tab"
               class="mc-btn"
+              data-testid="queue-tab-pending"
               [class.mc-btn-primary]="activeTab() === 'PENDING_APPROVAL'"
               [attr.aria-selected]="activeTab() === 'PENDING_APPROVAL'"
               (click)="setTab('PENDING_APPROVAL')"
@@ -77,11 +84,34 @@ export type QueueStatusTab = 'ALL_UNPOSTED' | 'PENDING_APPROVAL' | 'DRAFT';
               type="button"
               role="tab"
               class="mc-btn"
+              data-testid="queue-tab-approved"
+              [class.mc-btn-primary]="activeTab() === 'APPROVED'"
+              [attr.aria-selected]="activeTab() === 'APPROVED'"
+              (click)="setTab('APPROVED')"
+            >
+              Approved — Ready to Post ({{ approvedCount() }})
+            </button>
+            <button
+              type="button"
+              role="tab"
+              class="mc-btn"
+              data-testid="queue-tab-draft"
               [class.mc-btn-primary]="activeTab() === 'DRAFT'"
               [attr.aria-selected]="activeTab() === 'DRAFT'"
               (click)="setTab('DRAFT')"
             >
               Drafts ({{ draftCount() }})
+            </button>
+            <button
+              type="button"
+              role="tab"
+              class="mc-btn"
+              data-testid="queue-tab-rejected"
+              [class.mc-btn-primary]="activeTab() === 'REJECTED'"
+              [attr.aria-selected]="activeTab() === 'REJECTED'"
+              (click)="setTab('REJECTED')"
+            >
+              Rejected ({{ rejectedCount() }})
             </button>
           </div>
 
@@ -136,20 +166,44 @@ export type QueueStatusTab = 'ALL_UNPOSTED' | 'PENDING_APPROVAL' | 'DRAFT';
                       @if (item.narration) {
                         <div class="mc-queue-narration">{{ item.narration }}</div>
                       }
+                      @if (item.status === 'REJECTED' && item.rejectionReason) {
+                        <div class="mc-queue-rejection-reason" data-testid="rejection-reason-text">
+                          Rejection Reason: {{ item.rejectionReason }}
+                        </div>
+                      }
                     </td>
                     <td>
-                      @if (item.createdBy) {
+                      @if (item.createdByName) {
+                        <span>{{ item.createdByName }}</span>
+                      } @else if (item.createdBy) {
                         <mc-code-badge [code]="item.createdBy" />
                       } @else {
                         <span>—</span>
                       }
                     </td>
                     <td>
-                      @if (item.status === 'PENDING_APPROVAL') {
-                        <span class="mc-badge mc-badge-pending">Pending Four-Eyes</span>
-                      } @else {
-                        <span class="mc-badge mc-badge-slate">Draft</span>
-                      }
+                      <div class="mc-queue-status-stack">
+                        @if (isPendingFourEyes(item)) {
+                          <span class="mc-badge mc-badge-pending" data-testid="badge-pending-four-eyes">
+                            Pending Four-Eyes
+                          </span>
+                        } @else if (item.status === 'APPROVED') {
+                          <span class="mc-badge mc-badge-jade" data-testid="badge-approved-ready">
+                            Approved
+                          </span>
+                        } @else if (item.status === 'REJECTED') {
+                          <span class="mc-badge mc-badge-danger" data-testid="badge-rejected">
+                            Rejected
+                          </span>
+                        } @else {
+                          <span class="mc-badge mc-badge-slate" data-testid="badge-single-draft">
+                            Draft
+                          </span>
+                        }
+                        @if (item.isPostDated) {
+                          <span class="mc-badge mc-badge-slate">Post-Dated</span>
+                        }
+                      </div>
                     </td>
                     <td class="mc-amount mc-col-amount">
                       {{ item.debitAmount | mcIndianCurrency: companyContext.currencyScale() : true }}
@@ -164,12 +218,12 @@ export type QueueStatusTab = 'ALL_UNPOSTED' | 'PENDING_APPROVAL' | 'DRAFT';
                           Inspect
                         </button>
 
-                        @if (item.status === 'PENDING_APPROVAL') {
+                        @if (isPendingFourEyes(item)) {
                           @if (isSelfMaker(item)) {
                             <span
                               class="mc-self-maker-note"
                               data-testid="self-maker-blocked"
-                              title="Segregation of Duties: Maker cannot approve their own voucher"
+                              title="Segregation of Duties: Maker cannot approve or reject their own voucher"
                             >
                               Maker=You (Blocked)
                             </span>
@@ -184,8 +238,17 @@ export type QueueStatusTab = 'ALL_UNPOSTED' | 'PENDING_APPROVAL' | 'DRAFT';
                               <mc-icon name="approve-shield" [size]="16" />
                               <span>Approve (<span class="mc-key-ctrl">A</span>)</span>
                             </button>
+                            <button
+                              type="button"
+                              class="mc-btn mc-btn-danger"
+                              data-testid="reject-vch-btn"
+                              [disabled]="busyAction() || companyContext.quarantined()"
+                              (click)="openRejectModal(item); $event.stopPropagation()"
+                            >
+                              <span>Reject (<span class="mc-key-alt">R</span>)</span>
+                            </button>
                           }
-                        } @else if (item.status === 'DRAFT') {
+                        } @else if (canPostDirectly(item)) {
                           <button
                             type="button"
                             class="mc-btn mc-btn-primary"
@@ -194,7 +257,7 @@ export type QueueStatusTab = 'ALL_UNPOSTED' | 'PENDING_APPROVAL' | 'DRAFT';
                             (click)="postDraftVoucher(item); $event.stopPropagation()"
                           >
                             <mc-icon name="post-ledger" [size]="16" />
-                            <span>Post</span>
+                            <span>Post (<span class="mc-key-alt">P</span>)</span>
                           </button>
                         }
                       </div>
@@ -212,7 +275,7 @@ export type QueueStatusTab = 'ALL_UNPOSTED' | 'PENDING_APPROVAL' | 'DRAFT';
 
         <footer class="mc-queue-footer">
           <span class="mc-queue-footer-hint">
-            Up/Down = Select &bull; Enter = Inspect/Alter &bull; Ctrl+A = Approve Highlighted
+            Up/Down = Select &bull; Enter = Inspect/Alter &bull; Ctrl+A = Approve &bull; Alt+R = Reject &bull; Alt+P = Post &bull; Alt+Q = Edit Log
           </span>
           <div class="mc-queue-total-box">
             <span class="mc-queue-total-lbl">Total Queue Value</span>
@@ -228,6 +291,7 @@ export type QueueStatusTab = 'ALL_UNPOSTED' | 'PENDING_APPROVAL' | 'DRAFT';
           class="mc-modal-backdrop"
           role="dialog"
           aria-modal="true"
+          data-testid="approve-voucher-modal"
           aria-label="Approve Voucher (Four-Eyes)"
         >
           <form
@@ -236,7 +300,10 @@ export type QueueStatusTab = 'ALL_UNPOSTED' | 'PENDING_APPROVAL' | 'DRAFT';
             (keydown.escape)="closeApproveModal($event)"
           >
             <div class="mc-modal-header">
-              <span>Approve &amp; Post Voucher (<span class="mc-key-ctrl">A</span>)</span>
+              <span>
+                {{ approvePostImmediately ? 'Approve & Post Voucher' : 'Approve Voucher' }}
+                (<span class="mc-key-ctrl">A</span>)
+              </span>
               <button type="button" class="mc-btn" (click)="approveModalTarget.set(null)">
                 Esc
               </button>
@@ -250,6 +317,15 @@ export type QueueStatusTab = 'ALL_UNPOSTED' | 'PENDING_APPROVAL' | 'DRAFT';
                 </span>
                 ?
               </p>
+              <label class="mc-approve-post-toggle">
+                <input
+                  type="checkbox"
+                  name="approvePostImmediately"
+                  data-testid="approve-post-immediately-checkbox"
+                  [(ngModel)]="approvePostImmediately"
+                />
+                <span>Post immediately to General Ledger (uncheck to Approve Only)</span>
+              </label>
               <div>
                 <label class="mc-field-label" for="mc-approve-remarks">
                   Checker Remarks (Optional)
@@ -267,6 +343,7 @@ export type QueueStatusTab = 'ALL_UNPOSTED' | 'PENDING_APPROVAL' | 'DRAFT';
             </div>
             <div class="mc-modal-footer">
               <button
+                #approveReturnBtn
                 type="button"
                 class="mc-btn mc-btn-secondary"
                 data-testid="approve-return-btn"
@@ -285,9 +362,97 @@ export type QueueStatusTab = 'ALL_UNPOSTED' | 'PENDING_APPROVAL' | 'DRAFT';
                 [disabled]="busyAction()"
               >
                 <mc-icon name="approve-shield" [size]="16" />
-                <span>{{ busyAction() ? 'Approving...' : 'Approve' }}</span>
+                <span>
+                  {{
+                    busyAction()
+                      ? 'Approving...'
+                      : approvePostImmediately
+                        ? 'Approve & Post'
+                        : 'Approve Only'
+                  }}
+                </span>
                 @if (approveHint('journal.approve', 'A/a'); as aHint) {
                   <span class="mc-action-key-badge" aria-hidden="true">[{{ aHint }}]</span>
+                }
+              </button>
+            </div>
+          </form>
+        </div>
+      }
+
+      @if (rejectModalTarget(); as rejectTarget) {
+        <div
+          class="mc-modal-backdrop"
+          role="dialog"
+          aria-modal="true"
+          data-testid="reject-voucher-modal"
+          aria-label="Reject Voucher (Four-Eyes)"
+        >
+          <form
+            class="mc-modal-dialog mc-approve-modal"
+            (ngSubmit)="confirmReject()"
+            (keydown.escape)="closeRejectModal($event)"
+          >
+            <div class="mc-modal-header">
+              <span>Reject Voucher (<span class="mc-key-alt">R</span>)</span>
+              <button type="button" class="mc-btn" (click)="rejectModalTarget.set(null)">
+                Esc
+              </button>
+            </div>
+            <div class="mc-modal-body mc-approve-body">
+              <p class="mc-approve-summary">
+                Reject <strong>{{ rejectTarget.voucherTypeName }}</strong>
+                <mc-code-badge [code]="rejectTarget.voucherNumber" /> for
+                <span class="mc-amount">
+                  {{ rejectTarget.debitAmount | mcIndianCurrency: companyContext.currencyScale() : true }}
+                </span>
+                ?
+              </p>
+              @if (rejectValidationError(); as rErr) {
+                <div class="mc-queue-alert mc-queue-alert-error" role="alert" data-testid="reject-validation-error">
+                  {{ rErr }}
+                </div>
+              }
+              <div>
+                <label class="mc-field-label" for="mc-reject-reason">
+                  Rejection Reason (Mandatory)
+                </label>
+                <textarea
+                  #rejectReasonInput
+                  id="mc-reject-reason"
+                  name="rejectionReason"
+                  rows="3"
+                  class="mc-input"
+                  data-testid="reject-reason-input"
+                  [(ngModel)]="rejectionReason"
+                  (ngModelChange)="rejectValidationError.set(null)"
+                  placeholder="Specify why the maker must amend this voucher..."
+                ></textarea>
+              </div>
+            </div>
+            <div class="mc-modal-footer">
+              <button
+                #rejectReturnBtn
+                type="button"
+                class="mc-btn mc-btn-secondary"
+                data-testid="reject-return-btn"
+                (click)="rejectModalTarget.set(null)"
+              >
+                <mc-icon name="back" [size]="16" />
+                <span>Return</span>
+                @if (rejectHint('editor.close', 'R/r'); as rHint) {
+                  <span class="mc-action-key-badge" aria-hidden="true">[{{ rHint }}]</span>
+                }
+              </button>
+              <button
+                type="submit"
+                class="mc-btn mc-btn-danger"
+                data-testid="confirm-reject-btn"
+                [disabled]="busyAction() || !rejectionReason.trim()"
+              >
+                <span>{{ busyAction() ? 'Rejecting...' : 'Confirm Reject' }}</span>
+                @if (rejectHint('journal.reject', 'J/j'); as jHint) {
+                  <span class="mc-action-key-badge" aria-hidden="true">[{{ jHint }}]</span>
                 }
               </button>
             </div>
@@ -428,10 +593,39 @@ export type QueueStatusTab = 'ALL_UNPOSTED' | 'PENDING_APPROVAL' | 'DRAFT';
       color: var(--mc-color-slate-600);
     }
 
+    .mc-queue-rejection-reason {
+      margin-top: 2px;
+      font-size: var(--mc-font-size-xs);
+      color: #991b1b;
+      font-weight: 600;
+    }
+
+    .mc-queue-status-stack {
+      display: flex;
+      align-items: center;
+      gap: 4px;
+      flex-wrap: wrap;
+    }
+
     .mc-badge-pending {
       background: #e0f2fe;
       color: #075985;
       border: 1px solid #bae6fd;
+    }
+
+    .mc-badge-danger {
+      background: #fee2e2;
+      color: #991b1b;
+      border: 1px solid #fecaca;
+    }
+
+    .mc-approve-post-toggle {
+      display: inline-flex;
+      align-items: center;
+      gap: var(--mc-space-2);
+      font-size: var(--mc-font-size-xs);
+      font-weight: 600;
+      cursor: pointer;
     }
 
     .mc-col-amount {
@@ -515,14 +709,21 @@ export class ApprovalQueueComponent implements OnInit {
   private readonly authStore = inject(AuthStore);
   private readonly voucherService = inject(VoucherService);
   private readonly shortcutRegistry = inject(ShortcutCommandRegistry);
+  private readonly editLogModal = inject(EditLogModalService);
   private readonly navStack = inject(NavigationStackStore);
   private readonly router = inject(Router);
   private readonly destroyRef = inject(DestroyRef);
 
-  private readonly remarksInputRef = viewChild<ElementRef<HTMLInputElement>>('remarksInput');
+  private readonly approveReturnBtnRef =
+    viewChild<ElementRef<HTMLButtonElement>>('approveReturnBtn');
+  private readonly rejectReasonInputRef =
+    viewChild<ElementRef<HTMLTextAreaElement>>('rejectReasonInput');
 
   readonly activeTab = signal<QueueStatusTab>('ALL_UNPOSTED');
-  readonly unpostedItems = signal<readonly VoucherSummaryDto[]>([]);
+  readonly queueItems = signal<readonly VoucherSummaryDto[]>([]);
+  readonly unpostedItems = computed<readonly VoucherSummaryDto[]>(() =>
+    this.queueItems().filter((i) => i.status === 'DRAFT' || i.status === 'APPROVED'),
+  );
   readonly loading = signal<boolean>(false);
   readonly busyAction = signal<boolean>(false);
   readonly errorBanner = signal<string | null>(null);
@@ -531,6 +732,11 @@ export class ApprovalQueueComponent implements OnInit {
 
   readonly approveModalTarget = signal<VoucherSummaryDto | null>(null);
   approvalRemarks = '';
+  approvePostImmediately = true;
+
+  readonly rejectModalTarget = signal<VoucherSummaryDto | null>(null);
+  readonly rejectValidationError = signal<string | null>(null);
+  rejectionReason = '';
 
   private lastLoadedCompanyId: string | null = null;
   private approveModalHandle: ActiveModalContextHandle | null = null;
@@ -543,24 +749,60 @@ export class ApprovalQueueComponent implements OnInit {
     );
   }
 
+  rejectHint(commandId: string, pairSpec: 'J/j' | 'R/r'): string | null {
+    return this.shortcutRegistry.effectiveActionHint(
+      'journal.rejectConfirm',
+      commandId,
+      asciiPair(pairSpec),
+    );
+  }
+
+  isPendingFourEyes(item: VoucherSummaryDto): boolean {
+    return item.status === 'DRAFT' && item.approvalPolicy === 'FOUR_EYES';
+  }
+
+  canPostDirectly(item: VoucherSummaryDto): boolean {
+    return (
+      item.status === 'APPROVED' ||
+      (item.status === 'DRAFT' && item.approvalPolicy !== 'FOUR_EYES')
+    );
+  }
+
   readonly pendingCount = computed(
-    () => this.unpostedItems().filter((i) => i.status === 'PENDING_APPROVAL').length,
+    () => this.queueItems().filter((i) => this.isPendingFourEyes(i)).length,
+  );
+
+  readonly approvedCount = computed(
+    () => this.queueItems().filter((i) => i.status === 'APPROVED').length,
   );
 
   readonly draftCount = computed(
-    () => this.unpostedItems().filter((i) => i.status === 'DRAFT').length,
+    () =>
+      this.queueItems().filter(
+        (i) => i.status === 'DRAFT' && i.approvalPolicy !== 'FOUR_EYES',
+      ).length,
+  );
+
+  readonly rejectedCount = computed(
+    () => this.queueItems().filter((i) => i.status === 'REJECTED').length,
   );
 
   readonly filteredItems = computed<readonly VoucherSummaryDto[]>(() => {
     const tab = this.activeTab();
-    const list = this.unpostedItems();
+    const list = this.queueItems();
     if (tab === 'PENDING_APPROVAL') {
-      return list.filter((i) => i.status === 'PENDING_APPROVAL');
+      return list.filter((i) => this.isPendingFourEyes(i));
+    }
+    if (tab === 'APPROVED') {
+      return list.filter((i) => i.status === 'APPROVED');
     }
     if (tab === 'DRAFT') {
-      return list.filter((i) => i.status === 'DRAFT');
+      return list.filter((i) => i.status === 'DRAFT' && i.approvalPolicy !== 'FOUR_EYES');
     }
-    return list;
+    if (tab === 'REJECTED') {
+      return list.filter((i) => i.status === 'REJECTED');
+    }
+    return this.unpostedItems();
   });
 
   readonly selectedItem = computed<VoucherSummaryDto | null>(() => {
@@ -593,6 +835,7 @@ export class ApprovalQueueComponent implements OnInit {
 
     effect(() => {
       const target = this.approveModalTarget();
+      const rejectTarget = this.rejectModalTarget();
       this.releaseApproveModal();
       if (target) {
         this.approveModalHandle = this.shortcutRegistry.openModalContext(
@@ -626,6 +869,41 @@ export class ApprovalQueueComponent implements OnInit {
           ],
           'en-GB',
         );
+      } else if (rejectTarget) {
+        this.approveModalHandle = this.shortcutRegistry.openModalContext(
+          [
+            {
+              contextId: 'journal.rejectConfirm',
+              locale: 'en-GB',
+              commandId: 'journal.reject',
+              label: 'Reject',
+              letterPair: asciiPair('J/j'),
+              enabledWhen: () =>
+                !this.busyAction() &&
+                !this.companyContext.quarantined() &&
+                this.rejectionReason.trim().length > 0,
+              permissionRef: 'voucher.approve',
+              effect: 'Reject FOUR_EYES voucher with mandatory checker reason.',
+              normalActivation: () => this.confirmReject(),
+              iconSemanticId: 'mc.icon.close',
+              stateTokenRole: 'action.danger',
+              isMutation: true,
+            },
+            {
+              contextId: 'journal.rejectConfirm',
+              locale: 'en-GB',
+              commandId: 'editor.close',
+              label: 'Return',
+              letterPair: asciiPair('R/r'),
+              permissionRef: 'authenticated',
+              effect: 'Close rejection dialog without rejecting.',
+              normalActivation: () => this.rejectModalTarget.set(null),
+              iconSemanticId: 'mc.icon.back',
+              stateTokenRole: 'action.secondary',
+            },
+          ],
+          'en-GB',
+        );
       }
     });
   }
@@ -644,27 +922,101 @@ export class ApprovalQueueComponent implements OnInit {
       void this.reloadQueue();
     }
 
-    const disposeAccept = this.shortcutRegistry.bindHandler(
-      'screen.accept',
-      'SCREEN',
-      () => {
-        const current = this.selectedItem();
-        if (current && current.status === 'PENDING_APPROVAL' && !this.isSelfMaker(current)) {
-          this.openApproveModal(current);
-        }
-      },
-      () => !this.approveModalTarget() && (!this.navStack.hasOverlays() || this.embeddedOverlay()),
-    );
+    const screenActive = () =>
+      !this.approveModalTarget() &&
+      !this.rejectModalTarget() &&
+      (!this.navStack.hasOverlays() || this.embeddedOverlay());
+
+    const disposers: (() => void)[] = [
+      this.shortcutRegistry.bindHandler(
+        'screen.accept',
+        'MODAL',
+        () => {
+          if (this.approveModalTarget()) {
+            void this.confirmApprove();
+          } else if (this.rejectModalTarget()) {
+            void this.confirmReject();
+          }
+        },
+        () => Boolean(this.approveModalTarget() || this.rejectModalTarget()),
+      ),
+      this.shortcutRegistry.bindHandler(
+        'nav.escape',
+        'MODAL',
+        () => {
+          if (this.rejectModalTarget()) {
+            this.rejectModalTarget.set(null);
+            return true;
+          }
+          if (this.approveModalTarget()) {
+            this.approveModalTarget.set(null);
+            return true;
+          }
+          return false;
+        },
+        () => Boolean(this.approveModalTarget() || this.rejectModalTarget()),
+      ),
+      this.shortcutRegistry.bindHandler(
+        'screen.accept',
+        'SCREEN',
+        () => {
+          const current = this.selectedItem();
+          if (current && this.isPendingFourEyes(current) && !this.isSelfMaker(current)) {
+            this.openApproveModal(current);
+          }
+        },
+        screenActive,
+      ),
+      this.shortcutRegistry.bindHandler(
+        'register.removeLine',
+        'SCREEN',
+        () => {
+          const current = this.selectedItem();
+          if (current && this.isPendingFourEyes(current) && !this.isSelfMaker(current)) {
+            this.openRejectModal(current);
+          }
+        },
+        screenActive,
+      ),
+      this.shortcutRegistry.bindHandler(
+        'approval.post',
+        'SCREEN',
+        () => {
+          const current = this.selectedItem();
+          if (current && this.canPostDirectly(current)) {
+            void this.postDraftVoucher(current);
+          }
+        },
+        screenActive,
+      ),
+      this.shortcutRegistry.bindHandler(
+        'audit.editLog',
+        'SCREEN',
+        () => {
+          const current = this.selectedItem();
+          if (current) {
+            this.editLogModal.open({
+              entityType: 'VOUCHER',
+              entityId: current.id,
+              entityLabel: `${current.voucherTypeName} #${current.voucherNumber}`,
+            });
+          }
+        },
+        () => screenActive() && Boolean(this.selectedItem()),
+      ),
+    ];
 
     this.destroyRef.onDestroy(() => {
-      disposeAccept();
+      for (const dispose of disposers) {
+        dispose();
+      }
       this.releaseApproveModal();
     });
   }
 
   @HostListener('document:keydown', ['$event'])
   onDocumentKeyDown(event: KeyboardEvent): void {
-    if (this.approveModalTarget()) return;
+    if (this.approveModalTarget() || this.rejectModalTarget()) return;
     if (this.navStack.hasOverlays() && !this.embeddedOverlay()) return;
     if (isEditableTextElement(event.target)) return;
     if (event.altKey || event.ctrlKey || event.metaKey) return;
@@ -717,31 +1069,42 @@ export class ApprovalQueueComponent implements OnInit {
     this.loading.set(true);
     this.errorBanner.set(null);
     try {
-      const [pendingPage, draftPage] = await Promise.all([
-        this.voucherService.listVouchers(cid, {
-          status: 'PENDING_APPROVAL',
-          includeOptional: true,
-          limit: 200,
-        }),
+      const [draftPage, approvedPage, rejectedPage] = await Promise.all([
         this.voucherService.listVouchers(cid, {
           status: 'DRAFT',
           includeOptional: true,
+          includePostDated: true,
+          limit: 200,
+        }),
+        this.voucherService.listVouchers(cid, {
+          status: 'APPROVED',
+          includeOptional: true,
+          includePostDated: true,
+          limit: 200,
+        }),
+        this.voucherService.listVouchers(cid, {
+          status: 'REJECTED',
+          includeOptional: true,
+          includePostDated: true,
           limit: 200,
         }),
       ]);
 
       const mergedMap = new Map<string, VoucherSummaryDto>();
-      for (const item of pendingPage.items) {
+      for (const item of draftPage.items) {
         mergedMap.set(item.id, item);
       }
-      for (const item of draftPage.items) {
+      for (const item of approvedPage.items) {
+        mergedMap.set(item.id, item);
+      }
+      for (const item of rejectedPage.items) {
         mergedMap.set(item.id, item);
       }
 
       const merged = Array.from(mergedMap.values()).sort((a, b) =>
         a.voucherDate.localeCompare(b.voucherDate),
       );
-      this.unpostedItems.set(merged);
+      this.queueItems.set(merged);
       this.selectedIndex.set(0);
     } catch (err: unknown) {
       this.errorBanner.set(err instanceof Error ? err.message : 'Unable to load approval queue.');
@@ -750,14 +1113,23 @@ export class ApprovalQueueComponent implements OnInit {
     }
   }
 
-  openApproveModal(item: VoucherSummaryDto): void {
-    if (this.isSelfMaker(item) || this.companyContext.quarantined()) {
+  openApproveModal(item: VoucherSummaryDto, postImmediately = true): void {
+    if (!this.isPendingFourEyes(item) || this.companyContext.quarantined()) {
       return;
     }
+    if (this.isSelfMaker(item)) {
+      this.errorBanner.set(
+        'Four-Eyes Segregation of Duties: Maker cannot approve their own voucher.',
+      );
+      return;
+    }
+    this.errorBanner.set(null);
     this.approvalRemarks = '';
+    this.approvePostImmediately = postImmediately;
     this.approveModalTarget.set(item);
+    // Doc 59 §4: Safe initial focus on Return [R] in journal.approveConfirm
     queueMicrotask(() => {
-      this.remarksInputRef()?.nativeElement.focus();
+      this.approveReturnBtnRef()?.nativeElement.focus();
     });
   }
 
@@ -775,19 +1147,109 @@ export class ApprovalQueueComponent implements OnInit {
     this.busyAction.set(true);
     this.errorBanner.set(null);
     try {
-      await this.voucherService.approveVoucher(
+      const updated = await this.voucherService.approveVoucher(
         cid,
         target.id,
         this.approvalRemarks.trim() || undefined,
         target.versionNo,
+        this.approvePostImmediately,
       );
-      this.unpostedItems.set(this.unpostedItems().filter((i) => i.id !== target.id));
+      if (updated.status === 'POSTED') {
+        this.queueItems.set(this.queueItems().filter((i) => i.id !== target.id));
+        this.statusBanner.set(
+          `Approved & posted ${target.voucherTypeName} voucher #${target.voucherNumber}.`,
+        );
+      } else {
+        this.queueItems.set(
+          this.queueItems().map((i) =>
+            i.id === target.id
+              ? {
+                  ...i,
+                  status: updated.status,
+                  approvedBy: updated.approvedBy ?? i.approvedBy,
+                  versionNo: updated.versionNo,
+                }
+              : i,
+          ),
+        );
+        this.statusBanner.set(
+          `Approved ${target.voucherTypeName} voucher #${target.voucherNumber} (Ready to Post).`,
+        );
+      }
       this.approveModalTarget.set(null);
-      this.statusBanner.set(
-        `Approved & posted ${target.voucherTypeName} voucher #${target.voucherNumber}.`,
-      );
     } catch (err: unknown) {
       this.errorBanner.set(err instanceof Error ? err.message : 'Voucher approval failed.');
+    } finally {
+      this.busyAction.set(false);
+    }
+  }
+
+  openRejectModal(item: VoucherSummaryDto): void {
+    if (!this.isPendingFourEyes(item) || this.companyContext.quarantined()) {
+      return;
+    }
+    if (this.isSelfMaker(item)) {
+      this.errorBanner.set(
+        'Four-Eyes Segregation of Duties: Maker cannot reject their own voucher.',
+      );
+      return;
+    }
+    this.errorBanner.set(null);
+    this.rejectionReason = '';
+    this.rejectValidationError.set(null);
+    this.rejectModalTarget.set(item);
+    queueMicrotask(() => {
+      this.rejectReasonInputRef()?.nativeElement.focus();
+    });
+  }
+
+  closeRejectModal(event: Event): void {
+    event.preventDefault();
+    event.stopPropagation();
+    this.rejectModalTarget.set(null);
+  }
+
+  async confirmReject(): Promise<void> {
+    const cid = this.companyContext.activeCompany()?.id;
+    const target = this.rejectModalTarget();
+    if (!cid || !target || this.busyAction()) return;
+
+    const trimmedReason = this.rejectionReason.trim();
+    if (!trimmedReason) {
+      this.rejectValidationError.set('Rejection reason is required.');
+      return;
+    }
+
+    this.busyAction.set(true);
+    this.errorBanner.set(null);
+    this.rejectValidationError.set(null);
+    try {
+      const updated = await this.voucherService.rejectVoucher(
+        cid,
+        target.id,
+        trimmedReason,
+        target.versionNo,
+      );
+      this.queueItems.set(
+        this.queueItems().map((i) =>
+          i.id === target.id
+            ? {
+                ...i,
+                status: updated.status ?? 'REJECTED',
+                rejectedBy: updated.rejectedBy ?? i.rejectedBy,
+                rejectedAt: updated.rejectedAt ?? i.rejectedAt,
+                rejectionReason: updated.rejectionReason ?? trimmedReason,
+                versionNo: updated.versionNo,
+              }
+            : i,
+        ),
+      );
+      this.rejectModalTarget.set(null);
+      this.statusBanner.set(
+        `Rejected ${target.voucherTypeName} voucher #${target.voucherNumber}.`,
+      );
+    } catch (err: unknown) {
+      this.errorBanner.set(err instanceof Error ? err.message : 'Voucher rejection failed.');
     } finally {
       this.busyAction.set(false);
     }
@@ -801,10 +1263,10 @@ export class ApprovalQueueComponent implements OnInit {
     this.errorBanner.set(null);
     try {
       await this.voucherService.postVoucher(cid, item.id, item.versionNo);
-      this.unpostedItems.set(this.unpostedItems().filter((i) => i.id !== item.id));
-      this.statusBanner.set(`Posted draft ${item.voucherTypeName} voucher #${item.voucherNumber}.`);
+      this.queueItems.set(this.queueItems().filter((i) => i.id !== item.id));
+      this.statusBanner.set(`Posted ${item.voucherTypeName} voucher #${item.voucherNumber}.`);
     } catch (err: unknown) {
-      this.errorBanner.set(err instanceof Error ? err.message : 'Posting draft voucher failed.');
+      this.errorBanner.set(err instanceof Error ? err.message : 'Posting voucher failed.');
     } finally {
       this.busyAction.set(false);
     }

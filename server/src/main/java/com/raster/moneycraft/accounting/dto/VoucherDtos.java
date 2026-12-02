@@ -42,7 +42,9 @@ public final class VoucherDtos {
         String sourceGuid,
         Long versionNo,
         List<VoucherLineRequest> lines,
-        List<VoucherInventoryLineDto> inventoryLines
+        List<VoucherInventoryLineDto> inventoryLines,
+        Boolean isPostDated,
+        Boolean overrideCreditLimit
     ) {
         public UpsertVoucherRequest(
             UUID voucherTypeId,
@@ -101,6 +103,72 @@ public final class VoucherDtos {
                 sourceGuid,
                 versionNo,
                 lines,
+                null,
+                null,
+                null
+            );
+        }
+
+        public UpsertVoucherRequest(
+            UUID voucherTypeId,
+            String voucherTypeName,
+            UUID voucherClassId,
+            String voucherNumber,
+            LocalDate voucherDate,
+            LocalDate effectiveDate,
+            LocalDate reversingApplicableUpto,
+            String persistedView,
+            String postingNature,
+            String action,
+            String supplierInvoiceNo,
+            LocalDate supplierInvoiceDate,
+            UUID partyLedgerId,
+            UUID accountingLedgerId,
+            String placeOfSupplyState,
+            UUID companyGstinId,
+            String partyGstin,
+            String partyMailingName,
+            String partyStateCode,
+            Boolean isReverseCharge,
+            String exportType,
+            String currencyCode,
+            String exchangeRate,
+            String narration,
+            String sourceGuid,
+            Long versionNo,
+            List<VoucherLineRequest> lines,
+            List<VoucherInventoryLineDto> inventoryLines
+        ) {
+            this(
+                voucherTypeId,
+                voucherTypeName,
+                voucherClassId,
+                voucherNumber,
+                voucherDate,
+                effectiveDate,
+                reversingApplicableUpto,
+                persistedView,
+                postingNature,
+                action,
+                supplierInvoiceNo,
+                supplierInvoiceDate,
+                partyLedgerId,
+                accountingLedgerId,
+                placeOfSupplyState,
+                companyGstinId,
+                partyGstin,
+                partyMailingName,
+                partyStateCode,
+                isReverseCharge,
+                exportType,
+                currencyCode,
+                exchangeRate,
+                narration,
+                sourceGuid,
+                versionNo,
+                lines,
+                inventoryLines,
+                null,
                 null
             );
         }
@@ -163,6 +231,7 @@ public final class VoucherDtos {
         String billedQty,
         String rate,
         String discountPct,
+        String discountAmount,
         String amount,
         String declaredMrp,
         String orderRefNo,
@@ -171,6 +240,50 @@ public final class VoucherDtos {
         Boolean allowExpiredBatch,
         List<BatchAllocationDto> batchAllocations
     ) {
+        public VoucherInventoryLineDto(
+            UUID id,
+            Integer lineNo,
+            UUID accountingLedgerId,
+            UUID stockItemId,
+            String stockItemName,
+            String movementDirection,
+            UUID uomId,
+            String uomSymbol,
+            String actualQty,
+            String billedQty,
+            String rate,
+            String discountPct,
+            String amount,
+            String declaredMrp,
+            String orderRefNo,
+            String trackingNo,
+            UUID linkedInwardAllocationId,
+            Boolean allowExpiredBatch,
+            List<BatchAllocationDto> batchAllocations
+        ) {
+            this(
+                id,
+                lineNo,
+                accountingLedgerId,
+                stockItemId,
+                stockItemName,
+                movementDirection,
+                uomId,
+                uomSymbol,
+                actualQty,
+                billedQty,
+                rate,
+                discountPct,
+                null,
+                amount,
+                declaredMrp,
+                orderRefNo,
+                trackingNo,
+                linkedInwardAllocationId,
+                allowExpiredBatch,
+                batchAllocations
+            );
+        }
     }
 
     public record VoucherLineRequest(
@@ -228,11 +341,40 @@ public final class VoucherDtos {
         LocalDate instrumentDate,
         LocalDate bankersDate,
         String favouringName,
+        String bankName,
         String transferModeRef,
         String side,
         String amount,
         String reconciliationStatus
     ) {
+        public BankAllocationDto(
+            UUID id,
+            UUID bankLedgerId,
+            String transactionType,
+            String instrumentNo,
+            LocalDate instrumentDate,
+            LocalDate bankersDate,
+            String favouringName,
+            String transferModeRef,
+            String side,
+            String amount,
+            String reconciliationStatus
+        ) {
+            this(
+                id,
+                bankLedgerId,
+                transactionType,
+                instrumentNo,
+                instrumentDate,
+                bankersDate,
+                favouringName,
+                null,
+                transferModeRef,
+                side,
+                amount,
+                reconciliationStatus
+            );
+        }
     }
 
     public record VoucherLineDetailDto(
@@ -270,6 +412,7 @@ public final class VoucherDtos {
         String postingNature,
         String persistedView,
         String approvalPolicy,
+        boolean isPostDated,
         String voucherNumber,
         Long voucherSeqNo,
         LocalDate voucherDate,
@@ -299,14 +442,18 @@ public final class VoucherDtos {
         int currentPostingBatchNo,
         long versionNo,
         UUID createdBy,
+        String createdByName,
         UUID approvedBy,
         UUID postedBy,
         UUID cancelledBy,
+        UUID rejectedBy,
         Instant createdAt,
         Instant updatedAt,
         Instant approvedAt,
         Instant postedAt,
         Instant cancelledAt,
+        Instant rejectedAt,
+        String rejectionReason,
         List<VoucherLineDetailDto> lines,
         List<VoucherInventoryLineDto> inventoryLines
     ) {
@@ -375,6 +522,7 @@ public final class VoucherDtos {
                 postingNature,
                 persistedView,
                 approvalPolicy,
+                false,
                 voucherNumber,
                 voucherSeqNo,
                 voucherDate,
@@ -404,16 +552,133 @@ public final class VoucherDtos {
                 currentPostingBatchNo,
                 versionNo,
                 createdBy,
+                null,
                 approvedBy,
                 postedBy,
                 cancelledBy,
+                null,
                 createdAt,
                 updatedAt,
                 approvedAt,
                 postedAt,
                 cancelledAt,
+                null,
+                null,
                 lines,
                 List.of()
+            );
+        }
+
+        public VoucherDetailDto(
+            UUID id,
+            UUID companyId,
+            UUID periodId,
+            UUID fiscalYearId,
+            UUID voucherTypeId,
+            String voucherTypeName,
+            String voucherTypeCategory,
+            UUID voucherClassId,
+            String status,
+            String postingNature,
+            String persistedView,
+            String approvalPolicy,
+            String voucherNumber,
+            Long voucherSeqNo,
+            LocalDate voucherDate,
+            LocalDate effectiveDate,
+            LocalDate reversingApplicableUpto,
+            String supplierInvoiceNo,
+            LocalDate supplierInvoiceDate,
+            UUID partyLedgerId,
+            String partyLedgerName,
+            UUID accountingLedgerId,
+            String accountingLedgerName,
+            String placeOfSupplyState,
+            UUID companyGstinId,
+            String partyGstin,
+            String partyMailingName,
+            String partyStateCode,
+            boolean isReverseCharge,
+            String exportType,
+            String currencyCode,
+            String exchangeRate,
+            String totalDebit,
+            String totalCredit,
+            String narration,
+            UUID reversalOfJournalId,
+            long masterSeqId,
+            long alterId,
+            int currentPostingBatchNo,
+            long versionNo,
+            UUID createdBy,
+            UUID approvedBy,
+            UUID postedBy,
+            UUID cancelledBy,
+            Instant createdAt,
+            Instant updatedAt,
+            Instant approvedAt,
+            Instant postedAt,
+            Instant cancelledAt,
+            List<VoucherLineDetailDto> lines,
+            List<VoucherInventoryLineDto> inventoryLines
+        ) {
+            this(
+                id,
+                companyId,
+                periodId,
+                fiscalYearId,
+                voucherTypeId,
+                voucherTypeName,
+                voucherTypeCategory,
+                voucherClassId,
+                status,
+                postingNature,
+                persistedView,
+                approvalPolicy,
+                false,
+                voucherNumber,
+                voucherSeqNo,
+                voucherDate,
+                effectiveDate,
+                reversingApplicableUpto,
+                supplierInvoiceNo,
+                supplierInvoiceDate,
+                partyLedgerId,
+                partyLedgerName,
+                accountingLedgerId,
+                accountingLedgerName,
+                placeOfSupplyState,
+                companyGstinId,
+                partyGstin,
+                partyMailingName,
+                partyStateCode,
+                isReverseCharge,
+                exportType,
+                currencyCode,
+                exchangeRate,
+                totalDebit,
+                totalCredit,
+                narration,
+                reversalOfJournalId,
+                masterSeqId,
+                alterId,
+                currentPostingBatchNo,
+                versionNo,
+                createdBy,
+                null,
+                approvedBy,
+                postedBy,
+                cancelledBy,
+                null,
+                createdAt,
+                updatedAt,
+                approvedAt,
+                postedAt,
+                cancelledAt,
+                null,
+                null,
+                lines,
+                inventoryLines
             );
         }
     }
@@ -443,7 +708,16 @@ public final class VoucherDtos {
         String narration,
         long versionNo,
         long alterId,
-        List<DayBookLineBreakupDto> lineBreakups
+        List<DayBookLineBreakupDto> lineBreakups,
+        UUID createdBy,
+        String createdByName,
+        UUID approvedBy,
+        UUID postedBy,
+        String approvalPolicy,
+        UUID rejectedBy,
+        Instant rejectedAt,
+        String rejectionReason,
+        boolean isPostDated
     ) {
         public VoucherSummaryDto(
             UUID id,
@@ -480,7 +754,65 @@ public final class VoucherDtos {
                 narration,
                 versionNo,
                 alterId,
-                List.of()
+                List.of(),
+                null,
+                null,
+                null,
+                null,
+                "SINGLE_STEP",
+                null,
+                null,
+                null,
+                false
+            );
+        }
+
+        public VoucherSummaryDto(
+            UUID id,
+            LocalDate voucherDate,
+            LocalDate effectiveDate,
+            UUID voucherTypeId,
+            String voucherTypeName,
+            String voucherTypeCategory,
+            String voucherNumber,
+            String status,
+            String postingNature,
+            String persistedView,
+            String primaryParticulars,
+            String totalDebit,
+            String totalCredit,
+            String narration,
+            long versionNo,
+            long alterId,
+            List<DayBookLineBreakupDto> lineBreakups
+        ) {
+            this(
+                id,
+                voucherDate,
+                effectiveDate,
+                voucherTypeId,
+                voucherTypeName,
+                voucherTypeCategory,
+                voucherNumber,
+                status,
+                postingNature,
+                persistedView,
+                primaryParticulars,
+                totalDebit,
+                totalCredit,
+                narration,
+                versionNo,
+                alterId,
+                lineBreakups,
+                null,
+                null,
+                null,
+                null,
+                "SINGLE_STEP",
+                null,
+                null,
+                null,
+                false
             );
         }
     }
@@ -522,6 +854,11 @@ public final class VoucherDtos {
     public record ApproveVoucherRequest(
         Boolean postImmediately,
         String remarks
+    ) {
+    }
+
+    public record RejectVoucherRequest(
+        String reason
     ) {
     }
 

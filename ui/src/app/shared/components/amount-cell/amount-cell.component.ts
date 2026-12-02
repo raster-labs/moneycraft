@@ -229,6 +229,7 @@ export class AmountCellComponent implements ControlValueAccessor {
 
   private onChangeCallback: (val: string) => void = () => undefined;
   private onTouchedCallback: () => void = () => undefined;
+  private hasUserTypedInFocus = false;
 
   readonly displayText = computed(() => {
     const rawEdit = this.rawEditingText();
@@ -243,6 +244,7 @@ export class AmountCellComponent implements ControlValueAccessor {
   });
 
   writeValue(val: string | null): void {
+    this.hasUserTypedInFocus = false;
     const fallback = ExactDecimal.zero(this.scale()).toWireString(this.scale());
     if (!val || val.trim().length === 0) {
       this.wireValueSignal.set(fallback);
@@ -278,6 +280,7 @@ export class AmountCellComponent implements ControlValueAccessor {
     if (this.readonly() || this.isDisabled()) {
       return;
     }
+    this.hasUserTypedInFocus = false;
     const source = this.value() ?? this.wireValueSignal();
     this.rawEditingText.set(source);
     queueMicrotask(() => {
@@ -291,6 +294,7 @@ export class AmountCellComponent implements ControlValueAccessor {
       this.openCalculator(text.slice(1));
       return;
     }
+    this.hasUserTypedInFocus = true;
     this.rawEditingText.set(text);
     this.validationError.set(null);
 
@@ -318,7 +322,7 @@ export class AmountCellComponent implements ControlValueAccessor {
    * when Ctrl+A / Submit is pressed while focus is still inside the Amount input.
    */
   flushPendingCommit(): string {
-    if (this.rawEditingText() !== null && !this.calculatorOpen()) {
+    if (this.hasUserTypedInFocus && this.rawEditingText() !== null && !this.calculatorOpen()) {
       this.commitRawText();
     }
     return this.value() ?? this.wireValueSignal();
@@ -362,8 +366,13 @@ export class AmountCellComponent implements ControlValueAccessor {
   onBlur(): void {
     this.onTouchedCallback();
     if (!this.calculatorOpen()) {
-      this.commitRawText();
+      if (this.hasUserTypedInFocus) {
+        this.commitRawText();
+      } else {
+        this.rawEditingText.set(null);
+      }
     }
+    this.hasUserTypedInFocus = false;
   }
 
   openCalculator(seedExpression = ''): void {

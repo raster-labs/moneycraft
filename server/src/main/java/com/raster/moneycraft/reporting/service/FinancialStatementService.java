@@ -72,6 +72,17 @@ public class FinancialStatementService {
         LocalDate rawToDate,
         boolean includeOptional
     ) {
+        return getTrialBalance(principal, companyId, rawFromDate, rawToDate, includeOptional, false);
+    }
+
+    public ReportingDtos.TrialBalanceReportDto getTrialBalance(
+        MoneyCraftPrincipal principal,
+        UUID companyId,
+        LocalDate rawFromDate,
+        LocalDate rawToDate,
+        boolean includeOptional,
+        boolean includePostDated
+    ) {
         rbacGuard.requireCompanyAccess(principal, companyId);
         return businessTxTemplate.execute(tx -> {
             CompanyMeta company = loadCompanyMeta(companyId);
@@ -79,7 +90,9 @@ public class FinancialStatementService {
             LocalDate toDate = rawToDate != null ? rawToDate : defaultFyEnd(company.financialYearFrom());
             validateDateRange(fromDate, toDate);
 
-            LedgerComputationSnapshot snap = computeLedgers(companyId, fromDate, toDate, includeOptional);
+            LedgerComputationSnapshot snap = computeLedgers(
+                companyId, fromDate, toDate, includeOptional, includePostDated
+            );
             int scale = company.currencyScale();
 
             List<ReportingDtos.TrialBalanceRowDto> ledgerRows = new ArrayList<>();
@@ -169,13 +182,26 @@ public class FinancialStatementService {
         LocalDate rawToDate,
         boolean includeOptional
     ) {
+        return getProfitAndLoss(principal, companyId, rawFromDate, rawToDate, includeOptional, false);
+    }
+
+    public ReportingDtos.ProfitAndLossReportDto getProfitAndLoss(
+        MoneyCraftPrincipal principal,
+        UUID companyId,
+        LocalDate rawFromDate,
+        LocalDate rawToDate,
+        boolean includeOptional,
+        boolean includePostDated
+    ) {
         rbacGuard.requireCompanyAccess(principal, companyId);
         return businessTxTemplate.execute(tx -> {
             CompanyMeta company = loadCompanyMeta(companyId);
             LocalDate fromDate = rawFromDate != null ? rawFromDate : company.financialYearFrom();
             LocalDate toDate = rawToDate != null ? rawToDate : defaultFyEnd(company.financialYearFrom());
             validateDateRange(fromDate, toDate);
-            return computeProfitAndLossInTx(principal, companyId, company, fromDate, toDate, includeOptional);
+            return computeProfitAndLossInTx(
+                principal, companyId, company, fromDate, toDate, includeOptional, includePostDated
+            );
         });
     }
 
@@ -186,12 +212,25 @@ public class FinancialStatementService {
         String rawFormat,
         boolean includeOptional
     ) {
+        return getBalanceSheet(principal, companyId, rawAsOfDate, rawFormat, includeOptional, false);
+    }
+
+    public ReportingDtos.BalanceSheetReportDto getBalanceSheet(
+        MoneyCraftPrincipal principal,
+        UUID companyId,
+        LocalDate rawAsOfDate,
+        String rawFormat,
+        boolean includeOptional,
+        boolean includePostDated
+    ) {
         rbacGuard.requireCompanyAccess(principal, companyId);
         return businessTxTemplate.execute(tx -> {
             CompanyMeta company = loadCompanyMeta(companyId);
             LocalDate asOfDate = rawAsOfDate != null ? rawAsOfDate : defaultFyEnd(company.financialYearFrom());
             String format = "VERTICAL".equalsIgnoreCase(rawFormat) ? "VERTICAL" : "HORIZONTAL";
-            return computeBalanceSheetInTx(principal, companyId, company, asOfDate, format, includeOptional);
+            return computeBalanceSheetInTx(
+                principal, companyId, company, asOfDate, format, includeOptional, includePostDated
+            );
         });
     }
 
@@ -343,8 +382,22 @@ public class FinancialStatementService {
         LocalDate toDate,
         boolean includeOptional
     ) {
+        return computeProfitAndLossInTx(principal, companyId, company, fromDate, toDate, includeOptional, false);
+    }
+
+    private ReportingDtos.ProfitAndLossReportDto computeProfitAndLossInTx(
+        MoneyCraftPrincipal principal,
+        UUID companyId,
+        CompanyMeta company,
+        LocalDate fromDate,
+        LocalDate toDate,
+        boolean includeOptional,
+        boolean includePostDated
+    ) {
         int scale = company.currencyScale();
-        LedgerComputationSnapshot snap = computeLedgers(companyId, fromDate, toDate, includeOptional);
+        LedgerComputationSnapshot snap = computeLedgers(
+            companyId, fromDate, toDate, includeOptional, includePostDated
+        );
         int stockItemCount = countActiveStockItems(companyId);
         boolean includeRevenueOpening = !fromDate.isAfter(company.booksBeginningFrom());
 
@@ -587,7 +640,8 @@ public class FinancialStatementService {
         CompanyMeta company,
         LocalDate asOfDate,
         String format,
-        boolean includeOptional
+        boolean includeOptional,
+        boolean includePostDated
     ) {
         int scale = company.currencyScale();
         LocalDate cumulativeStart = earliestValuationStart(companyId, company);
@@ -595,9 +649,11 @@ public class FinancialStatementService {
             cumulativeStart = asOfDate;
         }
         ReportingDtos.ProfitAndLossReportDto cumPnl = computeProfitAndLossInTx(
-            principal, companyId, company, cumulativeStart, asOfDate, includeOptional
+            principal, companyId, company, cumulativeStart, asOfDate, includeOptional, includePostDated
         );
-        LedgerComputationSnapshot snap = computeLedgers(companyId, cumulativeStart, asOfDate, includeOptional);
+        LedgerComputationSnapshot snap = computeLedgers(
+            companyId, cumulativeStart, asOfDate, includeOptional, includePostDated
+        );
         BigDecimal closingStock = new BigDecimal(cumPnl.closingStockValue());
 
         List<ReportingDtos.FinancialStatementLineDto> liabilityLines = new ArrayList<>();
@@ -1165,6 +1221,7 @@ public class FinancialStatementService {
              WHERE j.company_id = ?
                AND j.status = 'POSTED'
                AND j.posting_nature = 'NORMAL'
+               AND j.is_post_dated = false
                AND e.posting_batch_no = j.current_posting_batch_no
                AND e.is_reversal = false
                AND j.effective_date >= ?
@@ -1400,6 +1457,7 @@ public class FinancialStatementService {
              WHERE ba.company_id = ?
                AND j.status = 'POSTED'
                AND j.posting_nature = 'NORMAL'
+               AND j.is_post_dated = false
                AND j.effective_date <= ?
                AND ba.allocation_type IN ('NEW_REF', 'ADVANCE', 'AGST_REF')
              ORDER BY j.effective_date ASC, ba.created_at ASC, ba.id ASC
@@ -1585,6 +1643,16 @@ public class FinancialStatementService {
         LocalDate toDate,
         boolean includeOptional
     ) {
+        return computeLedgers(companyId, fromDate, toDate, includeOptional, false);
+    }
+
+    private LedgerComputationSnapshot computeLedgers(
+        UUID companyId,
+        LocalDate fromDate,
+        LocalDate toDate,
+        boolean includeOptional,
+        boolean includePostDated
+    ) {
         Map<UUID, GroupRow> groupsById = loadCompanyGroups(companyId);
         Map<UUID, List<GroupRow>> childGroupsByParent = new LinkedHashMap<>();
         for (GroupRow g : groupsById.values()) {
@@ -1629,6 +1697,7 @@ public class FinancialStatementService {
              WHERE j.company_id = ?
                AND j.status = 'POSTED'
                AND j.posting_nature = 'NORMAL'
+               AND j.is_post_dated = false
                AND e.posting_batch_no = j.current_posting_batch_no
                AND e.is_reversal = false
                AND j.effective_date <= ?
@@ -1673,7 +1742,53 @@ public class FinancialStatementService {
                    AND j.id = jl.journal_id
                  WHERE j.company_id = ?
                    AND j.posting_nature = 'OPTIONAL'
+                   AND j.is_post_dated = false
                    AND j.status IN ('POSTED', 'DRAFT')
+                   AND j.effective_date <= ?
+                 GROUP BY jl.ledger_id
+                """,
+                rs -> {
+                    UUID lid = rs.getObject("ledger_id", UUID.class);
+                    BigDecimal[] cur = movementMap.computeIfAbsent(
+                        lid,
+                        k -> new BigDecimal[]{BigDecimal.ZERO, BigDecimal.ZERO, BigDecimal.ZERO, BigDecimal.ZERO}
+                    );
+                    cur[0] = cur[0].add(rs.getBigDecimal("pre_dr"));
+                    cur[1] = cur[1].add(rs.getBigDecimal("pre_cr"));
+                    cur[2] = cur[2].add(rs.getBigDecimal("per_dr"));
+                    cur[3] = cur[3].add(rs.getBigDecimal("per_cr"));
+                },
+                fromDate,
+                fromDate,
+                fromDate,
+                toDate,
+                fromDate,
+                toDate,
+                companyId,
+                toDate
+            );
+        }
+
+        if (includePostDated) {
+            businessJdbcTemplate.query(
+                """
+                SELECT jl.ledger_id,
+                       COALESCE(SUM(CASE WHEN j.effective_date < ? AND jl.side = 'DR'
+                                         THEN jl.amount ELSE 0 END), 0) AS pre_dr,
+                       COALESCE(SUM(CASE WHEN j.effective_date < ? AND jl.side = 'CR'
+                                         THEN jl.amount ELSE 0 END), 0) AS pre_cr,
+                       COALESCE(SUM(CASE WHEN j.effective_date >= ? AND j.effective_date <= ? AND jl.side = 'DR'
+                                         THEN jl.amount ELSE 0 END), 0) AS per_dr,
+                       COALESCE(SUM(CASE WHEN j.effective_date >= ? AND j.effective_date <= ? AND jl.side = 'CR'
+                                         THEN jl.amount ELSE 0 END), 0) AS per_cr
+                  FROM mc_journal_line jl
+                  JOIN mc_journal j
+                    ON j.company_id = jl.company_id
+                   AND j.id = jl.journal_id
+                 WHERE j.company_id = ?
+                   AND j.is_post_dated = true
+                   AND j.posting_nature = 'NORMAL'
+                   AND j.status IN ('POSTED', 'DRAFT', 'APPROVED')
                    AND j.effective_date <= ?
                  GROUP BY jl.ledger_id
                 """,
@@ -1936,6 +2051,8 @@ public class FinancialStatementService {
               FROM mc_journal
              WHERE company_id = ?
                AND status = 'POSTED'
+               AND posting_nature = 'NORMAL'
+               AND is_post_dated = false
             """,
             LocalDate.class,
             companyId
@@ -1961,6 +2078,7 @@ public class FinancialStatementService {
                AND ba.forex_swept_journal_id IS NULL
                AND j.status = 'POSTED'
                AND j.posting_nature = 'NORMAL'
+               AND j.is_post_dated = false
                AND j.effective_date <= ?
             """,
             BigDecimal.class,

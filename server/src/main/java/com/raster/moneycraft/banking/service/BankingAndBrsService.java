@@ -1243,6 +1243,7 @@ public class BankingAndBrsService {
                AND e.ledger_id = ?
                AND j.status = 'POSTED'
                AND j.posting_nature = 'NORMAL'
+               AND j.is_post_dated = false
                AND e.posting_batch_no = j.current_posting_batch_no
                AND e.is_reversal = false
                AND j.effective_date <= ?
@@ -1276,6 +1277,7 @@ public class BankingAndBrsService {
                AND ba.bank_ledger_id = ?
                AND j.status = 'POSTED'
                AND j.posting_nature = 'NORMAL'
+               AND j.is_post_dated = false
                AND j.effective_date <= ?
                AND (ba.bankers_date IS NULL OR ba.bankers_date > ?)
              ORDER BY j.effective_date ASC, ba.created_at ASC
@@ -1445,6 +1447,7 @@ public class BankingAndBrsService {
                AND jl.ledger_id = ?
                AND j.status = 'POSTED'
                AND j.posting_nature = 'NORMAL'
+               AND j.is_post_dated = false
                AND jl.amount > 0
                AND NOT EXISTS (
                    SELECT 1 FROM mc_bank_allocation ba
@@ -1470,6 +1473,7 @@ public class BankingAndBrsService {
                AND ba.bank_ledger_id = ?
                AND j.status = 'POSTED'
                AND j.posting_nature = 'NORMAL'
+               AND j.is_post_dated = false
                AND ba.reconciliation_status = 'UNRECONCILED'
                AND ba.bankers_date IS NULL
              ORDER BY j.effective_date ASC, ba.created_at ASC
@@ -2105,7 +2109,8 @@ public class BankingAndBrsService {
 
     private LocalDate defaultAsOfDate(UUID companyId) {
         LocalDate maxVch = businessJdbcTemplate.queryForObject(
-            "SELECT MAX(effective_date) FROM mc_journal WHERE company_id = ? AND status = 'POSTED'",
+            "SELECT MAX(effective_date) FROM mc_journal WHERE company_id = ?"
+                + " AND status = 'POSTED' AND posting_nature = 'NORMAL' AND is_post_dated = false",
             LocalDate.class,
             companyId
         );

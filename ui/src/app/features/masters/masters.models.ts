@@ -114,6 +114,8 @@ export interface Ledger {
   readonly groupName?: string | null;
   readonly openingBalance: string;
   readonly openingSide: BalanceSide;
+  readonly currentBalance?: string | null;
+  readonly currentBalanceSide?: BalanceSide | null;
   readonly currencyCode: string;
   readonly maintainBalancesBillByBill: boolean;
   readonly defaultCreditPeriodDays: number | null;

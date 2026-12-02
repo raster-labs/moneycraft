@@ -2,8 +2,11 @@ package com.raster.moneycraft.accounting.service;
 
 import com.raster.moneycraft.accounting.dto.VoucherDtos;
 import com.raster.moneycraft.foundation.error.MoneyCraftException;
+import java.time.DayOfWeek;
 import java.time.LocalDate;
+import java.time.temporal.TemporalAdjusters;
 import java.util.List;
+import java.util.Locale;
 import java.util.UUID;
 import org.springframework.beans.factory.annotation.Qualifier;
 import org.springframework.http.HttpStatus;
@@ -65,6 +68,33 @@ public class VoucherNumberingService {
         String requestedManualNumber,
         boolean preserveExplicitNumber
     ) {
+        return allocateNumber(
+            companyId,
+            journalId,
+            voucherTypeId,
+            numberingMethod,
+            preventDuplicateNumbers,
+            fiscalYearId,
+            gstRegistrationId,
+            requestedManualNumber,
+            preserveExplicitNumber,
+            null
+        );
+    }
+
+    @Transactional(transactionManager = "transactionManager", propagation = Propagation.MANDATORY)
+    public AllocatedVoucherNumber allocateNumber(
+        UUID companyId,
+        UUID journalId,
+        UUID voucherTypeId,
+        String numberingMethod,
+        boolean preventDuplicateNumbers,
+        UUID fiscalYearId,
+        UUID gstRegistrationId,
+        String requestedManualNumber,
+        boolean preserveExplicitNumber,
+        LocalDate voucherDate
+    ) {
         String trimmedManual = requestedManualNumber == null ? null : requestedManualNumber.trim();
         if (trimmedManual != null && trimmedManual.isEmpty()) {
             trimmedManual = null;
@@ -104,12 +134,20 @@ public class VoucherNumberingService {
             gstRegistrationId
         );
 
+        RestartWindow restartWindow = computeRestartWindow(series.restartPeriodicity(), voucherDate);
+
         if ("AUTOMATIC_MANUAL_OVERRIDE".equals(numberingMethod) && trimmedManual != null) {
             if (preventDuplicateNumbers) {
-                assertUniqueVoucherNumber(companyId, voucherTypeId, fiscalYearId, trimmedManual, journalId);
+                if (restartWindow != null) {
+                    assertUniqueVoucherNumberInWindow(
+                        companyId, voucherTypeId, restartWindow, trimmedManual, journalId
+                    );
+                } else {
+                    assertUniqueVoucherNumber(companyId, voucherTypeId, fiscalYearId, trimmedManual, journalId);
+                }
             }
             Long parsedSeq = tryParsePositiveLong(trimmedManual);
-            if (parsedSeq != null && parsedSeq >= series.nextNumber()) {
+            if (restartWindow == null && parsedSeq != null && parsedSeq >= series.nextNumber()) {
                 businessJdbcTemplate.update(
                     """
                     UPDATE mc_number_series
@@ -128,7 +166,7 @@ public class VoucherNumberingService {
 
         if (preserveExplicitNumber && trimmedManual != null) {
             Long parsedSeq = tryParsePositiveLong(trimmedManual);
-            if (parsedSeq != null && parsedSeq >= series.nextNumber()) {
+            if (restartWindow == null && parsedSeq != null && parsedSeq >= series.nextNumber()) {
                 businessJdbcTemplate.update(
                     """
                     UPDATE mc_number_series
@@ -143,6 +181,47 @@ public class VoucherNumberingService {
                 );
             }
             return new AllocatedVoucherNumber(series.id(), trimmedManual, parsedSeq);
+        }
+
+        if (restartWindow != null) {
+            long seqNo = computeNextWindowSequence(
+                companyId,
+                voucherTypeId,
+                series,
+                gstRegistrationId,
+                restartWindow
+            );
+            String formatted = formatSeriesNumber(
+                series.prefix(),
+                seqNo,
+                series.minWidth(),
+                series.prefillWithZero(),
+                series.suffix()
+            );
+            while (preventDuplicateNumbers
+                && isVoucherNumberInUseInWindow(companyId, voucherTypeId, restartWindow, formatted, journalId)) {
+                seqNo++;
+                formatted = formatSeriesNumber(
+                    series.prefix(),
+                    seqNo,
+                    series.minWidth(),
+                    series.prefillWithZero(),
+                    series.suffix()
+                );
+            }
+            businessJdbcTemplate.update(
+                """
+                UPDATE mc_number_series
+                   SET next_number = GREATEST(next_number, ?),
+                       version_no = version_no + 1,
+                       updated_at = clock_timestamp()
+                 WHERE company_id = ? AND id = ?
+                """,
+                seqNo + 1L,
+                companyId,
+                series.id()
+            );
+            return new AllocatedVoucherNumber(series.id(), formatted, seqNo);
         }
 
         if ("AUTOMATIC_RETAIN_NUMBERS".equals(numberingMethod)) {
@@ -220,6 +299,64 @@ public class VoucherNumberingService {
     }
 
     @Transactional(transactionManager = "transactionManager", propagation = Propagation.MANDATORY)
+    public void releaseDeletedNumberForReuse(
+        UUID companyId,
+        UUID numberSeriesId,
+        UUID voucherTypeId,
+        UUID journalId,
+        String voucherNumber,
+        Long voucherSeqNo,
+        String reason
+    ) {
+        if (numberSeriesId == null || voucherNumber == null || voucherNumber.isBlank()) {
+            return;
+        }
+        businessJdbcTemplate.query(
+            "SELECT id FROM mc_number_series WHERE company_id = ? AND id = ? FOR UPDATE",
+            (rs, rowNum) -> rs.getObject("id", UUID.class),
+            companyId,
+            numberSeriesId
+        );
+        Integer alreadyAvailable = businessJdbcTemplate.queryForObject(
+            """
+            SELECT COUNT(*)
+              FROM mc_unused_voucher_number
+             WHERE company_id = ?
+               AND number_series_id = ?
+               AND voucher_number = ?
+               AND status = 'AVAILABLE'
+            """,
+            Integer.class,
+            companyId,
+            numberSeriesId,
+            voucherNumber.trim()
+        );
+        if (alreadyAvailable != null && alreadyAvailable > 0) {
+            return;
+        }
+        String cleanReason = reason == null || reason.isBlank()
+            ? "Deleted voucher via Alt+D"
+            : (reason.trim().length() <= 120 ? reason.trim() : reason.trim().substring(0, 120));
+        businessJdbcTemplate.update(
+            """
+            INSERT INTO mc_unused_voucher_number (
+                id, company_id, number_series_id, voucher_type_id,
+                voucher_number, numeric_seq, released_from_journal_id,
+                released_reason, status
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'AVAILABLE')
+            """,
+            UUID.randomUUID(),
+            companyId,
+            numberSeriesId,
+            voucherTypeId,
+            voucherNumber.trim(),
+            voucherSeqNo,
+            journalId,
+            cleanReason
+        );
+    }
+
+    @Transactional(transactionManager = "transactionManager", propagation = Propagation.MANDATORY)
     public void recordCancelledForGstr1(
         UUID companyId,
         UUID numberSeriesId,
@@ -267,6 +404,24 @@ public class VoucherNumberingService {
         String numberingMethod,
         LocalDate voucherDate
     ) {
+        return previewNextNumber(
+            companyId,
+            voucherTypeId,
+            voucherTypeName,
+            numberingMethod,
+            voucherDate,
+            null
+        );
+    }
+
+    public VoucherDtos.NextVoucherNumberResponse previewNextNumber(
+        UUID companyId,
+        UUID voucherTypeId,
+        String voucherTypeName,
+        String numberingMethod,
+        LocalDate voucherDate,
+        UUID gstRegistrationId
+    ) {
         if ("NONE".equals(numberingMethod)) {
             return new VoucherDtos.NextVoucherNumberResponse(
                 voucherTypeId,
@@ -295,31 +450,63 @@ public class VoucherNumberingService {
         LocalDate targetDate = voucherDate == null ? LocalDate.now() : voucherDate;
         UUID fiscalYearId = findFiscalYearIdForDate(companyId, targetDate);
 
-        List<LockedSeriesRow> existingSeries = businessJdbcTemplate.query(
-            """
-            SELECT id, prefix, suffix, starting_number, next_number, min_width, prefill_with_zero
-              FROM mc_number_series
-             WHERE company_id = ?
-               AND voucher_type_id = ?
-               AND (fiscal_year_id = ? OR fiscal_year_id IS NULL)
-               AND gst_registration_id IS NULL
-               AND lower(series_name) = 'default'
-             ORDER BY (fiscal_year_id IS NOT NULL) DESC
-             LIMIT 1
-            """,
-            (rs, rowNum) -> new LockedSeriesRow(
-                rs.getObject("id", UUID.class),
-                rs.getString("prefix"),
-                rs.getString("suffix"),
-                rs.getLong("starting_number"),
-                rs.getLong("next_number"),
-                rs.getShort("min_width"),
-                rs.getBoolean("prefill_with_zero")
-            ),
-            companyId,
-            voucherTypeId,
-            fiscalYearId
-        );
+        List<LockedSeriesRow> existingSeries = gstRegistrationId != null
+            ? businessJdbcTemplate.query(
+                """
+                SELECT id, prefix, suffix, starting_number, next_number,
+                       min_width, prefill_with_zero, restart_periodicity
+                  FROM mc_number_series
+                 WHERE company_id = ?
+                   AND voucher_type_id = ?
+                   AND (fiscal_year_id = ? OR fiscal_year_id IS NULL)
+                   AND (gst_registration_id = ? OR gst_registration_id IS NULL)
+                   AND lower(series_name) = 'default'
+                 ORDER BY (gst_registration_id IS NOT NULL) DESC,
+                          (fiscal_year_id IS NOT NULL) DESC
+                 LIMIT 1
+                """,
+                (rs, rowNum) -> new LockedSeriesRow(
+                    rs.getObject("id", UUID.class),
+                    rs.getString("prefix"),
+                    rs.getString("suffix"),
+                    rs.getLong("starting_number"),
+                    rs.getLong("next_number"),
+                    rs.getShort("min_width"),
+                    rs.getBoolean("prefill_with_zero"),
+                    rs.getString("restart_periodicity")
+                ),
+                companyId,
+                voucherTypeId,
+                fiscalYearId,
+                gstRegistrationId
+            )
+            : businessJdbcTemplate.query(
+                """
+                SELECT id, prefix, suffix, starting_number, next_number,
+                       min_width, prefill_with_zero, restart_periodicity
+                  FROM mc_number_series
+                 WHERE company_id = ?
+                   AND voucher_type_id = ?
+                   AND (fiscal_year_id = ? OR fiscal_year_id IS NULL)
+                   AND gst_registration_id IS NULL
+                   AND lower(series_name) = 'default'
+                 ORDER BY (fiscal_year_id IS NOT NULL) DESC
+                 LIMIT 1
+                """,
+                (rs, rowNum) -> new LockedSeriesRow(
+                    rs.getObject("id", UUID.class),
+                    rs.getString("prefix"),
+                    rs.getString("suffix"),
+                    rs.getLong("starting_number"),
+                    rs.getLong("next_number"),
+                    rs.getShort("min_width"),
+                    rs.getBoolean("prefill_with_zero"),
+                    rs.getString("restart_periodicity")
+                ),
+                companyId,
+                voucherTypeId,
+                fiscalYearId
+            );
 
         if (existingSeries.isEmpty()) {
             return new VoucherDtos.NextVoucherNumberResponse(
@@ -335,6 +522,34 @@ public class VoucherNumberingService {
         }
 
         LockedSeriesRow series = existingSeries.getFirst();
+        RestartWindow restartWindow = computeRestartWindow(series.restartPeriodicity(), targetDate);
+        if (restartWindow != null) {
+            long seqNo = computeNextWindowSequence(
+                companyId,
+                voucherTypeId,
+                series,
+                gstRegistrationId,
+                restartWindow
+            );
+            String formatted = formatSeriesNumber(
+                series.prefix(),
+                seqNo,
+                series.minWidth(),
+                series.prefillWithZero(),
+                series.suffix()
+            );
+            return new VoucherDtos.NextVoucherNumberResponse(
+                voucherTypeId,
+                voucherTypeName,
+                numberingMethod,
+                formatted,
+                formatted,
+                seqNo,
+                false,
+                true
+            );
+        }
+
         if ("AUTOMATIC_RETAIN_NUMBERS".equals(numberingMethod)) {
             List<AvailableUnusedRow> unused = businessJdbcTemplate.query(
                 """
@@ -504,7 +719,8 @@ public class VoucherNumberingService {
 
         List<LockedSeriesRow> locked = businessJdbcTemplate.query(
             """
-            SELECT id, prefix, suffix, starting_number, next_number, min_width, prefill_with_zero
+            SELECT id, prefix, suffix, starting_number, next_number,
+                   min_width, prefill_with_zero, restart_periodicity
               FROM mc_number_series
              WHERE company_id = ?
                AND voucher_type_id = ?
@@ -520,7 +736,8 @@ public class VoucherNumberingService {
                 rs.getLong("starting_number"),
                 rs.getLong("next_number"),
                 rs.getShort("min_width"),
-                rs.getBoolean("prefill_with_zero")
+                rs.getBoolean("prefill_with_zero"),
+                rs.getString("restart_periodicity")
             ),
             companyId,
             voucherTypeId,
@@ -602,6 +819,110 @@ public class VoucherNumberingService {
         return cnt != null && cnt > 0;
     }
 
+    private void assertUniqueVoucherNumberInWindow(
+        UUID companyId,
+        UUID voucherTypeId,
+        RestartWindow window,
+        String voucherNumber,
+        UUID excludeJournalId
+    ) {
+        if (isVoucherNumberInUseInWindow(companyId, voucherTypeId, window, voucherNumber, excludeJournalId)) {
+            throw new MoneyCraftException(
+                HttpStatus.CONFLICT,
+                "MC-ACC-VOUCHER-NUMBER-DUPLICATE",
+                "Duplicate Voucher Number",
+                "Voucher number '" + voucherNumber + "' already exists for this voucher type in period "
+                    + window.startDate() + ".." + window.endDate() + "."
+            );
+        }
+    }
+
+    private boolean isVoucherNumberInUseInWindow(
+        UUID companyId,
+        UUID voucherTypeId,
+        RestartWindow window,
+        String voucherNumber,
+        UUID excludeJournalId
+    ) {
+        Integer cnt = businessJdbcTemplate.queryForObject(
+            """
+            SELECT COUNT(*)
+              FROM mc_journal
+             WHERE company_id = ?
+               AND voucher_type_id = ?
+               AND voucher_date >= ?
+               AND voucher_date <= ?
+               AND voucher_number = ?
+               AND (?::uuid IS NULL OR id <> ?::uuid)
+            """,
+            Integer.class,
+            companyId,
+            voucherTypeId,
+            window.startDate(),
+            window.endDate(),
+            voucherNumber,
+            excludeJournalId,
+            excludeJournalId
+        );
+        return cnt != null && cnt > 0;
+    }
+
+    private long computeNextWindowSequence(
+        UUID companyId,
+        UUID voucherTypeId,
+        LockedSeriesRow series,
+        UUID gstRegistrationId,
+        RestartWindow window
+    ) {
+        Long maxSeq = businessJdbcTemplate.queryForObject(
+            """
+            SELECT MAX(voucher_seq_no)
+              FROM mc_journal
+             WHERE company_id = ?
+               AND voucher_type_id = ?
+               AND (number_series_id = ? OR number_series_id IS NULL)
+               AND (?::uuid IS NULL OR company_gstin_id = ?::uuid)
+               AND voucher_date >= ?
+               AND voucher_date <= ?
+               AND voucher_seq_no IS NOT NULL
+            """,
+            Long.class,
+            companyId,
+            voucherTypeId,
+            series.id(),
+            gstRegistrationId,
+            gstRegistrationId,
+            window.startDate(),
+            window.endDate()
+        );
+        if (maxSeq == null) {
+            return series.startingNumber();
+        }
+        return Math.max(series.startingNumber(), maxSeq + 1L);
+    }
+
+    static RestartWindow computeRestartWindow(String restartPeriodicity, LocalDate voucherDate) {
+        if (restartPeriodicity == null || voucherDate == null) {
+            return null;
+        }
+        String norm = restartPeriodicity.trim().toUpperCase(Locale.ROOT);
+        return switch (norm) {
+            case "DAILY" -> new RestartWindow(voucherDate, voucherDate);
+            case "WEEKLY" -> {
+                LocalDate weekStart = voucherDate.with(TemporalAdjusters.previousOrSame(DayOfWeek.MONDAY));
+                yield new RestartWindow(weekStart, weekStart.plusDays(6));
+            }
+            case "MONTHLY" -> new RestartWindow(
+                voucherDate.withDayOfMonth(1),
+                voucherDate.withDayOfMonth(voucherDate.lengthOfMonth())
+            );
+            default -> null;
+        };
+    }
+
+    static record RestartWindow(LocalDate startDate, LocalDate endDate) {
+    }
+
     private static Long tryParsePositiveLong(String raw) {
         if (raw == null || raw.isBlank()) {
             return null;
@@ -644,7 +965,8 @@ public class VoucherNumberingService {
         long startingNumber,
         long nextNumber,
         int minWidth,
-        boolean prefillWithZero
+        boolean prefillWithZero,
+        String restartPeriodicity
     ) {
     }
 

@@ -6,6 +6,7 @@ import { CursorPage, VoucherBaseCategory } from '../masters/masters.models';
 import {
   ListVouchersQuery,
   OpenBillDto,
+  UnusedVoucherNumberDto,
   UpsertVoucherRequest,
   VoucherDetailDto,
   VoucherLifecycleStatus,
@@ -58,12 +59,18 @@ function normalizeVoucherSummary(raw: RawVoucherSummaryWire): VoucherSummaryDto 
     status: (raw.status ?? 'POSTED') as VoucherLifecycleStatus,
     postingNature: (raw.postingNature ?? 'NORMAL') as VoucherPostingNature,
     persistedView: raw.persistedView as VoucherPersistedView | undefined,
+    isPostDated: Boolean(raw.isPostDated),
     debitAmount,
     creditAmount,
     narration: raw.narration ?? null,
     createdBy: raw.createdBy ?? null,
+    createdByName: raw.createdByName ?? null,
     approvedBy: raw.approvedBy ?? null,
+    postedBy: raw.postedBy ?? null,
     approvalPolicy: raw.approvalPolicy,
+    rejectedBy: raw.rejectedBy ?? null,
+    rejectedAt: raw.rejectedAt ?? null,
+    rejectionReason: raw.rejectionReason ?? null,
     versionNo: raw.versionNo ?? 1,
     lineBreakups: raw.lineBreakups ?? [],
   };
@@ -93,6 +100,7 @@ function normalizeVoucherDetail(raw: RawVoucherDetailWire, fallbackCompanyId: st
     postingNature: (raw.postingNature ?? 'NORMAL') as VoucherPostingNature,
     status: (raw.status ?? 'POSTED') as VoucherLifecycleStatus,
     approvalPolicy: raw.approvalPolicy,
+    isPostDated: Boolean(raw.isPostDated),
     supplierInvoiceNo: raw.supplierInvoiceNo ?? null,
     supplierInvoiceDate: raw.supplierInvoiceDate ?? null,
     partyLedgerId: raw.partyLedgerId ?? null,
@@ -114,7 +122,12 @@ function normalizeVoucherDetail(raw: RawVoucherDetailWire, fallbackCompanyId: st
     lines: raw.lines ?? [],
     inventoryLines: raw.inventoryLines ?? [],
     createdBy: raw.createdBy ?? null,
+    createdByName: raw.createdByName ?? null,
     approvedBy: raw.approvedBy ?? null,
+    postedBy: raw.postedBy ?? null,
+    rejectedBy: raw.rejectedBy ?? null,
+    rejectedAt: raw.rejectedAt ?? null,
+    rejectionReason: raw.rejectionReason ?? null,
     cancelledReason: raw.cancelledReason ?? null,
     alterId: raw.alterId,
     versionNo: raw.versionNo ?? 1,
@@ -125,6 +138,8 @@ export interface StagedVoucherSeed {
   readonly voucherDate?: string;
   readonly voucherTypeId?: string;
   readonly voucherCategory?: VoucherBaseCategory;
+  readonly insertBeforeVoucherId?: string | null;
+  readonly insertBeforeVoucherNumber?: string | null;
 }
 
 @Injectable({ providedIn: 'root' })
@@ -166,10 +181,14 @@ export class VoucherService {
     companyId: string,
     voucherTypeId: string,
     voucherDate: string,
+    gstRegistrationId?: string | null,
   ): Promise<string> {
-    const params = new HttpParams()
+    let params = new HttpParams()
       .set('voucherTypeId', voucherTypeId)
       .set('voucherDate', voucherDate);
+    if (gstRegistrationId) {
+      params = params.set('gstRegistrationId', gstRegistrationId);
+    }
 
     const res = await firstValueFrom(
       this.http.get<{
@@ -229,15 +248,52 @@ export class VoucherService {
     voucherId: string,
     remarks?: string,
     versionNo?: number,
+    postImmediately?: boolean,
   ): Promise<VoucherDetailDto> {
+    const body: { remarks?: string; postImmediately?: boolean } = {};
+    if (remarks) {
+      body.remarks = remarks;
+    }
+    if (postImmediately !== undefined) {
+      body.postImmediately = postImmediately;
+    }
     const raw = await firstValueFrom(
       this.http.post<RawVoucherDetailWire>(
         this.companyBase(companyId, `/vouchers/${encodeURIComponent(voucherId)}/approve`),
-        remarks ? { remarks } : {},
+        body,
         { headers: ifMatchHeader(versionNo), withCredentials: true },
       ),
     );
     return normalizeVoucherDetail(raw, companyId);
+  }
+
+  async rejectVoucher(
+    companyId: string,
+    voucherId: string,
+    reason: string,
+    versionNo?: number,
+  ): Promise<VoucherDetailDto> {
+    const raw = await firstValueFrom(
+      this.http.post<RawVoucherDetailWire>(
+        this.companyBase(companyId, `/vouchers/${encodeURIComponent(voucherId)}/reject`),
+        { reason },
+        { headers: ifMatchHeader(versionNo), withCredentials: true },
+      ),
+    );
+    return normalizeVoucherDetail(raw, companyId);
+  }
+
+  async deleteVoucher(
+    companyId: string,
+    voucherId: string,
+    versionNo?: number,
+  ): Promise<void> {
+    await firstValueFrom(
+      this.http.delete<void>(
+        this.companyBase(companyId, `/vouchers/${encodeURIComponent(voucherId)}`),
+        { headers: ifMatchHeader(versionNo), withCredentials: true },
+      ),
+    );
   }
 
   async postVoucher(
@@ -303,6 +359,9 @@ export class VoucherService {
     }
     if (query?.includeCancelled !== undefined) {
       params = params.set('includeCancelled', String(query.includeCancelled));
+    }
+    if (query?.includePostDated !== undefined) {
+      params = params.set('includePostDated', String(query.includePostDated));
     }
     if (query?.limit !== undefined) {
       params = params.set('limit', String(query.limit));
@@ -436,36 +495,63 @@ export class VoucherService {
   async listUnusedVoucherNumbers(
     companyId: string,
     voucherTypeId?: string | null,
-  ): Promise<readonly string[]> {
+  ): Promise<readonly UnusedVoucherNumberDto[]> {
     let params = new HttpParams();
     if (voucherTypeId) {
       params = params.set('voucherTypeId', voucherTypeId);
     }
 
+    const normalizeEntry = (entry: unknown): UnusedVoucherNumberDto | null => {
+      if (typeof entry === 'string') {
+        const trimmed = entry.trim();
+        return trimmed.length > 0 ? { voucherNumber: trimmed } : null;
+      }
+      if (entry && typeof entry === 'object') {
+        const rec = entry as Record<string, unknown>;
+        const rawNum = rec['voucherNumber'] ?? rec['number'];
+        const voucherNumber = typeof rawNum === 'string' ? rawNum.trim() : '';
+        if (!voucherNumber) {
+          return null;
+        }
+        return {
+          id: typeof rec['id'] === 'string' ? rec['id'] : null,
+          voucherTypeId: typeof rec['voucherTypeId'] === 'string' ? rec['voucherTypeId'] : null,
+          voucherNumber,
+          numericSeq: typeof rec['numericSeq'] === 'number' ? rec['numericSeq'] : null,
+          status: typeof rec['status'] === 'string' ? rec['status'] : null,
+          releasedReason: typeof rec['releasedReason'] === 'string' ? rec['releasedReason'] : null,
+        };
+      }
+      return null;
+    };
+
     try {
       const res = await firstValueFrom(
         this.http.get<
-          | readonly string[]
-          | { readonly unusedNumbers?: readonly string[]; readonly items?: readonly string[] }
+          | readonly unknown[]
+          | { readonly unusedNumbers?: readonly unknown[]; readonly items?: readonly unknown[] }
         >(this.companyBase(companyId, '/vouchers/unused-numbers'), {
           params,
           withCredentials: true,
         }),
       );
+      let rawList: readonly unknown[] = [];
       if (Array.isArray(res)) {
-        return (res as readonly string[]).map(String);
-      }
-      if (res && typeof res === 'object') {
+        rawList = res;
+      } else if (res && typeof res === 'object') {
         const obj = res as {
-          readonly unusedNumbers?: readonly string[];
-          readonly items?: readonly string[];
+          readonly unusedNumbers?: readonly unknown[];
+          readonly items?: readonly unknown[];
         };
-        const list = obj.unusedNumbers ?? obj.items;
-        if (Array.isArray(list)) {
-          return list.map(String);
+        if (Array.isArray(obj.unusedNumbers)) {
+          rawList = obj.unusedNumbers;
+        } else if (Array.isArray(obj.items)) {
+          rawList = obj.items;
         }
       }
-      return [];
+      return rawList
+        .map(normalizeEntry)
+        .filter((dto): dto is UnusedVoucherNumberDto => dto !== null);
     } catch {
       return [];
     }

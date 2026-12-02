@@ -78,6 +78,8 @@ function normalizeLedger(raw: RawLedgerWire, fallbackCompanyId = ''): Ledger {
     groupName: raw.groupName ?? null,
     openingBalance: raw.openingBalance ?? '0.00',
     openingSide: raw.openingSide ?? 'DR',
+    currentBalance: raw.currentBalance ?? null,
+    currentBalanceSide: raw.currentBalanceSide ?? null,
     currencyCode: raw.currencyCode ?? 'INR',
     maintainBalancesBillByBill: Boolean(raw.maintainBalancesBillByBill),
     defaultCreditPeriodDays: raw.defaultCreditPeriodDays ?? null,
@@ -273,6 +275,36 @@ type RawVoucherTypeWire = Partial<VoucherTypeMaster> & {
   readonly isOptionalByDefault?: boolean;
 };
 
+function defaultEntryModeForCategory(
+  cat: VoucherBaseCategory,
+): VoucherTypeMaster['defaultEntryMode'] {
+  switch (cat) {
+    case 'CONTRA':
+    case 'PAYMENT':
+    case 'RECEIPT':
+      return 'SINGLE_ENTRY';
+    case 'SALES':
+    case 'PURCHASE':
+    case 'DEBIT_NOTE':
+    case 'CREDIT_NOTE':
+    case 'SALES_ORDER':
+    case 'PURCHASE_ORDER':
+    case 'DELIVERY_NOTE':
+    case 'RECEIPT_NOTE':
+    case 'REJECTIONS_IN':
+    case 'REJECTIONS_OUT':
+    case 'STOCK_JOURNAL':
+    case 'PHYSICAL_STOCK':
+    case 'MATERIAL_IN':
+    case 'MATERIAL_OUT':
+    case 'JOB_WORK_OUT_ORDER':
+    case 'JOB_WORK_IN_ORDER':
+      return 'ITEM_INVOICE';
+    default:
+      return 'DOUBLE_ENTRY';
+  }
+}
+
 function normalizeVoucherType(
   raw: RawVoucherTypeWire,
   fallbackCompanyId = '',
@@ -296,7 +328,7 @@ function normalizeVoucherType(
     parentVoucherType: raw.parentVoucherType ?? null,
     postsAccountingEntries: raw.postsAccountingEntries ?? true,
     movesInventory: Boolean(raw.movesInventory),
-    defaultEntryMode: raw.defaultEntryMode ?? 'DOUBLE_ENTRY',
+    defaultEntryMode: raw.defaultEntryMode ?? defaultEntryModeForCategory(baseCategory),
     numberingMethod: raw.numberingMethod ?? 'AUTOMATIC_RETAIN_NUMBERS',
     preventDuplicateNumbers,
     preventDuplicates: preventDuplicateNumbers,

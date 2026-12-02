@@ -24,10 +24,11 @@ export type VoucherSubmitAction = 'SAVE_DRAFT' | 'SUBMIT_FOR_APPROVAL' | 'POST';
 
 export type VoucherLifecycleStatus =
   | 'DRAFT'
-  | 'PENDING_APPROVAL'
+  | 'APPROVED'
   | 'POSTED'
+  | 'REVERSED'
   | 'CANCELLED'
-  | 'REVERSED';
+  | 'REJECTED';
 
 export type VoucherLineRole =
   | 'PARTY'
@@ -43,13 +44,18 @@ export type BillAllocationType = 'NEW_REF' | 'AGST_REF' | 'ADVANCE' | 'ON_ACCOUN
 
 export type BankTransactionType =
   | 'CHEQUE'
+  | 'E_FUND_TRANSFER'
   | 'NEFT'
   | 'RTGS'
   | 'IMPS'
   | 'UPI'
+  | 'DD'
   | 'CASH_DEPOSIT'
+  | 'CASH'
   | 'CARD'
   | 'ECS_NACH'
+  | 'ECS'
+  | 'ATM'
   | 'BANK_CHARGES'
   | 'OTHERS';
 
@@ -68,6 +74,7 @@ export interface BillAllocationDto {
 
 export interface CostAllocationDto {
   readonly costCategoryId?: string | null;
+  readonly costCategoryName?: string | null;
   readonly costCentreId: string;
   readonly costCentreName?: string | null;
   readonly side: BalanceSide;
@@ -81,9 +88,11 @@ export interface BankAllocationDto {
   readonly instrumentDate?: string | null;
   readonly bankersDate?: string | null;
   readonly favouringName?: string | null;
+  readonly bankName?: string | null;
   readonly transferModeRef?: string | null;
   readonly side: BalanceSide;
   readonly amount: string;
+  readonly reconciliationStatus?: string | null;
 }
 
 export interface VoucherBatchAllocationDto {
@@ -110,6 +119,7 @@ export interface VoucherInventoryLineDto {
   readonly billedQty: string;
   readonly rate: string;
   readonly discountPct: string;
+  readonly discountAmount?: string | null;
   readonly amount: string;
   readonly declaredMrp?: string | null;
   readonly orderRefNo?: string | null;
@@ -120,6 +130,7 @@ export interface VoucherInventoryLineDto {
 
 export interface VoucherInventoryItemHookDto {
   readonly rowId: string;
+  readonly accountingLedgerId?: string | null;
   readonly stockItemId: string | null;
   readonly stockItemName: string;
   readonly godownId?: string | null;
@@ -143,6 +154,7 @@ export interface VoucherInventoryItemHookDto {
   readonly movementDirection?: 'INWARD' | 'OUTWARD';
   readonly rate: string;
   readonly discountPct?: string | null;
+  readonly discountAmount?: string | null;
   readonly amount: string;
   readonly gstRatePct?: string | null;
   readonly batchAllocations?: readonly VoucherBatchAllocationDto[];
@@ -199,6 +211,8 @@ export interface UpsertVoucherRequest {
   readonly narration: string;
   readonly lines: readonly VoucherLineRequest[];
   readonly inventoryLines?: readonly VoucherInventoryLineDto[];
+  readonly isPostDated?: boolean;
+  readonly overrideCreditLimit?: boolean;
 }
 
 export interface VoucherDetailDto {
@@ -216,6 +230,7 @@ export interface VoucherDetailDto {
   readonly postingNature: VoucherPostingNature;
   readonly status: VoucherLifecycleStatus;
   readonly approvalPolicy?: 'SINGLE_STEP' | 'FOUR_EYES';
+  readonly isPostDated?: boolean;
   readonly supplierInvoiceNo?: string | null;
   readonly supplierInvoiceDate?: string | null;
   readonly partyLedgerId?: string | null;
@@ -237,7 +252,12 @@ export interface VoucherDetailDto {
   readonly lines: readonly VoucherLineResponse[];
   readonly inventoryLines?: readonly VoucherInventoryLineDto[];
   readonly createdBy?: string | null;
+  readonly createdByName?: string | null;
   readonly approvedBy?: string | null;
+  readonly postedBy?: string | null;
+  readonly rejectedBy?: string | null;
+  readonly rejectedAt?: string | null;
+  readonly rejectionReason?: string | null;
   readonly cancelledReason?: string | null;
   readonly alterId?: number;
   readonly versionNo: number;
@@ -262,14 +282,29 @@ export interface VoucherSummaryDto {
   readonly status: VoucherLifecycleStatus;
   readonly postingNature: VoucherPostingNature;
   readonly persistedView?: VoucherPersistedView;
+  readonly isPostDated?: boolean;
   readonly debitAmount: string;
   readonly creditAmount: string;
   readonly narration?: string | null;
   readonly createdBy?: string | null;
+  readonly createdByName?: string | null;
   readonly approvedBy?: string | null;
+  readonly postedBy?: string | null;
   readonly approvalPolicy?: 'SINGLE_STEP' | 'FOUR_EYES';
+  readonly rejectedBy?: string | null;
+  readonly rejectedAt?: string | null;
+  readonly rejectionReason?: string | null;
   readonly versionNo: number;
   readonly lineBreakups?: readonly DayBookLineBreakupDto[];
+}
+
+export interface UnusedVoucherNumberDto {
+  readonly id?: string | null;
+  readonly voucherTypeId?: string | null;
+  readonly voucherNumber: string;
+  readonly numericSeq?: number | null;
+  readonly status?: string | null;
+  readonly releasedReason?: string | null;
 }
 
 export interface OpenBillDto {
@@ -292,6 +327,7 @@ export interface ListVouchersQuery {
   readonly status?: VoucherLifecycleStatus;
   readonly includeOptional?: boolean;
   readonly includeCancelled?: boolean;
+  readonly includePostDated?: boolean;
   readonly limit?: number;
   readonly cursor?: string;
 }
@@ -353,7 +389,7 @@ export const PREDEFINED_24_VOUCHER_SPECS: readonly PredefinedVoucherSpec[] = [
     abbreviation: 'Sale',
     category: 'SALES',
     shortcutKey: 'F8',
-    defaultPersistedView: 'ACCOUNTING_INVOICE',
+    defaultPersistedView: 'ITEM_INVOICE',
     allowedViews: ['ITEM_INVOICE', 'ACCOUNTING_INVOICE', 'AS_VOUCHER'],
     defaultPostingNature: 'NORMAL',
     defaultFirstSide: 'DR',
@@ -363,7 +399,7 @@ export const PREDEFINED_24_VOUCHER_SPECS: readonly PredefinedVoucherSpec[] = [
     abbreviation: 'Purc',
     category: 'PURCHASE',
     shortcutKey: 'F9',
-    defaultPersistedView: 'ACCOUNTING_INVOICE',
+    defaultPersistedView: 'ITEM_INVOICE',
     allowedViews: ['ITEM_INVOICE', 'ACCOUNTING_INVOICE', 'AS_VOUCHER'],
     defaultPostingNature: 'NORMAL',
     defaultFirstSide: 'CR',
@@ -373,7 +409,7 @@ export const PREDEFINED_24_VOUCHER_SPECS: readonly PredefinedVoucherSpec[] = [
     abbreviation: 'C/Note',
     category: 'CREDIT_NOTE',
     shortcutKey: 'Alt+F6',
-    defaultPersistedView: 'ACCOUNTING_INVOICE',
+    defaultPersistedView: 'ITEM_INVOICE',
     allowedViews: ['ITEM_INVOICE', 'ACCOUNTING_INVOICE', 'AS_VOUCHER'],
     defaultPostingNature: 'NORMAL',
     defaultFirstSide: 'CR',
@@ -383,7 +419,7 @@ export const PREDEFINED_24_VOUCHER_SPECS: readonly PredefinedVoucherSpec[] = [
     abbreviation: 'D/Note',
     category: 'DEBIT_NOTE',
     shortcutKey: 'Alt+F5',
-    defaultPersistedView: 'ACCOUNTING_INVOICE',
+    defaultPersistedView: 'ITEM_INVOICE',
     allowedViews: ['ITEM_INVOICE', 'ACCOUNTING_INVOICE', 'AS_VOUCHER'],
     defaultPostingNature: 'NORMAL',
     defaultFirstSide: 'DR',
@@ -415,7 +451,7 @@ export const PREDEFINED_24_VOUCHER_SPECS: readonly PredefinedVoucherSpec[] = [
     shortcutKey: 'Ctrl+F8',
     defaultPersistedView: 'ITEM_INVOICE',
     allowedViews: ['ITEM_INVOICE', 'ACCOUNTING_INVOICE'],
-    defaultPostingNature: 'OPTIONAL',
+    defaultPostingNature: 'NORMAL',
     defaultFirstSide: 'DR',
   },
   {
@@ -425,7 +461,7 @@ export const PREDEFINED_24_VOUCHER_SPECS: readonly PredefinedVoucherSpec[] = [
     shortcutKey: 'Ctrl+F9',
     defaultPersistedView: 'ITEM_INVOICE',
     allowedViews: ['ITEM_INVOICE', 'ACCOUNTING_INVOICE'],
-    defaultPostingNature: 'OPTIONAL',
+    defaultPostingNature: 'NORMAL',
     defaultFirstSide: 'CR',
   },
   {
@@ -435,7 +471,7 @@ export const PREDEFINED_24_VOUCHER_SPECS: readonly PredefinedVoucherSpec[] = [
     shortcutKey: null,
     defaultPersistedView: 'ITEM_INVOICE',
     allowedViews: ['ITEM_INVOICE'],
-    defaultPostingNature: 'OPTIONAL',
+    defaultPostingNature: 'NORMAL',
     defaultFirstSide: 'DR',
   },
   {
@@ -445,7 +481,7 @@ export const PREDEFINED_24_VOUCHER_SPECS: readonly PredefinedVoucherSpec[] = [
     shortcutKey: null,
     defaultPersistedView: 'ITEM_INVOICE',
     allowedViews: ['ITEM_INVOICE'],
-    defaultPostingNature: 'OPTIONAL',
+    defaultPostingNature: 'NORMAL',
     defaultFirstSide: 'CR',
   },
   {
@@ -482,7 +518,7 @@ export const PREDEFINED_24_VOUCHER_SPECS: readonly PredefinedVoucherSpec[] = [
     name: 'Rejections Out',
     abbreviation: 'RejOut',
     category: 'REJECTIONS_OUT',
-    shortcutKey: 'Alt+F6',
+    shortcutKey: 'Ctrl+F5',
     defaultPersistedView: 'ITEM_INVOICE',
     allowedViews: ['ITEM_INVOICE'],
     defaultPostingNature: 'NORMAL',
@@ -535,7 +571,7 @@ export const PREDEFINED_24_VOUCHER_SPECS: readonly PredefinedVoucherSpec[] = [
     shortcutKey: null,
     defaultPersistedView: 'AS_VOUCHER',
     allowedViews: ['AS_VOUCHER'],
-    defaultPostingNature: 'OPTIONAL',
+    defaultPostingNature: 'NORMAL',
     defaultFirstSide: 'DR',
   },
   {
@@ -554,14 +590,19 @@ export const BANK_TRANSACTION_TYPES: readonly {
   readonly code: BankTransactionType;
   readonly label: string;
 }[] = [
-  { code: 'CHEQUE', label: 'Cheque / DD' },
+  { code: 'CHEQUE', label: 'Cheque' },
+  { code: 'E_FUND_TRANSFER', label: 'e-Fund Transfer' },
   { code: 'NEFT', label: 'e-Fund Transfer (NEFT)' },
   { code: 'RTGS', label: 'e-Fund Transfer (RTGS)' },
   { code: 'IMPS', label: 'e-Fund Transfer (IMPS)' },
   { code: 'UPI', label: 'UPI Instant Transfer' },
+  { code: 'DD', label: 'Demand Draft (DD)' },
   { code: 'CASH_DEPOSIT', label: 'Cash Deposit / Withdrawal' },
+  { code: 'CASH', label: 'Cash' },
   { code: 'CARD', label: 'Card Settlement' },
   { code: 'ECS_NACH', label: 'ECS / NACH Mandate' },
+  { code: 'ECS', label: 'ECS' },
+  { code: 'ATM', label: 'ATM' },
   { code: 'BANK_CHARGES', label: 'Bank Charges' },
   { code: 'OTHERS', label: 'Others' },
 ];

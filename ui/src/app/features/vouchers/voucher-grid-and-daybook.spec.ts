@@ -281,9 +281,9 @@ function flushNextNumberRequests(httpMock: HttpTestingController, nextNumber = '
 }
 
 async function flushAsyncTicks(): Promise<void> {
-  await Promise.resolve();
-  await Promise.resolve();
-  await Promise.resolve();
+  for (let i = 0; i < 8; i += 1) {
+    await Promise.resolve();
+  }
 }
 
 describe('Phase 3 — Flagship Mouseless VoucherGridComponent, Sub-Ledger Popovers, Day Book & Approval Queue', () => {
@@ -349,12 +349,15 @@ describe('Phase 3 — Flagship Mouseless VoucherGridComponent, Sub-Ledger Popove
     expect(navStack.depth()).toBe(0);
     expect(comp.gridLines()[0].amount).toBe('125450.75');
 
-    // 3. Press F8 (Sales) -> ACCOUNTING_INVOICE with GST 9% + 9% and Ctrl+L Optional toggle
+    // 3. Press F8 (Sales) -> defaults to ITEM_INVOICE when inventory integrated; switch to ACCOUNTING_INVOICE for GST % & Ctrl+L test
     comp.initializeBlankVoucher('SALES');
     flushNextNumberRequests(httpMock, 'GST/25-26/042');
     fixture.detectChanges();
 
     expect(comp.activeCategory()).toBe('SALES');
+    expect(comp.persistedView()).toBe('ITEM_INVOICE');
+    comp.applyPersistedView('ACCOUNTING_INVOICE');
+    fixture.detectChanges();
     expect(comp.persistedView()).toBe('ACCOUNTING_INVOICE');
 
     comp.voucherNumber.set('GST/25-26/042');
@@ -695,8 +698,8 @@ describe('Phase 3 — Flagship Mouseless VoucherGridComponent, Sub-Ledger Popove
       'vch-2',
       'vch-3',
     ]);
-    // CANCELLED row (99,999.00) must be excluded from ExactDecimal totals (25,000 + 15,000 + 40,000 = 80,000.00)
-    expect(dayBook.footerTotals().totalDebitWire).toBe('80000.00');
+    // CANCELLED (99,999.00) and OPTIONAL (15,000.00) rows must be excluded from ExactDecimal totals (25,000 + 40,000 = 65,000.00)
+    expect(dayBook.footerTotals().totalDebitWire).toBe('65000.00');
 
     // 2. Select row 1 ('vch-1') and trigger Alt+2 Duplicate -> stages draft and navigates to /app/vouchers/new
     dayBook.selectRow(1);
@@ -750,8 +753,8 @@ describe('Phase 3 — Flagship Mouseless VoucherGridComponent, Sub-Ledger Popove
     dayBookFixture.detectChanges();
 
     expect(dayBook.visibleVouchers().find((v) => v.id === 'vch-1')?.status).toBe('CANCELLED');
-    // Total Debit drops by 25,000.00 -> 55,000.00!
-    expect(dayBook.footerTotals().totalDebitWire).toBe('55000.00');
+    // Total Debit drops by 25,000.00 -> 40,000.00!
+    expect(dayBook.footerTotals().totalDebitWire).toBe('40000.00');
 
     // 4. Verify PUT /vouchers/{id} sends If-Match: "v1" on Voucher Alteration
     const updatePromise = voucherService.updateVoucher(
@@ -792,7 +795,7 @@ describe('Phase 3 — Flagship Mouseless VoucherGridComponent, Sub-Ledger Popove
     const queueReqs = httpMock.match(
       (r) => r.method === 'GET' && r.url.endsWith(`/companies/${company.id}/vouchers`),
     );
-    expect(queueReqs.length).toBe(2);
+    expect(queueReqs.length).toBe(3);
     queueReqs[0].flush({
       items: [
         {
@@ -802,7 +805,8 @@ describe('Phase 3 — Flagship Mouseless VoucherGridComponent, Sub-Ledger Popove
           voucherTypeName: 'Payment',
           voucherNumber: '99',
           particulars: 'Vendor Settlement',
-          status: 'PENDING_APPROVAL',
+          status: 'DRAFT',
+          approvalPolicy: 'FOUR_EYES',
           postingNature: 'NORMAL',
           debitAmount: '75000.00',
           creditAmount: '0.00',
@@ -816,7 +820,8 @@ describe('Phase 3 — Flagship Mouseless VoucherGridComponent, Sub-Ledger Popove
           voucherTypeName: 'Payment',
           voucherNumber: '100',
           particulars: 'Audit Fee Payment',
-          status: 'PENDING_APPROVAL',
+          status: 'DRAFT',
+          approvalPolicy: 'FOUR_EYES',
           postingNature: 'NORMAL',
           debitAmount: '30000.00',
           creditAmount: '0.00',
@@ -828,6 +833,7 @@ describe('Phase 3 — Flagship Mouseless VoucherGridComponent, Sub-Ledger Popove
       hasMore: false,
     });
     queueReqs[1].flush({ items: [], nextCursor: null, hasMore: false });
+    queueReqs[2].flush({ items: [], nextCursor: null, hasMore: false });
     await flushAsyncTicks();
     queueFixture.detectChanges();
 
@@ -1025,16 +1031,38 @@ describe('Phase 3 — Flagship Mouseless VoucherGridComponent, Sub-Ledger Popove
     grid.onLineLedgerSelected(1, { id: 'led-cash', label: 'Cash' });
     expect(() => grid.buildUpsertRequest('POST')).toThrow(/Contra voucher allows only Cash-in-Hand or Bank Account ledgers/);
 
-    // 2. Sales (F8) with Ctrl+Alt+F Autofill, Party Credit Limit guard (50,000.00), and Override Credit Limit toggle
+    // 2. Sales (F8) with Ctrl+Alt+F Autofill (live /gst/compute-preview), Party Credit Limit guard (50,000.00), and Override Credit Limit toggle
     grid.initializeBlankVoucher('SALES');
     flushNextNumberRequests(httpMock, 'GST/25-26/088');
+    grid.applyPersistedView('ACCOUNTING_INVOICE');
     grid.onPartyLedgerSelected({ id: 'led-debtor-1', label: 'Apex Diagnostics Pvt Ltd' });
     grid.onLineLedgerSelected(0, { id: 'led-sales-gst', label: 'Domestic GST Sales' });
     grid.onInvoiceLineAmountManualChange(0, '100000.00');
     gridFixture.detectChanges();
 
-    // Trigger Ctrl+Alt+F (`voucher.autofill`) -> auto-populates Output CGST 9% (9000.00) and Output SGST 9% (9000.00)
+    // Trigger Ctrl+Alt+F (`voucher.autofill`) -> calls POST /gst/compute-preview -> populates Output CGST 9% (9000.00) and Output SGST 9% (9000.00)
     shortcutRegistry.triggerCommand('voucher.autofill');
+    const previewReq = httpMock.expectOne(
+      (r) => r.method === 'POST' && r.url.endsWith(`/companies/${company.id}/gst/compute-preview`),
+    );
+    previewReq.flush({
+      supplyNature: 'INTRA_STATE',
+      companyStateCode: '33',
+      placeOfSupplyState: '33',
+      lineBreakups: [],
+      slabTotals: [],
+      totalAssessableValue: '100000.00',
+      totalCgst: '9000.00',
+      totalSgst: '9000.00',
+      totalIgst: '0.00',
+      totalCess: '0.00',
+      totalTax: '18000.00',
+      suggestedTaxLines: [
+        { dutyHead: 'CGST', ledgerId: 'led-cgst', ledgerName: 'Output CGST 9%', ratePct: '9', amount: '9000.00', side: 'CR' },
+        { dutyHead: 'SGST_UTGST', ledgerId: 'led-sgst', ledgerName: 'Output SGST 9%', ratePct: '9', amount: '9000.00', side: 'CR' },
+      ],
+    });
+    await flushAsyncTicks();
     gridFixture.detectChanges();
     expect(grid.gridLines().length).toBe(3);
     expect(grid.gridLines()[1].ledgerId).toBe('led-cgst');

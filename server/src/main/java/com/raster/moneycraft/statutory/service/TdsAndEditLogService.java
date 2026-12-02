@@ -1508,6 +1508,7 @@ public class TdsAndEditLogService {
                AND d.challan_id IS NULL
                AND j.status = 'POSTED'
                AND j.posting_nature = 'NORMAL'
+               AND j.is_post_dated = false
                AND upper(n.section_code) = ?
                AND d.deduction_date BETWEEN ? AND ?
              ORDER BY d.deduction_date ASC, d.created_at ASC, d.id ASC
@@ -1574,6 +1575,7 @@ public class TdsAndEditLogService {
              WHERE d.company_id = ?
                AND j.status = 'POSTED'
                AND j.posting_nature = 'NORMAL'
+               AND j.is_post_dated = false
                AND n.is_tcs = false
                AND d.deduction_date BETWEEN ? AND ?
              ORDER BY d.deduction_date ASC, j.voucher_number ASC, d.id ASC

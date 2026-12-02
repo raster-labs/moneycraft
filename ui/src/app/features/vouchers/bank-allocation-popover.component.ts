@@ -36,6 +36,8 @@ export interface EditableBankAllocationRow {
   instrumentNo: string;
   instrumentDate: string;
   favouringName: string;
+  bankName: string;
+  transferModeRef: string;
   amount: string;
 }
 
@@ -88,13 +90,16 @@ export interface EditableBankAllocationRow {
                     <th class="mc-bk-col-type">Transaction Type</th>
                     <th class="mc-bk-col-inst">Inst No. / UTR</th>
                     <th class="mc-bk-col-date">Inst Date</th>
-                    <th>Favouring / Transfer Ref</th>
+                    <th>Favouring Name</th>
+                    <th>Bank Name</th>
+                    <th>Transfer Mode / Ref</th>
                     <th class="mc-bk-col-amt mc-amount">Amount</th>
+                    <th class="mc-bk-col-act"></th>
                   </tr>
                 </thead>
                 <tbody>
                   @for (row of rows(); track row.rowId; let idx = $index) {
-                    <tr>
+                    <tr (focusin)="activeRowIndex.set(idx)" (click)="activeRowIndex.set(idx)">
                       <td>
                         <select
                           #txTypeSelect
@@ -140,10 +145,37 @@ export interface EditableBankAllocationRow {
                           type="text"
                           class="mc-input"
                           mcGridCellNav
+                          [attr.data-testid]="'bank-favouring-' + idx"
                           [ngModel]="row.favouringName"
                           (ngModelChange)="onFavouringChange(idx, $event)"
                           placeholder="Payee / Remitter"
                           aria-label="Favouring Name"
+                        />
+                      </td>
+
+                      <td>
+                        <input
+                          type="text"
+                          class="mc-input"
+                          mcGridCellNav
+                          [attr.data-testid]="'bank-name-' + idx"
+                          [ngModel]="row.bankName"
+                          (ngModelChange)="onBankNameChange(idx, $event)"
+                          placeholder="Counterparty Bank"
+                          aria-label="Bank Name"
+                        />
+                      </td>
+
+                      <td>
+                        <input
+                          type="text"
+                          class="mc-input mc-code"
+                          mcGridCellNav
+                          [attr.data-testid]="'bank-transfer-ref-' + idx"
+                          [ngModel]="row.transferModeRef"
+                          (ngModelChange)="onTransferModeRefChange(idx, $event)"
+                          placeholder="NEFT/IFSC/Ref"
+                          aria-label="Transfer Mode Reference"
                         />
                       </td>
 
@@ -157,6 +189,20 @@ export interface EditableBankAllocationRow {
                           (ngModelChange)="onRowAmountChange(idx, $event)"
                           (enterPressed)="onRowAmountEnter(idx, $event)"
                         />
+                      </td>
+
+                      <td>
+                        @if (rows().length > 1) {
+                          <button
+                            type="button"
+                            class="mc-btn mc-bk-del-btn"
+                            [attr.data-testid]="'bank-remove-row-' + idx"
+                            (click)="removeRow(idx)"
+                            aria-label="Remove Instrument Row"
+                          >
+                            &times;
+                          </button>
+                        }
                       </td>
                     </tr>
                   }
@@ -178,6 +224,14 @@ export interface EditableBankAllocationRow {
                   Diff: {{ summary().residualAbsWire | mcIndianCurrency: currencyScale() : true }}
                 </span>
               }
+              <button
+                type="button"
+                class="mc-btn"
+                data-testid="bank-add-row-btn"
+                (click)="addRow()"
+              >
+                + Add Instrument
+              </button>
             </div>
 
             <div class="mc-bank-actions">
@@ -217,7 +271,17 @@ export interface EditableBankAllocationRow {
     }
 
     .mc-bank-dialog {
-      width: min(820px, 95vw);
+      width: min(1040px, 96vw);
+    }
+
+    .mc-bk-col-act {
+      width: 36px;
+    }
+
+    .mc-bk-del-btn {
+      padding: 0 0.4rem;
+      font-weight: 700;
+      color: var(--mc-color-danger-600);
     }
 
     .mc-bank-head-left {
@@ -331,6 +395,7 @@ export class BankAllocationPopoverComponent {
   private readonly txTypeSelectRefs = viewChildren<ElementRef<HTMLSelectElement>>('txTypeSelect');
 
   readonly rows = signal<readonly EditableBankAllocationRow[]>([]);
+  readonly activeRowIndex = signal<number>(0);
   readonly validationError = signal<string | null>(null);
 
   private rowCounter = 1;
@@ -382,9 +447,21 @@ export class BankAllocationPopoverComponent {
       },
       () => this.isOpen(),
     );
+    const disposeDelRow = this.shortcutRegistry.bindHandler(
+      'voucher.deleteRow',
+      'MODAL',
+      () => {
+        if (this.rows().length <= 1) return false;
+        const idx = Math.min(Math.max(0, this.activeRowIndex()), this.rows().length - 1);
+        this.removeRow(idx);
+        return true;
+      },
+      () => this.isOpen(),
+    );
     this.destroyRef.onDestroy(() => {
       disposeAccept();
       disposeEsc();
+      disposeDelRow();
       this.releaseModal();
     });
 
@@ -453,6 +530,8 @@ export class BankAllocationPopoverComponent {
           instrumentNo: a.instrumentNo ?? '',
           instrumentDate: a.instrumentDate ?? this.voucherDate(),
           favouringName: a.favouringName ?? this.defaultFavouring(),
+          bankName: a.bankName ?? '',
+          transferModeRef: a.transferModeRef ?? '',
           amount: existing.length === 1 && idx === 0 ? targetWire : a.amount,
         })),
       );
@@ -460,14 +539,17 @@ export class BankAllocationPopoverComponent {
       this.rows.set([
         {
           rowId: `bank-row-${this.rowCounter++}`,
-          transactionType: 'NEFT',
+          transactionType: 'E_FUND_TRANSFER',
           instrumentNo: '',
           instrumentDate: this.voucherDate(),
           favouringName: this.defaultFavouring(),
+          bankName: '',
+          transferModeRef: '',
           amount: targetWire,
         },
       ]);
     }
+    this.activeRowIndex.set(0);
 
     queueMicrotask(() => {
       this.txTypeSelectRefs()[0]?.nativeElement.focus();
@@ -506,9 +588,55 @@ export class BankAllocationPopoverComponent {
     );
   }
 
+  onBankNameChange(idx: number, bankName: string): void {
+    this.rows.set(
+      this.rows().map((r, i) => (i === idx ? { ...r, bankName } : r)),
+    );
+  }
+
+  onTransferModeRefChange(idx: number, transferModeRef: string): void {
+    this.rows.set(
+      this.rows().map((r, i) => (i === idx ? { ...r, transferModeRef } : r)),
+    );
+  }
+
   onRowAmountChange(idx: number, amountWire: string): void {
     this.validationError.set(null);
     this.rows.set(this.rows().map((r, i) => (i === idx ? { ...r, amount: amountWire } : r)));
+  }
+
+  addRow(): void {
+    const sum = this.summary();
+    const scale = this.currencyScale();
+    const nextIdx = this.rows().length;
+    this.rows.set([
+      ...this.rows(),
+      {
+        rowId: `bank-row-${this.rowCounter++}`,
+        transactionType: 'E_FUND_TRANSFER',
+        instrumentNo: '',
+        instrumentDate: this.voucherDate(),
+        favouringName: this.defaultFavouring(),
+        bankName: '',
+        transferModeRef: '',
+        amount: sum.residual.isPositive()
+          ? sum.residual.toWireString(scale)
+          : ExactDecimal.zero(scale).toWireString(scale),
+      },
+    ]);
+    this.activeRowIndex.set(nextIdx);
+    queueMicrotask(() => {
+      this.txTypeSelectRefs()[nextIdx]?.nativeElement.focus();
+    });
+  }
+
+  removeRow(idx: number): void {
+    if (this.rows().length <= 1) return;
+    this.rows.set(this.rows().filter((_, i) => i !== idx));
+    if (this.activeRowIndex() >= this.rows().length) {
+      this.activeRowIndex.set(Math.max(0, this.rows().length - 1));
+    }
+    this.validationError.set(null);
   }
 
   onRowAmountEnter(idx: number, amountWire: string): void {
@@ -520,21 +648,7 @@ export class BankAllocationPopoverComponent {
     }
 
     if (sum.residual.isPositive() && idx === this.rows().length - 1) {
-      const nextIdx = this.rows().length;
-      this.rows.set([
-        ...this.rows(),
-        {
-          rowId: `bank-row-${this.rowCounter++}`,
-          transactionType: 'NEFT',
-          instrumentNo: '',
-          instrumentDate: this.voucherDate(),
-          favouringName: this.defaultFavouring(),
-          amount: sum.residual.toWireString(this.currencyScale()),
-        },
-      ]);
-      queueMicrotask(() => {
-        this.txTypeSelectRefs()[nextIdx]?.nativeElement.focus();
-      });
+      this.addRow();
     }
   }
 
@@ -557,7 +671,8 @@ export class BankAllocationPopoverComponent {
         instrumentNo: r.instrumentNo.trim() || null,
         instrumentDate: r.instrumentDate || null,
         favouringName: r.favouringName.trim() || null,
-        transferModeRef: r.instrumentNo.trim() || null,
+        bankName: r.bankName.trim() || null,
+        transferModeRef: r.transferModeRef.trim() || null,
         side: this.targetSide(),
         amount: ExactDecimal.parse(r.amount, scale, 'HALF_UP').toWireString(scale),
       }));

@@ -100,6 +100,96 @@ class UiPreferencesParityUnitTest {
     }
 
     @Test
+    void closedKeyboardRegistryAdmitsWave3RejectApprovalDaybookAndUnusedNumbersOverrides() throws Exception {
+        JsonNode wave3Web = objectMapper.readTree("""
+            {
+              "version": 1,
+              "mode": "MODIFIER",
+              "locale": "en-GB",
+              "profileId": "mc-en-gb-qualified-mod-v1",
+              "overrides": [
+                {
+                  "contextId": "journal.rejectConfirm",
+                  "commandId": "journal.reject",
+                  "chordId": "Alt+Shift+J"
+                },
+                {
+                  "contextId": "journal.rejectConfirm",
+                  "commandId": "approval.reject",
+                  "chordId": "Alt+Shift+R"
+                },
+                {
+                  "contextId": "journal.postConfirm",
+                  "commandId": "approval.post",
+                  "chordId": "Alt+Shift+P"
+                },
+                {
+                  "contextId": "report.filters",
+                  "commandId": "daybook.filterType",
+                  "chordId": "Ctrl+Shift+F4"
+                },
+                {
+                  "contextId": "commands.menu",
+                  "commandId": "voucher.unusedNumbers",
+                  "chordId": "Ctrl+Alt+U"
+                }
+              ]
+            }
+            """);
+
+        UiPreferencesDtos.KeyboardPreferenceV1Dto parsedWeb =
+            UiPreferencesService.validateClosedKeyboardNode(wave3Web);
+        Assertions.assertThat(parsedWeb.overrides()).hasSize(5);
+        Assertions.assertThat(parsedWeb.overrides())
+            .extracting(UiPreferencesDtos.KeyboardOverrideDto::contextId)
+            .contains("journal.rejectConfirm");
+        Assertions.assertThat(parsedWeb.overrides())
+            .extracting(UiPreferencesDtos.KeyboardOverrideDto::commandId)
+            .containsExactlyInAnyOrder(
+                "journal.reject",
+                "approval.reject",
+                "approval.post",
+                "daybook.filterType",
+                "voucher.unusedNumbers"
+            );
+
+        JsonNode wave3Swing = objectMapper.readTree("""
+            {
+              "version": 1,
+              "mode": "MODIFIER",
+              "locale": "en-GB",
+              "profileId": "mc-swing-default-en-gb",
+              "overrides": [
+                {
+                  "contextId": "journal.rejectConfirm",
+                  "commandId": "approval.reject",
+                  "chordId": "alt shift R"
+                },
+                {
+                  "contextId": "journal.postConfirm",
+                  "commandId": "approval.post",
+                  "chordId": "alt shift P"
+                },
+                {
+                  "contextId": "report.filters",
+                  "commandId": "daybook.filterType",
+                  "chordId": "ctrl shift F4"
+                },
+                {
+                  "contextId": "commands.menu",
+                  "commandId": "voucher.unusedNumbers",
+                  "chordId": "ctrl alt U"
+                }
+              ]
+            }
+            """);
+
+        UiPreferencesDtos.KeyboardPreferenceV1Dto parsedSwing =
+            UiPreferencesService.validateClosedKeyboardNode(wave3Swing);
+        Assertions.assertThat(parsedSwing.overrides()).hasSize(4);
+    }
+
+    @Test
     void closedKeyboardRegistryRejectsUnknownProfileContextCommandAndDisallowedChords() throws Exception {
         JsonNode badProfile = objectMapper.readTree("""
             {

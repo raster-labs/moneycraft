@@ -193,6 +193,10 @@ export class ChartOfAccountsStore {
 
   private readonly groupsSignal = signal<readonly AccountGroup[]>([]);
   private readonly ledgersSignal = signal<readonly Ledger[]>([]);
+  private readonly ledgerBalancesSignal = signal<
+    ReadonlyMap<string, { readonly balance: string; readonly side: BalanceSide }>
+  >(new Map());
+  private readonly loadedFromApiSignal = signal<boolean>(false);
   private readonly rawTreeSignal = signal<readonly CoaTreeNode[] | null>(null);
   private readonly systemRootLedgersSignal = signal<readonly Ledger[]>([]);
 
@@ -207,6 +211,8 @@ export class ChartOfAccountsStore {
 
   readonly groups = this.groupsSignal.asReadonly();
   readonly ledgers = this.ledgersSignal.asReadonly();
+  readonly ledgerBalances = this.ledgerBalancesSignal.asReadonly();
+  readonly loadedFromApi = this.loadedFromApiSignal.asReadonly();
   readonly systemRootLedgers = this.systemRootLedgersSignal.asReadonly();
   readonly currencies = this.currenciesSignal.asReadonly();
   readonly forexRatesByCurrency = this.forexRatesMapSignal.asReadonly();
@@ -328,6 +334,8 @@ export class ChartOfAccountsStore {
     this.typeaheadCache.clear();
     this.groupsSignal.set([]);
     this.ledgersSignal.set([]);
+    this.ledgerBalancesSignal.set(new Map());
+    this.loadedFromApiSignal.set(false);
     this.rawTreeSignal.set(null);
     this.systemRootLedgersSignal.set([]);
     this.currenciesSignal.set([]);
@@ -351,6 +359,17 @@ export class ChartOfAccountsStore {
     this.rawTreeSignal.set(null);
     this.groupsSignal.set(groups);
     this.ledgersSignal.set(ledgers);
+    const seedBalances = new Map<string, { readonly balance: string; readonly side: BalanceSide }>();
+    for (const l of ledgers) {
+      if (l.currentBalance !== undefined && l.currentBalance !== null) {
+        seedBalances.set(l.id, {
+          balance: l.currentBalance,
+          side: l.currentBalanceSide ?? l.openingSide,
+        });
+      }
+    }
+    this.ledgerBalancesSignal.set(seedBalances);
+    this.loadedFromApiSignal.set(false);
     this.systemRootLedgersSignal.set(systemRootLedgers);
     this.typeaheadCache.clear();
   }
@@ -405,6 +424,7 @@ export class ChartOfAccountsStore {
         this.rawTreeSignal.set(null);
       }
 
+      this.loadedFromApiSignal.set(true);
       return this.coaTree();
     } catch (err: unknown) {
       this.errorSignal.set(
@@ -475,7 +495,36 @@ export class ChartOfAccountsStore {
     }
     const items = await this.api.searchLedgerTypeahead(cid, q, filter);
     this.typeaheadCache.set(cacheKey, items);
+    this.mergeLiveLedgerBalances(items);
     return items;
+  }
+
+  async refreshLedgerLiveBalance(
+    ledgerNameOrQuery: string,
+    companyId?: string,
+  ): Promise<readonly LedgerTypeaheadItem[]> {
+    const cid = companyId ?? this.companyContext.activeCompany()?.id;
+    if (!cid) return [];
+    const items = await this.api.searchLedgerTypeahead(cid, ledgerNameOrQuery, 'ALL');
+    this.mergeLiveLedgerBalances(items);
+    return items;
+  }
+
+  private mergeLiveLedgerBalances(items: readonly LedgerTypeaheadItem[]): void {
+    let changed = false;
+    const next = new Map(this.ledgerBalancesSignal());
+    for (const item of items) {
+      if (item.currentBalance !== undefined && item.currentBalance !== null) {
+        next.set(item.id, {
+          balance: item.currentBalance,
+          side: item.currentBalanceSide ?? 'DR',
+        });
+        changed = true;
+      }
+    }
+    if (changed) {
+      this.ledgerBalancesSignal.set(next);
+    }
   }
 
   // ---------------------------------------------------------------------------

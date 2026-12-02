@@ -111,7 +111,7 @@ export interface EditableBatchAllocationRow {
                       class="mc-gb-batch-chip"
                       [class.mc-gb-batch-expired]="isBatchExpired(b.expiryDate ?? null, b.isExpired)"
                       [attr.data-testid]="'batch-chip-' + b.batchName"
-                      (click)="pickAvailableBatch(0, b)"
+                      (click)="pickAvailableBatch(activeRowIndex(), b)"
                     >
                       <span class="mc-code">{{ b.batchName }}</span>
                       <span class="mc-amount">{{ b.closingQty }} {{ uomSymbol() }}</span>
@@ -153,7 +153,12 @@ export interface EditableBatchAllocationRow {
                 </thead>
                 <tbody>
                   @for (row of rows(); track row.rowId; let idx = $index) {
-                    <tr>
+                    <tr
+                      [class.mc-gb-row-active]="activeRowIndex() === idx"
+                      [attr.data-testid]="'gb-row-' + idx"
+                      (focusin)="activeRowIndex.set(idx)"
+                      (click)="activeRowIndex.set(idx)"
+                    >
                       <td>
                         <mc-typeahead-select
                           [inputId]="'gb-godown-' + idx"
@@ -411,6 +416,10 @@ export interface EditableBatchAllocationRow {
       text-align: right;
     }
 
+    .mc-gb-row-active {
+      background: var(--mc-color-teal-50);
+    }
+
     .mc-gb-summary {
       display: flex;
       justify-content: space-between;
@@ -473,6 +482,7 @@ export class GodownBatchPopoverComponent {
   private readonly destroyRef = inject(DestroyRef);
 
   readonly rows = signal<readonly EditableBatchAllocationRow[]>([]);
+  readonly activeRowIndex = signal<number>(0);
   readonly availableBatches = signal<readonly StockBatchDto[]>([]);
   readonly validationError = signal<string | null>(null);
 
@@ -572,8 +582,30 @@ export class GodownBatchPopoverComponent {
       () => this.commitAllocations(),
       () => this.isOpen() && !this.secondaryModal.isOpen(),
     );
+    const disposeEsc = this.shortcutRegistry.bindHandler(
+      'nav.escape',
+      'MODAL',
+      () => {
+        this.cancelled.emit();
+        return true;
+      },
+      () => this.isOpen() && !this.secondaryModal.isOpen(),
+    );
+    const disposeDelRow = this.shortcutRegistry.bindHandler(
+      'voucher.deleteRow',
+      'MODAL',
+      () => {
+        if (this.rows().length <= 1) return false;
+        const idx = Math.min(Math.max(0, this.activeRowIndex()), this.rows().length - 1);
+        this.removeRow(idx);
+        return true;
+      },
+      () => this.isOpen() && !this.secondaryModal.isOpen(),
+    );
     this.destroyRef.onDestroy(() => {
       disposeAccept();
+      disposeEsc();
+      disposeDelRow();
       this.releaseModal();
     });
   }
@@ -588,6 +620,7 @@ export class GodownBatchPopoverComponent {
   private hydrateModal(): void {
     this.validationError.set(null);
     this.availableBatches.set([]);
+    this.activeRowIndex.set(0);
 
     const cid = this.companyId();
     const itemId = this.stockItemId();
@@ -791,6 +824,7 @@ export class GodownBatchPopoverComponent {
       null;
     const rate = this.defaultRate() || '0';
 
+    const nextIdx = this.rows().length;
     this.rows.set([
       ...this.rows(),
       {
@@ -806,11 +840,15 @@ export class GodownBatchPopoverComponent {
         expiryDate: '',
       },
     ]);
+    this.activeRowIndex.set(nextIdx);
   }
 
   removeRow(idx: number): void {
     if (this.rows().length <= 1) return;
     this.rows.set(this.rows().filter((_, i) => i !== idx));
+    if (this.activeRowIndex() >= this.rows().length) {
+      this.activeRowIndex.set(Math.max(0, this.rows().length - 1));
+    }
   }
 
   onDialogKeyDown(event: KeyboardEvent): void {
@@ -873,9 +911,15 @@ export class GodownBatchPopoverComponent {
 
     const sumState = this.summary();
     if (!sumState.isBalanced) {
-      this.validationError.set(
-        `Allocated Billed Qty (${sumState.allocatedBilledWire}) must equal Item Billed Qty (${this.targetBilledQty()}).`,
-      );
+      if (!sumState.remainingActual.isZero()) {
+        this.validationError.set(
+          `Allocated Actual Qty (${sumState.allocatedActualWire}) must equal Item Actual Qty (${this.targetActualQty()}).`,
+        );
+      } else {
+        this.validationError.set(
+          `Allocated Billed Qty (${sumState.allocatedBilledWire}) must equal Item Billed Qty (${this.targetBilledQty()}).`,
+        );
+      }
       return;
     }
 

@@ -187,7 +187,7 @@ export const DEFAULT_ERP_SHORTCUT_COMMANDS: readonly ShortcutCommandDescriptor[]
     keycap: 'Ctrl+Alt+N',
     modifierStyle: 'PLAIN',
     primaryBinding: 'Ctrl+Alt+N',
-    alternateBindings: ['Alt+Shift+C'],
+    alternateBindings: ['Alt+N', 'Alt+Shift+C'],
     scope: 'GLOBAL',
     allowInEditableInput: true,
   },
@@ -467,8 +467,8 @@ export const DEFAULT_ERP_SHORTCUT_COMMANDS: readonly ShortcutCommandDescriptor[]
     keycap: 'R',
     modifierStyle: 'CTRL_DOUBLE_UNDERLINE',
     primaryBinding: 'Ctrl+R',
-    alternateBindings: ['Ctrl+Shift+R', 'Ctrl+Alt+R'],
-    scope: 'SCREEN',
+    alternateBindings: ['Alt+R', 'Ctrl+Shift+R', 'Ctrl+Alt+R'],
+    scope: 'VOUCHER',
     allowInEditableInput: true,
   },
   {
@@ -580,6 +580,15 @@ export const DEFAULT_ERP_SHORTCUT_COMMANDS: readonly ShortcutCommandDescriptor[]
     keycap: 'R',
     modifierStyle: 'ALT_SINGLE_UNDERLINE',
     primaryBinding: 'Alt+R',
+    scope: 'SCREEN',
+    allowInEditableInput: false,
+  },
+  {
+    id: 'approval.post',
+    label: 'Post Voucher',
+    keycap: 'P',
+    modifierStyle: 'ALT_SINGLE_UNDERLINE',
+    primaryBinding: 'Alt+P',
     scope: 'SCREEN',
     allowInEditableInput: false,
   },
@@ -1645,12 +1654,26 @@ export class ShortcutCommandRegistry {
       return false;
     }
 
+    // GAP-W3-WEB-009 / Doc 59: Inside typeahead or inline-alter contexts, Ctrl+Enter belongs
+    // strictly to `inline.alterMaster` — never allow `screen.accept` to hijack it and submit the voucher.
+    const inInlineAlterContext =
+      chord === 'Ctrl+Enter' &&
+      ((targetEl !== null &&
+        typeof targetEl.closest === 'function' &&
+        targetEl.closest('mc-typeahead-select, [data-mc-inline-alter="true"]') !== null) ||
+        this.handlers.some(
+          (h) => h.commandId === 'inline.alterMaster' && (!h.isEnabled || h.isEnabled()),
+        ));
+
     const matchingHandlers: {
       readonly entry: BoundCommandHandler;
       readonly descriptor: ShortcutCommandDescriptor;
     }[] = [];
 
     for (const cmdId of candidateCommandIds) {
+      if (inInlineAlterContext && cmdId === 'screen.accept') {
+        continue;
+      }
       const descriptor = this.descriptorsMap().get(cmdId);
       if (!descriptor) continue;
 

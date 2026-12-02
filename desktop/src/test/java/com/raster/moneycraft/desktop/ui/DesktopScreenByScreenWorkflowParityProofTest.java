@@ -495,7 +495,7 @@ class DesktopScreenByScreenWorkflowParityProofTest {
             "features/vouchers/approval-queue.component.ts",
             "Gateway > Display More > Exception Reports > Voucher Approval Queue",
             "EXCEPTION:APPROVAL_QUEUE",
-            "/reports/exceptions",
+            "/vouchers",
             new String[]{"Voucher Date", "Vch Type & No.", "Particulars / Narration", "Maker Principal", "Four-Eyes Status", "Voucher Amount (\u20B9)"}
         ),
         new ScreenParitySpec(

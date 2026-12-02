@@ -10,11 +10,17 @@ import com.raster.moneycraft.desktop.client.dto.CompanyF12ConfigDto;
 import com.raster.moneycraft.desktop.client.dto.CreateCompanyCommand;
 import com.raster.moneycraft.desktop.client.dto.CreateLedgerCommand;
 import com.raster.moneycraft.desktop.client.dto.CursorPageDto;
+import com.raster.moneycraft.desktop.client.dto.GstComputePreviewDto;
 import com.raster.moneycraft.desktop.client.dto.LedgerDto;
 import com.raster.moneycraft.desktop.client.dto.MasterDtos;
+import com.raster.moneycraft.desktop.client.dto.NextVoucherNumberDto;
+import com.raster.moneycraft.desktop.client.dto.OpenBillDto;
 import com.raster.moneycraft.desktop.client.dto.ProfitAndLossReportDto;
+import com.raster.moneycraft.desktop.client.dto.RejectVoucherCommand;
+import com.raster.moneycraft.desktop.client.dto.StockBatchDto;
 import com.raster.moneycraft.desktop.client.dto.SystemStatusDto;
 import com.raster.moneycraft.desktop.client.dto.TrialBalanceReportDto;
+import com.raster.moneycraft.desktop.client.dto.UnusedVoucherNumberDto;
 import com.raster.moneycraft.desktop.client.dto.UpsertVoucherCommand;
 import com.raster.moneycraft.desktop.client.dto.VoucherDto;
 import com.raster.moneycraft.desktop.client.dto.VoucherSummaryDto;
@@ -370,6 +376,36 @@ public final class DesktopApiClient implements AutoCloseable {
         String cursor,
         Integer limit
     ) {
+        return listVouchers(
+            companyId,
+            fromDate,
+            toDate,
+            null,
+            null,
+            null,
+            null,
+            null,
+            null,
+            null,
+            cursor,
+            limit
+        );
+    }
+
+    public CompletableFuture<CursorPageDto<VoucherSummaryDto>> listVouchers(
+        UUID companyId,
+        LocalDate fromDate,
+        LocalDate toDate,
+        UUID voucherTypeId,
+        String voucherCategory,
+        UUID ledgerId,
+        String status,
+        Boolean includeOptional,
+        Boolean includeCancelled,
+        Boolean includePostDated,
+        String cursor,
+        Integer limit
+    ) {
         Objects.requireNonNull(companyId, "companyId must not be null");
         Map<String, String> params = new LinkedHashMap<>();
         if (fromDate != null) {
@@ -377,6 +413,27 @@ public final class DesktopApiClient implements AutoCloseable {
         }
         if (toDate != null) {
             params.put("toDate", toDate.toString());
+        }
+        if (voucherTypeId != null) {
+            params.put("voucherTypeId", voucherTypeId.toString());
+        }
+        if (voucherCategory != null && !voucherCategory.isBlank()) {
+            params.put("voucherCategory", voucherCategory.trim());
+        }
+        if (ledgerId != null) {
+            params.put("ledgerId", ledgerId.toString());
+        }
+        if (status != null && !status.isBlank()) {
+            params.put("status", status.trim());
+        }
+        if (includeOptional != null) {
+            params.put("includeOptional", includeOptional.toString());
+        }
+        if (includeCancelled != null) {
+            params.put("includeCancelled", includeCancelled.toString());
+        }
+        if (includePostDated != null) {
+            params.put("includePostDated", includePostDated.toString());
         }
         if (cursor != null && !cursor.isBlank()) {
             params.put("cursor", cursor);
@@ -472,6 +529,68 @@ public final class DesktopApiClient implements AutoCloseable {
             idempotencyKey,
             ifMatchEtag,
             VoucherDto.class
+        );
+    }
+
+    public CompletableFuture<VersionedResponse<VoucherDto>> rejectVoucher(
+        UUID companyId,
+        UUID voucherId,
+        RejectVoucherCommand command,
+        String ifMatchEtag,
+        UUID intentionId
+    ) {
+        Objects.requireNonNull(companyId, "companyId must not be null");
+        Objects.requireNonNull(voucherId, "voucherId must not be null");
+        RejectVoucherCommand body = command == null ? new RejectVoucherCommand("Rejected by checker") : command;
+        UUID resolvedIntention = intentionId == null ? UUID.randomUUID() : intentionId;
+        String idempotencyKey = canonicalizer.deriveIdempotencyKey("voucher.reject", resolvedIntention, body);
+        return sendMutationJson(
+            resolvedIntention,
+            "voucher.reject",
+            "POST",
+            "/api/v1/companies/" + companyId + "/vouchers/" + voucherId + "/reject",
+            body,
+            idempotencyKey,
+            ifMatchEtag,
+            VoucherDto.class
+        );
+    }
+
+    public CompletableFuture<Void> deleteVoucher(
+        UUID companyId,
+        UUID voucherId,
+        String ifMatchEtag,
+        UUID intentionId
+    ) {
+        Objects.requireNonNull(companyId, "companyId must not be null");
+        Objects.requireNonNull(voucherId, "voucherId must not be null");
+        UUID resolvedIntention = intentionId == null ? UUID.randomUUID() : intentionId;
+        String idempotencyKey = canonicalizer.deriveIdempotencyKey("voucher.delete", resolvedIntention, voucherId.toString());
+        return sendDeleteWithHeaders(
+            "/api/v1/companies/" + companyId + "/vouchers/" + voucherId,
+            idempotencyKey,
+            ifMatchEtag
+        );
+    }
+
+    public CompletableFuture<List<UnusedVoucherNumberDto>> listUnusedVoucherNumbers(
+        UUID companyId,
+        UUID voucherTypeId,
+        String voucherTypeName
+    ) {
+        Objects.requireNonNull(companyId, "companyId must not be null");
+        Map<String, String> params = new LinkedHashMap<>();
+        if (voucherTypeId != null) {
+            params.put("voucherTypeId", voucherTypeId.toString());
+        }
+        if (voucherTypeName != null && !voucherTypeName.isBlank()) {
+            params.put("voucherTypeName", voucherTypeName.trim());
+        }
+        return sendGetJson(
+            buildPathWithQuery("/api/v1/companies/" + companyId + "/vouchers/unused-numbers", params),
+            true,
+            new TypeReference<>() {
+            }
         );
     }
 
@@ -758,9 +877,19 @@ public final class DesktopApiClient implements AutoCloseable {
         String reason,
         UUID intentionId
     ) {
+        return cancelVoucher(companyId, voucherId, reason, null, intentionId);
+    }
+
+    public CompletableFuture<VersionedResponse<VoucherDto>> cancelVoucher(
+        UUID companyId,
+        UUID voucherId,
+        String reason,
+        String ifMatchEtag,
+        UUID intentionId
+    ) {
         Objects.requireNonNull(companyId, "companyId must not be null");
         Objects.requireNonNull(voucherId, "voucherId must not be null");
-        Map<String, Object> body = Map.of("reason", reason == null ? "Cancelled by operator" : reason);
+        Map<String, Object> body = Map.of("reason", reason == null || reason.isBlank() ? "Cancelled by operator" : reason.trim());
         UUID resolvedIntention = intentionId == null ? UUID.randomUUID() : intentionId;
         String idempotencyKey = canonicalizer.deriveIdempotencyKey("voucher.cancel", resolvedIntention, body);
         return sendMutationJson(
@@ -770,7 +899,7 @@ public final class DesktopApiClient implements AutoCloseable {
             "/api/v1/companies/" + companyId + "/vouchers/" + voucherId + "/cancel",
             body,
             idempotencyKey,
-            null,
+            ifMatchEtag,
             VoucherDto.class
         );
     }
@@ -2115,6 +2244,32 @@ public final class DesktopApiClient implements AutoCloseable {
         );
     }
 
+    public CompletableFuture<List<StockBatchDto>> listStockItemBatchesTyped(
+        UUID companyId,
+        UUID stockItemId,
+        UUID godownId,
+        LocalDate asOfDate
+    ) {
+        Objects.requireNonNull(companyId, "companyId must not be null");
+        Objects.requireNonNull(stockItemId, "stockItemId must not be null");
+        Map<String, String> params = new LinkedHashMap<>();
+        if (godownId != null) {
+            params.put("godownId", godownId.toString());
+        }
+        if (asOfDate != null) {
+            params.put("asOfDate", asOfDate.toString());
+        }
+        return sendGetJson(
+            buildPathWithQuery(
+                "/api/v1/companies/" + companyId + "/stock-items/" + stockItemId + "/batches",
+                params
+            ),
+            true,
+            new TypeReference<>() {
+            }
+        );
+    }
+
     public CompletableFuture<JsonNode> listPriceLists(UUID companyId) {
         return listPriceLists(companyId, false);
     }
@@ -2415,6 +2570,15 @@ public final class DesktopApiClient implements AutoCloseable {
         UUID voucherTypeId,
         LocalDate voucherDate
     ) {
+        return getNextVoucherNumber(companyId, voucherTypeId, voucherDate, null);
+    }
+
+    public CompletableFuture<JsonNode> getNextVoucherNumber(
+        UUID companyId,
+        UUID voucherTypeId,
+        LocalDate voucherDate,
+        UUID gstRegistrationId
+    ) {
         Objects.requireNonNull(companyId, "companyId must not be null");
         Map<String, String> params = new LinkedHashMap<>();
         if (voucherTypeId != null) {
@@ -2422,6 +2586,38 @@ public final class DesktopApiClient implements AutoCloseable {
         }
         if (voucherDate != null) {
             params.put("voucherDate", voucherDate.toString());
+        }
+        if (gstRegistrationId != null) {
+            params.put("gstRegistrationId", gstRegistrationId.toString());
+        }
+        return sendGetJson(
+            buildPathWithQuery("/api/v1/companies/" + companyId + "/vouchers/next-number", params),
+            true,
+            new TypeReference<>() {
+            }
+        );
+    }
+
+    public CompletableFuture<NextVoucherNumberDto> getNextVoucherNumberTyped(
+        UUID companyId,
+        UUID voucherTypeId,
+        String voucherTypeName,
+        LocalDate voucherDate,
+        UUID gstRegistrationId
+    ) {
+        Objects.requireNonNull(companyId, "companyId must not be null");
+        Map<String, String> params = new LinkedHashMap<>();
+        if (voucherTypeId != null) {
+            params.put("voucherTypeId", voucherTypeId.toString());
+        }
+        if (voucherTypeName != null && !voucherTypeName.isBlank()) {
+            params.put("voucherTypeName", voucherTypeName.trim());
+        }
+        if (voucherDate != null) {
+            params.put("voucherDate", voucherDate.toString());
+        }
+        if (gstRegistrationId != null) {
+            params.put("gstRegistrationId", gstRegistrationId.toString());
         }
         return sendGetJson(
             buildPathWithQuery("/api/v1/companies/" + companyId + "/vouchers/next-number", params),
@@ -2455,6 +2651,28 @@ public final class DesktopApiClient implements AutoCloseable {
         Objects.requireNonNull(ledgerId, "ledgerId must not be null");
         return sendGetJson(
             "/api/v1/companies/" + companyId + "/ledgers/" + ledgerId + "/open-bills",
+            true,
+            new TypeReference<>() {
+            }
+        );
+    }
+
+    public CompletableFuture<List<OpenBillDto>> listOpenBillsTyped(
+        UUID companyId,
+        UUID ledgerId,
+        UUID excludeVoucherId
+    ) {
+        Objects.requireNonNull(companyId, "companyId must not be null");
+        Objects.requireNonNull(ledgerId, "ledgerId must not be null");
+        Map<String, String> params = new LinkedHashMap<>();
+        if (excludeVoucherId != null) {
+            params.put("excludeVoucherId", excludeVoucherId.toString());
+        }
+        return sendGetJson(
+            buildPathWithQuery(
+                "/api/v1/companies/" + companyId + "/ledgers/" + ledgerId + "/open-bills",
+                params
+            ),
             true,
             new TypeReference<>() {
             }
@@ -2826,6 +3044,22 @@ public final class DesktopApiClient implements AutoCloseable {
             resolved, "gst.computePreview", "POST",
             "/api/v1/companies/" + companyId + "/gst/compute-preview",
             command, key, null, JsonNode.class
+        );
+    }
+
+    public CompletableFuture<VersionedResponse<GstComputePreviewDto>> computeGstPreview(
+        UUID companyId,
+        UpsertVoucherCommand command,
+        UUID intentionId
+    ) {
+        Objects.requireNonNull(companyId, "companyId must not be null");
+        Objects.requireNonNull(command, "command must not be null");
+        UUID resolved = intentionId == null ? UUID.randomUUID() : intentionId;
+        String key = canonicalizer.deriveIdempotencyKey("gst.computePreview", resolved, command);
+        return sendMutationJson(
+            resolved, "gst.computePreview", "POST",
+            "/api/v1/companies/" + companyId + "/gst/compute-preview",
+            command, key, null, GstComputePreviewDto.class
         );
     }
 
@@ -3601,10 +3835,25 @@ public final class DesktopApiClient implements AutoCloseable {
     }
 
     private CompletableFuture<Void> sendDelete(String path) {
+        return sendDeleteWithHeaders(path, null, null);
+    }
+
+    private CompletableFuture<Void> sendDeleteWithHeaders(
+        String path,
+        String idempotencyKey,
+        String ifMatchEtag
+    ) {
         return CompletableFuture.supplyAsync(() -> {
             recordOffEdtExecution();
             URI uri = resolvePath(path);
-            HttpRequest request = baseRequest(uri, true).DELETE().build();
+            HttpRequest.Builder builder = baseRequest(uri, true);
+            if (idempotencyKey != null && !idempotencyKey.isBlank()) {
+                builder.header("Idempotency-Key", idempotencyKey);
+            }
+            if (ifMatchEtag != null && !ifMatchEtag.isBlank()) {
+                builder.header("If-Match", ifMatchEtag);
+            }
+            HttpRequest request = builder.DELETE().build();
             try {
                 HttpResponse<String> response = httpClient.send(
                     request,

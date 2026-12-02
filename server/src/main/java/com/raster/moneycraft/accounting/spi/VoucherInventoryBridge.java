@@ -28,9 +28,29 @@ public interface VoucherInventoryBridge {
         UUID journalId,
         String priorStatus,
         String priorPostingNature,
+        boolean priorIsPostDated,
         String baseCategory,
         boolean movesInventory
     );
+
+    default Set<UUID> clearAndReverseJournalInventory(
+        UUID companyId,
+        UUID journalId,
+        String priorStatus,
+        String priorPostingNature,
+        String baseCategory,
+        boolean movesInventory
+    ) {
+        return clearAndReverseJournalInventory(
+            companyId,
+            journalId,
+            priorStatus,
+            priorPostingNature,
+            false,
+            baseCategory,
+            movesInventory
+        );
+    }
 
     void persistAndApplyInventory(InventoryPersistCommand command);
 
@@ -106,11 +126,40 @@ public interface VoucherInventoryBridge {
         LocalDate effectiveDate,
         String status,
         String postingNature,
+        boolean isPostDated,
         String baseCategory,
         boolean movesInventory,
         UUID partyLedgerId,
         String supplierInvoiceNo,
         PreparedInventoryContext context
     ) {
+        public InventoryPersistCommand(
+            UUID companyId,
+            UUID journalId,
+            String voucherNumber,
+            LocalDate effectiveDate,
+            String status,
+            String postingNature,
+            String baseCategory,
+            boolean movesInventory,
+            UUID partyLedgerId,
+            String supplierInvoiceNo,
+            PreparedInventoryContext context
+        ) {
+            this(
+                companyId,
+                journalId,
+                voucherNumber,
+                effectiveDate,
+                status,
+                postingNature,
+                false,
+                baseCategory,
+                movesInventory,
+                partyLedgerId,
+                supplierInvoiceNo,
+                context
+            );
+        }
     }
 }

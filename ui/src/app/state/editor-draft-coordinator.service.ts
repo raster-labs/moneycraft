@@ -65,6 +65,10 @@ export class EditorDraftCoordinatorService {
     return this.reportRefreshers.length > 0;
   }
 
+  hasDirtyGuardPromptHandler(): boolean {
+    return this.dirtyGuardPromptHandler !== null;
+  }
+
   /**
    * Executes `onProceed` immediately if the active editor has no unsaved draft;
    * otherwise invokes the registered 3-way `editor.dirty` modal prompt so no edits are silently lost.

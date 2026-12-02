@@ -12,6 +12,7 @@ import com.raster.moneycraft.desktop.client.DesktopSessionCoordinator;
 import com.raster.moneycraft.desktop.client.VersionedResponse;
 import com.raster.moneycraft.desktop.client.dto.CompanyDto;
 import com.raster.moneycraft.desktop.client.dto.MasterDtos;
+import com.raster.moneycraft.desktop.client.dto.VoucherSummaryDto;
 import com.raster.moneycraft.desktop.device.PrintAttemptLedger;
 import com.raster.moneycraft.desktop.device.ScaleAndBarcodeCaptureManager;
 import com.raster.moneycraft.desktop.help.ContextualHelpCatalog;
@@ -1203,8 +1204,20 @@ final class Wave2SwingMastersParityTest {
             assertFalse(putReq.jsonBody().path("clearBankDetails").asBoolean(false));
 
             // 2. Alt+D on VIEW_MASTERS deletes selected custom master WITHOUT touching Day Book!
+            frame.populateDayBookRows(List.of(
+                new VoucherSummaryDto(
+                    UUID.randomUUID(), LocalDate.of(2026, 4, 15), LocalDate.of(2026, 4, 15),
+                    UUID.randomUUID(), "Sales", "SALES", "SLS-0001", "POSTED", "NORMAL", "ITEM_INVOICE",
+                    "Acme Pharma", new BigDecimal("15000.00"), new BigDecimal("15000.00"), "Cash Sale", 1L
+                ),
+                new VoucherSummaryDto(
+                    UUID.randomUUID(), LocalDate.of(2026, 4, 16), LocalDate.of(2026, 4, 16),
+                    UUID.randomUUID(), "Payment", "PAYMENT", "PAY-0001", "POSTED", "NORMAL", "SINGLE_ENTRY",
+                    "Cash", new BigDecimal("5000.00"), new BigDecimal("5000.00"), "Office Rent", 1L
+                )
+            ));
             int dayBookRowsBefore = frame.dayBookTableModel().getRowCount();
-            assertTrue(dayBookRowsBefore >= 2);
+            assertEquals(2, dayBookRowsBefore);
             server.requests.clear();
             panel.mastersTable().setRowSelectionInterval(0, 0);
             fireKeyStroke(shell, KeyStroke.getKeyStroke(KeyEvent.VK_D, InputEvent.ALT_DOWN_MASK));

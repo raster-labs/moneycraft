@@ -4,23 +4,39 @@ import com.raster.moneycraft.desktop.client.ContextEpochGuard;
 import com.raster.moneycraft.desktop.client.DesktopApiClient;
 import com.raster.moneycraft.desktop.client.DesktopSessionCoordinator;
 import com.raster.moneycraft.desktop.client.dto.AccountBookReportDto;
+import com.raster.moneycraft.desktop.client.dto.ApproveVoucherCommand;
 import com.raster.moneycraft.desktop.client.dto.BalanceSheetReportDto;
+import com.raster.moneycraft.desktop.client.dto.CursorPageDto;
 import com.raster.moneycraft.desktop.client.dto.ProfitAndLossReportDto;
+import com.raster.moneycraft.desktop.client.dto.RejectVoucherCommand;
+import com.raster.moneycraft.desktop.client.dto.VoucherSummaryDto;
 import com.raster.moneycraft.desktop.keyboard.StateTokenRole;
 import java.awt.BorderLayout;
 import java.awt.FlowLayout;
+import java.awt.event.KeyAdapter;
+import java.awt.event.KeyEvent;
 import java.math.BigDecimal;
 import java.time.LocalDate;
+import java.util.ArrayList;
+import java.util.LinkedHashMap;
+import java.util.List;
+import java.util.Locale;
 import java.util.Map;
 import java.util.Objects;
+import java.util.Optional;
 import java.util.UUID;
+import java.util.concurrent.CompletableFuture;
+import java.util.function.BiConsumer;
+import java.util.function.Consumer;
 import java.util.function.Supplier;
 import javax.swing.BorderFactory;
 import javax.swing.JButton;
+import javax.swing.JComboBox;
 import javax.swing.JLabel;
 import javax.swing.JPanel;
 import javax.swing.JScrollPane;
 import javax.swing.JTable;
+import javax.swing.ListSelectionModel;
 import javax.swing.table.DefaultTableModel;
 import tools.jackson.databind.JsonNode;
 
@@ -36,18 +52,51 @@ import tools.jackson.databind.JsonNode;
  */
 public final class ReportsWorkbenchPanel extends JPanel {
 
+    public enum ApprovalQueueTab {
+        ALL_UNPOSTED("All Unposted"),
+        PENDING_APPROVAL("Pending Approval (FOUR_EYES)"),
+        APPROVED_READY_TO_POST("Approved — Ready to Post"),
+        SINGLE_STEP_DRAFTS("Single-Step Drafts");
+
+        private final String label;
+
+        ApprovalQueueTab(String label) {
+            this.label = label;
+        }
+
+        @Override
+        public String toString() {
+            return label;
+        }
+    }
+
     private final BrandSwingTheme theme;
     private final DefaultTableModel tableModel;
+    private final JTable reportTable;
     private final JLabel activeReportRouteLabel;
     private final JLabel statusBannerLabel;
     private final JLabel summaryMetricsLabel;
     private final JButton primaryDomainActionButton;
+    private final JPanel approvalQueueToolbar;
+    private final JComboBox<ApprovalQueueTab> approvalQueueTabCombo;
+    private final JButton approveAndPostButton;
+    private final JButton approveOnlyButton;
+    private final JButton postApprovedButton;
+    private final JButton rejectVoucherButton;
     private final ContextEpochGuard epochGuard;
     private final Supplier<DesktopSessionCoordinator> coordinatorSupplier;
+
+    private final List<VoucherSummaryDto> approvalQueueAllVouchers = new ArrayList<>();
+    private final List<VoucherSummaryDto> approvalQueueVisibleVouchers = new ArrayList<>();
+    private final List<UUID> rowVoucherIds = new ArrayList<>();
 
     private String currentRoute = "REPORT:BALANCE_SHEET";
     private String editLogEntityType;
     private UUID editLogEntityId;
+    private Consumer<UUID> onOpenVoucherForAlter;
+    private BiConsumer<UUID, String> onOpenVoucherEditLog;
+    private BiConsumer<VoucherSummaryDto, Boolean> onRequestApprovalModal;
+    private Consumer<VoucherSummaryDto> onRequestRejectModal;
 
     public ReportsWorkbenchPanel(
         BrandSwingTheme theme,
@@ -78,11 +127,63 @@ public final class ReportsWorkbenchPanel extends JPanel {
         topBar.setBackground(BrandSwingTheme.WHITE);
         topBar.add(activeReportRouteLabel, BorderLayout.WEST);
         topBar.add(summaryMetricsLabel, BorderLayout.EAST);
-        add(topBar, BorderLayout.NORTH);
 
-        JTable table = new JTable(tableModel);
-        table.setFont(theme.amountFont(13));
-        add(new JScrollPane(table), BorderLayout.CENTER);
+        this.approvalQueueTabCombo = new JComboBox<>(ApprovalQueueTab.values());
+        this.approvalQueueTabCombo.setFont(theme.bodyFont(12));
+        this.approvalQueueTabCombo.addActionListener(e -> rebuildApprovalQueueTable());
+
+        this.approveAndPostButton = theme.createStyledActionButton("Approve & Post [Ctrl+A]", StateTokenRole.ACTION_PRIMARY);
+        this.approveAndPostButton.addActionListener(e -> triggerApprovalAction(true));
+
+        this.approveOnlyButton = theme.createStyledActionButton("Approve Only", StateTokenRole.ACTION_SECONDARY);
+        this.approveOnlyButton.addActionListener(e -> triggerApprovalAction(false));
+
+        this.postApprovedButton = theme.createStyledActionButton("Post [Alt+P]", StateTokenRole.ACTION_PRIMARY);
+        this.postApprovedButton.addActionListener(e -> triggerPostSelectedApprovalVoucher());
+
+        this.rejectVoucherButton = theme.createStyledActionButton("Reject [Alt+R]", StateTokenRole.ACTION_DANGER);
+        this.rejectVoucherButton.addActionListener(e -> triggerRejectSelectedApprovalVoucher());
+
+        this.approvalQueueToolbar = new JPanel(new FlowLayout(FlowLayout.LEFT, 6, 4));
+        this.approvalQueueToolbar.setBackground(BrandSwingTheme.PAPER);
+        this.approvalQueueToolbar.add(new JLabel("Queue Filter:"));
+        this.approvalQueueToolbar.add(approvalQueueTabCombo);
+        this.approvalQueueToolbar.add(approveAndPostButton);
+        this.approvalQueueToolbar.add(approveOnlyButton);
+        this.approvalQueueToolbar.add(postApprovedButton);
+        this.approvalQueueToolbar.add(rejectVoucherButton);
+        this.approvalQueueToolbar.setVisible(false);
+
+        JPanel northContainer = new JPanel(new BorderLayout(4, 4));
+        northContainer.setBackground(BrandSwingTheme.WHITE);
+        northContainer.add(topBar, BorderLayout.NORTH);
+        northContainer.add(approvalQueueToolbar, BorderLayout.SOUTH);
+        add(northContainer, BorderLayout.NORTH);
+
+        this.reportTable = new JTable(tableModel) {
+            @Override
+            public boolean isCellEditable(int row, int column) {
+                return false;
+            }
+        };
+        this.reportTable.setFont(theme.amountFont(13));
+        this.reportTable.setRowHeight(24);
+        this.reportTable.setSelectionMode(ListSelectionModel.SINGLE_SELECTION);
+        this.reportTable.getSelectionModel().addListSelectionListener(e -> {
+            if (!e.getValueIsAdjusting() && "EXCEPTION:APPROVAL_QUEUE".equals(currentRoute)) {
+                updateApprovalButtonsForSelection();
+            }
+        });
+        this.reportTable.addKeyListener(new KeyAdapter() {
+            @Override
+            public void keyPressed(KeyEvent e) {
+                if (e.getKeyCode() == KeyEvent.VK_ENTER && e.getModifiersEx() == 0) {
+                    e.consume();
+                    drillIntoSelectedRowVoucher();
+                }
+            }
+        });
+        add(new JScrollPane(reportTable), BorderLayout.CENTER);
 
         JPanel actions = new JPanel(new FlowLayout(FlowLayout.RIGHT, 8, 0));
         actions.setBackground(BrandSwingTheme.WHITE);
@@ -103,6 +204,392 @@ public final class ReportsWorkbenchPanel extends JPanel {
         actions.add(filtersBtn);
         actions.add(outputBtn);
         add(actions, BorderLayout.SOUTH);
+    }
+
+    public void setOnOpenVoucherForAlter(Consumer<UUID> handler) {
+        this.onOpenVoucherForAlter = handler;
+    }
+
+    public void setOnOpenVoucherEditLog(BiConsumer<UUID, String> handler) {
+        this.onOpenVoucherEditLog = handler;
+    }
+
+    public void setOnRequestApprovalModal(BiConsumer<VoucherSummaryDto, Boolean> handler) {
+        this.onRequestApprovalModal = handler;
+    }
+
+    public void setOnRequestRejectModal(Consumer<VoucherSummaryDto> handler) {
+        this.onRequestRejectModal = handler;
+    }
+
+    public JTable reportTable() {
+        return reportTable;
+    }
+
+    public JComboBox<ApprovalQueueTab> approvalQueueTabCombo() {
+        return approvalQueueTabCombo;
+    }
+
+    public JButton approveAndPostButton() {
+        return approveAndPostButton;
+    }
+
+    public JButton approveOnlyButton() {
+        return approveOnlyButton;
+    }
+
+    public JButton postApprovedButton() {
+        return postApprovedButton;
+    }
+
+    public JButton rejectVoucherButton() {
+        return rejectVoucherButton;
+    }
+
+    public Optional<VoucherSummaryDto> selectedApprovalVoucher() {
+        int row = reportTable.getSelectedRow();
+        if (row < 0 && !approvalQueueVisibleVouchers.isEmpty()) {
+            row = 0;
+        }
+        if (row >= 0 && row < approvalQueueVisibleVouchers.size()) {
+            return Optional.of(approvalQueueVisibleVouchers.get(row));
+        }
+        return Optional.empty();
+    }
+
+    public List<VoucherSummaryDto> visibleApprovalQueueVouchers() {
+        return List.copyOf(approvalQueueVisibleVouchers);
+    }
+
+    public boolean isSelfMaker(VoucherSummaryDto voucher) {
+        if (voucher == null) {
+            return false;
+        }
+        DesktopSessionCoordinator coordinator = coordinatorSupplier.get();
+        if (coordinator == null) {
+            return false;
+        }
+        String currentPrincipal = coordinator.authenticatedPrincipalId().orElse(null);
+        if (currentPrincipal == null || currentPrincipal.isBlank()) {
+            return false;
+        }
+        if (voucher.createdBy() != null && currentPrincipal.equalsIgnoreCase(voucher.createdBy().toString())) {
+            return true;
+        }
+        return voucher.createdByName() != null && currentPrincipal.equalsIgnoreCase(voucher.createdByName());
+    }
+
+    public boolean drillIntoSelectedRowVoucher() {
+        int row = reportTable.getSelectedRow();
+        if (row < 0 && tableModel.getRowCount() > 0) {
+            row = 0;
+        }
+        if ("EXCEPTION:APPROVAL_QUEUE".equals(currentRoute)) {
+            Optional<VoucherSummaryDto> sel = selectedApprovalVoucher();
+            if (sel.isPresent() && sel.get().id() != null && onOpenVoucherForAlter != null) {
+                onOpenVoucherForAlter.accept(sel.get().id());
+                return true;
+            }
+            return false;
+        }
+        if (row >= 0 && row < rowVoucherIds.size()) {
+            UUID vid = rowVoucherIds.get(row);
+            if (vid != null && onOpenVoucherForAlter != null) {
+                onOpenVoucherForAlter.accept(vid);
+                return true;
+            }
+        }
+        return false;
+    }
+
+    public boolean openEditLogForHighlightedRow() {
+        if ("EXCEPTION:APPROVAL_QUEUE".equals(currentRoute)) {
+            Optional<VoucherSummaryDto> sel = selectedApprovalVoucher();
+            if (sel.isPresent() && sel.get().id() != null && onOpenVoucherEditLog != null) {
+                onOpenVoucherEditLog.accept(sel.get().id(), sel.get().voucherNumber());
+                return true;
+            }
+            return false;
+        }
+        int row = reportTable.getSelectedRow();
+        if (row < 0 && tableModel.getRowCount() > 0) {
+            row = 0;
+        }
+        if (row >= 0 && row < rowVoucherIds.size() && rowVoucherIds.get(row) != null && onOpenVoucherEditLog != null) {
+            String ref = tableModel.getColumnCount() > 1 ? String.valueOf(tableModel.getValueAt(row, 1)) : "";
+            onOpenVoucherEditLog.accept(rowVoucherIds.get(row), ref);
+            return true;
+        }
+        return false;
+    }
+
+    public void setApprovalQueueTab(ApprovalQueueTab tab) {
+        if (tab != null) {
+            approvalQueueTabCombo.setSelectedItem(tab);
+            rebuildApprovalQueueTable();
+        }
+    }
+
+    public void populateApprovalQueueVouchers(List<VoucherSummaryDto> vouchers) {
+        approvalQueueAllVouchers.clear();
+        if (vouchers != null) {
+            Map<UUID, VoucherSummaryDto> dedup = new LinkedHashMap<>();
+            for (VoucherSummaryDto v : vouchers) {
+                if (v.id() != null) {
+                    dedup.put(v.id(), v);
+                }
+            }
+            approvalQueueAllVouchers.addAll(dedup.values());
+            approvalQueueAllVouchers.sort(DayBookPanel.CANONICAL_DAY_BOOK_COMPARATOR);
+        }
+        rebuildApprovalQueueTable();
+    }
+
+    private void rebuildApprovalQueueTable() {
+        approvalQueueVisibleVouchers.clear();
+        rowVoucherIds.clear();
+        tableModel.setColumnIdentifiers(columnHeadersForRoute("EXCEPTION:APPROVAL_QUEUE"));
+        tableModel.setRowCount(0);
+
+        ApprovalQueueTab activeTab = (ApprovalQueueTab) approvalQueueTabCombo.getSelectedItem();
+        if (activeTab == null) {
+            activeTab = ApprovalQueueTab.ALL_UNPOSTED;
+        }
+
+        for (VoucherSummaryDto v : approvalQueueAllVouchers) {
+            String st = v.status() == null ? "" : v.status().toUpperCase(Locale.ROOT);
+            String policy = v.approvalPolicy() == null ? "SINGLE_STEP" : v.approvalPolicy().toUpperCase(Locale.ROOT);
+            boolean include = switch (activeTab) {
+                case ALL_UNPOSTED -> "DRAFT".equals(st) || "APPROVED".equals(st);
+                case PENDING_APPROVAL -> "DRAFT".equals(st) && "FOUR_EYES".equals(policy);
+                case APPROVED_READY_TO_POST -> "APPROVED".equals(st);
+                case SINGLE_STEP_DRAFTS -> "DRAFT".equals(st) && !"FOUR_EYES".equals(policy);
+            };
+            if (!include) {
+                continue;
+            }
+            approvalQueueVisibleVouchers.add(v);
+            rowVoucherIds.add(v.id());
+            boolean selfMaker = "FOUR_EYES".equals(policy) && "DRAFT".equals(st) && isSelfMaker(v);
+            String makerText = v.createdByName() != null && !v.createdByName().isBlank()
+                ? v.createdByName()
+                : (v.createdBy() != null ? v.createdBy().toString() : "Unknown");
+            String statusText = st + " | " + policy + (selfMaker ? " (Maker = You — Blocked)" : "");
+            String particulars = v.primaryParticulars() != null && !v.primaryParticulars().isBlank()
+                ? v.primaryParticulars()
+                : (v.narration() != null ? v.narration() : v.voucherTypeName());
+            BigDecimal amount = v.totalDebit() != null && v.totalDebit().signum() > 0 ? v.totalDebit() : v.totalCredit();
+
+            tableModel.addRow(new Object[]{
+                v.voucherDate() != null ? v.voucherDate().toString() : "",
+                (v.voucherTypeName() != null ? v.voucherTypeName() : "") + " #"
+                    + (v.voucherNumber() != null ? v.voucherNumber() : ""),
+                particulars,
+                makerText,
+                statusText,
+                safeAmountText(amount)
+            });
+        }
+        if (tableModel.getRowCount() > 0) {
+            reportTable.setRowSelectionInterval(0, 0);
+        }
+        summaryMetricsLabel.setText(
+            "Approval Queue (" + activeTab + ") | " + approvalQueueVisibleVouchers.size() + " voucher(s)"
+        );
+        updateApprovalButtonsForSelection();
+    }
+
+    private void updateApprovalButtonsForSelection() {
+        Optional<VoucherSummaryDto> selOpt = selectedApprovalVoucher();
+        if (selOpt.isEmpty()) {
+            approveAndPostButton.setEnabled(false);
+            approveOnlyButton.setEnabled(false);
+            postApprovedButton.setEnabled(false);
+            rejectVoucherButton.setEnabled(false);
+            return;
+        }
+        VoucherSummaryDto v = selOpt.get();
+        String st = v.status() == null ? "" : v.status().toUpperCase(Locale.ROOT);
+        String policy = v.approvalPolicy() == null ? "SINGLE_STEP" : v.approvalPolicy().toUpperCase(Locale.ROOT);
+        boolean selfMaker = isSelfMaker(v);
+        boolean canApproveOrReject = "DRAFT".equals(st) && "FOUR_EYES".equals(policy) && !selfMaker;
+        boolean canPost = "APPROVED".equals(st) || ("DRAFT".equals(st) && !"FOUR_EYES".equals(policy));
+        approveAndPostButton.setEnabled(canApproveOrReject);
+        approveOnlyButton.setEnabled(canApproveOrReject);
+        rejectVoucherButton.setEnabled(canApproveOrReject);
+        postApprovedButton.setEnabled(canPost);
+    }
+
+    public void triggerApprovalAction(boolean postImmediately) {
+        Optional<VoucherSummaryDto> selOpt = selectedApprovalVoucher();
+        if (selOpt.isEmpty()) {
+            statusBannerLabel.setText("Approval Queue: select a voucher row first.");
+            return;
+        }
+        VoucherSummaryDto v = selOpt.get();
+        if ("FOUR_EYES".equalsIgnoreCase(v.approvalPolicy()) && isSelfMaker(v)) {
+            statusBannerLabel.setText("SoD Blocked: Maker cannot approve own FOUR_EYES voucher.");
+            return;
+        }
+        if (onRequestApprovalModal != null) {
+            onRequestApprovalModal.accept(v, postImmediately);
+            return;
+        }
+        executeApproveVoucherDirect(v, postImmediately, "Approved from Swing Approval Queue");
+    }
+
+    public void executeApproveVoucherDirect(VoucherSummaryDto voucher, boolean postImmediately, String remarks) {
+        DesktopSessionCoordinator coordinator = coordinatorSupplier.get();
+        UUID companyId = epochGuard.activeCompanyId();
+        if (coordinator == null || companyId == null || voucher == null || voucher.id() == null) {
+            return;
+        }
+        if ("FOUR_EYES".equalsIgnoreCase(voucher.approvalPolicy()) && isSelfMaker(voucher)) {
+            statusBannerLabel.setText("SoD Blocked: Maker cannot approve own FOUR_EYES voucher.");
+            return;
+        }
+        ContextEpochGuard.EpochSnapshot snap = epochGuard.captureSnapshot();
+        String ifMatch = "\"v" + Math.max(1L, voucher.versionNo()) + "\"";
+        DesktopApiClient.deliverOnEdtIfCurrent(
+            epochGuard,
+            snap,
+            coordinator.apiClient().approveVoucher(
+                companyId,
+                voucher.id(),
+                new ApproveVoucherCommand(postImmediately, remarks),
+                ifMatch,
+                UUID.randomUUID()
+            ),
+            resp -> {
+                statusBannerLabel.setText(
+                    "Voucher " + voucher.voucherNumber() + " -> " + resp.body().status()
+                );
+                loadApprovalQueueFromServer();
+            },
+            err -> statusBannerLabel.setText("Queue approval error: " + err.getMessage()),
+            null
+        );
+    }
+
+    public void triggerPostSelectedApprovalVoucher() {
+        Optional<VoucherSummaryDto> selOpt = selectedApprovalVoucher();
+        if (selOpt.isEmpty()) {
+            statusBannerLabel.setText("Approval Queue: select an APPROVED or SINGLE_STEP DRAFT voucher to post.");
+            return;
+        }
+        VoucherSummaryDto v = selOpt.get();
+        if ("DRAFT".equalsIgnoreCase(v.status()) && "FOUR_EYES".equalsIgnoreCase(v.approvalPolicy())) {
+            statusBannerLabel.setText("FOUR_EYES voucher requires Checker approval before posting.");
+            return;
+        }
+        DesktopSessionCoordinator coordinator = coordinatorSupplier.get();
+        UUID companyId = epochGuard.activeCompanyId();
+        if (coordinator == null || companyId == null || v.id() == null) {
+            return;
+        }
+        ContextEpochGuard.EpochSnapshot snap = epochGuard.captureSnapshot();
+        String ifMatch = "\"v" + Math.max(1L, v.versionNo()) + "\"";
+        DesktopApiClient.deliverOnEdtIfCurrent(
+            epochGuard,
+            snap,
+            coordinator.apiClient().postVoucher(companyId, v.id(), ifMatch, UUID.randomUUID()),
+            resp -> {
+                statusBannerLabel.setText("Posted voucher " + v.voucherNumber() + " (" + resp.body().status() + ")");
+                loadApprovalQueueFromServer();
+            },
+            err -> statusBannerLabel.setText("Queue post error: " + err.getMessage()),
+            null
+        );
+    }
+
+    public void triggerRejectSelectedApprovalVoucher() {
+        Optional<VoucherSummaryDto> selOpt = selectedApprovalVoucher();
+        if (selOpt.isEmpty()) {
+            statusBannerLabel.setText("Approval Queue: select a voucher row to reject.");
+            return;
+        }
+        VoucherSummaryDto v = selOpt.get();
+        if ("FOUR_EYES".equalsIgnoreCase(v.approvalPolicy()) && isSelfMaker(v)) {
+            statusBannerLabel.setText("SoD Blocked: Maker cannot reject own FOUR_EYES voucher.");
+            return;
+        }
+        if (onRequestRejectModal != null) {
+            onRequestRejectModal.accept(v);
+            return;
+        }
+        executeRejectVoucherDirect(v, "Rejected by checker");
+    }
+
+    public void executeRejectVoucherDirect(VoucherSummaryDto voucher, String reason) {
+        if (reason == null || reason.isBlank()) {
+            statusBannerLabel.setText("Rejection reason is mandatory.");
+            return;
+        }
+        DesktopSessionCoordinator coordinator = coordinatorSupplier.get();
+        UUID companyId = epochGuard.activeCompanyId();
+        if (coordinator == null || companyId == null || voucher == null || voucher.id() == null) {
+            return;
+        }
+        if ("FOUR_EYES".equalsIgnoreCase(voucher.approvalPolicy()) && isSelfMaker(voucher)) {
+            statusBannerLabel.setText("SoD Blocked: Maker cannot reject own FOUR_EYES voucher.");
+            return;
+        }
+        ContextEpochGuard.EpochSnapshot snap = epochGuard.captureSnapshot();
+        String ifMatch = "\"v" + Math.max(1L, voucher.versionNo()) + "\"";
+        DesktopApiClient.deliverOnEdtIfCurrent(
+            epochGuard,
+            snap,
+            coordinator.apiClient().rejectVoucher(
+                companyId,
+                voucher.id(),
+                new RejectVoucherCommand(reason.trim()),
+                ifMatch,
+                UUID.randomUUID()
+            ),
+            resp -> {
+                statusBannerLabel.setText("Rejected voucher " + voucher.voucherNumber() + " (" + resp.body().status() + ")");
+                loadApprovalQueueFromServer();
+            },
+            err -> statusBannerLabel.setText("Queue reject error: " + err.getMessage()),
+            null
+        );
+    }
+
+    public void loadApprovalQueueFromServer() {
+        DesktopSessionCoordinator coordinator = coordinatorSupplier.get();
+        UUID companyId = epochGuard.activeCompanyId();
+        if (coordinator == null || companyId == null) {
+            return;
+        }
+        ContextEpochGuard.EpochSnapshot snap = epochGuard.captureSnapshot();
+        DesktopApiClient api = coordinator.apiClient();
+        CompletableFuture<CursorPageDto<VoucherSummaryDto>> draftsFuture = api.listVouchers(
+            companyId, null, null, null, null, null, "DRAFT", Boolean.TRUE, Boolean.FALSE, Boolean.TRUE, null, 200
+        );
+        CompletableFuture<CursorPageDto<VoucherSummaryDto>> approvedFuture = api.listVouchers(
+            companyId, null, null, null, null, null, "APPROVED", Boolean.TRUE, Boolean.FALSE, Boolean.TRUE, null, 200
+        );
+        CompletableFuture<List<VoucherSummaryDto>> combined = draftsFuture.thenCombine(
+            approvedFuture,
+            (drafts, approved) -> {
+                List<VoucherSummaryDto> merged = new ArrayList<>();
+                if (drafts != null && drafts.items() != null) {
+                    merged.addAll(drafts.items());
+                }
+                if (approved != null && approved.items() != null) {
+                    merged.addAll(approved.items());
+                }
+                return merged;
+            }
+        );
+        DesktopApiClient.deliverOnEdtIfCurrent(
+            epochGuard,
+            snap,
+            combined,
+            this::populateApprovalQueueVouchers,
+            err -> statusBannerLabel.setText("Failed loading Approval Queue: " + err.getMessage()),
+            null
+        );
     }
 
     public String currentRoute() {
@@ -322,7 +809,16 @@ public final class ReportsWorkbenchPanel extends JPanel {
         this.activeReportRouteLabel.setText("Report: " + route);
         this.tableModel.setColumnIdentifiers(columnHeadersForRoute(route));
         this.primaryDomainActionButton.setText(domainActionButtonLabel(route));
-        seedOfflineDefaultsForRoute(route);
+        this.approvalQueueToolbar.setVisible("EXCEPTION:APPROVAL_QUEUE".equals(route));
+        this.rowVoucherIds.clear();
+        if ("EXCEPTION:APPROVAL_QUEUE".equals(route)) {
+            this.approvalQueueAllVouchers.clear();
+            this.approvalQueueVisibleVouchers.clear();
+            this.tableModel.setRowCount(0);
+            updateApprovalButtonsForSelection();
+        } else {
+            seedOfflineDefaultsForRoute(route);
+        }
         loadRouteFromServerIfConnected(route, reloadTrialBalanceCallback);
     }
 
@@ -430,23 +926,7 @@ public final class ReportsWorkbenchPanel extends JPanel {
                 null
             );
         } else if ("EXCEPTION:APPROVAL_QUEUE".equals(currentRoute)) {
-            UUID vchId = coordinator.activeVoucherId()
-                .orElse(UUID.fromString("fb3a3957-f63e-4cd7-9b12-64eb27b7e1b5"));
-            String ifMatch = coordinator.activeVoucherEtag().orElse("\"1\"");
-            DesktopApiClient.deliverOnEdtIfCurrent(
-                epochGuard,
-                snap,
-                api.approveVoucher(
-                    companyId,
-                    vchId,
-                    new com.raster.moneycraft.desktop.client.dto.ApproveVoucherCommand(Boolean.FALSE, "Approved from Swing Queue"),
-                    ifMatch,
-                    intentionId
-                ),
-                resp -> statusBannerLabel.setText("Approved Four-Eyes voucher in queue"),
-                err -> statusBannerLabel.setText("Queue approval error: " + err.getMessage()),
-                null
-            );
+            triggerApprovalAction(true);
         } else if ("AUDIT:GOV_INTEGRATIONS".equals(currentRoute)) {
             DesktopApiClient.deliverOnEdtIfCurrent(
                 epochGuard,
@@ -652,6 +1132,8 @@ public final class ReportsWorkbenchPanel extends JPanel {
                 err -> statusBannerLabel.setText("Failed loading Account Book: " + err.getMessage()),
                 null
             );
+        } else if ("EXCEPTION:APPROVAL_QUEUE".equals(route)) {
+            loadApprovalQueueFromServer();
         } else if (route.startsWith("EXCEPTION:")) {
             String excType = route.substring("EXCEPTION:".length());
             DesktopApiClient.deliverOnEdtIfCurrent(
@@ -902,13 +1384,58 @@ public final class ReportsWorkbenchPanel extends JPanel {
         }
         tableModel.setColumnIdentifiers(columnHeadersForRoute("BOOK:" + book.bookType()));
         tableModel.setRowCount(0);
-        tableModel.addRow(new Object[]{
-            book.title(), book.bookType(), book.fromDate() + " .. " + book.toDate(),
-            safeAmountText(book.totalDebit()), safeAmountText(book.totalCredit()),
-            safeAmountText(book.closingDebit())
-        });
+        rowVoucherIds.clear();
+
+        if (!book.voucherRows().isEmpty()) {
+            for (Map<String, Object> row : book.voucherRows()) {
+                rowVoucherIds.add(parseOptionalUuid(row.get("voucherId")));
+                String particulars = strVal(row.get("particulars"), strVal(row.get("partyLedgerName"), book.title()));
+                String vchRef = strVal(row.get("voucherTypeName"), book.bookType())
+                    + " #" + strVal(row.get("voucherNumber"), "");
+                String dateStr = strVal(row.get("voucherDate"), "");
+                String dr = strVal(row.get("debitAmount"), "0.00");
+                String cr = strVal(row.get("creditAmount"), "0.00");
+                String closing = strVal(row.get("runningBalance"), "0.00")
+                    + (row.get("runningSide") != null ? " " + row.get("runningSide") : "");
+                tableModel.addRow(new Object[]{particulars, vchRef, dateStr, dr, cr, closing.trim()});
+            }
+        } else if (!book.monthlySummary().isEmpty()) {
+            for (Map<String, Object> row : book.monthlySummary()) {
+                rowVoucherIds.add(null);
+                String month = strVal(row.get("monthLabel"), strVal(row.get("monthKey"), "Month"));
+                String count = strVal(row.get("voucherCount"), "0") + " vouchers";
+                String period = strVal(row.get("fromDate"), "") + " .. " + strVal(row.get("toDate"), "");
+                String dr = strVal(row.get("debitTotal"), "0.00");
+                String cr = strVal(row.get("creditTotal"), "0.00");
+                String closing = strVal(row.get("closingBalance"), "0.00")
+                    + (row.get("closingSide") != null ? " " + row.get("closingSide") : "");
+                tableModel.addRow(new Object[]{month, count, period, dr, cr, closing.trim()});
+            }
+        } else if (!book.summaryRows().isEmpty()) {
+            for (Map<String, Object> row : book.summaryRows()) {
+                rowVoucherIds.add(null);
+                tableModel.addRow(new Object[]{
+                    strVal(row.get("name"), book.title()),
+                    strVal(row.get("parentGroupName"), strVal(row.get("rowType"), book.bookType())),
+                    book.fromDate() + " .. " + book.toDate(),
+                    strVal(row.get("periodDebit"), "0.00"),
+                    strVal(row.get("periodCredit"), "0.00"),
+                    strVal(row.get("closingDebit"), strVal(row.get("closingCredit"), "0.00"))
+                });
+            }
+        } else {
+            rowVoucherIds.add(null);
+            tableModel.addRow(new Object[]{
+                book.title(), book.bookType(), book.fromDate() + " .. " + book.toDate(),
+                safeAmountText(book.totalDebit()), safeAmountText(book.totalCredit()),
+                safeAmountText(book.closingDebit())
+            });
+        }
+        if (tableModel.getRowCount() > 0) {
+            reportTable.setRowSelectionInterval(0, 0);
+        }
         summaryMetricsLabel.setText(
-            book.title() + " | Dr: \u20B9 " + safeAmountText(book.totalDebit())
+            book.title() + " (" + tableModel.getRowCount() + " rows) | Dr: \u20B9 " + safeAmountText(book.totalDebit())
                 + " | Cr: \u20B9 " + safeAmountText(book.totalCredit())
         );
     }
@@ -924,11 +1451,55 @@ public final class ReportsWorkbenchPanel extends JPanel {
         String effectiveRoute = route != null ? route : "EXCEPTION:" + exc.type();
         tableModel.setColumnIdentifiers(columnHeadersForRoute(effectiveRoute));
         tableModel.setRowCount(0);
-        tableModel.addRow(new Object[]{
-            exc.title(), exc.type(), exc.fromDate() + " .. " + exc.toDate(),
-            safeAmountText(exc.totalDebit()), safeAmountText(exc.totalCredit()),
-            safeAmountText(exc.totalAmount())
-        });
+        rowVoucherIds.clear();
+
+        if (!exc.rows().isEmpty()) {
+            for (Map<String, Object> row : exc.rows()) {
+                String entityType = strVal(row.get("entityType"), "");
+                UUID entityId = parseOptionalUuid(row.get("entityId"));
+                rowVoucherIds.add("VOUCHER".equalsIgnoreCase(entityType) ? entityId : null);
+                String item = strVal(row.get("particulars"), strVal(row.get("groupOrCategory"), exc.title()));
+                String ref = strVal(row.get("referenceNumber"), strVal(row.get("voucherTypeName"), exc.type()));
+                String dateStr = strVal(row.get("date"), strVal(row.get("dueDate"), ""));
+                String dr = strVal(row.get("debitAmount"), strVal(row.get("quantity"), "0.00"));
+                String cr = strVal(row.get("creditAmount"), "0.00");
+                String bal = strVal(row.get("balanceOrAmount"), "0.00")
+                    + (row.get("status") != null ? " (" + row.get("status") + ")" : "");
+                tableModel.addRow(new Object[]{item, ref, dateStr, dr, cr, bal.trim()});
+            }
+        } else {
+            rowVoucherIds.add(null);
+            tableModel.addRow(new Object[]{
+                exc.title(), exc.type(), exc.fromDate() + " .. " + exc.toDate(),
+                safeAmountText(exc.totalDebit()), safeAmountText(exc.totalCredit()),
+                safeAmountText(exc.totalAmount())
+            });
+        }
+        if (tableModel.getRowCount() > 0) {
+            reportTable.setRowSelectionInterval(0, 0);
+        }
+        summaryMetricsLabel.setText(
+            exc.title() + " | " + exc.rows().size() + " exception(s) | Total: \u20B9 " + safeAmountText(exc.totalAmount())
+        );
+    }
+
+    private static String strVal(Object val, String fallback) {
+        if (val == null) {
+            return fallback == null ? "" : fallback;
+        }
+        String s = String.valueOf(val).trim();
+        return s.isEmpty() ? (fallback == null ? "" : fallback) : s;
+    }
+
+    private static UUID parseOptionalUuid(Object val) {
+        if (val == null) {
+            return null;
+        }
+        try {
+            return UUID.fromString(String.valueOf(val).trim());
+        } catch (IllegalArgumentException ex) {
+            return null;
+        }
     }
 
     public void populateStatistics(AccountBookReportDto.StatisticsReportDto stats) {

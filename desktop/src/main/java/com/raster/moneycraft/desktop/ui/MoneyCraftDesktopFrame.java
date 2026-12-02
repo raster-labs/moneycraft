@@ -11,16 +11,22 @@ import com.raster.moneycraft.desktop.client.VersionedResponse;
 import com.raster.moneycraft.desktop.client.dto.AccountBookReportDto;
 import com.raster.moneycraft.desktop.client.dto.ApproveVoucherCommand;
 import com.raster.moneycraft.desktop.client.dto.BalanceSheetReportDto;
+import com.raster.moneycraft.desktop.client.dto.BankAllocationDto;
+import com.raster.moneycraft.desktop.client.dto.BatchAllocationDto;
+import com.raster.moneycraft.desktop.client.dto.BillAllocationDto;
 import com.raster.moneycraft.desktop.client.dto.CoaTreeDto;
 import com.raster.moneycraft.desktop.client.dto.CompanyDto;
 import com.raster.moneycraft.desktop.client.dto.CompanyF12ConfigDto;
+import com.raster.moneycraft.desktop.client.dto.CostAllocationDto;
 import com.raster.moneycraft.desktop.client.dto.CreateCompanyCommand;
+import com.raster.moneycraft.desktop.client.dto.GstComputePreviewDto;
 import com.raster.moneycraft.desktop.client.dto.LedgerDto;
+import com.raster.moneycraft.desktop.client.dto.MasterDtos;
 import com.raster.moneycraft.desktop.client.dto.ProfitAndLossReportDto;
 import com.raster.moneycraft.desktop.client.dto.TrialBalanceRowDto;
+import com.raster.moneycraft.desktop.client.dto.UnusedVoucherNumberDto;
 import com.raster.moneycraft.desktop.client.dto.UpsertVoucherCommand;
 import com.raster.moneycraft.desktop.client.dto.VoucherDto;
-import com.raster.moneycraft.desktop.client.dto.VoucherLineCommand;
 import com.raster.moneycraft.desktop.client.dto.VoucherSummaryDto;
 import com.raster.moneycraft.desktop.device.CompletionEvidenceSource;
 import com.raster.moneycraft.desktop.device.DeviceAuthorityContext;
@@ -72,7 +78,6 @@ import java.util.ArrayDeque;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.Deque;
-import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
 import java.util.List;
@@ -165,10 +170,6 @@ public final class MoneyCraftDesktopFrame {
         "Job Work In Order", "Job Work Out Order", "Payroll", "Attendance"
     );
 
-    private static final String[] VOUCHER_MODES = {
-        "ITEM_INVOICE", "ACCOUNTING_INVOICE", "AS_VOUCHER"
-    };
-
     private final BrandSwingTheme theme;
     private final DesktopCommandRegistry commandRegistry;
     private final PrintAttemptLedger printAttemptLedger;
@@ -194,8 +195,8 @@ public final class MoneyCraftDesktopFrame {
     private final JPanel companySelectorPanel;
     private final JPanel companyCreatePanel;
     private final MastersWorkbenchPanel mastersPanel;
-    private final JPanel voucherEntryPanel;
-    private final JPanel dayBookPanel;
+    private final VoucherEntryPanel voucherEntryPanel;
+    private final DayBookPanel dayBookPanel;
     private final JPanel trialBalancePanel;
     private final ReportsWorkbenchPanel reportsExplorerPanel;
     private final JPanel preferencesPanel;
@@ -330,8 +331,6 @@ public final class MoneyCraftDesktopFrame {
     private final JLabel scaleWeightStatusLabel;
 
     private final DefaultTableModel dayBookTableModel;
-    private final Deque<Object[]> hiddenReportOrDayBookRows = new ArrayDeque<>();
-    private final Set<Integer> selectedDayBookRowIndices = new HashSet<>();
 
     private final DefaultTableModel trialBalanceTableModel;
     private final JLabel trialBalanceEmptyStateLabel;
@@ -354,29 +353,35 @@ public final class MoneyCraftDesktopFrame {
     private SecondaryMasterModalPanel activeSecondaryMasterPanel;
     private EditLogRedlinePanel activeEditLogRedlinePanel;
     private StrictMasterComboBox.SpellingErrorEvent activeSpellingErrorEvent;
+    private VoucherEntryPanel.OtherVouchersPickerWidget activeOtherVouchersPickerWidget;
+    private BillWiseAllocationDialog activeBillWiseDialog;
+    private GodownBatchAllocationDialog activeGodownBatchDialog;
+    private CostCentreAllocationDialog activeCostCentreDialog;
+    private BankAllocationDialog activeBankAllocationDialog;
+    private GstComputePreviewDto lastGstPreviewDto;
+    private JButton lastInitialFocusedModalButton;
+    private JTextField activeReasonInputField;
+    private JCheckBox activePostImmediatelyCheckBox;
 
     private DesktopSessionCoordinator sessionCoordinator;
+    private UUID loadedVoucherMastersCompanyId;
     private URI configuredBackendHostOrigin = URI.create("https://localhost:8443");
     private Path workstationConfigFile;
     private Function<URI, DesktopSessionCoordinator> sessionCoordinatorFactory;
     private String activeViewName = VIEW_GATEWAY;
     private String activeMasterRoute = "MASTER:LEDGER";
     private String activeVoucherType = "Journal";
-    private int voucherModeIndex;
-    private boolean optionalVoucherFlag;
-    private boolean postDatedVoucherFlag;
     private boolean voucherDraftDirty;
     private boolean reportDetailedMode;
     private boolean trialBalanceLedgerWiseMode;
     private int comparativeColumnCount = 1;
     private String lastOpenedTopMenu;
-    private String lastCommittedNarration = "Previous voucher narration";
+    private String lastCommittedNarration = "";
     private String lastCalculatorResult = "0.00";
     private String lastDiagnosticMessage = "Diagnostic trace ready (zero secrets exposed)";
     private LocalDate activeContextDate = LocalDate.of(2026, 4, 15);
     private LocalDate activeReportFromDate = LocalDate.of(2026, 4, 1);
     private LocalDate activeReportToDate = LocalDate.of(2027, 3, 31);
-    private int currentVoucherBrowseIndex = 1;
     private boolean f11GstEnabled = true;
     private boolean f11InventoryIntegrated = true;
     private boolean f11BillWiseEnabled = true;
@@ -546,7 +551,6 @@ public final class MoneyCraftDesktopFrame {
             new String[]{"Date", "Particulars", "Vch Type", "Vch No", "Debit", "Credit", "Status"},
             0
         );
-        seedSampleDayBookRows();
 
         this.trialBalanceTableModel = new DefaultTableModel(
             new String[]{"Account", "Opening Dr", "Opening Cr", "Closing Dr", "Closing Cr"},
@@ -704,8 +708,48 @@ public final class MoneyCraftDesktopFrame {
         return companySelectorPanel;
     }
 
-    public JPanel voucherEntryPanel() {
+    public VoucherEntryPanel voucherEntryPanel() {
         return voucherEntryPanel;
+    }
+
+    public DayBookPanel dayBookPanel() {
+        return dayBookPanel;
+    }
+
+    public VoucherEntryPanel.OtherVouchersPickerWidget activeOtherVouchersPickerWidget() {
+        return activeOtherVouchersPickerWidget;
+    }
+
+    public BillWiseAllocationDialog activeBillWiseDialog() {
+        return activeBillWiseDialog;
+    }
+
+    public GodownBatchAllocationDialog activeGodownBatchDialog() {
+        return activeGodownBatchDialog;
+    }
+
+    public CostCentreAllocationDialog activeCostCentreDialog() {
+        return activeCostCentreDialog;
+    }
+
+    public BankAllocationDialog activeBankAllocationDialog() {
+        return activeBankAllocationDialog;
+    }
+
+    public GstComputePreviewDto lastGstPreviewDto() {
+        return lastGstPreviewDto;
+    }
+
+    public JButton lastInitialFocusedModalButton() {
+        return lastInitialFocusedModalButton;
+    }
+
+    public JTextField activeReasonInputField() {
+        return activeReasonInputField;
+    }
+
+    public JCheckBox activePostImmediatelyCheckBox() {
+        return activePostImmediatelyCheckBox;
     }
 
     public JPanel trialBalancePanel() {
@@ -778,19 +822,19 @@ public final class MoneyCraftDesktopFrame {
     }
 
     public String activeVoucherType() {
-        return activeVoucherType;
+        return voucherEntryPanel != null ? voucherEntryPanel.activeVoucherTypeName() : activeVoucherType;
     }
 
     public String activeVoucherMode() {
-        return VOUCHER_MODES[voucherModeIndex];
+        return voucherEntryPanel != null ? voucherEntryPanel.activeMode() : VoucherEntryPanel.MODE_ITEM_INVOICE;
     }
 
     public boolean isOptionalVoucherFlag() {
-        return optionalVoucherFlag;
+        return voucherEntryPanel != null && voucherEntryPanel.isOptionalFlag();
     }
 
     public boolean isPostDatedVoucherFlag() {
-        return postDatedVoucherFlag;
+        return voucherEntryPanel != null && voucherEntryPanel.isPostDatedFlag();
     }
 
     public boolean isVoucherDraftDirty() {
@@ -826,7 +870,7 @@ public final class MoneyCraftDesktopFrame {
     }
 
     public Set<Integer> selectedDayBookRowIndices() {
-        return Set.copyOf(selectedDayBookRowIndices);
+        return dayBookPanel != null ? dayBookPanel.selectedRowIndices() : Set.of();
     }
 
     public boolean isF11GstEnabled() {
@@ -847,9 +891,14 @@ public final class MoneyCraftDesktopFrame {
 
     public void attachSessionCoordinator(DesktopSessionCoordinator coordinator) {
         this.sessionCoordinator = coordinator;
+        invalidateVoucherMastersCache();
         if (coordinator != null && coordinator.apiClient() != null) {
             syncBackendApiFieldsFromOrigin(coordinator.apiClient().config().baseApiUri());
         }
+    }
+
+    public void invalidateVoucherMastersCache() {
+        this.loadedVoucherMastersCompanyId = null;
     }
 
     public URI configuredBackendHostOrigin() {
@@ -1083,6 +1132,7 @@ public final class MoneyCraftDesktopFrame {
 
     public void handleWindowReopen() {
         if (sessionCoordinator != null && !sessionCoordinator.onWindowReopened()) {
+            invalidateVoucherMastersCache();
             statusBannerLabel.setText("Session expired (OS vault locked — interactive browser sign-in required)");
             showView(VIEW_COMPANY_SELECTOR);
             if (nativeWindow != null) {
@@ -1232,6 +1282,7 @@ public final class MoneyCraftDesktopFrame {
     }
 
     private void performShutActiveCompany() {
+        invalidateVoucherMastersCache();
         UUID currentId = epochGuard.activeCompanyId();
         if (currentId != null) {
             openCompanyIds.remove(currentId);
@@ -1478,6 +1529,7 @@ public final class MoneyCraftDesktopFrame {
     }
 
     private long applyConfirmedCreatedCompany(CompanyDto created, String etag) {
+        invalidateVoucherMastersCache();
         upsertLoadedCompany(created);
         openCompanyIds.add(created.id());
         if (sessionCoordinator != null) {
@@ -1497,6 +1549,7 @@ public final class MoneyCraftDesktopFrame {
         this.companyFormAlterMode = false;
         upsertLoadedCompany(altered);
         if (sessionCoordinator != null && altered.id() != null && altered.id().equals(epochGuard.activeCompanyId())) {
+            invalidateVoucherMastersCache();
             sessionCoordinator.selectCompany(altered, etag != null ? etag : "\"v" + altered.versionNo() + "\"");
         }
         hydrateF11ControlsFromCompany(altered);
@@ -2483,53 +2536,73 @@ public final class MoneyCraftDesktopFrame {
             commandRegistry.markMutationCompleted(mutationCommandId);
             return;
         }
-        BigDecimal amount = flushAndValidateVoucherAmounts();
-        if (sessionCoordinator != null
-            && epochGuard.activeCompanyId() != null
-            && sessionCoordinator.activeVoucherId().isPresent()) {
+        String action = "voucher.accept".equals(mutationCommandId) || "journal.post".equals(mutationCommandId)
+            ? "POST"
+            : "SAVE_DRAFT";
+        if (!voucherDebitField.getText().isBlank() || !voucherCreditField.getText().isBlank()) {
+            BigDecimal dr = parseFormattedDecimal(voucherDebitField.getText());
+            BigDecimal cr = parseFormattedDecimal(voucherCreditField.getText());
+            voucherDebitField.setText(dr.toPlainString());
+            voucherCreditField.setText(cr.toPlainString());
+        }
+        if (!voucherNarrationField.getText().isBlank()) {
+            lastCommittedNarration = voucherNarrationField.getText().trim();
+        }
+        if (sessionCoordinator != null && epochGuard.activeCompanyId() != null) {
             UUID companyId = epochGuard.activeCompanyId();
-            UUID voucherId = sessionCoordinator.activeVoucherId().get();
-            String ifMatch = sessionCoordinator.activeVoucherEtag().orElse("\"1\"");
+            UUID existingVoucherId = voucherEntryPanel.loadedVoucherId() != null
+                ? voucherEntryPanel.loadedVoucherId()
+                : sessionCoordinator.activeVoucherId().orElse(null);
+            UpsertVoucherCommand cmd;
+            try {
+                cmd = voucherEntryPanel.buildUpsertVoucherCommand(
+                    action, sessionCoordinator.activeVoucherDate(), existingVoucherId != null
+                );
+            } catch (IllegalArgumentException ex) {
+                commandRegistry.markMutationCompleted(mutationCommandId);
+                if (modalToCloseOnSuccessOrNull != null
+                    && modalToCloseOnSuccessOrNull.equals(commandRegistry.activeModalContextId().orElse(null))) {
+                    closeModal(modalToCloseOnSuccessOrNull);
+                }
+                statusBannerLabel.setText("Validation error: " + ex.getMessage());
+                openErrorRecoverableModal(ex.getMessage(), false, null);
+                return;
+            }
             ContextEpochGuard.EpochSnapshot snap = epochGuard.captureSnapshot();
-            UUID debitLedgerId = voucherLedgerCombo.selectedId() != null
-                ? voucherLedgerCombo.selectedId()
-                : UUID.fromString("00000000-0000-0000-0000-000000000001");
-            UpsertVoucherCommand cmd = new UpsertVoucherCommand(
-                UUID.nameUUIDFromBytes(activeVoucherType.getBytes(java.nio.charset.StandardCharsets.UTF_8)),
-                activeVoucherType,
-                voucherNumberField.getText().trim(),
-                sessionCoordinator.activeVoucherDate(),
-                activeVoucherMode(),
-                optionalVoucherFlag ? "OPTIONAL" : "REGULAR",
-                "SAVE_DRAFT",
-                "INR",
-                BigDecimal.ONE,
-                voucherNarrationField.getText().trim(),
-                1L,
-                List.of(
-                    new VoucherLineCommand(
-                        debitLedgerId,
-                        "DR",
-                        amount,
-                        voucherNarrationField.getText().trim()
-                    ),
-                    new VoucherLineCommand(
-                        UUID.fromString("00000000-0000-0000-0000-000000000002"),
-                        "CR",
-                        amount,
-                        voucherNarrationField.getText().trim()
-                    )
-                )
-            );
+            java.util.concurrent.CompletableFuture<VersionedResponse<VoucherDto>> call;
+            if (existingVoucherId != null) {
+                String ifMatch = voucherEntryPanel.loadedEtag() != null && !voucherEntryPanel.loadedEtag().isBlank()
+                    ? voucherEntryPanel.loadedEtag()
+                    : sessionCoordinator.activeVoucherEtag().orElse("\"1\"");
+                call = sessionCoordinator.apiClient().updateVoucher(
+                    companyId, existingVoucherId, cmd, ifMatch, UUID.randomUUID()
+                );
+            } else {
+                call = sessionCoordinator.apiClient().createVoucher(
+                    companyId, cmd, UUID.randomUUID()
+                );
+            }
             DesktopApiClient.deliverOnEdtIfCurrent(
                 epochGuard,
                 snap,
-                sessionCoordinator.apiClient().updateVoucher(companyId, voucherId, cmd, ifMatch, UUID.randomUUID()),
+                call,
                 resp -> {
-                    sessionCoordinator.setActiveVoucherContext(resp.body().id(), resp.etag());
+                    VoucherDto saved = resp.body();
+                    String nextEtag = resp.etag() != null && !resp.etag().isBlank()
+                        ? resp.etag()
+                        : "\"v" + saved.versionNo() + "\"";
+                    sessionCoordinator.setActiveVoucherContext(saved.id(), nextEtag);
+                    voucherEntryPanel.setLoadedVoucherMeta(saved.id(), saved.versionNo(), nextEtag);
+                    if (saved.voucherNumber() != null && !saved.voucherNumber().isBlank()) {
+                        voucherNumberField.setText(saved.voucherNumber());
+                    }
                     voucherDraftDirty = false;
                     commandRegistry.markMutationCompleted(mutationCommandId);
-                    statusBannerLabel.setText("Draft saved");
+                    statusBannerLabel.setText(
+                        "POST".equals(action)
+                            ? "Voucher saved (" + saved.status() + ") — #" + saved.voucherNumber()
+                            : "Draft saved (" + saved.status() + ") — #" + saved.voucherNumber()
+                    );
                     if (modalToCloseOnSuccessOrNull != null
                         && modalToCloseOnSuccessOrNull.equals(commandRegistry.activeModalContextId().orElse(null))) {
                         closeModal(modalToCloseOnSuccessOrNull);
@@ -2548,6 +2621,8 @@ public final class MoneyCraftDesktopFrame {
             );
             return;
         }
+        // Offline headless validation path (no connected server)
+        flushAndValidateVoucherAmounts();
         voucherDraftDirty = false;
         commandRegistry.markMutationCompleted(mutationCommandId);
         statusBannerLabel.setText("voucher.accept".equals(mutationCommandId) ? "Voucher accepted" : "Draft saved");
@@ -2837,6 +2912,16 @@ public final class MoneyCraftDesktopFrame {
             voucherLedgerCombo.hideDropdownPopup();
             dismissed = true;
         }
+        for (StrictMasterComboBox comboBox : List.of(
+            voucherEntryPanel.singleAccountCombo(),
+            voucherEntryPanel.partyLedgerCombo(),
+            voucherEntryPanel.salesPurchaseLedgerCombo()
+        )) {
+            if (comboBox.isDropdownPopupVisible()) {
+                comboBox.hideDropdownPopup();
+                dismissed = true;
+            }
+        }
         JComboBox<?> combo = findAncestorComboBox(focusOwner);
         if (combo != null && combo.isPopupVisible()) {
             combo.hidePopup();
@@ -2874,6 +2959,8 @@ public final class MoneyCraftDesktopFrame {
             loadCompaniesFromServerIfConnected();
         } else if (VIEW_VOUCHER_ENTRY.equals(viewName)) {
             loadVoucherLedgersIfConnected();
+        } else if (VIEW_DAY_BOOK.equals(viewName)) {
+            loadDayBookFromServerIfConnected();
         }
         this.activeViewBadge.setText(switch (viewName) {
             case VIEW_GATEWAY -> "Gateway of MoneyCraft";
@@ -2881,7 +2968,7 @@ public final class MoneyCraftDesktopFrame {
             case VIEW_COMPANY_CREATE -> "Create Company";
             case VIEW_COMPANY_ALTER -> "Alter Company";
             case VIEW_MASTERS -> "Accounting & Inventory Masters";
-            case VIEW_VOUCHER_ENTRY -> "Voucher Entry (" + activeVoucherType + ")";
+            case VIEW_VOUCHER_ENTRY -> "Voucher Entry (" + activeVoucherType() + ")";
             case VIEW_DAY_BOOK -> "Day Book";
             case VIEW_TRIAL_BALANCE -> "Trial Balance";
             case VIEW_REPORTS_EXPLORER -> activeReportRouteLabel.getText();
@@ -2892,12 +2979,57 @@ public final class MoneyCraftDesktopFrame {
     }
 
     public void selectVoucherType(String voucherTypeName) {
-        if (!ALL_24_VOUCHER_TYPES.contains(voucherTypeName)) {
+        selectVoucherType(voucherTypeName, null);
+    }
+
+    public void selectVoucherType(String voucherTypeName, MasterDtos.VoucherTypeDto explicitDtoOrNull) {
+        if (explicitDtoOrNull == null && !voucherEntryPanel.supportsVoucherTypeName(voucherTypeName)) {
             throw new IllegalArgumentException("Unknown voucher type: " + voucherTypeName);
         }
-        this.activeVoucherType = voucherTypeName;
-        this.activeVoucherTypeLabel.setText(voucherTypeName);
+        if (VIEW_VOUCHER_ENTRY.equals(activeViewName)
+            && voucherDraftDirty
+            && !voucherTypeName.equalsIgnoreCase(voucherEntryPanel.activeVoucherTypeName())) {
+            openEditorDirtyModalWithAction(() -> applyVoucherTypeImmediate(voucherTypeName, explicitDtoOrNull));
+            return;
+        }
+        applyVoucherTypeImmediate(voucherTypeName, explicitDtoOrNull);
+    }
+
+    private void applyVoucherTypeImmediate(String voucherTypeName, MasterDtos.VoucherTypeDto explicitDtoOrNull) {
+        if (voucherEntryPanel.loadedVoucherId() != null && sessionCoordinator != null) {
+            sessionCoordinator.clearActiveVoucherContext();
+        }
+        voucherEntryPanel.applyVoucherType(voucherTypeName, explicitDtoOrNull);
+        this.activeVoucherType = voucherEntryPanel.activeVoucherTypeName();
         showView(VIEW_VOUCHER_ENTRY);
+        fetchNextVoucherNumberPreviewIfConnected();
+    }
+
+    private void fetchNextVoucherNumberPreviewIfConnected() {
+        if (sessionCoordinator == null || epochGuard.activeCompanyId() == null) {
+            return;
+        }
+        if (voucherEntryPanel.loadedVoucherId() != null) {
+            return;
+        }
+        UUID cid = epochGuard.activeCompanyId();
+        MasterDtos.VoucherTypeDto vt = voucherEntryPanel.activeVoucherTypeDto();
+        UUID vtId = vt != null ? vt.id() : null;
+        String vtName = voucherEntryPanel.activeVoucherTypeName();
+        LocalDate vchDate = parseFlexibleLocalDate(voucherEntryPanel.voucherDateField().getText());
+        if (vchDate == null) {
+            vchDate = sessionCoordinator.activeVoucherDate();
+        }
+        UUID gstRegId = voucherEntryPanel.selectedCompanyGstinId();
+        ContextEpochGuard.EpochSnapshot snap = epochGuard.captureSnapshot();
+        DesktopApiClient.deliverOnEdtIfCurrent(
+            epochGuard,
+            snap,
+            sessionCoordinator.apiClient().getNextVoucherNumberTyped(cid, vtId, vtName, vchDate, gstRegId),
+            voucherEntryPanel::applyNextNumberPreview,
+            err -> { },
+            null
+        );
     }
 
     public void populateCompanies(List<CompanyDto> companies) {
@@ -3009,6 +3141,32 @@ public final class MoneyCraftDesktopFrame {
         modalOverlayPanel.setVisible(true);
         modalOverlayPanel.revalidate();
         modalOverlayPanel.repaint();
+        applySafeDefaultModalFocus(snapshot.contextId(), snapshot.actions());
+    }
+
+    private void applySafeDefaultModalFocus(String contextId, List<ModalActionSpec> actions) {
+        this.lastInitialFocusedModalButton = null;
+        if (currentModalButtons.isEmpty()) {
+            return;
+        }
+        // Doc 59 §4: Destructive / Finalization modals MUST focus safe Return/Stay/Close button first!
+        int safeIndex = -1;
+        for (int i = 0; i < actions.size() && i < currentModalButtons.size(); i++) {
+            String cmdId = actions.get(i).commandId();
+            if ("editor.stay".equals(cmdId) || "editor.close".equals(cmdId)) {
+                safeIndex = i;
+            }
+        }
+        if (safeIndex >= 0
+            && ("journal.postConfirm".equals(contextId)
+                || "journal.approveConfirm".equals(contextId)
+                || "editor.dirty".equals(contextId))) {
+            JButton safeBtn = currentModalButtons.get(safeIndex);
+            this.lastInitialFocusedModalButton = safeBtn;
+            safeBtn.requestFocusInWindow();
+        } else {
+            this.lastInitialFocusedModalButton = currentModalButtons.get(0);
+        }
     }
 
     public void closeModal(String contextId) {
@@ -3026,6 +3184,11 @@ public final class MoneyCraftDesktopFrame {
         activeSecondaryMasterPanel = null;
         activeEditLogRedlinePanel = null;
         activeSpellingErrorEvent = null;
+        activeOtherVouchersPickerWidget = null;
+        activeBillWiseDialog = null;
+        activeGodownBatchDialog = null;
+        activeCostCentreDialog = null;
+        activeBankAllocationDialog = null;
         currentModalButtons.clear();
         modalOverlayPanel.removeAll();
         modalOverlayPanel.setVisible(false);
@@ -3682,7 +3845,7 @@ public final class MoneyCraftDesktopFrame {
         rail.add(createActionBtn("F7: Journal", () -> selectVoucherType("Journal")));
         rail.add(createActionBtn("F8: Sales", () -> selectVoucherType("Sales")));
         rail.add(createActionBtn("F9: Purchase", () -> selectVoucherType("Purchase")));
-        rail.add(createActionBtn("F10: Other Vch", () -> selectVoucherType("Memorandum")));
+        rail.add(createActionBtn("F10: Other Vch", this::openOtherVouchersPickerModal));
         rail.add(createActionBtn("F11: Features", this::openF11CompanyFeaturesModal));
         rail.add(createActionBtn("F12: Configure", this::openF12ConfigureModal));
         return rail;
@@ -3927,9 +4090,11 @@ public final class MoneyCraftDesktopFrame {
                     null
                 );
                 loadCompanyF12ConfigIfConnected(company.id());
-                loadVoucherLedgersIfConnected();
+                invalidateVoucherMastersCache();
+                loadVoucherLedgersIfConnected(true);
             }
         } else if (company.id() != null) {
+            invalidateVoucherMastersCache();
             epochGuard.onCompanySwitched(company.id());
         }
         hydrateF11ControlsFromCompany(company);
@@ -3937,6 +4102,7 @@ public final class MoneyCraftDesktopFrame {
     }
 
     public void triggerSignOut() {
+        invalidateVoucherMastersCache();
         if (sessionCoordinator != null) {
             sessionCoordinator.signOut();
         }
@@ -4037,72 +4203,52 @@ public final class MoneyCraftDesktopFrame {
             openEditLogRedlineModal(target.entityType(), target.entityId(), target.displayName())
         );
         panel.setSpellingErrorHandler(this::openSpellingErrorModal);
+        panel.setOnMasterMutatedCallback(this::invalidateVoucherMastersCache);
         return panel;
     }
 
-    private JPanel buildVoucherEntryPanel() {
-        JPanel panel = new JPanel(new BorderLayout(8, 8));
-        panel.setBackground(BrandSwingTheme.WHITE);
-        panel.setBorder(BorderFactory.createEmptyBorder(12, 12, 12, 12));
-
-        JPanel vchHeader = new JPanel(new FlowLayout(FlowLayout.LEFT, 12, 0));
-        vchHeader.setBackground(BrandSwingTheme.WHITE);
-        vchHeader.add(activeVoucherTypeLabel);
-        vchHeader.add(activeVoucherModeLabel);
-        panel.add(vchHeader, BorderLayout.NORTH);
-
-        JPanel centerSplit = new JPanel(new BorderLayout(8, 8));
-        centerSplit.setBackground(BrandSwingTheme.WHITE);
-
-        JPanel form = new JPanel(new GridLayout(7, 2, 8, 8));
-        form.setBackground(BrandSwingTheme.WHITE);
-        form.add(new JLabel("Voucher Number:"));
-        form.add(voucherNumberField);
-        form.add(new JLabel("Ledger Account:"));
-        form.add(voucherLedgerCombo);
-        form.add(new JLabel("Debit (\u20B9):"));
-        form.add(voucherDebitField);
-        form.add(new JLabel("Credit (\u20B9):"));
-        form.add(voucherCreditField);
-        form.add(new JLabel("Narration [Ctrl+R repeat]:"));
-        form.add(voucherNarrationField);
-        form.add(new JLabel("Barcode Capture:"));
-        form.add(barcodeCaptureField);
-        form.add(new JLabel("Weighing Scale:"));
-        form.add(scaleWeightStatusLabel);
-        centerSplit.add(form, BorderLayout.NORTH);
-
-        JTable linesTable = new JTable(voucherLinesTableModel);
-        linesTable.setFont(theme.amountFont(13));
-        centerSplit.add(new JScrollPane(linesTable), BorderLayout.CENTER);
-        panel.add(centerSplit, BorderLayout.CENTER);
-
-        JPanel actions = new JPanel(new FlowLayout(FlowLayout.RIGHT, 8, 0));
-        actions.setBackground(BrandSwingTheme.WHITE);
-        JButton lookupBtn = theme.createStyledActionButton("Lookup Ledger [Ctrl+Enter]", StateTokenRole.ACTION_SECONDARY);
-        lookupBtn.addActionListener(e -> openLedgerLookupModal(
+    private VoucherEntryPanel buildVoucherEntryPanel() {
+        VoucherEntryPanel panel = new VoucherEntryPanel(
+            theme,
+            activeVoucherTypeLabel,
+            activeVoucherModeLabel,
+            voucherNumberField,
+            voucherLedgerCombo,
+            voucherDebitField,
+            voucherCreditField,
+            voucherNarrationField,
+            barcodeCaptureField,
+            scaleWeightStatusLabel,
+            voucherLinesTableModel
+        );
+        panel.setOnDirtyCallback(() -> this.voucherDraftDirty = true);
+        panel.setOnLookupLedgerAction(() -> openLedgerLookupModal(
             selected -> voucherLedgerField.setText(selected),
             () -> openInlineLedgerCreateModal("Inline Ledger", selected -> voucherLedgerField.setText(selected))
         ));
-        JButton saveDraftBtn = theme.createStyledActionButton("Save draft [S/s]", StateTokenRole.ACTION_PRIMARY);
-        saveDraftBtn.addActionListener(e -> submitVoucherSaveOrAccept(null, null, "journal.saveDraft"));
-        JButton approveBtn = theme.createStyledActionButton("Approve [A/a]", StateTokenRole.ACTION_PRIMARY);
-        approveBtn.addActionListener(e -> openApproveConfirmationModal(() -> statusBannerLabel.setText("Approved")));
-        JButton postBtn = theme.createStyledActionButton("Post [P/p]", StateTokenRole.ACTION_PRIMARY);
-        postBtn.addActionListener(e -> openPostConfirmationModal(() -> statusBannerLabel.setText("Posted")));
-        actions.add(lookupBtn);
-        actions.add(saveDraftBtn);
-        actions.add(approveBtn);
-        actions.add(postBtn);
-        panel.add(actions, BorderLayout.SOUTH);
+        panel.setOnSaveDraftAction(() -> submitVoucherSaveOrAccept(null, null, "journal.saveDraft"));
+        panel.setOnAcceptPostAction(() -> submitVoucherSaveOrAccept(null, null, "voucher.accept"));
+        panel.setOnApproveAction(() -> openApproveConfirmationModal(() -> statusBannerLabel.setText("Approved")));
+        panel.setOnTaxAnalysisAction(this::openGstTaxAnalysisModal);
+        panel.setOnAutofillAction(this::executeGstAutofill);
+        panel.setOnRequestBillWiseDialog(this::openBillWiseAllocationModal);
+        panel.setOnRequestGodownBatchDialog(this::openGodownBatchAllocationModal);
+        panel.setOnRequestCostCentreDialog(this::openCostCentreAllocationModal);
+        panel.setOnRequestBankAllocDialog(this::openBankAllocationModal);
         return panel;
     }
 
-    private JPanel buildDayBookPanel() {
-        JPanel panel = new JPanel(new BorderLayout(8, 8));
-        panel.setBackground(BrandSwingTheme.WHITE);
-        panel.setBorder(BorderFactory.createEmptyBorder(12, 12, 12, 12));
-        panel.add(new JScrollPane(new JTable(dayBookTableModel)), BorderLayout.CENTER);
+    private DayBookPanel buildDayBookPanel() {
+        DayBookPanel panel = new DayBookPanel(theme, dayBookTableModel);
+        panel.setOnAlterVoucher(v -> openVoucherByIdForAlter(v.id(), false));
+        panel.setOnAddVoucher(v -> openBlankVoucherSeededFromDayBook(v, false));
+        panel.setOnInsertVoucher(v -> openBlankVoucherSeededFromDayBook(v, true));
+        panel.setOnDuplicateVoucher(v -> openVoucherByIdForAlter(v.id(), true));
+        panel.setOnCancelVoucher(this::openCancelVoucherConfirmModal);
+        panel.setOnDeleteVoucher(this::openDeleteVoucherConfirmModal);
+        panel.setOnEditLogVoucher(v -> openEditLogRedlineModal("VOUCHER", v.id(), v.voucherNumber()));
+        panel.setOnFilterVoucherTypeRequested(this::openDayBookVoucherTypeFilterModal);
+        panel.setOnReloadRequested(this::loadDayBookFromServerIfConnected);
         return panel;
     }
 
@@ -4134,7 +4280,7 @@ public final class MoneyCraftDesktopFrame {
     }
 
     private ReportsWorkbenchPanel buildReportsExplorerPanel() {
-        return new ReportsWorkbenchPanel(
+        ReportsWorkbenchPanel panel = new ReportsWorkbenchPanel(
             theme,
             reportsExplorerTableModel,
             activeReportRouteLabel,
@@ -4151,6 +4297,11 @@ public final class MoneyCraftDesktopFrame {
                 this::executeDefaultPdfExportDispatch
             )
         );
+        panel.setOnOpenVoucherForAlter(voucherId -> openVoucherByIdForAlter(voucherId, false));
+        panel.setOnOpenVoucherEditLog((voucherId, ref) -> openEditLogRedlineModal("VOUCHER", voucherId, ref));
+        panel.setOnRequestApprovalModal(this::openApprovalQueueApproveModal);
+        panel.setOnRequestRejectModal(this::openApprovalQueueRejectModal);
+        return panel;
     }
 
     private JPanel buildPreferencesAndHelpPanel() {
@@ -4683,6 +4834,7 @@ public final class MoneyCraftDesktopFrame {
             sessionCoordinator,
             epochGuard,
             saved -> {
+                invalidateVoucherMastersCache();
                 if (onSaved != null) {
                     onSaved.accept(saved);
                 }
@@ -4834,7 +4986,489 @@ public final class MoneyCraftDesktopFrame {
     }
 
     private void loadVoucherLedgersIfConnected() {
+        loadVoucherLedgersIfConnected(false);
+    }
+
+    private void loadVoucherLedgersIfConnected(boolean forceRefresh) {
         if (sessionCoordinator == null || epochGuard.activeCompanyId() == null) {
+            return;
+        }
+        UUID cid = epochGuard.activeCompanyId();
+        if (!forceRefresh && cid.equals(loadedVoucherMastersCompanyId)) {
+            return;
+        }
+        this.loadedVoucherMastersCompanyId = cid;
+        ContextEpochGuard.EpochSnapshot snap = epochGuard.captureSnapshot();
+        DesktopApiClient api = sessionCoordinator.apiClient();
+        DesktopApiClient.deliverOnEdtIfCurrent(
+            epochGuard,
+            snap,
+            api.listLedgers(cid, null, null, 500, false),
+            page -> {
+                if (page != null && page.items() != null) {
+                    voucherEntryPanel.setLoadedLedgers(page.items());
+                }
+            },
+            err -> { },
+            null
+        );
+        DesktopApiClient.deliverOnEdtIfCurrent(
+            epochGuard,
+            snap,
+            api.listVoucherTypesTyped(cid, true),
+            types -> {
+                if (types != null) {
+                    voucherEntryPanel.setLoadedVoucherTypes(types);
+                }
+            },
+            err -> { },
+            null
+        );
+        DesktopApiClient.deliverOnEdtIfCurrent(
+            epochGuard,
+            snap,
+            api.listStockItemsTyped(cid, null, null, false),
+            items -> {
+                if (items != null) {
+                    voucherEntryPanel.setLoadedStockItems(items);
+                }
+            },
+            err -> { },
+            null
+        );
+        DesktopApiClient.deliverOnEdtIfCurrent(
+            epochGuard,
+            snap,
+            api.listGodownsTyped(cid, false),
+            godowns -> {
+                if (godowns != null) {
+                    voucherEntryPanel.setLoadedGodowns(godowns);
+                }
+            },
+            err -> { },
+            null
+        );
+        DesktopApiClient.deliverOnEdtIfCurrent(
+            epochGuard,
+            snap,
+            api.listCostCategoriesTyped(cid, false)
+                .thenCombine(api.listCostCentresTyped(cid, null, false), Map::entry),
+            pair -> voucherEntryPanel.setLoadedCostCategoriesAndCentres(pair.getKey(), pair.getValue()),
+            err -> { },
+            null
+        );
+        DesktopApiClient.deliverOnEdtIfCurrent(
+            epochGuard,
+            snap,
+            api.listGstRegistrationsTyped(cid, false),
+            regs -> {
+                if (regs != null) {
+                    voucherEntryPanel.setLoadedGstRegistrations(regs);
+                }
+            },
+            err -> { },
+            null
+        );
+        DesktopApiClient.deliverOnEdtIfCurrent(
+            epochGuard,
+            snap,
+            api.listPriceListsTyped(cid, false),
+            lists -> {
+                if (lists != null) {
+                    voucherEntryPanel.setLoadedPriceLists(lists);
+                }
+            },
+            err -> { },
+            null
+        );
+        DesktopApiClient.deliverOnEdtIfCurrent(
+            epochGuard,
+            snap,
+            api.listBomsTyped(cid, null, false),
+            boms -> {
+                if (boms != null) {
+                    voucherEntryPanel.setLoadedBoms(boms);
+                }
+            },
+            err -> { },
+            null
+        );
+    }
+
+    // -------------------------------------------------------------------------
+    // Wave 3 Voucher, Sub-Allocation, Day Book & Approval Queue Modals
+    // -------------------------------------------------------------------------
+
+    public long openOtherVouchersPickerModal() {
+        VoucherEntryPanel.OtherVouchersPickerWidget widget = voucherEntryPanel.buildOtherVouchersPickerWidget(selected -> {
+            closeModal("commands.menu");
+            activeOtherVouchersPickerWidget = null;
+            selectVoucherType(selected.name(), selected);
+            statusBannerLabel.setText("Selected voucher type [F10]: " + selected.name());
+        });
+        this.activeOtherVouchersPickerWidget = widget;
+        this.activeModalAcceptHandler = widget.confirmSelection();
+        List<ModalActionSpec> specs = List.of(
+            new ModalActionSpec(
+                "commands.menu", "en-GB", "screen.accept", "Select", 's', 'S',
+                KeyStroke.getKeyStroke("ctrl shift S"), StateTokenRole.ACTION_PRIMARY,
+                "mc.icon.search", "voucher.create", () -> true,
+                widget.confirmSelection()
+            ),
+            new ModalActionSpec(
+                "commands.menu", "en-GB", "editor.close", "Close", 'c', 'C',
+                KeyStroke.getKeyStroke("ctrl shift C"), StateTokenRole.ACTION_SECONDARY,
+                "mc.icon.close", "authenticated", () -> true,
+                () -> {
+                    activeOtherVouchersPickerWidget = null;
+                    closeModal("commands.menu");
+                }
+            )
+        );
+        return openModal("commands.menu", "F10: Other Vouchers (All 24 Predefined + Custom)", widget.rootPanel(), specs);
+    }
+
+    public long openBillWiseAllocationModal(int rowIndex) {
+        int safeRow = Math.max(0, rowIndex);
+        UUID ledgerId = null;
+        String ledgerName = "Party Ledger";
+        String side = "DR";
+        BigDecimal targetAmt = BigDecimal.ZERO;
+        Integer defaultCreditDays = null;
+
+        if (VoucherEntryPanel.MODE_ITEM_INVOICE.equals(voucherEntryPanel.activeMode())
+            || VoucherEntryPanel.MODE_ACCOUNTING_INVOICE.equals(voucherEntryPanel.activeMode())) {
+            ledgerId = voucherEntryPanel.partyLedgerCombo().selectedId();
+            LedgerDto party = ledgerId != null
+                ? voucherEntryPanel.findLedgerById(ledgerId)
+                : voucherEntryPanel.findLedgerByName(voucherEntryPanel.partyLedgerCombo().editorField().getText());
+            if (party != null) {
+                ledgerId = party.id();
+                ledgerName = party.name();
+                defaultCreditDays = party.defaultCreditPeriodDays();
+            }
+            side = "CR".equals(VoucherEntryPanel.canonicalGstDutySide(voucherEntryPanel.activeVoucherCategory())) ? "DR" : "CR";
+            UpsertVoucherCommand previewCmd = null;
+            try {
+                previewCmd = voucherEntryPanel.buildUpsertVoucherCommand("SAVE_DRAFT", activeContextDate);
+            } catch (IllegalArgumentException ignored) {
+                // Fall back to debit/credit field
+            }
+            if (previewCmd != null && !previewCmd.lines().isEmpty()) {
+                targetAmt = previewCmd.lines().get(0).amount();
+            } else {
+                targetAmt = parseFormattedDecimal(voucherDebitField.getText());
+            }
+        } else if (VoucherEntryPanel.MODE_SINGLE_ENTRY.equals(voucherEntryPanel.activeMode())
+            && safeRow < voucherEntryPanel.singleEntryTableModel().getRowCount()) {
+            ledgerName = String.valueOf(voucherEntryPanel.singleEntryTableModel().getValueAt(safeRow, 0)).trim();
+            targetAmt = parseFormattedDecimal(String.valueOf(voucherEntryPanel.singleEntryTableModel().getValueAt(safeRow, 1)));
+            side = "PAYMENT".equals(voucherEntryPanel.activeVoucherCategory()) ? "DR" : "CR";
+            LedgerDto l = voucherEntryPanel.findLedgerByName(ledgerName);
+            if (l != null) {
+                ledgerId = l.id();
+                defaultCreditDays = l.defaultCreditPeriodDays();
+            }
+        } else if (safeRow < voucherEntryPanel.doubleEntryTableModel().getRowCount()) {
+            side = String.valueOf(voucherEntryPanel.doubleEntryTableModel().getValueAt(safeRow, 0)).trim();
+            ledgerName = String.valueOf(voucherEntryPanel.doubleEntryTableModel().getValueAt(safeRow, 1)).trim();
+            String amtRaw = "CR".equalsIgnoreCase(side)
+                ? String.valueOf(voucherEntryPanel.doubleEntryTableModel().getValueAt(safeRow, 3))
+                : String.valueOf(voucherEntryPanel.doubleEntryTableModel().getValueAt(safeRow, 2));
+            targetAmt = parseFormattedDecimal(amtRaw);
+            LedgerDto l = voucherEntryPanel.findLedgerByName(ledgerName);
+            if (l != null) {
+                ledgerId = l.id();
+                defaultCreditDays = l.defaultCreditPeriodDays();
+            }
+        }
+        if (targetAmt.signum() <= 0) {
+            targetAmt = parseFormattedDecimal(voucherDebitField.getText());
+        }
+        LocalDate vchDate = parseFlexibleLocalDate(voucherEntryPanel.voucherDateField().getText());
+        if (vchDate == null) {
+            vchDate = activeContextDate;
+        }
+        BillWiseAllocationDialog dialog = new BillWiseAllocationDialog(
+            theme,
+            ledgerName,
+            vchDate,
+            voucherNumberField.getText().trim(),
+            defaultCreditDays,
+            side,
+            targetAmt,
+            voucherEntryPanel.billAllocationsForRow(safeRow)
+        );
+        this.activeBillWiseDialog = dialog;
+        if (sessionCoordinator != null && epochGuard.activeCompanyId() != null && ledgerId != null) {
+            UUID cid = epochGuard.activeCompanyId();
+            ContextEpochGuard.EpochSnapshot snap = epochGuard.captureSnapshot();
+            DesktopApiClient.deliverOnEdtIfCurrent(
+                epochGuard,
+                snap,
+                sessionCoordinator.apiClient().listOpenBillsTyped(cid, ledgerId, voucherEntryPanel.loadedVoucherId()),
+                dialog::setOpenBills,
+                err -> { },
+                null
+            );
+        }
+        Runnable accept = () -> {
+            List<BillAllocationDto> built = dialog.validateAndBuild();
+            if (built != null) {
+                voucherEntryPanel.attachBillAllocations(safeRow, built);
+                activeBillWiseDialog = null;
+                closeModal("report.filters");
+                statusBannerLabel.setText("Applied " + built.size() + " bill-wise allocation(s)");
+            }
+        };
+        this.activeModalAcceptHandler = accept;
+        List<ModalActionSpec> specs = List.of(
+            new ModalActionSpec(
+                "report.filters", "en-GB", "report.applyFilters", "Apply", 'a', 'A',
+                KeyStroke.getKeyStroke("ctrl shift A"), StateTokenRole.ACTION_PRIMARY,
+                "mc.icon.save-document", "voucher.create", () -> true, accept
+            ),
+            new ModalActionSpec(
+                "report.filters", "en-GB", "editor.close", "Close", 'c', 'C',
+                KeyStroke.getKeyStroke("ctrl shift C"), StateTokenRole.ACTION_SECONDARY,
+                "mc.icon.close", "authenticated", () -> true,
+                () -> {
+                    activeBillWiseDialog = null;
+                    closeModal("report.filters");
+                }
+            )
+        );
+        return openModal("report.filters", "Bill-Wise Details", dialog, specs);
+    }
+
+    public long openGodownBatchAllocationModal(int itemRowIndex) {
+        int safeRow = Math.max(0, itemRowIndex);
+        String itemName = safeRow < voucherEntryPanel.itemGridTableModel().getRowCount()
+            ? String.valueOf(voucherEntryPanel.itemGridTableModel().getValueAt(safeRow, 0)).trim()
+            : "";
+        BigDecimal qty = safeRow < voucherEntryPanel.itemGridTableModel().getRowCount()
+            ? parseFormattedDecimal(String.valueOf(voucherEntryPanel.itemGridTableModel().getValueAt(safeRow, 2)))
+            : BigDecimal.ONE;
+        BigDecimal rate = safeRow < voucherEntryPanel.itemGridTableModel().getRowCount()
+            ? parseFormattedDecimal(String.valueOf(voucherEntryPanel.itemGridTableModel().getValueAt(safeRow, 3)))
+            : BigDecimal.ZERO;
+        MasterDtos.StockItemDto item = voucherEntryPanel.findStockItemByName(itemName);
+        String direction = VoucherEntryPanel.canonicalStockMovementDirection(voucherEntryPanel.activeVoucherCategory());
+        LocalDate vchDate = parseFlexibleLocalDate(voucherEntryPanel.voucherDateField().getText());
+        if (vchDate == null) {
+            vchDate = activeContextDate;
+        }
+        GodownBatchAllocationDialog dialog = new GodownBatchAllocationDialog(
+            theme,
+            item != null ? item.name() : (itemName.isBlank() ? "Stock Item" : itemName),
+            direction,
+            item != null && item.maintainInBatches(),
+            item != null && item.trackDateOfMfg(),
+            item != null && item.useExpiryDates(),
+            qty,
+            rate,
+            vchDate,
+            voucherEntryPanel.loadedGodowns(),
+            voucherEntryPanel.batchAllocationsForItemRow(safeRow)
+        );
+        this.activeGodownBatchDialog = dialog;
+        if (sessionCoordinator != null && epochGuard.activeCompanyId() != null && item != null && item.id() != null) {
+            UUID cid = epochGuard.activeCompanyId();
+            ContextEpochGuard.EpochSnapshot snap = epochGuard.captureSnapshot();
+            DesktopApiClient.deliverOnEdtIfCurrent(
+                epochGuard,
+                snap,
+                sessionCoordinator.apiClient().listStockItemBatchesTyped(cid, item.id(), null, vchDate),
+                dialog::setAvailableBatches,
+                err -> { },
+                null
+            );
+        }
+        Runnable accept = () -> {
+            List<BatchAllocationDto> built = dialog.validateAndBuild();
+            if (built != null) {
+                voucherEntryPanel.attachBatchAllocations(safeRow, built);
+                activeGodownBatchDialog = null;
+                closeModal("report.filters");
+                statusBannerLabel.setText("Applied " + built.size() + " godown/batch allocation(s)");
+            }
+        };
+        this.activeModalAcceptHandler = accept;
+        List<ModalActionSpec> specs = List.of(
+            new ModalActionSpec(
+                "report.filters", "en-GB", "report.applyFilters", "Apply", 'a', 'A',
+                KeyStroke.getKeyStroke("ctrl shift A"), StateTokenRole.ACTION_PRIMARY,
+                "mc.icon.save-document", "voucher.create", () -> true, accept
+            ),
+            new ModalActionSpec(
+                "report.filters", "en-GB", "editor.close", "Close", 'c', 'C',
+                KeyStroke.getKeyStroke("ctrl shift C"), StateTokenRole.ACTION_SECONDARY,
+                "mc.icon.close", "authenticated", () -> true,
+                () -> {
+                    activeGodownBatchDialog = null;
+                    closeModal("report.filters");
+                }
+            )
+        );
+        return openModal("report.filters", "Godown & Batch/Expiry Allocations", dialog, specs);
+    }
+
+    public long openCostCentreAllocationModal(int rowIndex) {
+        int safeRow = Math.max(0, rowIndex);
+        String ledgerName = "Ledger";
+        String side = "DR";
+        BigDecimal targetAmt = BigDecimal.ZERO;
+        if (VoucherEntryPanel.MODE_SINGLE_ENTRY.equals(voucherEntryPanel.activeMode())
+            && safeRow < voucherEntryPanel.singleEntryTableModel().getRowCount()) {
+            ledgerName = String.valueOf(voucherEntryPanel.singleEntryTableModel().getValueAt(safeRow, 0)).trim();
+            targetAmt = parseFormattedDecimal(String.valueOf(voucherEntryPanel.singleEntryTableModel().getValueAt(safeRow, 1)));
+            side = "PAYMENT".equals(voucherEntryPanel.activeVoucherCategory()) ? "DR" : "CR";
+        } else if (VoucherEntryPanel.MODE_ACCOUNTING_INVOICE.equals(voucherEntryPanel.activeMode())
+            && safeRow < voucherEntryPanel.accountingServiceTableModel().getRowCount()) {
+            ledgerName = String.valueOf(voucherEntryPanel.accountingServiceTableModel().getValueAt(safeRow, 0)).trim();
+            targetAmt = parseFormattedDecimal(String.valueOf(voucherEntryPanel.accountingServiceTableModel().getValueAt(safeRow, 3)));
+            side = VoucherEntryPanel.canonicalGstDutySide(voucherEntryPanel.activeVoucherCategory());
+        } else if (safeRow < voucherEntryPanel.doubleEntryTableModel().getRowCount()) {
+            side = String.valueOf(voucherEntryPanel.doubleEntryTableModel().getValueAt(safeRow, 0)).trim();
+            ledgerName = String.valueOf(voucherEntryPanel.doubleEntryTableModel().getValueAt(safeRow, 1)).trim();
+            String amtRaw = "CR".equalsIgnoreCase(side)
+                ? String.valueOf(voucherEntryPanel.doubleEntryTableModel().getValueAt(safeRow, 3))
+                : String.valueOf(voucherEntryPanel.doubleEntryTableModel().getValueAt(safeRow, 2));
+            targetAmt = parseFormattedDecimal(amtRaw);
+        }
+        if (targetAmt.signum() <= 0) {
+            targetAmt = parseFormattedDecimal(voucherDebitField.getText());
+        }
+        CostCentreAllocationDialog dialog = new CostCentreAllocationDialog(
+            theme,
+            ledgerName,
+            side,
+            targetAmt,
+            voucherEntryPanel.loadedCostCategories(),
+            voucherEntryPanel.loadedCostCentres(),
+            voucherEntryPanel.costAllocationsForRow(safeRow)
+        );
+        this.activeCostCentreDialog = dialog;
+        Runnable accept = () -> {
+            List<CostAllocationDto> built = dialog.validateAndBuild();
+            if (built != null) {
+                voucherEntryPanel.attachCostAllocations(safeRow, built);
+                activeCostCentreDialog = null;
+                closeModal("report.filters");
+                statusBannerLabel.setText("Applied " + built.size() + " cost centre allocation(s)");
+            }
+        };
+        this.activeModalAcceptHandler = accept;
+        List<ModalActionSpec> specs = List.of(
+            new ModalActionSpec(
+                "report.filters", "en-GB", "report.applyFilters", "Apply", 'a', 'A',
+                KeyStroke.getKeyStroke("ctrl shift A"), StateTokenRole.ACTION_PRIMARY,
+                "mc.icon.save-document", "voucher.create", () -> true, accept
+            ),
+            new ModalActionSpec(
+                "report.filters", "en-GB", "editor.close", "Close", 'c', 'C',
+                KeyStroke.getKeyStroke("ctrl shift C"), StateTokenRole.ACTION_SECONDARY,
+                "mc.icon.close", "authenticated", () -> true,
+                () -> {
+                    activeCostCentreDialog = null;
+                    closeModal("report.filters");
+                }
+            )
+        );
+        return openModal("report.filters", "Cost Centre Allocations", dialog, specs);
+    }
+
+    public long openBankAllocationModal(int rowIndex) {
+        UUID bankLedgerId = null;
+        String bankLedgerName = "Bank Account";
+        String side = "CR";
+        BigDecimal targetAmt = BigDecimal.ZERO;
+        String favouring = "";
+        int effectiveRow = rowIndex;
+
+        if (VoucherEntryPanel.MODE_SINGLE_ENTRY.equals(voucherEntryPanel.activeMode())) {
+            effectiveRow = -1;
+            bankLedgerId = voucherEntryPanel.singleAccountCombo().selectedId();
+            bankLedgerName = voucherEntryPanel.singleAccountCombo().editorField().getText().trim();
+            side = "PAYMENT".equals(voucherEntryPanel.activeVoucherCategory()) ? "CR" : "DR";
+            for (int r = 0; r < voucherEntryPanel.singleEntryTableModel().getRowCount(); r++) {
+                targetAmt = targetAmt.add(
+                    parseFormattedDecimal(String.valueOf(voucherEntryPanel.singleEntryTableModel().getValueAt(r, 1)))
+                );
+                if (favouring.isEmpty()) {
+                    favouring = String.valueOf(voucherEntryPanel.singleEntryTableModel().getValueAt(r, 0)).trim();
+                }
+            }
+        } else if (rowIndex >= 0 && rowIndex < voucherEntryPanel.doubleEntryTableModel().getRowCount()) {
+            side = String.valueOf(voucherEntryPanel.doubleEntryTableModel().getValueAt(rowIndex, 0)).trim();
+            bankLedgerName = String.valueOf(voucherEntryPanel.doubleEntryTableModel().getValueAt(rowIndex, 1)).trim();
+            String amtRaw = "CR".equalsIgnoreCase(side)
+                ? String.valueOf(voucherEntryPanel.doubleEntryTableModel().getValueAt(rowIndex, 3))
+                : String.valueOf(voucherEntryPanel.doubleEntryTableModel().getValueAt(rowIndex, 2));
+            targetAmt = parseFormattedDecimal(amtRaw);
+            LedgerDto l = voucherEntryPanel.findLedgerByName(bankLedgerName);
+            if (l != null) {
+                bankLedgerId = l.id();
+            }
+        }
+        if (targetAmt.signum() <= 0) {
+            targetAmt = parseFormattedDecimal(voucherDebitField.getText());
+        }
+        LocalDate vchDate = parseFlexibleLocalDate(voucherEntryPanel.voucherDateField().getText());
+        if (vchDate == null) {
+            vchDate = activeContextDate;
+        }
+        final int targetRow = effectiveRow;
+        BankAllocationDialog dialog = new BankAllocationDialog(
+            theme,
+            bankLedgerId,
+            bankLedgerName,
+            vchDate,
+            favouring,
+            side,
+            targetAmt,
+            voucherEntryPanel.bankAllocationsForRow(targetRow)
+        );
+        this.activeBankAllocationDialog = dialog;
+        Runnable accept = () -> {
+            List<BankAllocationDto> built = dialog.validateAndBuild();
+            if (built != null) {
+                voucherEntryPanel.attachBankAllocations(targetRow, built);
+                activeBankAllocationDialog = null;
+                closeModal("report.filters");
+                statusBannerLabel.setText("Applied " + built.size() + " bank instrument allocation(s)");
+            }
+        };
+        this.activeModalAcceptHandler = accept;
+        List<ModalActionSpec> specs = List.of(
+            new ModalActionSpec(
+                "report.filters", "en-GB", "report.applyFilters", "Apply", 'a', 'A',
+                KeyStroke.getKeyStroke("ctrl shift A"), StateTokenRole.ACTION_PRIMARY,
+                "mc.icon.save-document", "voucher.create", () -> true, accept
+            ),
+            new ModalActionSpec(
+                "report.filters", "en-GB", "editor.close", "Close", 'c', 'C',
+                KeyStroke.getKeyStroke("ctrl shift C"), StateTokenRole.ACTION_SECONDARY,
+                "mc.icon.close", "authenticated", () -> true,
+                () -> {
+                    activeBankAllocationDialog = null;
+                    closeModal("report.filters");
+                }
+            )
+        );
+        return openModal("report.filters", "Bank Allocations", dialog, specs);
+    }
+
+    public void openGstTaxAnalysisModal() {
+        if (sessionCoordinator == null || epochGuard.activeCompanyId() == null) {
+            statusBannerLabel.setText("GST Tax Analysis [Ctrl+I]: connect to server to compute live GST slabs");
+            return;
+        }
+        UpsertVoucherCommand cmd;
+        try {
+            cmd = voucherEntryPanel.buildUpsertVoucherCommand("SAVE_DRAFT", activeContextDate);
+        } catch (IllegalArgumentException ex) {
+            statusBannerLabel.setText("GST Tax Analysis error: " + ex.getMessage());
             return;
         }
         UUID cid = epochGuard.activeCompanyId();
@@ -4842,26 +5476,554 @@ public final class MoneyCraftDesktopFrame {
         DesktopApiClient.deliverOnEdtIfCurrent(
             epochGuard,
             snap,
-            sessionCoordinator.apiClient().listLedgers(cid, null, null, 200, false),
-            page -> {
-                List<StrictMasterComboBox.MasterOption> opts = new ArrayList<>();
-                if (page != null && page.items() != null) {
-                    for (LedgerDto l : page.items()) {
-                        if (l != null && l.id() != null && l.name() != null) {
-                            opts.add(new StrictMasterComboBox.MasterOption(
-                                l.id(),
-                                l.name(),
-                                l.aliasCode(),
-                                l.groupName()
-                            ));
-                        }
-                    }
-                }
-                voucherLedgerCombo.setOptions(opts);
+            sessionCoordinator.apiClient().computeGstPreview(cid, cmd, UUID.randomUUID()),
+            resp -> {
+                GstComputePreviewDto preview = resp.body();
+                this.lastGstPreviewDto = preview;
+                JPanel body = voucherEntryPanel.buildGstTaxAnalysisPanel(preview);
+                Runnable applyTaxLines = () -> {
+                    int applied = voucherEntryPanel.applySuggestedGstTaxLines(preview);
+                    closeModal("message.details");
+                    statusBannerLabel.setText("Applied " + applied + " suggested GST tax line(s)");
+                };
+                this.activeModalAcceptHandler = applyTaxLines;
+                List<ModalActionSpec> specs = List.of(
+                    new ModalActionSpec(
+                        "message.details", "en-GB", "screen.accept", "Apply Suggested Tax Lines", 'a', 'A',
+                        KeyStroke.getKeyStroke("ctrl shift A"), StateTokenRole.ACTION_PRIMARY,
+                        "mc.icon.save-document", "voucher.create",
+                        () -> !preview.suggestedTaxLines().isEmpty(), applyTaxLines
+                    ),
+                    new ModalActionSpec(
+                        "message.details", "en-GB", "editor.close", "Close", 'c', 'C',
+                        KeyStroke.getKeyStroke("ctrl shift C"), StateTokenRole.ACTION_SECONDARY,
+                        "mc.icon.close", "authenticated", () -> true,
+                        () -> closeModal("message.details")
+                    )
+                );
+                openModal("message.details", "GST Tax Analysis & More Details [Ctrl+I]", body, specs);
+                statusBannerLabel.setText(
+                    "GST Tax Analysis computed — Total Tax: \u20B9 "
+                        + safeAmountText(preview.totalTax())
+                );
             },
-            err -> { },
+            err -> {
+                statusBannerLabel.setText("GST Tax Analysis failed: " + extractErrorMessage(err));
+                openErrorRecoverableModal(extractErrorMessage(err), false, null);
+            },
             null
         );
+    }
+
+    public void executeGstAutofill() {
+        if (sessionCoordinator == null || epochGuard.activeCompanyId() == null) {
+            statusBannerLabel.setText("Voucher Autofill [Ctrl+Alt+F]: connect to server for live GST/Statutory autofill");
+            return;
+        }
+        UpsertVoucherCommand cmd;
+        try {
+            cmd = voucherEntryPanel.buildUpsertVoucherCommand("SAVE_DRAFT", activeContextDate);
+        } catch (IllegalArgumentException ex) {
+            statusBannerLabel.setText("Autofill error: " + ex.getMessage());
+            return;
+        }
+        UUID cid = epochGuard.activeCompanyId();
+        ContextEpochGuard.EpochSnapshot snap = epochGuard.captureSnapshot();
+        DesktopApiClient.deliverOnEdtIfCurrent(
+            epochGuard,
+            snap,
+            sessionCoordinator.apiClient().computeGstPreview(cid, cmd, UUID.randomUUID()),
+            resp -> {
+                GstComputePreviewDto preview = resp.body();
+                this.lastGstPreviewDto = preview;
+                int inserted = voucherEntryPanel.applySuggestedGstTaxLines(preview);
+                statusBannerLabel.setText(
+                    "GST Autofill [Ctrl+Alt+F]: inserted " + inserted + " tax duty line(s) (Total Tax: \u20B9 "
+                        + safeAmountText(preview.totalTax()) + ")"
+                );
+            },
+            err -> {
+                statusBannerLabel.setText("GST Autofill failed: " + extractErrorMessage(err));
+                openErrorRecoverableModal(extractErrorMessage(err), false, null);
+            },
+            null
+        );
+    }
+
+    public void openUnusedVoucherNumbersModal() {
+        if (sessionCoordinator == null || epochGuard.activeCompanyId() == null) {
+            statusBannerLabel.setText("Unused Voucher Numbers [Ctrl+Alt+U]: connect to server first");
+            return;
+        }
+        UUID cid = epochGuard.activeCompanyId();
+        MasterDtos.VoucherTypeDto vt = voucherEntryPanel.activeVoucherTypeDto();
+        UUID vtId = vt != null ? vt.id() : null;
+        ContextEpochGuard.EpochSnapshot snap = epochGuard.captureSnapshot();
+        DesktopApiClient.deliverOnEdtIfCurrent(
+            epochGuard,
+            snap,
+            sessionCoordinator.apiClient().listUnusedVoucherNumbers(cid, vtId, voucherEntryPanel.activeVoucherTypeName()),
+            unusedList -> {
+                DefaultListModel<String> lm = new DefaultListModel<>();
+                List<UnusedVoucherNumberDto> items = unusedList == null ? List.of() : unusedList;
+                for (UnusedVoucherNumberDto u : items) {
+                    lm.addElement(
+                        nonNull(u.voucherNumber()) + " | " + nonNull(u.status())
+                            + (u.releasedReason() != null ? " (" + u.releasedReason() + ")" : "")
+                    );
+                }
+                JList<String> list = new JList<>(lm);
+                if (!items.isEmpty()) {
+                    list.setSelectedIndex(0);
+                }
+                JPanel body = new JPanel(new BorderLayout(6, 6));
+                body.setPreferredSize(new Dimension(480, 220));
+                body.add(
+                    new JLabel(items.isEmpty() ? "No unused voucher numbers available." : "Select an unused number to reuse:"),
+                    BorderLayout.NORTH
+                );
+                body.add(new JScrollPane(list), BorderLayout.CENTER);
+                Runnable applyUnused = () -> {
+                    int idx = list.getSelectedIndex();
+                    if (idx >= 0 && idx < items.size()) {
+                        voucherNumberField.setText(items.get(idx).voucherNumber());
+                        statusBannerLabel.setText("Reused unused voucher number: " + items.get(idx).voucherNumber());
+                    }
+                    closeModal("message.details");
+                };
+                this.activeModalAcceptHandler = applyUnused;
+                List<ModalActionSpec> specs = List.of(
+                    new ModalActionSpec(
+                        "message.details", "en-GB", "screen.accept", "Use Number", 'u', 'U',
+                        KeyStroke.getKeyStroke("ctrl shift U"), StateTokenRole.ACTION_PRIMARY,
+                        null, "voucher.create", () -> !items.isEmpty(), applyUnused
+                    ),
+                    new ModalActionSpec(
+                        "message.details", "en-GB", "editor.close", "Close", 'c', 'C',
+                        KeyStroke.getKeyStroke("ctrl shift C"), StateTokenRole.ACTION_SECONDARY,
+                        "mc.icon.close", "authenticated", () -> true,
+                        () -> closeModal("message.details")
+                    )
+                );
+                openModal("message.details", "Unused Voucher Numbers [Ctrl+Alt+U]", body, specs);
+            },
+            err -> statusBannerLabel.setText("Failed loading unused numbers: " + extractErrorMessage(err)),
+            null
+        );
+    }
+
+    public void openVoucherByIdForAlter(UUID voucherId, boolean asDuplicateClone) {
+        if (voucherId == null || sessionCoordinator == null || epochGuard.activeCompanyId() == null) {
+            return;
+        }
+        UUID cid = epochGuard.activeCompanyId();
+        ContextEpochGuard.EpochSnapshot snap = epochGuard.captureSnapshot();
+        DesktopApiClient.deliverOnEdtIfCurrent(
+            epochGuard,
+            snap,
+            sessionCoordinator.apiClient().getVoucher(cid, voucherId),
+            resp -> {
+                VoucherDto vch = resp.body();
+                String etag = resp.etag() != null && !resp.etag().isBlank()
+                    ? resp.etag()
+                    : "\"v" + vch.versionNo() + "\"";
+                if (asDuplicateClone) {
+                    sessionCoordinator.clearActiveVoucherContext();
+                } else {
+                    sessionCoordinator.setActiveVoucherContext(vch.id(), etag);
+                }
+                voucherEntryPanel.hydrateFromVoucher(vch, etag, asDuplicateClone);
+                this.activeVoucherType = voucherEntryPanel.activeVoucherTypeName();
+                this.voucherDraftDirty = asDuplicateClone;
+                showView(VIEW_VOUCHER_ENTRY);
+                if (asDuplicateClone) {
+                    fetchNextVoucherNumberPreviewIfConnected();
+                    statusBannerLabel.setText("Duplicated voucher into new draft — next number assigned");
+                } else {
+                    statusBannerLabel.setText("Loaded voucher #" + vch.voucherNumber() + " for Alteration");
+                }
+            },
+            err -> statusBannerLabel.setText("Failed loading voucher: " + extractErrorMessage(err)),
+            null
+        );
+    }
+
+    private void openBlankVoucherSeededFromDayBook(VoucherSummaryDto ref, boolean isInsert) {
+        if (sessionCoordinator != null) {
+            sessionCoordinator.clearActiveVoucherContext();
+        }
+        LocalDate seedDate = ref != null && ref.voucherDate() != null ? ref.voucherDate() : activeContextDate;
+        String seedType = ref != null && ref.voucherTypeName() != null ? ref.voucherTypeName() : activeVoucherType();
+        UUID insertBefore = isInsert && ref != null ? ref.id() : null;
+        voucherEntryPanel.prepareNewBlankVoucher(seedDate, seedType, insertBefore);
+        this.activeVoucherType = voucherEntryPanel.activeVoucherTypeName();
+        this.voucherDraftDirty = false;
+        showView(VIEW_VOUCHER_ENTRY);
+        fetchNextVoucherNumberPreviewIfConnected();
+        statusBannerLabel.setText(
+            isInsert
+                ? "Insert Voucher [Alt+I]: seeded " + seedType + " on " + seedDate
+                : "Add Voucher [Alt+A]: seeded " + seedType + " on " + seedDate
+        );
+    }
+
+    public long openCancelVoucherConfirmModal(VoucherSummaryDto target) {
+        commandRegistry.markMutationCompleted("daybook.cancel");
+        if (target == null || target.id() == null) {
+            statusBannerLabel.setText("Select a voucher to cancel [Alt+X]");
+            return commandRegistry.currentGeneration();
+        }
+        JTextField reasonField = new JTextField("Cancelled by operator", 26);
+        this.activeReasonInputField = reasonField;
+        JPanel body = new JPanel(new BorderLayout(6, 6));
+        body.setBackground(BrandSwingTheme.WHITE);
+        body.add(
+            new JLabel("Cancel voucher " + nonNull(target.voucherTypeName()) + " #" + nonNull(target.voucherNumber())
+                + "? Number will be retained with \u20B9 0.00 GL impact."),
+            BorderLayout.NORTH
+        );
+        JPanel rRow = new JPanel(new FlowLayout(FlowLayout.LEFT, 6, 4));
+        rRow.setBackground(BrandSwingTheme.WHITE);
+        rRow.add(new JLabel("Cancel Reason:"));
+        rRow.add(reasonField);
+        body.add(rRow, BorderLayout.CENTER);
+
+        Runnable confirmCancel = () -> {
+            String reason = reasonField.getText().trim();
+            if (sessionCoordinator != null && epochGuard.activeCompanyId() != null) {
+                UUID cid = epochGuard.activeCompanyId();
+                String ifMatch = "\"v" + Math.max(1L, target.versionNo()) + "\"";
+                ContextEpochGuard.EpochSnapshot snap = epochGuard.captureSnapshot();
+                DesktopApiClient.deliverOnEdtIfCurrent(
+                    epochGuard,
+                    snap,
+                    sessionCoordinator.apiClient().cancelVoucher(cid, target.id(), reason, ifMatch, UUID.randomUUID()),
+                    resp -> {
+                        dayBookPanel.markVoucherCancelledInPlace(target.id(), resp.body().versionNo());
+                        closeModal("journal.postConfirm");
+                        commandRegistry.markMutationCompleted("journal.post");
+                        commandRegistry.markMutationCompleted("daybook.cancel");
+                        statusBannerLabel.setText("Voucher #" + target.voucherNumber() + " cancelled (number retained)");
+                    },
+                    err -> {
+                        closeModal("journal.postConfirm");
+                        commandRegistry.markMutationCompleted("journal.post");
+                        commandRegistry.markMutationCompleted("daybook.cancel");
+                        statusBannerLabel.setText("Cancel failed: " + extractErrorMessage(err));
+                        openErrorRecoverableModal(extractErrorMessage(err), false, null);
+                    },
+                    null
+                );
+                return;
+            }
+            dayBookPanel.markVoucherCancelledInPlace(target.id(), target.versionNo() + 1);
+            closeModal("journal.postConfirm");
+            commandRegistry.markMutationCompleted("journal.post");
+            commandRegistry.markMutationCompleted("daybook.cancel");
+            statusBannerLabel.setText("Voucher #" + target.voucherNumber() + " cancelled (number retained)");
+        };
+        this.activeModalAcceptHandler = confirmCancel;
+        List<ModalActionSpec> specs = List.of(
+            new ModalActionSpec(
+                "journal.postConfirm", "en-GB", "journal.post", "Cancel Voucher", 'y', 'Y',
+                KeyStroke.getKeyStroke("ctrl shift X"), StateTokenRole.ACTION_DANGER,
+                "mc.icon.delete", "voucher.post", () -> true, confirmCancel
+            ),
+            new ModalActionSpec(
+                "journal.postConfirm", "en-GB", "editor.close", "Return", 'r', 'R',
+                KeyStroke.getKeyStroke("ctrl shift C"), StateTokenRole.ACTION_SECONDARY,
+                "mc.icon.back", "authenticated", () -> true,
+                () -> {
+                    commandRegistry.markMutationCompleted("journal.post");
+                    commandRegistry.markMutationCompleted("daybook.cancel");
+                    closeModal("journal.postConfirm");
+                }
+            )
+        );
+        return openModal("journal.postConfirm", "Cancel Voucher? [Alt+X]", body, specs);
+    }
+
+    public long openDeleteVoucherConfirmModal(VoucherSummaryDto target) {
+        commandRegistry.markMutationCompleted("daybook.delete");
+        if (target == null || target.id() == null) {
+            statusBannerLabel.setText("Select a voucher to delete [Alt+D]");
+            return commandRegistry.currentGeneration();
+        }
+        JPanel body = new JPanel(new BorderLayout(6, 6));
+        body.setBackground(BrandSwingTheme.WHITE);
+        body.add(
+            new JLabel("Permanently delete voucher " + nonNull(target.voucherTypeName())
+                + " #" + nonNull(target.voucherNumber()) + " (" + nonNull(target.status()) + ")?"),
+            BorderLayout.CENTER
+        );
+
+        Runnable confirmDelete = () -> {
+            if (sessionCoordinator != null && epochGuard.activeCompanyId() != null) {
+                UUID cid = epochGuard.activeCompanyId();
+                String ifMatch = "\"v" + Math.max(1L, target.versionNo()) + "\"";
+                ContextEpochGuard.EpochSnapshot snap = epochGuard.captureSnapshot();
+                DesktopApiClient.deliverOnEdtIfCurrent(
+                    epochGuard,
+                    snap,
+                    sessionCoordinator.apiClient().deleteVoucher(cid, target.id(), ifMatch, UUID.randomUUID()),
+                    ignored -> {
+                        dayBookPanel.removeDeletedVoucherInPlace(target.id());
+                        if (target.id().equals(voucherEntryPanel.loadedVoucherId())) {
+                            voucherEntryPanel.prepareNewBlankVoucher(activeContextDate, activeVoucherType(), null);
+                            sessionCoordinator.clearActiveVoucherContext();
+                            voucherDraftDirty = false;
+                        }
+                        closeModal("journal.postConfirm");
+                        commandRegistry.markMutationCompleted("daybook.delete");
+                        statusBannerLabel.setText("Deleted voucher #" + target.voucherNumber());
+                    },
+                    err -> {
+                        closeModal("journal.postConfirm");
+                        commandRegistry.markMutationCompleted("daybook.delete");
+                        String msg = extractErrorMessage(err);
+                        statusBannerLabel.setText("Delete blocked: " + msg);
+                        openErrorRecoverableModal(msg, false, null);
+                    },
+                    null
+                );
+                return;
+            }
+            dayBookPanel.removeDeletedVoucherInPlace(target.id());
+            closeModal("journal.postConfirm");
+            commandRegistry.markMutationCompleted("daybook.delete");
+            statusBannerLabel.setText("Deleted voucher #" + target.voucherNumber());
+        };
+        this.activeModalAcceptHandler = confirmDelete;
+        List<ModalActionSpec> specs = List.of(
+            new ModalActionSpec(
+                "journal.postConfirm", "en-GB", "editor.discard", "Delete", 'd', 'D',
+                KeyStroke.getKeyStroke("ctrl shift D"), StateTokenRole.ACTION_DANGER,
+                "mc.icon.delete", "voucher.create", () -> true, confirmDelete
+            ),
+            new ModalActionSpec(
+                "journal.postConfirm", "en-GB", "editor.close", "Return", 'r', 'R',
+                KeyStroke.getKeyStroke("ctrl shift C"), StateTokenRole.ACTION_SECONDARY,
+                "mc.icon.back", "authenticated", () -> true,
+                () -> {
+                    commandRegistry.markMutationCompleted("daybook.delete");
+                    closeModal("journal.postConfirm");
+                }
+            )
+        );
+        return openModal("journal.postConfirm", "Delete Voucher? [Alt+D]", body, specs);
+    }
+
+    public long openApprovalQueueApproveModal(VoucherSummaryDto voucher, boolean defaultPostImmediately) {
+        JTextField remarksField = new JTextField("Approved by checker", 26);
+        JCheckBox postImmediatelyBox = new JCheckBox("Post immediately (atomic Approve & Post)", defaultPostImmediately);
+        postImmediatelyBox.setBackground(BrandSwingTheme.WHITE);
+        this.activeReasonInputField = remarksField;
+        this.activePostImmediatelyCheckBox = postImmediatelyBox;
+
+        JPanel body = new JPanel(new GridLayout(3, 1, 4, 4));
+        body.setBackground(BrandSwingTheme.WHITE);
+        body.add(new JLabel("Approve " + nonNull(voucher.voucherTypeName()) + " #" + nonNull(voucher.voucherNumber())
+            + " | Maker: " + nonNull(voucher.createdByName())));
+        JPanel rRow = new JPanel(new FlowLayout(FlowLayout.LEFT, 6, 2));
+        rRow.setBackground(BrandSwingTheme.WHITE);
+        rRow.add(new JLabel("Approval Remarks:"));
+        rRow.add(remarksField);
+        body.add(rRow);
+        body.add(postImmediatelyBox);
+
+        Runnable confirmApprove = () -> {
+            closeModal("journal.approveConfirm");
+            commandRegistry.markMutationCompleted("journal.approve");
+            reportsExplorerPanel.executeApproveVoucherDirect(
+                voucher,
+                postImmediatelyBox.isSelected(),
+                remarksField.getText().trim()
+            );
+        };
+        this.activeModalAcceptHandler = confirmApprove;
+        List<ModalActionSpec> specs = List.of(
+            new ModalActionSpec(
+                "journal.approveConfirm", "en-GB", "journal.approve", "Approve", 'a', 'A',
+                KeyStroke.getKeyStroke("ctrl shift A"), StateTokenRole.ACTION_PRIMARY,
+                "mc.icon.approve-shield", "voucher.approve", () -> true, confirmApprove
+            ),
+            new ModalActionSpec(
+                "journal.approveConfirm", "en-GB", "editor.close", "Return", 'r', 'R',
+                KeyStroke.getKeyStroke("ctrl shift C"), StateTokenRole.ACTION_SECONDARY,
+                "mc.icon.back", "authenticated", () -> true,
+                () -> closeModal("journal.approveConfirm")
+            )
+        );
+        return openModal("journal.approveConfirm", "Approve Four-Eyes Voucher", body, specs);
+    }
+
+    public long openApprovalQueueRejectModal(VoucherSummaryDto voucher) {
+        JTextField reasonField = new JTextField("", 28);
+        JLabel errLabel = new JLabel(" ");
+        errLabel.setForeground(BrandSwingTheme.ERROR);
+        this.activeReasonInputField = reasonField;
+
+        JPanel body = new JPanel(new GridLayout(3, 1, 4, 4));
+        body.setBackground(BrandSwingTheme.WHITE);
+        body.add(new JLabel("Reject " + nonNull(voucher.voucherTypeName()) + " #" + nonNull(voucher.voucherNumber())
+            + " (Reason is mandatory):"));
+        JPanel rRow = new JPanel(new FlowLayout(FlowLayout.LEFT, 6, 2));
+        rRow.setBackground(BrandSwingTheme.WHITE);
+        rRow.add(new JLabel("Rejection Reason:"));
+        rRow.add(reasonField);
+        body.add(rRow);
+        body.add(errLabel);
+
+        Runnable confirmReject = () -> {
+            String reason = reasonField.getText().trim();
+            if (reason.isEmpty()) {
+                errLabel.setText("Rejection reason is required.");
+                statusBannerLabel.setText("Rejection reason is mandatory.");
+                return;
+            }
+            closeModal("journal.approveConfirm");
+            reportsExplorerPanel.executeRejectVoucherDirect(voucher, reason);
+        };
+        this.activeModalAcceptHandler = confirmReject;
+        List<ModalActionSpec> specs = List.of(
+            new ModalActionSpec(
+                "journal.approveConfirm", "en-GB", "editor.discard", "Reject", 'x', 'X',
+                KeyStroke.getKeyStroke("ctrl shift X"), StateTokenRole.ACTION_DANGER,
+                "mc.icon.close", "voucher.approve", () -> true, confirmReject
+            ),
+            new ModalActionSpec(
+                "journal.approveConfirm", "en-GB", "editor.close", "Return", 'r', 'R',
+                KeyStroke.getKeyStroke("ctrl shift C"), StateTokenRole.ACTION_SECONDARY,
+                "mc.icon.back", "authenticated", () -> true,
+                () -> closeModal("journal.approveConfirm")
+            )
+        );
+        return openModal("journal.approveConfirm", "Reject Voucher [Alt+R]", body, specs);
+    }
+
+    public long openDayBookVoucherTypeFilterModal() {
+        List<MasterDtos.VoucherTypeDto> types = voucherEntryPanel.loadedVoucherTypes();
+        DefaultListModel<String> model = new DefaultListModel<>();
+        model.addElement("All Voucher Types");
+        for (MasterDtos.VoucherTypeDto vt : types) {
+            model.addElement(vt.name());
+        }
+        JList<String> list = new JList<>(model);
+        list.setSelectedIndex(0);
+        JPanel body = new JPanel(new BorderLayout(6, 6));
+        body.setPreferredSize(new Dimension(420, 220));
+        body.add(new JLabel("Filter Day Book by Voucher Type [F4]:"), BorderLayout.NORTH);
+        body.add(new JScrollPane(list), BorderLayout.CENTER);
+        Runnable apply = () -> {
+            int idx = list.getSelectedIndex();
+            if (idx <= 0 || idx - 1 >= types.size()) {
+                dayBookPanel.setVoucherTypeFilter(null, null);
+            } else {
+                MasterDtos.VoucherTypeDto chosen = types.get(idx - 1);
+                dayBookPanel.setVoucherTypeFilter(chosen.id(), chosen.name());
+            }
+            closeModal("report.filters");
+            loadDayBookFromServerIfConnected();
+        };
+        this.activeModalAcceptHandler = apply;
+        List<ModalActionSpec> specs = List.of(
+            new ModalActionSpec(
+                "report.filters", "en-GB", "report.applyFilters", "Apply", 'a', 'A',
+                KeyStroke.getKeyStroke("ctrl shift A"), StateTokenRole.ACTION_PRIMARY,
+                "mc.icon.filter", "voucher.read", () -> true, apply
+            ),
+            new ModalActionSpec(
+                "report.filters", "en-GB", "editor.close", "Close", 'c', 'C',
+                KeyStroke.getKeyStroke("ctrl shift C"), StateTokenRole.ACTION_SECONDARY,
+                "mc.icon.close", "authenticated", () -> true,
+                () -> closeModal("report.filters")
+            )
+        );
+        return openModal("report.filters", "Day Book Voucher Type Filter [F4]", body, specs);
+    }
+
+    private void navigateAdjacentVoucher(String direction) {
+        if (VIEW_VOUCHER_ENTRY.equals(activeViewName) && voucherDraftDirty) {
+            openEditorDirtyModalWithAction(() -> executeAdjacentVoucherFetch(direction));
+            return;
+        }
+        executeAdjacentVoucherFetch(direction);
+    }
+
+    private void executeAdjacentVoucherFetch(String direction) {
+        if (sessionCoordinator == null || epochGuard.activeCompanyId() == null) {
+            statusBannerLabel.setText("Adjacent voucher [" + direction + "]: connect to server to browse saved vouchers");
+            return;
+        }
+        UUID cid = epochGuard.activeCompanyId();
+        UUID currentId = voucherEntryPanel.loadedVoucherId() != null
+            ? voucherEntryPanel.loadedVoucherId()
+            : sessionCoordinator.activeVoucherId().orElse(null);
+        MasterDtos.VoucherTypeDto vt = voucherEntryPanel.activeVoucherTypeDto();
+        UUID vtId = vt != null ? vt.id() : null;
+        String canonicalCategory = voucherEntryPanel.activeVoucherCategory();
+        LocalDate vchDate = parseFlexibleLocalDate(voucherEntryPanel.voucherDateField().getText());
+        if (vchDate == null) {
+            vchDate = activeContextDate;
+        }
+        ContextEpochGuard.EpochSnapshot snap = epochGuard.captureSnapshot();
+        DesktopApiClient.deliverOnEdtIfCurrent(
+            epochGuard,
+            snap,
+            sessionCoordinator.apiClient().getAdjacentVoucher(
+                cid, currentId, vtId, canonicalCategory, vchDate, direction
+            ),
+            adj -> {
+                if (adj != null && adj.found() && adj.voucher() != null) {
+                    VoucherDto v = adj.voucher();
+                    String etag = "\"v" + Math.max(1L, v.versionNo()) + "\"";
+                    sessionCoordinator.setActiveVoucherContext(v.id(), etag);
+                    voucherEntryPanel.hydrateFromVoucher(v, etag, false);
+                    this.activeVoucherType = voucherEntryPanel.activeVoucherTypeName();
+                    this.voucherDraftDirty = false;
+                    statusBannerLabel.setText(
+                        "Loaded " + direction + " voucher: " + nonNull(v.voucherTypeName())
+                            + " #" + nonNull(v.voucherNumber())
+                    );
+                } else {
+                    statusBannerLabel.setText("No " + direction.toLowerCase(Locale.ROOT) + " voucher found");
+                }
+            },
+            err -> statusBannerLabel.setText("Adjacent voucher lookup failed: " + extractErrorMessage(err)),
+            null
+        );
+    }
+
+    private void executeRepeatNarration() {
+        if (sessionCoordinator != null && epochGuard.activeCompanyId() != null) {
+            UUID cid = epochGuard.activeCompanyId();
+            MasterDtos.VoucherTypeDto vt = voucherEntryPanel.activeVoucherTypeDto();
+            UUID vtId = vt != null ? vt.id() : null;
+            String canonicalCategory = voucherEntryPanel.activeVoucherCategory();
+            ContextEpochGuard.EpochSnapshot snap = epochGuard.captureSnapshot();
+            DesktopApiClient.deliverOnEdtIfCurrent(
+                epochGuard,
+                snap,
+                sessionCoordinator.apiClient().getLastNarration(cid, vtId, canonicalCategory, null),
+                dto -> {
+                    if (dto != null && dto.found() && dto.narration() != null && !dto.narration().isBlank()) {
+                        voucherNarrationField.setText(dto.narration());
+                        statusBannerLabel.setText("Repeated last narration (" + canonicalCategory + ")");
+                    } else if (lastCommittedNarration != null && !lastCommittedNarration.isBlank()) {
+                        voucherNarrationField.setText(lastCommittedNarration);
+                    } else {
+                        statusBannerLabel.setText("No previous narration found for " + canonicalCategory);
+                    }
+                },
+                err -> statusBannerLabel.setText("Repeat narration failed: " + extractErrorMessage(err)),
+                null
+            );
+            return;
+        }
+        if (lastCommittedNarration != null && !lastCommittedNarration.isBlank()) {
+            voucherNarrationField.setText(lastCommittedNarration);
+            statusBannerLabel.setText("Repeated last committed narration");
+        }
     }
 
     public long openContextDateDialogModal(LocalDate dateToApply) {
@@ -5703,6 +6865,8 @@ public final class MoneyCraftDesktopFrame {
             reportDetailModeBadge.setText(reportDetailedMode ? "Detailed" : "Condensed");
             if (VIEW_MASTERS.equals(activeViewName)) {
                 mastersPanel.toggleCoaDetailedExpanded();
+            } else if (VIEW_DAY_BOOK.equals(activeViewName)) {
+                dayBookPanel.setDetailedMode(reportDetailedMode);
             }
         });
         h.put("context.date", () -> {
@@ -5735,10 +6899,23 @@ public final class MoneyCraftDesktopFrame {
         h.put("menu.import", () -> openTopMenuDropdown("IMPORT"));
         h.put("menu.export", () -> openTopMenuDropdown("EXPORT"));
         h.put("menu.share", () -> openTopMenuDropdown("SHARE"));
-        h.put("menu.print", () -> openTopMenuDropdown("PRINT"));
+        h.put("menu.print", () -> {
+            if (VIEW_REPORTS_EXPLORER.equals(activeViewName)
+                && "EXCEPTION:APPROVAL_QUEUE".equals(reportsExplorerPanel.currentRoute())) {
+                reportsExplorerPanel.triggerPostSelectedApprovalVoucher();
+                return;
+            }
+            openTopMenuDropdown("PRINT");
+        });
 
         // All voucher type & entry shortcuts (F4..F10, Alt+F5..F9, Ctrl+F5..F9, Ctrl+H/L/T/I/R/A/D, PageUp/Down)
-        h.put("voucher.contra", () -> selectVoucherType("Contra"));
+        h.put("voucher.contra", () -> {
+            if (VIEW_DAY_BOOK.equals(activeViewName)) {
+                openDayBookVoucherTypeFilterModal();
+            } else {
+                selectVoucherType("Contra");
+            }
+        });
         h.put("voucher.payment", this::handleF5ShortcutOrPayment);
         h.put("report.refresh", this::handleF5ShortcutOrPayment);
         h.put("voucher.receipt", () -> selectVoucherType("Receipt"));
@@ -5749,7 +6926,7 @@ public final class MoneyCraftDesktopFrame {
             if (VIEW_MASTERS.equals(activeViewName) && "MASTER:COA_TREE".equals(mastersPanel.currentRoute())) {
                 mastersPanel.cycleCoaMasterViewOnF10();
             } else {
-                selectVoucherType("Memorandum");
+                openOtherVouchersPickerModal();
             }
         });
         h.put("voucher.debitNote", () -> selectVoucherType("Debit Note"));
@@ -5763,37 +6940,24 @@ public final class MoneyCraftDesktopFrame {
         h.put("voucher.salesOrder", () -> selectVoucherType("Sales Order"));
         h.put("voucher.purchaseOrder", () -> selectVoucherType("Purchase Order"));
         h.put("voucher.changeMode", () -> {
-            voucherModeIndex = (voucherModeIndex + 1) % VOUCHER_MODES.length;
-            activeVoucherModeLabel.setText("Mode: " + VOUCHER_MODES[voucherModeIndex]);
+            String nextMode = voucherEntryPanel.cycleEntryMode();
+            statusBannerLabel.setText("Entry mode changed: " + nextMode);
         });
         h.put("voucher.toggleOptional", () -> {
-            optionalVoucherFlag = !optionalVoucherFlag;
-            statusBannerLabel.setText(optionalVoucherFlag ? "Voucher marked OPTIONAL" : "Voucher marked NORMAL");
+            boolean next = !voucherEntryPanel.isOptionalFlag();
+            voucherEntryPanel.setOptionalFlag(next);
+            voucherDraftDirty = true;
+            statusBannerLabel.setText(next ? "Voucher marked OPTIONAL" : "Voucher marked NORMAL");
         });
         h.put("voucher.togglePostDated", () -> {
-            postDatedVoucherFlag = !postDatedVoucherFlag;
-            statusBannerLabel.setText(postDatedVoucherFlag ? "Post-Dated active" : "Post-Dated cleared");
+            boolean next = !voucherEntryPanel.isPostDatedFlag();
+            voucherEntryPanel.setPostDatedFlag(next);
+            voucherDraftDirty = true;
+            statusBannerLabel.setText(next ? "Post-Dated active" : "Post-Dated cleared");
         });
-        h.put("voucher.moreDetails", () -> {
-            statusBannerLabel.setText("More Details / Tax Analysis opened");
-            if (sessionCoordinator != null && epochGuard.activeCompanyId() != null) {
-                UUID cid = epochGuard.activeCompanyId();
-                ContextEpochGuard.EpochSnapshot snap = epochGuard.captureSnapshot();
-                DesktopApiClient.deliverOnEdtIfCurrent(
-                    epochGuard,
-                    snap,
-                    sessionCoordinator.apiClient().computeGstPreview(
-                        cid,
-                        Map.of("taxableAmount", voucherDebitField.getText().replace(",", "").trim()),
-                        UUID.randomUUID()
-                    ),
-                    resp -> statusBannerLabel.setText("GST Tax Analysis computed"),
-                    err -> { },
-                    null
-                );
-            }
-        });
-        h.put("voucher.autofill", () -> statusBannerLabel.setText("Voucher Autofill [Ctrl+Alt+F] applied"));
+        h.put("voucher.moreDetails", this::openGstTaxAnalysisModal);
+        h.put("voucher.autofill", this::executeGstAutofill);
+        h.put("voucher.unusedNumbers", this::openUnusedVoucherNumbersModal);
         h.put("ledger.create", () -> {
             Component focusOwner = KeyboardFocusManager.getCurrentKeyboardFocusManager().getFocusOwner();
             StrictMasterComboBox focusedCombo = StrictMasterComboBox.findOwner(focusOwner);
@@ -5848,80 +7012,30 @@ public final class MoneyCraftDesktopFrame {
                 () -> openInlineLedgerCreateModal("Inline Ledger", selected -> voucherLedgerField.setText(selected))
             );
         });
-        h.put("voucher.repeatNarration", () -> {
-            voucherNarrationField.setText(lastCommittedNarration);
-            if (sessionCoordinator != null && epochGuard.activeCompanyId() != null) {
-                UUID cid = epochGuard.activeCompanyId();
-                ContextEpochGuard.EpochSnapshot snap = epochGuard.captureSnapshot();
-                DesktopApiClient.deliverOnEdtIfCurrent(
-                    epochGuard,
-                    snap,
-                    sessionCoordinator.apiClient().getLastNarration(cid, null, activeVoucherType, null),
-                    dto -> {
-                        if (dto != null && dto.narration() != null && !dto.narration().isBlank()) {
-                            voucherNarrationField.setText(dto.narration());
-                        }
-                    },
-                    err -> { },
-                    null
-                );
-            }
-        });
-        h.put("voucher.prev", () -> {
-            currentVoucherBrowseIndex = Math.max(1, currentVoucherBrowseIndex - 1);
-            voucherNumberField.setText(String.format("VCH-%04d", currentVoucherBrowseIndex));
-            if (sessionCoordinator != null && epochGuard.activeCompanyId() != null) {
-                UUID cid = epochGuard.activeCompanyId();
-                ContextEpochGuard.EpochSnapshot snap = epochGuard.captureSnapshot();
-                DesktopApiClient.deliverOnEdtIfCurrent(
-                    epochGuard,
-                    snap,
-                    sessionCoordinator.apiClient().getAdjacentVoucher(
-                        cid,
-                        sessionCoordinator.activeVoucherId().orElse(null),
-                        activeVoucherType,
-                        activeContextDate,
-                        "PREV"
-                    ),
-                    adj -> {
-                        if (adj != null && adj.voucher() != null && adj.voucher().voucherNumber() != null) {
-                            voucherNumberField.setText(adj.voucher().voucherNumber());
-                        }
-                    },
-                    err -> { },
-                    null
-                );
-            }
-        });
-        h.put("voucher.next", () -> {
-            currentVoucherBrowseIndex++;
-            voucherNumberField.setText(String.format("VCH-%04d", currentVoucherBrowseIndex));
-            if (sessionCoordinator != null && epochGuard.activeCompanyId() != null) {
-                UUID cid = epochGuard.activeCompanyId();
-                ContextEpochGuard.EpochSnapshot snap = epochGuard.captureSnapshot();
-                DesktopApiClient.deliverOnEdtIfCurrent(
-                    epochGuard,
-                    snap,
-                    sessionCoordinator.apiClient().getAdjacentVoucher(
-                        cid,
-                        sessionCoordinator.activeVoucherId().orElse(null),
-                        activeVoucherType,
-                        activeContextDate,
-                        "NEXT"
-                    ),
-                    adj -> {
-                        if (adj != null && adj.voucher() != null && adj.voucher().voucherNumber() != null) {
-                            voucherNumberField.setText(adj.voucher().voucherNumber());
-                        }
-                    },
-                    err -> { },
-                    null
-                );
-            }
-        });
+        h.put("voucher.repeatNarration", this::executeRepeatNarration);
+        h.put("voucher.prev", () -> navigateAdjacentVoucher("PREV"));
+        h.put("voucher.next", () -> navigateAdjacentVoucher("NEXT"));
         h.put("voucher.deleteLine", () -> {
-            voucherDebitField.setText("0.00");
-            voucherCreditField.setText("0.00");
+            if (activeBillWiseDialog != null) {
+                activeBillWiseDialog.deleteFocusedRow();
+                return;
+            }
+            if (activeGodownBatchDialog != null) {
+                activeGodownBatchDialog.deleteFocusedRow();
+                return;
+            }
+            if (activeCostCentreDialog != null) {
+                activeCostCentreDialog.deleteFocusedRow();
+                return;
+            }
+            if (activeBankAllocationDialog != null) {
+                activeBankAllocationDialog.deleteFocusedRow();
+                return;
+            }
+            if (!voucherEntryPanel.deleteFocusedGridRow()) {
+                voucherDebitField.setText("0.00");
+                voucherCreditField.setText("0.00");
+            }
         });
         h.put("journal.saveDraft", () -> submitVoucherSaveOrAccept(null, null, "journal.saveDraft"));
         h.put("voucher.accept", this::handleCtrlAAcceptActiveScreen);
@@ -5983,89 +7097,131 @@ public final class MoneyCraftDesktopFrame {
             statusBannerLabel.setText("Created audited duplicate reprint");
         });
 
-        // Day Book & Report row actions (Alt+A, Alt+2, Alt+I, Alt+D, Alt+X, Space, Ctrl+Space, Alt+R, Alt+U, Ctrl+U, Shift+Enter, Alt+N, Alt+Q, Ctrl+B, Ctrl+J, Ctrl+Alt+M)
-        h.put("daybook.add", () -> showView(VIEW_VOUCHER_ENTRY));
-        h.put("daybook.duplicate", () -> {
-            dayBookTableModel.addRow(new Object[]{"2026-04-16", "Duplicated Entry", activeVoucherType, "DUP-01", "1000.00", "1000.00", "DRAFT"});
-            statusBannerLabel.setText("Duplicated voucher");
-        });
-        h.put("daybook.insert", () -> showView(VIEW_VOUCHER_ENTRY));
+        // Day Book & Report row actions (Alt+A, Alt+2, Alt+I, Alt+D, Alt+X, Space, Ctrl+Space, Alt+R, Alt+U, Ctrl+U, Shift+Enter, Alt+N, Alt+Q, Ctrl+O, Ctrl+B, Ctrl+J, Ctrl+Alt+M)
+        h.put("daybook.add", () -> dayBookPanel.triggerAddAtHighlighted());
+        h.put("daybook.duplicate", () -> dayBookPanel.triggerDuplicateHighlighted());
+        h.put("daybook.insert", () -> dayBookPanel.triggerInsertAtHighlighted());
         h.put("daybook.delete", () -> {
             if (VIEW_MASTERS.equals(activeViewName)) {
                 mastersPanel.requestDeleteSelectedMaster();
                 commandRegistry.markMutationCompleted("daybook.delete");
                 return;
             }
-            if (dayBookTableModel.getRowCount() > 0) {
-                dayBookTableModel.removeRow(dayBookTableModel.getRowCount() - 1);
+            if (VIEW_DAY_BOOK.equals(activeViewName)) {
+                if (dayBookPanel.highlightedVoucher().isPresent()) {
+                    openDeleteVoucherConfirmModal(dayBookPanel.highlightedVoucher().get());
+                } else {
+                    commandRegistry.markMutationCompleted("daybook.delete");
+                    statusBannerLabel.setText("No highlighted voucher to delete [Alt+D]");
+                }
+                return;
+            }
+            if (VIEW_VOUCHER_ENTRY.equals(activeViewName) && voucherEntryPanel.loadedVoucherId() != null) {
+                VoucherSummaryDto current = new VoucherSummaryDto(
+                    voucherEntryPanel.loadedVoucherId(),
+                    activeContextDate,
+                    null,
+                    voucherEntryPanel.activeVoucherTypeDto() != null ? voucherEntryPanel.activeVoucherTypeDto().id() : null,
+                    voucherEntryPanel.activeVoucherTypeName(),
+                    voucherEntryPanel.activeVoucherCategory(),
+                    voucherNumberField.getText().trim(),
+                    "DRAFT",
+                    voucherEntryPanel.isOptionalFlag() ? "OPTIONAL" : "NORMAL",
+                    voucherEntryPanel.activeMode(),
+                    "",
+                    BigDecimal.ZERO,
+                    BigDecimal.ZERO,
+                    voucherNarrationField.getText().trim(),
+                    voucherEntryPanel.loadedVersionNo() != null ? voucherEntryPanel.loadedVersionNo() : 1L
+                );
+                openDeleteVoucherConfirmModal(current);
+                return;
             }
             commandRegistry.markMutationCompleted("daybook.delete");
-            statusBannerLabel.setText("Deleted draft voucher");
         });
         h.put("daybook.cancel", () -> {
-            if (dayBookTableModel.getRowCount() > 0) {
-                dayBookTableModel.setValueAt("CANCELLED", 0, 6);
+            if (VIEW_DAY_BOOK.equals(activeViewName) && dayBookPanel.highlightedVoucher().isPresent()) {
+                openCancelVoucherConfirmModal(dayBookPanel.highlightedVoucher().get());
+                return;
             }
-            if (sessionCoordinator != null
-                && epochGuard.activeCompanyId() != null
-                && sessionCoordinator.activeVoucherId().isPresent()) {
-                UUID cid = epochGuard.activeCompanyId();
-                UUID vid = sessionCoordinator.activeVoucherId().get();
-                ContextEpochGuard.EpochSnapshot snap = epochGuard.captureSnapshot();
-                DesktopApiClient.deliverOnEdtIfCurrent(
-                    epochGuard,
-                    snap,
-                    sessionCoordinator.apiClient().cancelVoucher(cid, vid, "Cancelled via Alt+X", UUID.randomUUID()),
-                    resp -> statusBannerLabel.setText("Voucher cancelled on server (number retained)"),
-                    err -> { },
-                    null
+            if (VIEW_VOUCHER_ENTRY.equals(activeViewName) && voucherEntryPanel.loadedVoucherId() != null) {
+                VoucherSummaryDto current = new VoucherSummaryDto(
+                    voucherEntryPanel.loadedVoucherId(),
+                    activeContextDate,
+                    null,
+                    voucherEntryPanel.activeVoucherTypeDto() != null ? voucherEntryPanel.activeVoucherTypeDto().id() : null,
+                    voucherEntryPanel.activeVoucherTypeName(),
+                    voucherEntryPanel.activeVoucherCategory(),
+                    voucherNumberField.getText().trim(),
+                    "POSTED",
+                    voucherEntryPanel.isOptionalFlag() ? "OPTIONAL" : "NORMAL",
+                    voucherEntryPanel.activeMode(),
+                    "",
+                    BigDecimal.ZERO,
+                    BigDecimal.ZERO,
+                    voucherNarrationField.getText().trim(),
+                    voucherEntryPanel.loadedVersionNo() != null ? voucherEntryPanel.loadedVersionNo() : 1L
                 );
+                openCancelVoucherConfirmModal(current);
+                return;
             }
             commandRegistry.markMutationCompleted("daybook.cancel");
-            statusBannerLabel.setText("Voucher cancelled (number retained)");
+            statusBannerLabel.setText("Select or load a saved voucher to cancel [Alt+X]");
         });
         h.put("grid.selectRow", () -> {
-            if (!selectedDayBookRowIndices.remove(0)) {
-                selectedDayBookRowIndices.add(0);
+            if (VIEW_DAY_BOOK.equals(activeViewName)) {
+                dayBookPanel.toggleSelectHighlightedRow();
             }
         });
         h.put("grid.selectAll", () -> {
-            for (int i = 0; i < dayBookTableModel.getRowCount(); i++) {
-                selectedDayBookRowIndices.add(i);
+            if (VIEW_DAY_BOOK.equals(activeViewName)) {
+                dayBookPanel.toggleSelectAllVisibleRows();
             }
         });
         h.put("grid.removeLine", () -> {
-            int count = dayBookTableModel.getRowCount();
-            if (count > 0) {
-                Object[] removed = new Object[dayBookTableModel.getColumnCount()];
-                for (int c = 0; c < removed.length; c++) {
-                    removed[c] = dayBookTableModel.getValueAt(count - 1, c);
-                }
-                hiddenReportOrDayBookRows.push(removed);
-                dayBookTableModel.removeRow(count - 1);
+            if (VIEW_VOUCHER_ENTRY.equals(activeViewName)) {
+                executeRepeatNarration();
+                return;
+            }
+            if (VIEW_REPORTS_EXPLORER.equals(activeViewName)
+                && "EXCEPTION:APPROVAL_QUEUE".equals(reportsExplorerPanel.currentRoute())) {
+                reportsExplorerPanel.triggerRejectSelectedApprovalVoucher();
+                return;
+            }
+            if (VIEW_DAY_BOOK.equals(activeViewName)) {
+                dayBookPanel.hideSelectedOrFocusedRows();
             }
         });
         h.put("grid.restoreLine", () -> {
-            if (!hiddenReportOrDayBookRows.isEmpty()) {
-                dayBookTableModel.addRow(hiddenReportOrDayBookRows.pop());
+            if (VIEW_DAY_BOOK.equals(activeViewName)) {
+                dayBookPanel.restoreLastHiddenBatch();
             }
         });
         h.put("grid.restoreAllLines", () -> {
-            while (!hiddenReportOrDayBookRows.isEmpty()) {
-                dayBookTableModel.addRow(hiddenReportOrDayBookRows.pop());
+            if (VIEW_DAY_BOOK.equals(activeViewName)) {
+                dayBookPanel.restoreAllHiddenRows();
             }
         });
         h.put("report.explodeRow", () -> {
             if (VIEW_MASTERS.equals(activeViewName) && "MASTER:COA_TREE".equals(mastersPanel.currentRoute())) {
                 mastersPanel.coaTreeExplorerPanel().toggleSelectedNodeExpanded();
                 statusBannerLabel.setText("Toggled CoA branch [Shift+Enter]");
+            } else if (VIEW_DAY_BOOK.equals(activeViewName)) {
+                boolean expanded = dayBookPanel.toggleExplodeHighlightedRow();
+                statusBannerLabel.setText(expanded ? "Exploded highlighted row [Shift+Enter]" : "Collapsed highlighted row [Shift+Enter]");
             } else {
                 statusBannerLabel.setText("Row exploded [Shift+Enter]");
             }
         });
         h.put("report.autoColumn", () -> {
-            comparativeColumnCount += 4;
-            statusBannerLabel.setText("Auto-Column quarterly comparison added");
+            if (VIEW_TRIAL_BALANCE.equals(activeViewName) || VIEW_REPORTS_EXPLORER.equals(activeViewName)) {
+                comparativeColumnCount += 4;
+                statusBannerLabel.setText("Auto-Column quarterly comparison added");
+            } else {
+                statusBannerLabel.setText(
+                    "Calculator [Ctrl+N / Alt+N] ready — last result: \u20B9 " + lastCalculatorResult
+                );
+            }
         });
         h.put("report.basisOfValues", () -> openReportFiltersModal(activeReportFromDate, activeReportToDate, null));
         h.put("report.exceptions", () -> {
@@ -6084,15 +7240,29 @@ public final class MoneyCraftDesktopFrame {
                 mastersPanel.openEditLogForSelectedMaster();
                 return;
             }
-            if (VIEW_VOUCHER_ENTRY.equals(activeViewName) || VIEW_DAY_BOOK.equals(activeViewName)) {
-                UUID activeVoucherId = sessionCoordinator != null
-                    ? sessionCoordinator.activeVoucherId().orElse(null)
-                    : null;
+            if (VIEW_DAY_BOOK.equals(activeViewName)) {
+                Optional<VoucherSummaryDto> sel = dayBookPanel.highlightedVoucher();
+                if (sel.isPresent() && sel.get().id() != null) {
+                    openEditLogRedlineModal("VOUCHER", sel.get().id(), sel.get().voucherNumber());
+                } else {
+                    statusBannerLabel.setText("MCA Edit Log [Alt+Q / Ctrl+O]: highlight a Day Book voucher first");
+                }
+                return;
+            }
+            if (VIEW_VOUCHER_ENTRY.equals(activeViewName)) {
+                UUID activeVoucherId = voucherEntryPanel.loadedVoucherId() != null
+                    ? voucherEntryPanel.loadedVoucherId()
+                    : (sessionCoordinator != null ? sessionCoordinator.activeVoucherId().orElse(null) : null);
                 if (activeVoucherId != null) {
                     openEditLogRedlineModal("VOUCHER", activeVoucherId, voucherNumberField.getText().trim());
                 } else {
-                    statusBannerLabel.setText("MCA Edit Log [Alt+Q]: select or save a voucher to inspect versions");
+                    statusBannerLabel.setText("MCA Edit Log [Alt+Q / Ctrl+O]: save or load a voucher first");
                 }
+                return;
+            }
+            if (VIEW_REPORTS_EXPLORER.equals(activeViewName)
+                && "EXCEPTION:APPROVAL_QUEUE".equals(reportsExplorerPanel.currentRoute())
+                && reportsExplorerPanel.openEditLogForHighlightedRow()) {
                 return;
             }
             UUID activeVoucherId = sessionCoordinator != null
@@ -6101,15 +7271,51 @@ public final class MoneyCraftDesktopFrame {
             reportsExplorerPanel.setEditLogTarget("VOUCHER", activeVoucherId);
             reportsExplorerPanel.activateRoute("AUDIT:EDIT_LOG", this::loadTrialBalanceFromServerIfConnected);
             showView(VIEW_REPORTS_EXPLORER);
-            statusBannerLabel.setText("MCA Edit Log Redline Viewer [Alt+Q]");
+            statusBannerLabel.setText("MCA Edit Log Redline Viewer [Alt+Q / Ctrl+O]");
         });
 
-        commandRegistry.bindScopedCommands(shellContent, h, Map.of());
-    }
+        Runnable dayBookFilterHandler = () -> {
+            if (VIEW_DAY_BOOK.equals(activeViewName)) {
+                openDayBookVoucherTypeFilterModal();
+            }
+        };
+        Runnable approvalRejectHandler = () -> {
+            commandRegistry.markMutationCompleted("approval.reject");
+            if (VIEW_REPORTS_EXPLORER.equals(activeViewName)
+                && "EXCEPTION:APPROVAL_QUEUE".equals(reportsExplorerPanel.currentRoute())) {
+                reportsExplorerPanel.triggerRejectSelectedApprovalVoucher();
+            }
+        };
+        Runnable approvalPostHandler = () -> {
+            commandRegistry.markMutationCompleted("approval.post");
+            if (VIEW_REPORTS_EXPLORER.equals(activeViewName)
+                && "EXCEPTION:APPROVAL_QUEUE".equals(reportsExplorerPanel.currentRoute())) {
+                reportsExplorerPanel.triggerPostSelectedApprovalVoucher();
+            }
+        };
+        h.put("daybook.filterType", dayBookFilterHandler);
+        h.put("approval.reject", approvalRejectHandler);
+        h.put("approval.post", approvalPostHandler);
 
-    private void seedSampleDayBookRows() {
-        dayBookTableModel.addRow(new Object[]{"2026-04-01", "Sales Account", "Sales", "SLS-0001", "12500.00", "12500.00", "POSTED"});
-        dayBookTableModel.addRow(new Object[]{"2026-04-02", "Office Rent", "Payment", "PMT-0001", "8000.00", "8000.00", "POSTED"});
+        commandRegistry.bindScopedCommands(shellContent, h, Map.of());
+        commandRegistry.bindScopedCommands(
+            dayBookPanel,
+            Map.of("daybook.filterType", dayBookFilterHandler),
+            Map.of("daybook.filterType", () -> VIEW_DAY_BOOK.equals(activeViewName))
+        );
+        commandRegistry.bindScopedCommands(
+            reportsExplorerPanel,
+            Map.of(
+                "approval.reject", approvalRejectHandler,
+                "approval.post", approvalPostHandler
+            ),
+            Map.of(
+                "approval.reject", () -> VIEW_REPORTS_EXPLORER.equals(activeViewName)
+                    && "EXCEPTION:APPROVAL_QUEUE".equals(reportsExplorerPanel.currentRoute()),
+                "approval.post", () -> VIEW_REPORTS_EXPLORER.equals(activeViewName)
+                    && "EXCEPTION:APPROVAL_QUEUE".equals(reportsExplorerPanel.currentRoute())
+            )
+        );
     }
 
     private void seedDefaultMastersAndVoucherLines() {
@@ -6357,6 +7563,13 @@ public final class MoneyCraftDesktopFrame {
                 companyId,
                 sessionCoordinator.activePeriodFrom(),
                 sessionCoordinator.activePeriodTo(),
+                dayBookPanel.filterVoucherTypeId(),
+                null,
+                null,
+                null,
+                dayBookPanel.isIncludeOptional(),
+                dayBookPanel.isIncludeCancelled(),
+                dayBookPanel.isIncludePostDated(),
                 null,
                 200
             ),
@@ -6375,21 +7588,7 @@ public final class MoneyCraftDesktopFrame {
     }
 
     public void populateDayBookRows(List<VoucherSummaryDto> vouchers) {
-        if (vouchers == null) {
-            return;
-        }
-        dayBookTableModel.setRowCount(0);
-        for (VoucherSummaryDto v : vouchers) {
-            dayBookTableModel.addRow(new Object[]{
-                v.voucherDate() + "",
-                v.primaryParticulars() != null ? v.primaryParticulars() : (v.narration() != null ? v.narration() : v.voucherTypeName()),
-                v.voucherTypeName(),
-                v.voucherNumber(),
-                safeAmountText(v.totalDebit()),
-                safeAmountText(v.totalCredit()),
-                v.status()
-            });
-        }
+        dayBookPanel.populateVouchers(vouchers);
     }
 
     public void populateBalanceSheetInExplorer(BalanceSheetReportDto bs) {

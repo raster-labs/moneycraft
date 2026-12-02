@@ -2052,7 +2052,7 @@ paths:
     get:
       operationId: listVouchers
       tags: [AccountingVouchers]
-      summary: Day Book & filtered voucher register with deterministic date/sequence sort order and HS256 cursor pagination
+      summary: Day Book & filtered voucher register with canonical (voucherDate, voucherTypeName, natural voucherNumber) sort and HS256 cursor pagination
       parameters:
         - $ref: '#/components/parameters/CompanyIdPath'
         - name: fromDate
@@ -2096,6 +2096,12 @@ paths:
             type: boolean
             default: true
         - name: includeCancelled
+          in: query
+          required: false
+          schema:
+            type: boolean
+            default: true
+        - name: includePostDated
           in: query
           required: false
           schema:
@@ -2152,7 +2158,7 @@ paths:
     get:
       operationId: previewNextVoucherNumber
       tags: [AccountingVouchers]
-      summary: Preview expected next voucher number for a voucher type and date without burning the sequence
+      summary: Preview expected next voucher number for a voucher type, date, and optional GSTIN registration without burning the sequence
       parameters:
         - $ref: '#/components/parameters/CompanyIdPath'
         - name: voucherTypeId
@@ -2172,6 +2178,20 @@ paths:
           schema:
             type: string
             format: date
+        - name: gstRegistrationId
+          in: query
+          required: false
+          description: Optional multi-GSTIN registration ID for GSTIN-scoped numbering series preview (falls back to company-wide series if none exists)
+          schema:
+            type: string
+            format: uuid
+        - name: companyGstinId
+          in: query
+          required: false
+          description: Alias for gstRegistrationId
+          schema:
+            type: string
+            format: uuid
       responses:
         '200':
           description: Previewed next voucher number
@@ -2265,6 +2285,27 @@ paths:
                 $ref: '#/components/schemas/VoucherDetailDto'
         '412':
           $ref: '#/components/responses/ProblemPreconditionFailed'
+    delete:
+      operationId: deleteVoucher
+      tags: [AccountingVouchers]
+      summary: Alt+D Delete eligible DRAFT, REJECTED, OPTIONAL, MEMORANDUM, REVERSING_JOURNAL, or unposted Post-Dated vouchers with MCA Edit Log DELETE record and unused-number reclamation
+      parameters:
+        - $ref: '#/components/parameters/CompanyIdPath'
+        - name: voucherId
+          in: path
+          required: true
+          schema:
+            type: string
+            format: uuid
+        - $ref: '#/components/parameters/OptionalIfMatch'
+        - $ref: '#/components/parameters/OptionalIdempotencyKey'
+      responses:
+        '204':
+          description: Voucher deleted and MCA Edit Log DELETE snapshot recorded
+        '409':
+          $ref: '#/components/responses/ProblemConflict'
+        '412':
+          $ref: '#/components/responses/ProblemPreconditionFailed'
 
   /companies/{companyId}/vouchers/{voucherId}/approve:
     post:
@@ -2279,6 +2320,7 @@ paths:
           schema:
             type: string
             format: uuid
+        - $ref: '#/components/parameters/OptionalIfMatch'
         - $ref: '#/components/parameters/OptionalIdempotencyKey'
       requestBody:
         required: false
@@ -2289,12 +2331,63 @@ paths:
       responses:
         '200':
           description: Approved voucher
+          headers:
+            ETag:
+              schema:
+                type: string
           content:
             application/json:
               schema:
                 $ref: '#/components/schemas/VoucherDetailDto'
         '403':
           $ref: '#/components/responses/ProblemForbidden'
+        '412':
+          $ref: '#/components/responses/ProblemPreconditionFailed'
+
+  /companies/{companyId}/vouchers/{voucherId}/reject:
+    post:
+      operationId: rejectVoucher
+      tags: [AccountingVouchers]
+      summary: Reject a DRAFT or APPROVED voucher with mandatory reason and Maker != Checker Segregation of Duties (403 MC-ACC-SOD-SELF-REJECT)
+      parameters:
+        - $ref: '#/components/parameters/CompanyIdPath'
+        - name: voucherId
+          in: path
+          required: true
+          schema:
+            type: string
+            format: uuid
+        - $ref: '#/components/parameters/OptionalIfMatch'
+        - $ref: '#/components/parameters/OptionalIdempotencyKey'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/RejectVoucherRequest'
+      responses:
+        '200':
+          description: Rejected voucher transitioned to REJECTED with rejection metadata and MCA Edit Log REJECT record
+          headers:
+            ETag:
+              schema:
+                type: string
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/VoucherDetailDto'
+        '403':
+          $ref: '#/components/responses/ProblemForbidden'
+        '409':
+          $ref: '#/components/responses/ProblemConflict'
+        '412':
+          $ref: '#/components/responses/ProblemPreconditionFailed'
+        '422':
+          description: Missing or blank rejection reason (MC-ACC-REJECTION-REASON-REQUIRED)
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/ProblemDetail'
 
   /companies/{companyId}/vouchers/{voucherId}/post:
     post:
@@ -3108,7 +3201,7 @@ paths:
           in: query
           schema:
             type: string
-            enum: [SALES_ORDER, PURCHASE_ORDER]
+            enum: [SALES_ORDER, PURCHASE_ORDER, JOB_WORK_OUT_ORDER, JOB_WORK_IN_ORDER]
         - name: partyLedgerId
           in: query
           schema:
@@ -4002,6 +4095,16 @@ paths:
           in: query
           schema:
             type: boolean
+        - name: includePostDated
+          in: query
+          schema:
+            type: boolean
+            default: false
+        - name: basis
+          in: query
+          schema:
+            type: string
+            enum: [ACTUAL, INCLUDE_OPTIONAL, INCLUDE_POST_DATED]
       responses:
         '200':
           description: Trial Balance report
@@ -4031,6 +4134,16 @@ paths:
           in: query
           schema:
             type: boolean
+        - name: includePostDated
+          in: query
+          schema:
+            type: boolean
+            default: false
+        - name: basis
+          in: query
+          schema:
+            type: string
+            enum: [ACTUAL, INCLUDE_OPTIONAL, INCLUDE_POST_DATED]
       responses:
         '200':
           description: Profit & Loss report
@@ -4060,6 +4173,16 @@ paths:
           in: query
           schema:
             type: boolean
+        - name: includePostDated
+          in: query
+          schema:
+            type: boolean
+            default: false
+        - name: basis
+          in: query
+          schema:
+            type: string
+            enum: [ACTUAL, INCLUDE_OPTIONAL, INCLUDE_POST_DATED]
       responses:
         '200':
           description: Balance Sheet report
@@ -4828,7 +4951,7 @@ paths:
     get:
       operationId: getExceptionReport
       tags: [Reports]
-      summary: Fetch Exception Reports (Negative Stock, Negative Ledgers, Overdues, Optional/Cancelled/Memorandum/Reversing Vouchers)
+      summary: Fetch Exception Reports (Negative Stock, Negative Ledgers, Overdues, Optional/Cancelled/Memorandum/Reversing/Post-Dated Vouchers, Approval Queue)
       parameters:
         - $ref: '#/components/parameters/CompanyIdPath'
         - name: type
@@ -4836,6 +4959,18 @@ paths:
           required: false
           schema:
             type: string
+            enum:
+              - NEGATIVE_STOCK
+              - NEGATIVE_LEDGERS
+              - OVERDUE_RECEIVABLES
+              - OVERDUE_PAYABLES
+              - OPTIONAL_VOUCHERS
+              - CANCELLED_VOUCHERS
+              - MEMORANDUM_VOUCHERS
+              - REVERSING_JOURNALS
+              - POST_DATED_VOUCHERS
+              - POST_DATED_SUMMARY
+              - APPROVAL_QUEUE
         - name: fromDate
           in: query
           required: false
@@ -7647,7 +7782,7 @@ components:
           format: uuid
         transactionType:
           type: string
-          enum: [CHEQUE, NEFT, RTGS, IMPS, UPI, CASH_DEPOSIT, CARD, ECS_NACH, BANK_CHARGES, OTHERS]
+          enum: [CHEQUE, E_FUND_TRANSFER, NEFT, RTGS, IMPS, UPI, DD, CASH_DEPOSIT, CASH, CARD, ECS_NACH, ECS, ATM, BANK_CHARGES, OTHERS]
         instrumentNo:
           type: [string, 'null']
         instrumentDate:
@@ -7658,6 +7793,9 @@ components:
           format: date
         favouringName:
           type: [string, 'null']
+        bankName:
+          type: [string, 'null']
+          description: Counterparty bank name (drawn-on bank for cheques/DD/transfers)
         transferModeRef:
           type: [string, 'null']
         side:
@@ -7787,6 +7925,14 @@ components:
           type: [array, 'null']
           items:
             $ref: '#/components/schemas/VoucherInventoryLineDto'
+        isPostDated:
+          type: [boolean, 'null']
+          default: false
+          description: Alt+T / Ctrl+T Post-Dated voucher flag; defers GL, stock valuation, bill open balance, and GST postings while true
+        overrideCreditLimit:
+          type: [boolean, 'null']
+          default: false
+          description: Allows COMPANY_ADMIN / SENIOR_ACCOUNTANT / INSTALLATION_OWNER to override party ledger credit limit enforcement
 
     VoucherLineDetailDto:
       type: object
@@ -7851,6 +7997,7 @@ components:
         - postingNature
         - persistedView
         - approvalPolicy
+        - isPostDated
         - voucherDate
         - effectiveDate
         - currencyCode
@@ -7965,6 +8112,8 @@ components:
         createdBy:
           type: [string, 'null']
           format: uuid
+        createdByName:
+          type: [string, 'null']
         approvedBy:
           type: [string, 'null']
           format: uuid
@@ -7972,6 +8121,9 @@ components:
           type: [string, 'null']
           format: uuid
         cancelledBy:
+          type: [string, 'null']
+          format: uuid
+        rejectedBy:
           type: [string, 'null']
           format: uuid
         createdAt:
@@ -7989,6 +8141,13 @@ components:
         cancelledAt:
           type: [string, 'null']
           format: date-time
+        rejectedAt:
+          type: [string, 'null']
+          format: date-time
+        rejectionReason:
+          type: [string, 'null']
+        isPostDated:
+          type: boolean
         lines:
           type: array
           items:
@@ -7997,6 +8156,20 @@ components:
           type: array
           items:
             $ref: '#/components/schemas/VoucherInventoryLineDto'
+
+    DayBookLineBreakupDto:
+      type: object
+      required: [lineNo, ledgerName, side, amount]
+      properties:
+        lineNo:
+          type: integer
+        ledgerName:
+          type: string
+        side:
+          type: string
+          enum: [DR, CR]
+        amount:
+          type: string
 
     VoucherSummaryDto:
       type: object
@@ -8016,6 +8189,8 @@ components:
         - narration
         - versionNo
         - alterId
+        - approvalPolicy
+        - isPostDated
       properties:
         id:
           type: string
@@ -8037,6 +8212,7 @@ components:
           type: [string, 'null']
         status:
           type: string
+          enum: [DRAFT, APPROVED, REJECTED, POSTED, REVERSED, CANCELLED]
         postingNature:
           type: string
         persistedView:
@@ -8055,6 +8231,34 @@ components:
         alterId:
           type: integer
           format: int64
+        lineBreakups:
+          type: array
+          items:
+            $ref: '#/components/schemas/DayBookLineBreakupDto'
+        createdBy:
+          type: [string, 'null']
+          format: uuid
+        createdByName:
+          type: [string, 'null']
+        approvedBy:
+          type: [string, 'null']
+          format: uuid
+        postedBy:
+          type: [string, 'null']
+          format: uuid
+        approvalPolicy:
+          type: string
+          enum: [SINGLE_STEP, FOUR_EYES]
+        rejectedBy:
+          type: [string, 'null']
+          format: uuid
+        rejectedAt:
+          type: [string, 'null']
+          format: date-time
+        rejectionReason:
+          type: [string, 'null']
+        isPostDated:
+          type: boolean
 
     VoucherCursorPage:
       type: object
@@ -8145,6 +8349,15 @@ components:
         remarks:
           type: [string, 'null']
 
+    RejectVoucherRequest:
+      type: object
+      required: [reason]
+      properties:
+        reason:
+          type: string
+          minLength: 1
+          description: Mandatory rejection remarks stored on mc_journal.rejection_reason and MCA Edit Log REJECT entry
+
     ReverseVoucherRequest:
       type: object
       properties:
@@ -8223,6 +8436,9 @@ components:
           type: [string, 'null']
         discountPct:
           type: [string, 'null']
+        discountAmount:
+          type: [string, 'null']
+          description: Optional fixed currency discount amount applied after discountPct (net = gross * (1 - discountPct/100) - discountAmount >= 0)
         amount:
           type: [string, 'null']
         declaredMrp:

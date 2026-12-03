@@ -7,8 +7,12 @@ import com.raster.moneycraft.desktop.client.DesktopSessionCoordinator;
 import com.raster.moneycraft.desktop.client.dto.AccountBookReportDto;
 import com.raster.moneycraft.desktop.client.dto.ApproveVoucherCommand;
 import com.raster.moneycraft.desktop.client.dto.BalanceSheetReportDto;
+import com.raster.moneycraft.desktop.client.dto.BankingDtos;
+import com.raster.moneycraft.desktop.client.dto.CompanyF12ConfigDto;
 import com.raster.moneycraft.desktop.client.dto.CursorPageDto;
 import com.raster.moneycraft.desktop.client.dto.FinancialReportDtos;
+import com.raster.moneycraft.desktop.client.dto.GovernmentVaultDtos;
+import com.raster.moneycraft.desktop.client.dto.LedgerDto;
 import com.raster.moneycraft.desktop.client.dto.MasterDtos;
 import com.raster.moneycraft.desktop.client.dto.ProfitAndLossReportDto;
 import com.raster.moneycraft.desktop.client.dto.RejectVoucherCommand;
@@ -24,7 +28,9 @@ import java.awt.Font;
 import java.awt.event.KeyAdapter;
 import java.awt.event.KeyEvent;
 import java.math.BigDecimal;
+import java.time.Duration;
 import java.time.LocalDate;
+import java.time.OffsetDateTime;
 import java.util.ArrayDeque;
 import java.util.ArrayList;
 import java.util.Deque;
@@ -51,6 +57,7 @@ import javax.swing.JScrollPane;
 import javax.swing.JTable;
 import javax.swing.JTextField;
 import javax.swing.ListSelectionModel;
+import javax.swing.Timer;
 import javax.swing.table.DefaultTableCellRenderer;
 import javax.swing.table.DefaultTableModel;
 import tools.jackson.databind.JsonNode;
@@ -252,6 +259,90 @@ public final class ReportsWorkbenchPanel extends JPanel {
     private StatutoryDtos.AuditChainVerifyDto lastAuditVerify;
     private StatutoryDtos.AuditForensicEventsResponseDto lastAuditForensics;
     private String imsViewMode = "DEFAULT";
+
+    // Wave 7 Banking, Auto-BRS, Cheques, Deposit Slips, PDC, OCR & SUPER_ADMIN Vault state (W7-SWG-001..011)
+    private final JPanel bankingVaultToolbar;
+    private final JComboBox<String> bankingLedgerCombo;
+    private final JComboBox<String> brsBucketCombo;
+    private final JComboBox<String> chequeBucketCombo;
+    private final JTextField chequeSearchField;
+    private final JComboBox<String> depositSlipTypeCombo;
+    private final JComboBox<String> pdcStatusCombo;
+    private final JComboBox<String> vaultTabCombo;
+    private final JLabel stepUpCountdownLabel;
+    private final JButton bnkImportStmtBtn;
+    private final JButton bnkAutoMatchBtn;
+    private final JButton bnkBrsConfigBtn;
+    private final JButton bnkAcceptMatchBtn;
+    private final JButton bnkRejectMatchBtn;
+    private final JButton bnkUnmatchBtn;
+    private final JButton bnkCreateVchBtn;
+    private final JButton bnkManualRecBtn;
+    private final JButton bnkCreateChqBookBtn;
+    private final JButton bnkChqCancelBtn;
+    private final JButton bnkChqBlankBtn;
+    private final JButton bnkChqPrintCfgBtn;
+    private final JButton bnkChqPrintPdfBtn;
+    private final JButton bnkCashDenomBtn;
+    private final JButton bnkPdcRegularizeBtn;
+    private final JButton bnkOcrStageBtn;
+    private final JButton bnkOcrReviewBtn;
+    private final JButton bnkOcrRejectBtn;
+    private final JButton vaultCreateProfileBtn;
+    private final JButton vaultStageCredBtn;
+    private final JButton vaultRotateCredBtn;
+    private final JButton vaultValidateBtn;
+    private final JButton vaultActivateBtn;
+    private final JButton vaultDisableBtn;
+    private final JButton vaultPullStmtBtn;
+    private final JButton vaultStagePayoutBtn;
+    private final Timer stepUpCountdownTimer;
+
+    private boolean syncingBankingPickers;
+    private final List<BankingDtos.BankLedgerBrsOverviewDto> cachedBankOverviews = new ArrayList<>();
+    private final List<LedgerDto> cachedBankLedgers = new ArrayList<>();
+    private final List<LedgerDto> cachedAllCompanyLedgers = new ArrayList<>();
+    private final List<BankingReportRenderer.BankingRow> visibleBankingRows = new ArrayList<>();
+    private UUID selectedBankLedgerId;
+    private CompanyF12ConfigDto.BankingBrsF12ConfigDto brsF12Config = CompanyF12ConfigDto.BankingBrsF12ConfigDto.defaults();
+    private BankingDtos.BrsSummaryDto lastBrsSummary;
+    private BankingDtos.BrsPotentialMatchesSummaryDto lastBrsPotentialMatches;
+    private List<BankingDtos.ChequeBookDto> lastChequeBooks = List.of();
+    private BankingDtos.ChequeRegisterResponseDto lastChequeRegister;
+    private BankingDtos.ChequePrintConfigDto lastChequePrintConfig;
+    private List<BankingDtos.ChequePendingPrintDto> lastPendingPrintCheques = List.of();
+    private BankingDtos.DepositSlipListResponseDto lastDepositSlips;
+    private BankingDtos.PostDatedSummaryDto lastPostDatedSummary;
+    private List<BankingDtos.OcrStagedDocumentDto> lastOcrDocuments = List.of();
+    private List<GovernmentVaultDtos.GovernmentIntegrationProfileDto> lastVaultProfiles = List.of();
+    private GovernmentVaultDtos.GovernmentInterfaceInventoryResponse lastVaultInventory;
+    private GovernmentVaultDtos.OutboundConnectorStatusResponse lastSpiStatus;
+    private List<GovernmentVaultDtos.ProfileAuditEntryDto> lastVaultAudit = List.of();
+    private List<BankingDtos.ConnectedBankStagingDto> lastConnectedBankStaging = List.of();
+    private OffsetDateTime activeStepUpExpiresAt;
+
+    private Runnable onRequestBankStatementImportModal;
+    private Runnable onRequestBrsConfigureModal;
+    private Consumer<BankingDtos.BrsAllocationRowDto> onRequestManualReconcileModal;
+    private Consumer<BankingDtos.BrsPotentialMatchItemDto> onRequestRejectBrsMatchModal;
+    private Consumer<List<BankingDtos.BrsStatementLineDto>> onRequestCreateBankVoucherModal;
+    private Runnable onRequestChequeBookCreateModal;
+    private BiConsumer<BankingDtos.ChequeRegisterEntryDto, String> onRequestChequeStatusModal;
+    private Runnable onRequestChequePrintConfigModal;
+    private Runnable onRequestChequePrintPdfDispatch;
+    private Consumer<BankingDtos.CashDepositSlipDto> onRequestCashDenominationModal;
+    private Consumer<BankingDtos.PostDatedVoucherRowDto> onRequestPdcRegularizeModal;
+    private Consumer<BankingDtos.PostDatedVoucherRowDto> onRequestPdcCancelModal;
+    private Runnable onRequestOcrStageModal;
+    private Consumer<BankingDtos.OcrStagedDocumentDto> onRequestOcrReviewModal;
+    private Consumer<BankingDtos.OcrStagedDocumentDto> onRequestOcrRejectModal;
+    private Consumer<GovernmentVaultDtos.GovernmentIntegrationProfileDto> onRequestVaultProfileEditorModal;
+    private BiConsumer<GovernmentVaultDtos.GovernmentIntegrationProfileDto, Boolean> onRequestVaultCredentialModal;
+    private Consumer<GovernmentVaultDtos.GovernmentIntegrationProfileDto> onRequestVaultValidateAction;
+    private Consumer<GovernmentVaultDtos.GovernmentIntegrationProfileDto> onRequestVaultActivateAction;
+    private Consumer<GovernmentVaultDtos.GovernmentIntegrationProfileDto> onRequestVaultDisableModal;
+    private Consumer<GovernmentVaultDtos.GovernmentIntegrationProfileDto> onRequestConnectedBankPullModal;
+    private Consumer<GovernmentVaultDtos.GovernmentIntegrationProfileDto> onRequestConnectedBankPayoutModal;
 
     private String currentRoute = "REPORT:BALANCE_SHEET";
     private String editLogEntityType;
@@ -738,6 +829,170 @@ public final class ReportsWorkbenchPanel extends JPanel {
         this.statutoryToolbar.add(statExportBtn);
         this.statutoryToolbar.setVisible(false);
 
+        // Wave 7 Banking, Auto-BRS, Cheques, Deposit Slips, PDC, OCR & SUPER_ADMIN Vault toolbar
+        this.bankingLedgerCombo = new JComboBox<>(new String[]{"-- Select Bank Ledger [F4] --"});
+        this.bankingLedgerCombo.setFont(theme.bodyFont(12));
+        this.bankingLedgerCombo.addActionListener(e -> {
+            if (!syncingBankingPickers) {
+                int idx = bankingLedgerCombo.getSelectedIndex();
+                this.selectedBankLedgerId = resolveBankLedgerIdAtComboIndex(idx);
+                if (isBankingRoute(currentRoute)) {
+                    loadRouteFromServerIfConnected(currentRoute, null);
+                }
+            }
+        });
+
+        this.brsBucketCombo = new JComboBox<>(new String[]{
+            "ALL_BOOKS", "EXACT", "PROBABLE", "UNMATCHED_BANK", "UNMATCHED_BOOKS"
+        });
+        this.brsBucketCombo.setFont(theme.bodyFont(12));
+        this.brsBucketCombo.addActionListener(e -> {
+            if (!syncingBankingPickers && "BANKING:BRS".equals(currentRoute) && lastBrsSummary != null) {
+                applyBankingTable(BankingReportRenderer.renderBrsDetail(
+                    lastBrsSummary, lastBrsPotentialMatches, activeBrsBucket(), selectedRowKeys
+                ));
+            }
+        });
+
+        this.chequeBucketCombo = new JComboBox<>(new String[]{
+            "ALL", "AVAILABLE", "UNRECONCILED", "RECONCILED", "BLANK", "CANCELLED", "POST_DATED", "OUT_OF_RANGE"
+        });
+        this.chequeBucketCombo.setFont(theme.bodyFont(12));
+        this.chequeBucketCombo.addActionListener(e -> {
+            if (!syncingBankingPickers && "BANKING:CHEQUE_REGISTER".equals(currentRoute)) {
+                loadRouteFromServerIfConnected(currentRoute, null);
+            }
+        });
+
+        this.chequeSearchField = new JTextField("", 14);
+        this.chequeSearchField.setFont(theme.bodyFont(12));
+        this.chequeSearchField.addActionListener(e -> {
+            if ("BANKING:CHEQUE_REGISTER".equals(currentRoute)) {
+                loadRouteFromServerIfConnected(currentRoute, null);
+            }
+        });
+
+        this.depositSlipTypeCombo = new JComboBox<>(new String[]{"CHEQUE", "CASH"});
+        this.depositSlipTypeCombo.setFont(theme.bodyFont(12));
+        this.depositSlipTypeCombo.addActionListener(e -> {
+            if (!syncingBankingPickers && "BANKING:DEPOSIT_SLIP".equals(currentRoute)) {
+                loadRouteFromServerIfConnected(currentRoute, null);
+            }
+        });
+
+        this.pdcStatusCombo = new JComboBox<>(new String[]{"ALL", "DUE", "FUTURE"});
+        this.pdcStatusCombo.setFont(theme.bodyFont(12));
+        this.pdcStatusCombo.addActionListener(e -> {
+            if (!syncingBankingPickers && "BANKING:POST_DATED".equals(currentRoute)) {
+                loadRouteFromServerIfConnected(currentRoute, null);
+            }
+        });
+
+        this.vaultTabCombo = new JComboBox<>(new String[]{"PROFILES", "INVENTORY", "AUDIT", "CONNECTED_STAGING"});
+        this.vaultTabCombo.setFont(theme.bodyFont(12));
+        this.vaultTabCombo.addActionListener(e -> {
+            if (!syncingBankingPickers && "AUDIT:GOV_INTEGRATIONS".equals(currentRoute)) {
+                onVaultTabChanged();
+            }
+        });
+
+        this.stepUpCountdownLabel = new JLabel("Step-Up: Not Verified");
+        this.stepUpCountdownLabel.setFont(theme.identifierMonoFont(12));
+        this.stepUpCountdownLabel.setForeground(BrandSwingTheme.FOLD);
+        this.stepUpCountdownTimer = new Timer(1000, e -> refreshStepUpCountdownDisplay());
+
+        this.bnkImportStmtBtn = theme.createStyledActionButton("Import Stmt [Alt+O]", StateTokenRole.ACTION_PRIMARY);
+        this.bnkImportStmtBtn.addActionListener(e -> triggerBankStatementImport());
+        this.bnkAutoMatchBtn = theme.createStyledActionButton("Auto-Match [Alt+M]", StateTokenRole.ACTION_PRIMARY);
+        this.bnkAutoMatchBtn.addActionListener(e -> triggerAutoMatchBrs());
+        this.bnkBrsConfigBtn = theme.createStyledActionButton("BRS Config [F12]", StateTokenRole.ACTION_SECONDARY);
+        this.bnkBrsConfigBtn.addActionListener(e -> triggerBrsConfigure());
+        this.bnkManualRecBtn = theme.createStyledActionButton("Set/Clear Bank Date", StateTokenRole.ACTION_SECONDARY);
+        this.bnkManualRecBtn.addActionListener(e -> triggerManualReconcileHighlighted());
+        this.bnkAcceptMatchBtn = theme.createStyledActionButton("Accept [Alt+A]", StateTokenRole.ACTION_PRIMARY);
+        this.bnkAcceptMatchBtn.addActionListener(e -> triggerAcceptProbableMatch());
+        this.bnkRejectMatchBtn = theme.createStyledActionButton("Reject [Alt+R]", StateTokenRole.ACTION_DANGER);
+        this.bnkRejectMatchBtn.addActionListener(e -> triggerRejectProbableMatch());
+        this.bnkUnmatchBtn = theme.createStyledActionButton("Unmatch [Alt+U]", StateTokenRole.ACTION_DANGER);
+        this.bnkUnmatchBtn.addActionListener(e -> triggerUnmatchConfirmedMatch());
+        this.bnkCreateVchBtn = theme.createStyledActionButton("Create Vch [Alt+C/V]", StateTokenRole.ACTION_PRIMARY);
+        this.bnkCreateVchBtn.addActionListener(e -> triggerCreateVoucherFromSelectedBankLines());
+        this.bnkCreateChqBookBtn = theme.createStyledActionButton("+ Cheque Book [Alt+Shift+N]", StateTokenRole.ACTION_PRIMARY);
+        this.bnkCreateChqBookBtn.addActionListener(e -> triggerCreateChequeBook());
+        this.bnkChqCancelBtn = theme.createStyledActionButton("Cancel Leaf [Alt+X]", StateTokenRole.ACTION_DANGER);
+        this.bnkChqCancelBtn.addActionListener(e -> triggerChequeLeafStatusModal("CANCELLED"));
+        this.bnkChqBlankBtn = theme.createStyledActionButton("Mark Blank [Alt+B]", StateTokenRole.ACTION_SECONDARY);
+        this.bnkChqBlankBtn.addActionListener(e -> triggerChequeLeafStatusModal("BLANK"));
+        this.bnkChqPrintCfgBtn = theme.createStyledActionButton("CTS-2010 Dims [F12]", StateTokenRole.ACTION_SECONDARY);
+        this.bnkChqPrintCfgBtn.addActionListener(e -> triggerChequePrintConfig());
+        this.bnkChqPrintPdfBtn = theme.createStyledActionButton("Print Cheque PDF [Ctrl+P]", StateTokenRole.ACTION_PRIMARY);
+        this.bnkChqPrintPdfBtn.addActionListener(e -> triggerChequePrintPdf());
+        this.bnkCashDenomBtn = theme.createStyledActionButton("Cash Denom [Enter]", StateTokenRole.ACTION_PRIMARY);
+        this.bnkCashDenomBtn.addActionListener(e -> triggerCashDenominationModal());
+        this.bnkPdcRegularizeBtn = theme.createStyledActionButton("Regularize PDC [Alt+R]", StateTokenRole.ACTION_PRIMARY);
+        this.bnkPdcRegularizeBtn.addActionListener(e -> triggerPdcRegularize());
+        this.bnkOcrStageBtn = theme.createStyledActionButton("Stage OCR [Alt+A]", StateTokenRole.ACTION_PRIMARY);
+        this.bnkOcrStageBtn.addActionListener(e -> triggerOcrStage());
+        this.bnkOcrReviewBtn = theme.createStyledActionButton("Review/Convert [Enter]", StateTokenRole.ACTION_PRIMARY);
+        this.bnkOcrReviewBtn.addActionListener(e -> triggerOcrReviewOrConvert());
+        this.bnkOcrRejectBtn = theme.createStyledActionButton("Reject OCR [Alt+X]", StateTokenRole.ACTION_DANGER);
+        this.bnkOcrRejectBtn.addActionListener(e -> triggerOcrReject());
+
+        this.vaultCreateProfileBtn = theme.createStyledActionButton("+ Profile [Alt+A]", StateTokenRole.ACTION_PRIMARY);
+        this.vaultCreateProfileBtn.addActionListener(e -> triggerVaultProfileEditor(false));
+        this.vaultStageCredBtn = theme.createStyledActionButton("Stage Creds [Alt+S]", StateTokenRole.ACTION_PRIMARY);
+        this.vaultStageCredBtn.addActionListener(e -> triggerVaultCredentialStage(false));
+        this.vaultRotateCredBtn = theme.createStyledActionButton("Rotate Creds [Alt+R]", StateTokenRole.ACTION_SECONDARY);
+        this.vaultRotateCredBtn.addActionListener(e -> triggerVaultCredentialStage(true));
+        this.vaultValidateBtn = theme.createStyledActionButton("Probe 202 [Alt+V]", StateTokenRole.ACTION_SECONDARY);
+        this.vaultValidateBtn.addActionListener(e -> triggerVaultValidate());
+        this.vaultActivateBtn = theme.createStyledActionButton("Activate [Ctrl+Shift+A]", StateTokenRole.ACTION_PRIMARY);
+        this.vaultActivateBtn.addActionListener(e -> triggerVaultActivate());
+        this.vaultDisableBtn = theme.createStyledActionButton("Disable [Alt+X]", StateTokenRole.ACTION_DANGER);
+        this.vaultDisableBtn.addActionListener(e -> triggerVaultDisable());
+        this.vaultPullStmtBtn = theme.createStyledActionButton("Pull Stmt [F8]", StateTokenRole.ACTION_PRIMARY);
+        this.vaultPullStmtBtn.addActionListener(e -> triggerConnectedBankPull());
+        this.vaultStagePayoutBtn = theme.createStyledActionButton("Stage Payout [F9]", StateTokenRole.ACTION_SECONDARY);
+        this.vaultStagePayoutBtn.addActionListener(e -> triggerConnectedBankPayout());
+
+        this.bankingVaultToolbar = new JPanel(new FlowLayout(FlowLayout.LEFT, 5, 3));
+        this.bankingVaultToolbar.setBackground(BrandSwingTheme.PAPER);
+        this.bankingVaultToolbar.add(bankingLedgerCombo);
+        this.bankingVaultToolbar.add(brsBucketCombo);
+        this.bankingVaultToolbar.add(chequeBucketCombo);
+        this.bankingVaultToolbar.add(chequeSearchField);
+        this.bankingVaultToolbar.add(depositSlipTypeCombo);
+        this.bankingVaultToolbar.add(pdcStatusCombo);
+        this.bankingVaultToolbar.add(vaultTabCombo);
+        this.bankingVaultToolbar.add(stepUpCountdownLabel);
+        this.bankingVaultToolbar.add(bnkImportStmtBtn);
+        this.bankingVaultToolbar.add(bnkAutoMatchBtn);
+        this.bankingVaultToolbar.add(bnkBrsConfigBtn);
+        this.bankingVaultToolbar.add(bnkManualRecBtn);
+        this.bankingVaultToolbar.add(bnkAcceptMatchBtn);
+        this.bankingVaultToolbar.add(bnkRejectMatchBtn);
+        this.bankingVaultToolbar.add(bnkUnmatchBtn);
+        this.bankingVaultToolbar.add(bnkCreateVchBtn);
+        this.bankingVaultToolbar.add(bnkCreateChqBookBtn);
+        this.bankingVaultToolbar.add(bnkChqCancelBtn);
+        this.bankingVaultToolbar.add(bnkChqBlankBtn);
+        this.bankingVaultToolbar.add(bnkChqPrintCfgBtn);
+        this.bankingVaultToolbar.add(bnkChqPrintPdfBtn);
+        this.bankingVaultToolbar.add(bnkCashDenomBtn);
+        this.bankingVaultToolbar.add(bnkPdcRegularizeBtn);
+        this.bankingVaultToolbar.add(bnkOcrStageBtn);
+        this.bankingVaultToolbar.add(bnkOcrReviewBtn);
+        this.bankingVaultToolbar.add(bnkOcrRejectBtn);
+        this.bankingVaultToolbar.add(vaultCreateProfileBtn);
+        this.bankingVaultToolbar.add(vaultStageCredBtn);
+        this.bankingVaultToolbar.add(vaultRotateCredBtn);
+        this.bankingVaultToolbar.add(vaultValidateBtn);
+        this.bankingVaultToolbar.add(vaultActivateBtn);
+        this.bankingVaultToolbar.add(vaultDisableBtn);
+        this.bankingVaultToolbar.add(vaultPullStmtBtn);
+        this.bankingVaultToolbar.add(vaultStagePayoutBtn);
+        this.bankingVaultToolbar.setVisible(false);
+
         JPanel toolbarsStack = new JPanel();
         toolbarsStack.setLayout(new BoxLayout(toolbarsStack, BoxLayout.Y_AXIS));
         toolbarsStack.setBackground(BrandSwingTheme.WHITE);
@@ -745,6 +1000,7 @@ public final class ReportsWorkbenchPanel extends JPanel {
         toolbarsStack.add(inventoryToolbar);
         toolbarsStack.add(financialToolbar);
         toolbarsStack.add(statutoryToolbar);
+        toolbarsStack.add(bankingVaultToolbar);
 
         JPanel northContainer = new JPanel(new BorderLayout(4, 4));
         northContainer.setBackground(BrandSwingTheme.WHITE);
@@ -777,6 +1033,23 @@ public final class ReportsWorkbenchPanel extends JPanel {
                         c.setFont(c.getFont().deriveFont(Font.BOLD));
                     } else if (meta.kind() == StatutoryReportRenderer.RowKind.SECTION_HEADER
                         || meta.kind() == StatutoryReportRenderer.RowKind.TOTAL) {
+                        c.setBackground(BrandSwingTheme.PAPER);
+                        c.setForeground(BrandSwingTheme.INK);
+                        c.setFont(c.getFont().deriveFont(Font.BOLD));
+                    } else {
+                        c.setBackground(BrandSwingTheme.WHITE);
+                        c.setForeground(BrandSwingTheme.INK);
+                        c.setFont(theme.amountFont(13));
+                    }
+                } else if (!isSelected && isBankingOrVaultRoute(currentRoute) && row >= 0 && row < visibleBankingRows.size()) {
+                    BankingReportRenderer.BankingRow meta = visibleBankingRows.get(row);
+                    if (meta.alertHighlight() || meta.kind() == BankingReportRenderer.RowKind.ALERT) {
+                        c.setBackground(alertBg);
+                        c.setForeground(BrandSwingTheme.ERROR);
+                        c.setFont(c.getFont().deriveFont(Font.BOLD));
+                    } else if (meta.kind() == BankingReportRenderer.RowKind.SECTION_HEADER
+                        || meta.kind() == BankingReportRenderer.RowKind.TOTAL
+                        || meta.kind() == BankingReportRenderer.RowKind.SUBTOTAL) {
                         c.setBackground(BrandSwingTheme.PAPER);
                         c.setForeground(BrandSwingTheme.INK);
                         c.setFont(c.getFont().deriveFont(Font.BOLD));
@@ -961,6 +1234,96 @@ public final class ReportsWorkbenchPanel extends JPanel {
         this.onSaveExportedBytes = handler;
     }
 
+    public void setOnRequestBankStatementImportModal(Runnable handler) {
+        this.onRequestBankStatementImportModal = handler;
+    }
+
+    public void setOnRequestBrsConfigureModal(Runnable handler) {
+        this.onRequestBrsConfigureModal = handler;
+    }
+
+    public void setOnRequestManualReconcileModal(Consumer<BankingDtos.BrsAllocationRowDto> handler) {
+        this.onRequestManualReconcileModal = handler;
+    }
+
+    public void setOnRequestRejectBrsMatchModal(Consumer<BankingDtos.BrsPotentialMatchItemDto> handler) {
+        this.onRequestRejectBrsMatchModal = handler;
+    }
+
+    public void setOnRequestCreateBankVoucherModal(Consumer<List<BankingDtos.BrsStatementLineDto>> handler) {
+        this.onRequestCreateBankVoucherModal = handler;
+    }
+
+    public void setOnRequestChequeBookCreateModal(Runnable handler) {
+        this.onRequestChequeBookCreateModal = handler;
+    }
+
+    public void setOnRequestChequeStatusModal(BiConsumer<BankingDtos.ChequeRegisterEntryDto, String> handler) {
+        this.onRequestChequeStatusModal = handler;
+    }
+
+    public void setOnRequestChequePrintConfigModal(Runnable handler) {
+        this.onRequestChequePrintConfigModal = handler;
+    }
+
+    public void setOnRequestChequePrintPdfDispatch(Runnable handler) {
+        this.onRequestChequePrintPdfDispatch = handler;
+    }
+
+    public void setOnRequestCashDenominationModal(Consumer<BankingDtos.CashDepositSlipDto> handler) {
+        this.onRequestCashDenominationModal = handler;
+    }
+
+    public void setOnRequestPdcRegularizeModal(Consumer<BankingDtos.PostDatedVoucherRowDto> handler) {
+        this.onRequestPdcRegularizeModal = handler;
+    }
+
+    public void setOnRequestPdcCancelModal(Consumer<BankingDtos.PostDatedVoucherRowDto> handler) {
+        this.onRequestPdcCancelModal = handler;
+    }
+
+    public void setOnRequestOcrStageModal(Runnable handler) {
+        this.onRequestOcrStageModal = handler;
+    }
+
+    public void setOnRequestOcrReviewModal(Consumer<BankingDtos.OcrStagedDocumentDto> handler) {
+        this.onRequestOcrReviewModal = handler;
+    }
+
+    public void setOnRequestOcrRejectModal(Consumer<BankingDtos.OcrStagedDocumentDto> handler) {
+        this.onRequestOcrRejectModal = handler;
+    }
+
+    public void setOnRequestVaultProfileEditorModal(Consumer<GovernmentVaultDtos.GovernmentIntegrationProfileDto> handler) {
+        this.onRequestVaultProfileEditorModal = handler;
+    }
+
+    public void setOnRequestVaultCredentialModal(
+        BiConsumer<GovernmentVaultDtos.GovernmentIntegrationProfileDto, Boolean> handler
+    ) {
+        this.onRequestVaultCredentialModal = handler;
+    }
+
+    public void setOnRequestVaultValidateAction(Consumer<GovernmentVaultDtos.GovernmentIntegrationProfileDto> handler) {
+        this.onRequestVaultValidateAction = handler;
+    }
+
+    public void setOnRequestVaultActivateAction(Consumer<GovernmentVaultDtos.GovernmentIntegrationProfileDto> handler) {
+        this.onRequestVaultActivateAction = handler;
+    }
+
+    public void setOnRequestVaultDisableModal(Consumer<GovernmentVaultDtos.GovernmentIntegrationProfileDto> handler) {
+        this.onRequestVaultDisableModal = handler;
+    }
+
+    public void setOnRequestConnectedBankPullModal(Consumer<GovernmentVaultDtos.GovernmentIntegrationProfileDto> handler) {
+        this.onRequestConnectedBankPullModal = handler;
+    }
+
+    public void setOnRequestConnectedBankPayoutModal(Consumer<GovernmentVaultDtos.GovernmentIntegrationProfileDto> handler) {
+        this.onRequestConnectedBankPayoutModal = handler;
+    }
+
     public void setSystemQuarantined(boolean quarantined) {
         this.systemQuarantined = quarantined;
         updateQuarantineWriteControls();
@@ -1121,6 +1484,22 @@ public final class ReportsWorkbenchPanel extends JPanel {
             return false;
         }
         return route.startsWith("STAT_REPORT:TDS_") || "STAT_REPORT:TCS_27EQ".equals(route);
+    }
+
+    public static boolean isBankingRoute(String route) {
+        return route != null && route.startsWith("BANKING:");
+    }
+
+    public static boolean isBankingOrVaultRoute(String route) {
+        return isBankingRoute(route) || "AUDIT:GOV_INTEGRATIONS".equals(route);
+    }
+
+    public boolean isBankingRouteActive() {
+        return isBankingRoute(currentRoute);
+    }
+
+    public boolean isBankingOrVaultRouteActive() {
+        return isBankingOrVaultRoute(currentRoute);
     }
 
     public boolean isInventoryRouteActive() {
@@ -1762,6 +2141,9 @@ public final class ReportsWorkbenchPanel extends JPanel {
                 return true;
             }
             return false;
+        }
+        if (isBankingOrVaultRoute(currentRoute) && row >= 0 && row < visibleBankingRows.size()) {
+            return drillIntoBankingOrVaultRow(visibleBankingRows.get(row));
         }
         if (isFinancialReportRoute(currentRoute) && row >= 0 && row < visibleFinancialRows.size()) {
             return drillIntoFinancialRow(row, visibleFinancialRows.get(row));
@@ -2594,6 +2976,28 @@ public final class ReportsWorkbenchPanel extends JPanel {
     // -------------------------------------------------------------------------
 
     public boolean toggleSelectHighlightedRow() {
+        if (isBankingOrVaultRouteActive()) {
+            int row = reportTable.getSelectedRow();
+            if (row < 0 || row >= visibleBankingRows.size()) {
+                return false;
+            }
+            BankingReportRenderer.BankingRow meta = visibleBankingRows.get(row);
+            if (!meta.selectable()) {
+                return false;
+            }
+            if (selectedRowKeys.contains(meta.rowKey())) {
+                selectedRowKeys.remove(meta.rowKey());
+            } else {
+                selectedRowKeys.add(meta.rowKey());
+            }
+            rerenderCachedBankingView();
+            int nextCursor = Math.min(row + 1, Math.max(0, visibleBankingRows.size() - 1));
+            if (nextCursor < tableModel.getRowCount()) {
+                reportTable.setRowSelectionInterval(nextCursor, nextCursor);
+            }
+            statusBannerLabel.setText("Selected " + selectedRowKeys.size() + " banking row(s) [Space]");
+            return true;
+        }
         if (isStatutoryOrAuditRouteActive()) {
             int row = reportTable.getSelectedRow();
             if (row < 0 || row >= visibleStatutoryRows.size()) {
@@ -2663,6 +3067,24 @@ public final class ReportsWorkbenchPanel extends JPanel {
     }
 
     public int toggleSelectAllVisibleRows() {
+        if (isBankingOrVaultRouteActive()) {
+            List<String> selectableKeys = visibleBankingRows.stream()
+                .filter(BankingReportRenderer.BankingRow::selectable)
+                .map(BankingReportRenderer.BankingRow::rowKey)
+                .toList();
+            if (selectableKeys.isEmpty()) {
+                return 0;
+            }
+            boolean allSelected = selectedRowKeys.containsAll(selectableKeys);
+            if (allSelected) {
+                selectedRowKeys.removeAll(selectableKeys);
+            } else {
+                selectedRowKeys.addAll(selectableKeys);
+            }
+            rerenderCachedBankingView();
+            statusBannerLabel.setText("Selected " + selectedRowKeys.size() + " banking row(s) [Ctrl+Space]");
+            return selectedRowKeys.size();
+        }
         if (isStatutoryOrAuditRouteActive()) {
             List<String> selectableKeys = visibleStatutoryRows.stream()
                 .filter(StatutoryReportRenderer.StatutoryRow::selectable)
@@ -2865,6 +3287,7 @@ public final class ReportsWorkbenchPanel extends JPanel {
     private void updateToolbarsForRoute() {
         updateInventoryToolbarVisibility();
         updateStatutoryToolbarVisibility();
+        updateBankingVaultToolbarVisibility();
         boolean fin = isFinancialReportRoute(currentRoute);
         financialToolbar.setVisible(fin);
         if (fin) {
@@ -4119,6 +4542,7 @@ public final class ReportsWorkbenchPanel extends JPanel {
             this.fullFinancialRows.clear();
             this.visibleFinancialRows.clear();
             this.visibleStatutoryRows.clear();
+            this.visibleBankingRows.clear();
             this.selectedRowKeys.clear();
             this.hiddenRowBatches.clear();
         }
@@ -4164,6 +4588,10 @@ public final class ReportsWorkbenchPanel extends JPanel {
             this.tableModel.setRowCount(0);
             this.summaryMetricsLabel.setText("Loading " + route + "...");
             ensureStatutoryMastersCachedForRoute();
+        } else if (isBankingOrVaultRoute(route)) {
+            this.tableModel.setRowCount(0);
+            this.summaryMetricsLabel.setText("Loading " + route + "...");
+            ensureBankingMastersCachedForRoute();
         } else {
             seedOfflineDefaultsForRoute(route);
         }
@@ -4249,13 +4677,22 @@ public final class ReportsWorkbenchPanel extends JPanel {
             return "Approve Voucher [Ctrl+A]";
         }
         if ("AUDIT:GOV_INTEGRATIONS".equals(route)) {
-            return "Load Integration Profiles";
+            return "New Vault Profile [Alt+A]";
         }
-        if ("BANKING:CHEQUE_PRINT".equals(route) || "BANKING:CHEQUE_REGISTER".equals(route)) {
-            return "Create Cheque Book";
+        if ("BANKING:CHEQUE_PRINT".equals(route)) {
+            return "Print CTS-2010 Cheque PDF [Ctrl+P]";
+        }
+        if ("BANKING:CHEQUE_REGISTER".equals(route)) {
+            return "Create Cheque Book [Alt+Shift+N]";
+        }
+        if ("BANKING:DEPOSIT_SLIP".equals(route)) {
+            return "Cash Denominations / Print Slip";
+        }
+        if ("BANKING:POST_DATED".equals(route)) {
+            return "Regularize PDC [Alt+R]";
         }
         if ("BANKING:OCR_STAGING".equals(route)) {
-            return "Import Statement / OCR";
+            return "Stage OCR Document [Alt+A]";
         }
         if (route.startsWith("BANKING:")) {
             return "Auto-Match BRS [Alt+M]";
@@ -4313,48 +4750,27 @@ public final class ReportsWorkbenchPanel extends JPanel {
         } else if ("EXCEPTION:APPROVAL_QUEUE".equals(currentRoute)) {
             triggerApprovalAction(true);
         } else if ("AUDIT:GOV_INTEGRATIONS".equals(currentRoute)) {
-            DesktopApiClient.deliverOnEdtIfCurrent(
-                epochGuard,
-                snap,
-                api.listGovernmentIntegrationProfiles(companyId),
-                node -> statusBannerLabel.setText("Loaded Government & Connected Banking profiles"),
-                err -> statusBannerLabel.setText("Gov profiles error: " + err.getMessage()),
-                null
-            );
-        } else if ("BANKING:CHEQUE_PRINT".equals(currentRoute) || "BANKING:CHEQUE_REGISTER".equals(currentRoute)) {
-            DesktopApiClient.deliverOnEdtIfCurrent(
-                epochGuard,
-                snap,
-                api.createChequeBook(companyId, Map.of(
-                    "bankName", "HDFC Bank",
-                    "fromLeaf", 100001,
-                    "toLeaf", 100050
-                ), intentionId),
-                resp -> statusBannerLabel.setText("Created cheque book range"),
-                err -> statusBannerLabel.setText("Cheque book error: " + err.getMessage()),
-                null
-            );
+            if (!coordinator.isSuperAdmin()) {
+                applyBankingTable(BankingReportRenderer.renderSuperAdminDenied());
+                return;
+            }
+            loadGovernmentVault(api, companyId, snap);
+        } else if ("BANKING:CHEQUE_PRINT".equals(currentRoute)) {
+            triggerChequePrintPdf();
+        } else if ("BANKING:CHEQUE_REGISTER".equals(currentRoute)) {
+            triggerCreateChequeBook();
+        } else if ("BANKING:DEPOSIT_SLIP".equals(currentRoute)) {
+            if ("CASH".equalsIgnoreCase(activeDepositSlipType())) {
+                triggerCashDenominationModal();
+            } else {
+                loadDepositSlips(api, companyId, snap);
+            }
+        } else if ("BANKING:POST_DATED".equals(currentRoute)) {
+            triggerPdcRegularize();
         } else if ("BANKING:OCR_STAGING".equals(currentRoute)) {
-            DesktopApiClient.deliverOnEdtIfCurrent(
-                epochGuard,
-                snap,
-                api.importBankStatement(companyId, Map.of("sourceFile", "statement-apr.csv"), intentionId),
-                resp -> statusBannerLabel.setText("Imported bank statement into OCR staging queue"),
-                err -> statusBannerLabel.setText("Statement import error: " + err.getMessage()),
-                null
-            );
+            triggerOcrStage();
         } else if (currentRoute.startsWith("BANKING:")) {
-            DesktopApiClient.deliverOnEdtIfCurrent(
-                epochGuard,
-                snap,
-                api.autoMatchBrs(companyId, Map.of(
-                    "fromDate", coordinator.activePeriodFrom().toString(),
-                    "toDate", coordinator.activePeriodTo().toString()
-                ), intentionId),
-                resp -> statusBannerLabel.setText("Completed Auto-BRS bank statement matching"),
-                err -> statusBannerLabel.setText("Auto-BRS error: " + err.getMessage()),
-                null
-            );
+            triggerAutoMatchBrs();
         } else if ("EXCHANGE:LEGACY_1800".equals(currentRoute)) {
             DesktopApiClient.deliverOnEdtIfCurrent(
                 epochGuard,
@@ -4988,45 +5404,38 @@ public final class ReportsWorkbenchPanel extends JPanel {
         } else if ("AUDIT:HASH_CHAIN".equals(route) || "AUDIT:QUARANTINE".equals(route)) {
             loadAuditChainAndForensics(api, companyId, snap);
         } else if ("AUDIT:GOV_INTEGRATIONS".equals(route)) {
-            DesktopApiClient.deliverOnEdtIfCurrent(
-                epochGuard,
-                snap,
-                api.getGovernmentInterfaceInventory(),
-                node -> populateGenericReportJson(route, "GOV-D01..GOV-D39", node),
-                err -> statusBannerLabel.setText("Failed loading government inventory: " + err.getMessage()),
-                null
-            );
+            if (!coordinator.isSuperAdmin()) {
+                applyBankingTable(BankingReportRenderer.renderSuperAdminDenied());
+                return;
+            }
+            loadGovernmentVault(api, companyId, snap);
         } else if (route.startsWith("AUDIT:")) {
             if (reloadTrialBalanceCallback != null) {
                 reloadTrialBalanceCallback.run();
             }
-        } else if ("BANKING:CHEQUE_PRINT".equals(route) || "BANKING:CHEQUE_REGISTER".equals(route)) {
-            DesktopApiClient.deliverOnEdtIfCurrent(
-                epochGuard,
-                snap,
-                api.listChequeBooks(companyId),
-                node -> populateGenericReportJson(route, from + " .. " + to, node),
-                err -> statusBannerLabel.setText("Failed loading Cheque Books: " + err.getMessage()),
-                null
-            );
+        } else if ("BANKING:CHEQUE_REGISTER".equals(route)) {
+            loadChequeRegisterAndBooks(api, companyId, from, to, snap);
+        } else if ("BANKING:CHEQUE_PRINT".equals(route)) {
+            loadChequePrintingQueue(api, companyId, from, to, snap);
+        } else if ("BANKING:DEPOSIT_SLIP".equals(route)) {
+            loadDepositSlips(api, companyId, snap);
+        } else if ("BANKING:POST_DATED".equals(route)) {
+            loadPostDatedSummary(api, companyId, from, to, snap);
         } else if ("BANKING:OCR_STAGING".equals(route)) {
+            loadOcrStagingQueue(api, companyId, snap);
+        } else if ("BANKING:BRS_SUMMARY".equals(route)) {
+            loadAllBanksBrsOverview(api, companyId, to, snap, false);
+        } else if ("BANKING:PAYROLL".equals(route)) {
             DesktopApiClient.deliverOnEdtIfCurrent(
                 epochGuard,
                 snap,
-                api.listOcrStagingDocuments(companyId),
+                api.listEmployees(companyId),
                 node -> populateGenericReportJson(route, from + " .. " + to, node),
-                err -> statusBannerLabel.setText("Failed loading OCR Staging Queue: " + err.getMessage()),
+                err -> statusBannerLabel.setText("Failed loading Payroll: " + err.getMessage()),
                 null
             );
         } else if (route.startsWith("BANKING:")) {
-            DesktopApiClient.deliverOnEdtIfCurrent(
-                epochGuard,
-                snap,
-                api.getBrsReport(companyId, null, from, to),
-                node -> populateGenericReportJson(route, from + " .. " + to, node),
-                err -> statusBannerLabel.setText("Failed loading Banking route: " + err.getMessage()),
-                null
-            );
+            loadBrsWorkbench(api, companyId, from, to, snap);
         } else if ("EXCHANGE:SPREADSHEET".equals(route)) {
             DesktopApiClient.deliverOnEdtIfCurrent(
                 epochGuard,
@@ -5389,8 +5798,1160 @@ public final class ReportsWorkbenchPanel extends JPanel {
             tableModel.addRow(new Object[]{"Sales Accounts", "PNL-SALES", "2026-04-01 .. 2026-09-01", "0.00", "199900.35", "199900.35"});
             tableModel.addRow(new Object[]{"Purchase Accounts", "PNL-PURCH", "2026-04-01 .. 2026-09-01", "119744.65", "0.00", "119744.65"});
             tableModel.addRow(new Object[]{"Net Profit", "PNL-NET", "2026-04-01 .. 2026-09-01", "0.00", "80155.41", "80155.41"});
-        } else if (!isStatutoryOrAuditRoute(route)) {
+        } else if (!isStatutoryOrAuditRoute(route) && !isBankingOrVaultRoute(route)) {
             tableModel.addRow(new Object[]{route, "READY", "2026-04-01 .. 2027-03-31", "0.00", "0.00", "0.00"});
+        }
+    }
+
+    // =========================================================================
+    // Wave 7 Banking, Auto-BRS, Cheques, Deposit Slips, PDC, OCR & SUPER_ADMIN Vault
+    // =========================================================================
+
+    public UUID selectedBankLedgerId() {
+        return selectedBankLedgerId;
+    }
+
+    public String selectedBankLedgerName() {
+        if (selectedBankLedgerId != null) {
+            for (BankingDtos.BankLedgerBrsOverviewDto ov : cachedBankOverviews) {
+                if (selectedBankLedgerId.equals(ov.bankLedgerId())) {
+                    return ov.bankLedgerName();
+                }
+            }
+            for (LedgerDto l : cachedBankLedgers) {
+                if (selectedBankLedgerId.equals(l.id())) {
+                    return l.name();
+                }
+            }
+        }
+        return "Bank Account";
+    }
+
+    public void setSelectedBankLedgerId(UUID bankLedgerId) {
+        this.selectedBankLedgerId = bankLedgerId;
+        rebuildBankLedgerCombo();
+    }
+
+    public List<LedgerDto> cachedBankLedgers() {
+        return List.copyOf(cachedBankLedgers);
+    }
+
+    public List<LedgerDto> cachedAllCompanyLedgers() {
+        return List.copyOf(cachedAllCompanyLedgers);
+    }
+
+    public JComboBox<String> bankingLedgerCombo() {
+        return bankingLedgerCombo;
+    }
+
+    public JComboBox<String> brsBucketCombo() {
+        return brsBucketCombo;
+    }
+
+    public JComboBox<String> chequeBucketCombo() {
+        return chequeBucketCombo;
+    }
+
+    public JTextField chequeSearchField() {
+        return chequeSearchField;
+    }
+
+    public JComboBox<String> depositSlipTypeCombo() {
+        return depositSlipTypeCombo;
+    }
+
+    public JComboBox<String> pdcStatusCombo() {
+        return pdcStatusCombo;
+    }
+
+    public JComboBox<String> vaultTabCombo() {
+        return vaultTabCombo;
+    }
+
+    public JLabel stepUpCountdownLabel() {
+        return stepUpCountdownLabel;
+    }
+
+    public String activeBrsBucket() {
+        Object sel = brsBucketCombo.getSelectedItem();
+        return sel == null ? "ALL_BOOKS" : String.valueOf(sel);
+    }
+
+    public void setActiveBrsBucket(String bucket) {
+        syncingBankingPickers = true;
+        try {
+            brsBucketCombo.setSelectedItem(bucket == null ? "ALL_BOOKS" : bucket.toUpperCase(Locale.ROOT));
+        } finally {
+            syncingBankingPickers = false;
+        }
+        if ("BANKING:BRS".equals(currentRoute) && lastBrsSummary != null) {
+            applyBankingTable(BankingReportRenderer.renderBrsDetail(
+                lastBrsSummary, lastBrsPotentialMatches, activeBrsBucket(), selectedRowKeys
+            ));
+        }
+    }
+
+    public String activeDepositSlipType() {
+        Object sel = depositSlipTypeCombo.getSelectedItem();
+        return sel == null ? "CHEQUE" : String.valueOf(sel);
+    }
+
+    public void setDepositSlipType(String type) {
+        String normalized = "CASH".equalsIgnoreCase(type) ? "CASH" : "CHEQUE";
+        syncingBankingPickers = true;
+        try {
+            depositSlipTypeCombo.setSelectedItem(normalized);
+        } finally {
+            syncingBankingPickers = false;
+        }
+        if ("BANKING:DEPOSIT_SLIP".equals(currentRoute)) {
+            loadRouteFromServerIfConnected(currentRoute, null);
+        }
+    }
+
+    public String activeVaultTab() {
+        Object sel = vaultTabCombo.getSelectedItem();
+        return sel == null ? "PROFILES" : String.valueOf(sel);
+    }
+
+    public void setActiveVaultTab(String tab) {
+        String normalized = tab == null || tab.isBlank() ? "PROFILES" : tab.trim().toUpperCase(Locale.ROOT);
+        syncingBankingPickers = true;
+        try {
+            vaultTabCombo.setSelectedItem(normalized);
+        } finally {
+            syncingBankingPickers = false;
+        }
+        if ("AUDIT:GOV_INTEGRATIONS".equals(currentRoute)) {
+            onVaultTabChanged();
+        }
+    }
+
+    public CompanyF12ConfigDto.BankingBrsF12ConfigDto brsF12Config() {
+        return brsF12Config;
+    }
+
+    public void setBrsF12Config(CompanyF12ConfigDto.BankingBrsF12ConfigDto cfg) {
+        this.brsF12Config = cfg == null ? CompanyF12ConfigDto.BankingBrsF12ConfigDto.defaults() : cfg;
+    }
+
+    public BankingDtos.ChequePrintConfigDto lastChequePrintConfig() {
+        return lastChequePrintConfig;
+    }
+
+    public List<BankingDtos.ChequePendingPrintDto> lastPendingPrintCheques() {
+        return List.copyOf(lastPendingPrintCheques);
+    }
+
+    public List<GovernmentVaultDtos.AdmittedProviderSchemaDto> cachedVaultProviders() {
+        return lastVaultInventory != null ? lastVaultInventory.providers() : List.of();
+    }
+
+    public List<GovernmentVaultDtos.GovernmentIntegrationProfileDto> lastVaultProfiles() {
+        return List.copyOf(lastVaultProfiles);
+    }
+
+    public GovernmentVaultDtos.OutboundConnectorStatusResponse lastSpiStatus() {
+        return lastSpiStatus;
+    }
+
+    public List<BankingReportRenderer.BankingRow> visibleBankingRows() {
+        return List.copyOf(visibleBankingRows);
+    }
+
+    public Optional<BankingReportRenderer.BankingRow> highlightedBankingRow() {
+        int row = reportTable.getSelectedRow();
+        if (row >= 0 && row < visibleBankingRows.size()) {
+            return Optional.of(visibleBankingRows.get(row));
+        }
+        for (BankingReportRenderer.BankingRow r : visibleBankingRows) {
+            if (r.kind() == BankingReportRenderer.RowKind.DATA) {
+                return Optional.of(r);
+            }
+        }
+        return Optional.empty();
+    }
+
+    public List<BankingDtos.BrsStatementLineDto> selectedOrHighlightedBankStatementLines() {
+        List<BankingDtos.BrsStatementLineDto> lines = new ArrayList<>();
+        for (BankingReportRenderer.BankingRow r : visibleBankingRows) {
+            if (r.statementLineRef() != null && selectedRowKeys.contains(r.rowKey())) {
+                lines.add(r.statementLineRef());
+            }
+        }
+        if (lines.isEmpty()) {
+            highlightedBankingRow()
+                .map(BankingReportRenderer.BankingRow::statementLineRef)
+                .ifPresent(lines::add);
+        }
+        return lines;
+    }
+
+    public List<UUID> selectedOrHighlightedBankingJournalIds() {
+        List<UUID> ids = new ArrayList<>();
+        for (BankingReportRenderer.BankingRow r : visibleBankingRows) {
+            if (r.journalId() != null && selectedRowKeys.contains(r.rowKey())) {
+                ids.add(r.journalId());
+            }
+        }
+        if (ids.isEmpty()) {
+            highlightedBankingRow()
+                .map(BankingReportRenderer.BankingRow::journalId)
+                .ifPresent(ids::add);
+        }
+        return ids;
+    }
+
+    public List<UUID> selectedOrHighlightedChequeLeafIds() {
+        List<UUID> ids = new ArrayList<>();
+        for (BankingReportRenderer.BankingRow r : visibleBankingRows) {
+            if (r.chequeLeafId() != null && selectedRowKeys.contains(r.rowKey())) {
+                ids.add(r.chequeLeafId());
+            }
+        }
+        if (ids.isEmpty()) {
+            highlightedBankingRow()
+                .map(BankingReportRenderer.BankingRow::chequeLeafId)
+                .ifPresent(ids::add);
+        }
+        return ids;
+    }
+
+    public Optional<GovernmentVaultDtos.GovernmentIntegrationProfileDto> highlightedVaultProfile() {
+        int row = reportTable.getSelectedRow();
+        if (row >= 0 && row < visibleBankingRows.size() && visibleBankingRows.get(row).govProfileRef() != null) {
+            return Optional.of(visibleBankingRows.get(row).govProfileRef());
+        }
+        if (!lastVaultProfiles.isEmpty()) {
+            return Optional.of(lastVaultProfiles.get(0));
+        }
+        return Optional.empty();
+    }
+
+    public void updateActiveStepUpExpiry(OffsetDateTime expiresAt) {
+        this.activeStepUpExpiresAt = expiresAt;
+        refreshStepUpCountdownDisplay();
+        if (expiresAt != null && !stepUpCountdownTimer.isRunning()) {
+            stepUpCountdownTimer.start();
+        } else if (expiresAt == null && stepUpCountdownTimer.isRunning()) {
+            stepUpCountdownTimer.stop();
+        }
+    }
+
+    public String currentStepUpCountdownText() {
+        if (activeStepUpExpiresAt == null) {
+            return "Step-Up: Not Verified";
+        }
+        long secs = Duration.between(OffsetDateTime.now(), activeStepUpExpiresAt).getSeconds();
+        if (secs <= 0L) {
+            return "Step-Up Expired — Re-Verify Required";
+        }
+        long mins = secs / 60L;
+        long rem = secs % 60L;
+        return String.format("Step-Up Verified: %02d:%02d", mins, rem);
+    }
+
+    private void refreshStepUpCountdownDisplay() {
+        String text = currentStepUpCountdownText();
+        stepUpCountdownLabel.setText(text);
+        if (activeStepUpExpiresAt == null) {
+            stepUpCountdownLabel.setForeground(BrandSwingTheme.FOLD);
+        } else {
+            long secs = Duration.between(OffsetDateTime.now(), activeStepUpExpiresAt).getSeconds();
+            if (secs <= 0L) {
+                stepUpCountdownLabel.setForeground(BrandSwingTheme.ERROR);
+                stepUpCountdownTimer.stop();
+            } else if (secs < 60L) {
+                stepUpCountdownLabel.setForeground(BrandSwingTheme.ERROR);
+            } else {
+                stepUpCountdownLabel.setForeground(BrandSwingTheme.FOLD);
+            }
+        }
+    }
+
+    public void cycleSelectedBankLedger() {
+        if (bankingLedgerCombo.getItemCount() <= 1) {
+            return;
+        }
+        int next = bankingLedgerCombo.getSelectedIndex() + 1;
+        if (next >= bankingLedgerCombo.getItemCount()) {
+            next = 1;
+        }
+        bankingLedgerCombo.setSelectedIndex(next);
+    }
+
+    private UUID resolveBankLedgerIdAtComboIndex(int idx) {
+        if (idx <= 0) {
+            return null;
+        }
+        int pos = idx - 1;
+        if (pos < cachedBankOverviews.size()) {
+            return cachedBankOverviews.get(pos).bankLedgerId();
+        }
+        if (pos < cachedBankLedgers.size()) {
+            return cachedBankLedgers.get(pos).id();
+        }
+        return null;
+    }
+
+    private void rebuildBankLedgerCombo() {
+        syncingBankingPickers = true;
+        try {
+            bankingLedgerCombo.removeAllItems();
+            bankingLedgerCombo.addItem("-- All / Select Bank Ledger [F4] --");
+            int targetIdx = 0;
+            if (!cachedBankOverviews.isEmpty()) {
+                for (int i = 0; i < cachedBankOverviews.size(); i++) {
+                    BankingDtos.BankLedgerBrsOverviewDto ov = cachedBankOverviews.get(i);
+                    bankingLedgerCombo.addItem(ov.bankLedgerName());
+                    if (selectedBankLedgerId != null && selectedBankLedgerId.equals(ov.bankLedgerId())) {
+                        targetIdx = i + 1;
+                    }
+                }
+            } else {
+                for (int i = 0; i < cachedBankLedgers.size(); i++) {
+                    LedgerDto l = cachedBankLedgers.get(i);
+                    bankingLedgerCombo.addItem(l.name());
+                    if (selectedBankLedgerId != null && selectedBankLedgerId.equals(l.id())) {
+                        targetIdx = i + 1;
+                    }
+                }
+            }
+            if (targetIdx == 0 && bankingLedgerCombo.getItemCount() > 1) {
+                targetIdx = 1;
+                this.selectedBankLedgerId = resolveBankLedgerIdAtComboIndex(1);
+            }
+            bankingLedgerCombo.setSelectedIndex(targetIdx);
+        } finally {
+            syncingBankingPickers = false;
+        }
+    }
+
+    private void ensureBankingMastersCachedForRoute() {
+        DesktopSessionCoordinator coordinator = coordinatorSupplier.get();
+        UUID companyId = epochGuard.activeCompanyId();
+        if (coordinator == null || companyId == null) {
+            return;
+        }
+        ContextEpochGuard.EpochSnapshot snap = epochGuard.captureSnapshot();
+        DesktopApiClient api = coordinator.apiClient();
+        if (cachedAllCompanyLedgers.isEmpty()) {
+            DesktopApiClient.deliverOnEdtIfCurrent(
+                epochGuard, snap, api.listLedgers(companyId, null, null, 200),
+                page -> {
+                    if (page != null && page.items() != null) {
+                        cachedAllCompanyLedgers.clear();
+                        cachedAllCompanyLedgers.addAll(page.items());
+                        cachedBankLedgers.clear();
+                        for (LedgerDto l : page.items()) {
+                            String g = l.groupName() == null ? "" : l.groupName().toLowerCase(Locale.ROOT);
+                            if (g.contains("bank")) {
+                                cachedBankLedgers.add(l);
+                            }
+                        }
+                        if (selectedBankLedgerId == null && !cachedBankLedgers.isEmpty()) {
+                            selectedBankLedgerId = cachedBankLedgers.get(0).id();
+                        }
+                        rebuildBankLedgerCombo();
+                    }
+                },
+                err -> { },
+                null
+            );
+        }
+    }
+
+    private void updateBankingVaultToolbarVisibility() {
+        boolean visible = isBankingOrVaultRoute(currentRoute);
+        bankingVaultToolbar.setVisible(visible);
+        if (!visible) {
+            return;
+        }
+        boolean isBrs = "BANKING:BRS".equals(currentRoute) || "BANKING:BRS_SUMMARY".equals(currentRoute);
+        boolean isChqReg = "BANKING:CHEQUE_REGISTER".equals(currentRoute);
+        boolean isChqPrint = "BANKING:CHEQUE_PRINT".equals(currentRoute);
+        boolean isDeposit = "BANKING:DEPOSIT_SLIP".equals(currentRoute);
+        boolean isPdc = "BANKING:POST_DATED".equals(currentRoute);
+        boolean isOcr = "BANKING:OCR_STAGING".equals(currentRoute);
+        boolean isVault = "AUDIT:GOV_INTEGRATIONS".equals(currentRoute);
+
+        bankingLedgerCombo.setVisible(isBrs || isChqReg || isChqPrint || isDeposit || isPdc);
+        brsBucketCombo.setVisible("BANKING:BRS".equals(currentRoute));
+        chequeBucketCombo.setVisible(isChqReg);
+        chequeSearchField.setVisible(isChqReg);
+        depositSlipTypeCombo.setVisible(isDeposit);
+        pdcStatusCombo.setVisible(isPdc);
+        vaultTabCombo.setVisible(isVault);
+        stepUpCountdownLabel.setVisible(isVault);
+
+        bnkImportStmtBtn.setVisible("BANKING:BRS".equals(currentRoute));
+        bnkAutoMatchBtn.setVisible("BANKING:BRS".equals(currentRoute));
+        bnkBrsConfigBtn.setVisible("BANKING:BRS".equals(currentRoute));
+        bnkManualRecBtn.setVisible("BANKING:BRS".equals(currentRoute));
+        bnkAcceptMatchBtn.setVisible("BANKING:BRS".equals(currentRoute));
+        bnkRejectMatchBtn.setVisible("BANKING:BRS".equals(currentRoute));
+        bnkUnmatchBtn.setVisible("BANKING:BRS".equals(currentRoute));
+        bnkCreateVchBtn.setVisible("BANKING:BRS".equals(currentRoute));
+
+        bnkCreateChqBookBtn.setVisible(isChqReg);
+        bnkChqCancelBtn.setVisible(isChqReg);
+        bnkChqBlankBtn.setVisible(isChqReg);
+        bnkChqPrintCfgBtn.setVisible(isChqPrint || isChqReg);
+        bnkChqPrintPdfBtn.setVisible(isChqPrint);
+        bnkCashDenomBtn.setVisible(isDeposit);
+        bnkPdcRegularizeBtn.setVisible(isPdc);
+        bnkOcrStageBtn.setVisible(isOcr);
+        bnkOcrReviewBtn.setVisible(isOcr);
+        bnkOcrRejectBtn.setVisible(isOcr);
+
+        DesktopSessionCoordinator coord = coordinatorSupplier.get();
+        boolean sa = isVault && coord != null && coord.isSuperAdmin();
+        vaultCreateProfileBtn.setVisible(sa);
+        vaultStageCredBtn.setVisible(sa);
+        vaultRotateCredBtn.setVisible(sa);
+        vaultValidateBtn.setVisible(sa);
+        vaultActivateBtn.setVisible(sa);
+        vaultDisableBtn.setVisible(sa);
+        vaultPullStmtBtn.setVisible(sa);
+        vaultStagePayoutBtn.setVisible(sa);
+    }
+
+    private void loadAllBanksBrsOverview(
+        DesktopApiClient api,
+        UUID companyId,
+        LocalDate asOfDate,
+        ContextEpochGuard.EpochSnapshot snap,
+        boolean thenLoadDetail
+    ) {
+        DesktopApiClient.deliverOnEdtIfCurrent(
+            epochGuard,
+            snap,
+            api.listAllBanksBrsSummary(companyId, asOfDate),
+            list -> {
+                cachedBankOverviews.clear();
+                if (list != null) {
+                    cachedBankOverviews.addAll(list);
+                }
+                if (selectedBankLedgerId == null && !cachedBankOverviews.isEmpty()) {
+                    selectedBankLedgerId = cachedBankOverviews.get(0).bankLedgerId();
+                }
+                rebuildBankLedgerCombo();
+                if (thenLoadDetail && selectedBankLedgerId != null) {
+                    DesktopSessionCoordinator coord = coordinatorSupplier.get();
+                    LocalDate from = drillPeriodFrom != null
+                        ? drillPeriodFrom : (coord != null ? coord.activePeriodFrom() : asOfDate);
+                    LocalDate to = drillPeriodTo != null
+                        ? drillPeriodTo : (coord != null ? coord.activePeriodTo() : asOfDate);
+                    loadBrsDetailForBank(api, companyId, selectedBankLedgerId, from, to, snap);
+                } else {
+                    applyBankingTable(BankingReportRenderer.renderBrsOverview(cachedBankOverviews));
+                }
+            },
+            err -> {
+                if (thenLoadDetail && selectedBankLedgerId != null) {
+                    DesktopSessionCoordinator coord = coordinatorSupplier.get();
+                    LocalDate from = drillPeriodFrom != null
+                        ? drillPeriodFrom : (coord != null ? coord.activePeriodFrom() : asOfDate);
+                    LocalDate to = drillPeriodTo != null
+                        ? drillPeriodTo : (coord != null ? coord.activePeriodTo() : asOfDate);
+                    loadBrsDetailForBank(api, companyId, selectedBankLedgerId, from, to, snap);
+                } else {
+                    statusBannerLabel.setText("Failed loading BRS summary: " + err.getMessage());
+                }
+            },
+            null
+        );
+    }
+
+    private void loadBrsWorkbench(
+        DesktopApiClient api,
+        UUID companyId,
+        LocalDate from,
+        LocalDate to,
+        ContextEpochGuard.EpochSnapshot snap
+    ) {
+        if (selectedBankLedgerId == null) {
+            loadAllBanksBrsOverview(api, companyId, to, snap, true);
+        } else {
+            loadBrsDetailForBank(api, companyId, selectedBankLedgerId, from, to, snap);
+        }
+    }
+
+    private void loadBrsDetailForBank(
+        DesktopApiClient api,
+        UUID companyId,
+        UUID bankLedgerId,
+        LocalDate from,
+        LocalDate to,
+        ContextEpochGuard.EpochSnapshot snap
+    ) {
+        DesktopApiClient.deliverOnEdtIfCurrent(
+            epochGuard,
+            snap,
+            api.getBrsSummaryTyped(
+                companyId, bankLedgerId, to, from, to,
+                brsF12Config.includeReconciled(),
+                brsF12Config.showRemarks(),
+                brsF12Config.showFavouringName()
+            ),
+            summary -> {
+                this.lastBrsSummary = summary;
+                applyBankingTable(BankingReportRenderer.renderBrsDetail(
+                    lastBrsSummary, lastBrsPotentialMatches, activeBrsBucket(), selectedRowKeys
+                ));
+                DesktopApiClient.deliverOnEdtIfCurrent(
+                    epochGuard,
+                    snap,
+                    api.getBrsPotentialMatches(companyId, bankLedgerId, to),
+                    pot -> {
+                        this.lastBrsPotentialMatches = pot;
+                        applyBankingTable(BankingReportRenderer.renderBrsDetail(
+                            lastBrsSummary, lastBrsPotentialMatches, activeBrsBucket(), selectedRowKeys
+                        ));
+                    },
+                    err -> { },
+                    null
+                );
+            },
+            err -> statusBannerLabel.setText("Failed loading BRS: " + err.getMessage()),
+            null
+        );
+    }
+
+    private void loadChequeRegisterAndBooks(
+        DesktopApiClient api,
+        UUID companyId,
+        LocalDate from,
+        LocalDate to,
+        ContextEpochGuard.EpochSnapshot snap
+    ) {
+        DesktopApiClient.deliverOnEdtIfCurrent(
+            epochGuard,
+            snap,
+            api.listChequeBooksTyped(companyId),
+            books -> {
+                this.lastChequeBooks = books == null ? List.of() : List.copyOf(books);
+                if (lastChequeRegister == null) {
+                    applyBankingTable(BankingReportRenderer.renderChequeRegister(
+                        null, lastChequeBooks, String.valueOf(chequeBucketCombo.getSelectedItem())
+                    ));
+                }
+            },
+            err -> { },
+            null
+        );
+        String bucket = String.valueOf(chequeBucketCombo.getSelectedItem());
+        String search = chequeSearchField.getText() == null ? null : chequeSearchField.getText().trim();
+        DesktopApiClient.deliverOnEdtIfCurrent(
+            epochGuard,
+            snap,
+            api.getChequeRegister(
+                companyId, selectedBankLedgerId, null, bucket, search,
+                null, null, null, null, from, to
+            ),
+            reg -> {
+                this.lastChequeRegister = reg;
+                applyBankingTable(BankingReportRenderer.renderChequeRegister(reg, lastChequeBooks, bucket));
+            },
+            err -> statusBannerLabel.setText("Failed loading Cheque Register: " + err.getMessage()),
+            null
+        );
+    }
+
+    private void loadChequePrintingQueue(
+        DesktopApiClient api,
+        UUID companyId,
+        LocalDate from,
+        LocalDate to,
+        ContextEpochGuard.EpochSnapshot snap
+    ) {
+        if (selectedBankLedgerId != null) {
+            DesktopApiClient.deliverOnEdtIfCurrent(
+                epochGuard,
+                snap,
+                api.getChequePrintConfig(companyId, selectedBankLedgerId),
+                cfg -> {
+                    this.lastChequePrintConfig = cfg;
+                    applyBankingTable(BankingReportRenderer.renderChequePendingPrint(
+                        lastPendingPrintCheques, lastChequePrintConfig, selectedRowKeys
+                    ));
+                },
+                err -> { },
+                null
+            );
+        }
+        DesktopApiClient.deliverOnEdtIfCurrent(
+            epochGuard,
+            snap,
+            api.listPendingPrintCheques(companyId, selectedBankLedgerId, "ALL", from, to),
+            list -> {
+                this.lastPendingPrintCheques = list == null ? List.of() : List.copyOf(list);
+                applyBankingTable(BankingReportRenderer.renderChequePendingPrint(
+                    lastPendingPrintCheques, lastChequePrintConfig, selectedRowKeys
+                ));
+            },
+            err -> statusBannerLabel.setText("Failed loading Pending Cheque Print Queue: " + err.getMessage()),
+            null
+        );
+    }
+
+    private void loadDepositSlips(
+        DesktopApiClient api,
+        UUID companyId,
+        ContextEpochGuard.EpochSnapshot snap
+    ) {
+        DesktopSessionCoordinator coord = coordinatorSupplier.get();
+        LocalDate from = drillPeriodFrom != null ? drillPeriodFrom : (coord != null ? coord.activePeriodFrom() : null);
+        LocalDate to = drillPeriodTo != null ? drillPeriodTo : (coord != null ? coord.activePeriodTo() : null);
+        String type = activeDepositSlipType();
+        DesktopApiClient.deliverOnEdtIfCurrent(
+            epochGuard,
+            snap,
+            api.listDepositSlips(companyId, type, selectedBankLedgerId, from, to),
+            slips -> {
+                this.lastDepositSlips = slips;
+                applyBankingTable(BankingReportRenderer.renderDepositSlips(slips, selectedRowKeys));
+            },
+            err -> statusBannerLabel.setText("Failed loading Deposit Slips: " + err.getMessage()),
+            null
+        );
+    }
+
+    private void loadPostDatedSummary(
+        DesktopApiClient api,
+        UUID companyId,
+        LocalDate from,
+        LocalDate to,
+        ContextEpochGuard.EpochSnapshot snap
+    ) {
+        String status = String.valueOf(pdcStatusCombo.getSelectedItem());
+        DesktopApiClient.deliverOnEdtIfCurrent(
+            epochGuard,
+            snap,
+            api.getPostDatedSummary(companyId, selectedBankLedgerId, from, to, to, status),
+            pdc -> {
+                this.lastPostDatedSummary = pdc;
+                applyBankingTable(BankingReportRenderer.renderPostDatedSummary(pdc));
+            },
+            err -> statusBannerLabel.setText("Failed loading Post-Dated Summary: " + err.getMessage()),
+            null
+        );
+    }
+
+    private void loadOcrStagingQueue(
+        DesktopApiClient api,
+        UUID companyId,
+        ContextEpochGuard.EpochSnapshot snap
+    ) {
+        DesktopApiClient.deliverOnEdtIfCurrent(
+            epochGuard,
+            snap,
+            api.listOcrDocumentsTyped(companyId),
+            docs -> {
+                this.lastOcrDocuments = docs == null ? List.of() : List.copyOf(docs);
+                applyBankingTable(BankingReportRenderer.renderOcrStagingQueue(lastOcrDocuments));
+            },
+            err -> statusBannerLabel.setText("Failed loading OCR Staging Queue: " + err.getMessage()),
+            null
+        );
+    }
+
+    private void loadGovernmentVault(
+        DesktopApiClient api,
+        UUID companyId,
+        ContextEpochGuard.EpochSnapshot snap
+    ) {
+        DesktopSessionCoordinator coord = coordinatorSupplier.get();
+        if (coord == null || !coord.isSuperAdmin()) {
+            applyBankingTable(BankingReportRenderer.renderSuperAdminDenied());
+            return;
+        }
+        DesktopApiClient.deliverOnEdtIfCurrent(
+            epochGuard, snap, api.getOutboundConnectorsStatus(),
+            spi -> {
+                this.lastSpiStatus = spi;
+                rerenderCachedBankingView();
+            },
+            err -> { },
+            null
+        );
+        DesktopApiClient.deliverOnEdtIfCurrent(
+            epochGuard, snap, api.getGovernmentInterfaceInventoryTyped(),
+            inv -> {
+                this.lastVaultInventory = inv;
+                rerenderCachedBankingView();
+            },
+            err -> statusBannerLabel.setText("Failed loading Gov Inventory: " + err.getMessage()),
+            null
+        );
+        DesktopApiClient.deliverOnEdtIfCurrent(
+            epochGuard, snap, api.listGovernmentIntegrationProfilesTyped(),
+            profiles -> {
+                this.lastVaultProfiles = profiles == null ? List.of() : List.copyOf(profiles);
+                rerenderCachedBankingView();
+            },
+            err -> statusBannerLabel.setText("Failed loading Vault Profiles: " + err.getMessage()),
+            null
+        );
+    }
+
+    private void onVaultTabChanged() {
+        DesktopSessionCoordinator coord = coordinatorSupplier.get();
+        UUID companyId = epochGuard.activeCompanyId();
+        if (coord == null || !coord.isSuperAdmin()) {
+            applyBankingTable(BankingReportRenderer.renderSuperAdminDenied());
+            return;
+        }
+        String tab = activeVaultTab();
+        if ("AUDIT".equals(tab) && highlightedVaultProfile().isPresent()) {
+            ContextEpochGuard.EpochSnapshot snap = epochGuard.captureSnapshot();
+            UUID profileId = highlightedVaultProfile().get().id();
+            DesktopApiClient.deliverOnEdtIfCurrent(
+                epochGuard, snap, coord.apiClient().getGovernmentProfileAudit(profileId, 50),
+                entries -> {
+                    this.lastVaultAudit = entries == null ? List.of() : List.copyOf(entries);
+                    rerenderCachedBankingView();
+                },
+                err -> statusBannerLabel.setText("Audit load error: " + err.getMessage()),
+                null
+            );
+            return;
+        }
+        if ("CONNECTED_STAGING".equals(tab) && companyId != null && highlightedVaultProfile().isPresent()) {
+            ContextEpochGuard.EpochSnapshot snap = epochGuard.captureSnapshot();
+            UUID profileId = highlightedVaultProfile().get().id();
+            DesktopApiClient.deliverOnEdtIfCurrent(
+                epochGuard, snap, coord.apiClient().listConnectedBankStaging(companyId, profileId),
+                items -> {
+                    this.lastConnectedBankStaging = items == null ? List.of() : List.copyOf(items);
+                    rerenderCachedBankingView();
+                },
+                err -> statusBannerLabel.setText("Connected staging load error: " + err.getMessage()),
+                null
+            );
+            return;
+        }
+        rerenderCachedBankingView();
+    }
+
+    public void triggerBankStatementImport() {
+        if (onRequestBankStatementImportModal != null) {
+            onRequestBankStatementImportModal.run();
+        }
+    }
+
+    public void triggerBrsConfigure() {
+        if (onRequestBrsConfigureModal != null) {
+            onRequestBrsConfigureModal.run();
+        }
+    }
+
+    public void triggerAutoMatchBrs() {
+        DesktopSessionCoordinator coord = coordinatorSupplier.get();
+        UUID companyId = epochGuard.activeCompanyId();
+        if (coord == null || companyId == null) {
+            return;
+        }
+        UUID bankId = selectedBankLedgerId;
+        if (bankId == null && !cachedBankOverviews.isEmpty()) {
+            bankId = cachedBankOverviews.get(0).bankLedgerId();
+        }
+        if (bankId == null && !cachedBankLedgers.isEmpty()) {
+            bankId = cachedBankLedgers.get(0).id();
+        }
+        ContextEpochGuard.EpochSnapshot snap = epochGuard.captureSnapshot();
+        BankingDtos.AutoMatchBrsRequest req = new BankingDtos.AutoMatchBrsRequest(
+            bankId,
+            null,
+            brsF12Config.defaultDateToleranceDays(),
+            brsF12Config.defaultDateToleranceDays(),
+            brsF12Config.autoStageProbableMatches()
+        );
+        DesktopApiClient.deliverOnEdtIfCurrent(
+            epochGuard,
+            snap,
+            coord.apiClient().autoMatchBrsTyped(companyId, req, UUID.randomUUID()),
+            resp -> {
+                BankingDtos.AutoMatchBrsResponse body = resp != null ? resp.body() : null;
+                if (body != null && body.summary() != null) {
+                    this.lastBrsSummary = body.summary();
+                }
+                statusBannerLabel.setText(
+                    body != null
+                        ? ("Auto-BRS matched: Exact=" + body.exactMatchedCount()
+                            + ", Probable=" + body.probableSuggestedCount()
+                            + ", Remaining=" + body.remainingUnreconciledCount())
+                        : "Completed Auto-BRS matching"
+                );
+                loadRouteFromServerIfConnected("BANKING:BRS", null);
+            },
+            err -> statusBannerLabel.setText("Auto-BRS error: " + err.getMessage()),
+            null
+        );
+    }
+
+    public void triggerManualReconcileHighlighted() {
+        highlightedBankingRow()
+            .map(BankingReportRenderer.BankingRow::allocationRef)
+            .ifPresentOrElse(
+                alloc -> {
+                    if (onRequestManualReconcileModal != null) {
+                        onRequestManualReconcileModal.accept(alloc);
+                    }
+                },
+                () -> statusBannerLabel.setText("Highlight a book entry row to set or clear Bank Date")
+            );
+    }
+
+    public void triggerAcceptProbableMatch() {
+        DesktopSessionCoordinator coord = coordinatorSupplier.get();
+        UUID companyId = epochGuard.activeCompanyId();
+        if (coord == null || companyId == null) {
+            return;
+        }
+        UUID matchId = highlightedBankingRow().map(BankingReportRenderer.BankingRow::matchId).orElse(null);
+        if (matchId == null && lastBrsPotentialMatches != null && !lastBrsPotentialMatches.probableMatches().isEmpty()) {
+            matchId = lastBrsPotentialMatches.probableMatches().get(0).matchId();
+        }
+        if (matchId == null) {
+            statusBannerLabel.setText("No Probable BRS match selected to accept [Alt+A]");
+            return;
+        }
+        ContextEpochGuard.EpochSnapshot snap = epochGuard.captureSnapshot();
+        DesktopApiClient.deliverOnEdtIfCurrent(
+            epochGuard, snap,
+            coord.apiClient().acceptBrsMatch(companyId, matchId, UUID.randomUUID()),
+            resp -> {
+                if (resp != null && resp.body() != null) {
+                    this.lastBrsSummary = resp.body();
+                }
+                statusBannerLabel.setText("Accepted probable BRS match");
+                loadRouteFromServerIfConnected("BANKING:BRS", null);
+            },
+            err -> statusBannerLabel.setText("Accept match error: " + err.getMessage()),
+            null
+        );
+    }
+
+    public void triggerRejectProbableMatch() {
+        BankingDtos.BrsPotentialMatchItemDto match = highlightedBankingRow()
+            .map(BankingReportRenderer.BankingRow::matchRef)
+            .orElseGet(() -> lastBrsPotentialMatches != null && !lastBrsPotentialMatches.probableMatches().isEmpty()
+                ? lastBrsPotentialMatches.probableMatches().get(0) : null);
+        if (match == null) {
+            statusBannerLabel.setText("No Probable BRS match selected to reject [Alt+R]");
+            return;
+        }
+        if (onRequestRejectBrsMatchModal != null) {
+            onRequestRejectBrsMatchModal.accept(match);
+        }
+    }
+
+    public void triggerUnmatchConfirmedMatch() {
+        DesktopSessionCoordinator coord = coordinatorSupplier.get();
+        UUID companyId = epochGuard.activeCompanyId();
+        if (coord == null || companyId == null) {
+            return;
+        }
+        UUID matchId = highlightedBankingRow().map(BankingReportRenderer.BankingRow::matchId).orElse(null);
+        if (matchId == null && lastBrsPotentialMatches != null && !lastBrsPotentialMatches.exactMatches().isEmpty()) {
+            matchId = lastBrsPotentialMatches.exactMatches().get(0).matchId();
+        }
+        if (matchId == null) {
+            statusBannerLabel.setText("No Confirmed BRS match selected to unmatch [Alt+U]");
+            return;
+        }
+        ContextEpochGuard.EpochSnapshot snap = epochGuard.captureSnapshot();
+        DesktopApiClient.deliverOnEdtIfCurrent(
+            epochGuard, snap,
+            coord.apiClient().unmatchBrsMatch(companyId, matchId, UUID.randomUUID()),
+            resp -> {
+                if (resp != null && resp.body() != null) {
+                    this.lastBrsSummary = resp.body();
+                }
+                statusBannerLabel.setText("Unmatched BRS pair and cleared Bank Date");
+                loadRouteFromServerIfConnected("BANKING:BRS", null);
+            },
+            err -> statusBannerLabel.setText("Unmatch error: " + err.getMessage()),
+            null
+        );
+    }
+
+    public void triggerCreateVoucherFromSelectedBankLines() {
+        List<BankingDtos.BrsStatementLineDto> lines = selectedOrHighlightedBankStatementLines();
+        if (lines.isEmpty() && lastBrsSummary != null && !lastBrsSummary.unmatchedStatementLines().isEmpty()) {
+            lines = List.of(lastBrsSummary.unmatchedStatementLines().get(0));
+        }
+        if (lines.isEmpty()) {
+            statusBannerLabel.setText("Select 1 or more Unmatched Bank Statement Lines first [Space / Alt+C / Alt+V]");
+            return;
+        }
+        if (onRequestCreateBankVoucherModal != null) {
+            onRequestCreateBankVoucherModal.accept(lines);
+        }
+    }
+
+    public void triggerCreateChequeBook() {
+        if (onRequestChequeBookCreateModal != null) {
+            onRequestChequeBookCreateModal.run();
+        }
+    }
+
+    public void triggerChequeLeafStatusModal(String targetStatus) {
+        BankingDtos.ChequeRegisterEntryDto entry = highlightedBankingRow()
+            .map(BankingReportRenderer.BankingRow::chequeEntryRef)
+            .orElseGet(() -> lastChequeRegister != null && !lastChequeRegister.entries().isEmpty()
+                ? lastChequeRegister.entries().get(0) : null);
+        if (entry == null || entry.leafId() == null) {
+            statusBannerLabel.setText("Highlight an in-range Cheque Leaf to mark " + targetStatus);
+            return;
+        }
+        if (onRequestChequeStatusModal != null) {
+            onRequestChequeStatusModal.accept(entry, targetStatus);
+        }
+    }
+
+    public void triggerChequePrintConfig() {
+        if (onRequestChequePrintConfigModal != null) {
+            onRequestChequePrintConfigModal.run();
+        }
+    }
+
+    public void triggerChequePrintPdf() {
+        if (onRequestChequePrintPdfDispatch != null) {
+            onRequestChequePrintPdfDispatch.run();
+        }
+    }
+
+    public void triggerCashDenominationModal() {
+        BankingDtos.CashDepositSlipDto slip = highlightedBankingRow()
+            .map(BankingReportRenderer.BankingRow::cashSlipRef)
+            .orElseGet(() -> lastDepositSlips != null && !lastDepositSlips.cashItems().isEmpty()
+                ? lastDepositSlips.cashItems().get(0) : null);
+        if (slip == null) {
+            statusBannerLabel.setText("Switch to Cash Deposit Slip [F7] and highlight a cash deposit row");
+            return;
+        }
+        if (onRequestCashDenominationModal != null) {
+            onRequestCashDenominationModal.accept(slip);
+        }
+    }
+
+    public void triggerPdcRegularize() {
+        BankingDtos.PostDatedVoucherRowDto pdc = highlightedBankingRow()
+            .map(BankingReportRenderer.BankingRow::pdcRowRef)
+            .orElseGet(() -> lastPostDatedSummary != null && !lastPostDatedSummary.vouchers().isEmpty()
+                ? lastPostDatedSummary.vouchers().get(0) : null);
+        if (pdc == null) {
+            statusBannerLabel.setText("Highlight a Post-Dated Voucher to regularize [Alt+R]");
+            return;
+        }
+        if (onRequestPdcRegularizeModal != null) {
+            onRequestPdcRegularizeModal.accept(pdc);
+        }
+    }
+
+    public void triggerPdcCancel() {
+        BankingDtos.PostDatedVoucherRowDto pdc = highlightedBankingRow()
+            .map(BankingReportRenderer.BankingRow::pdcRowRef)
+            .orElse(null);
+        if (pdc == null) {
+            statusBannerLabel.setText("Highlight a Post-Dated Voucher to cancel [Alt+X]");
+            return;
+        }
+        if (onRequestPdcCancelModal != null) {
+            onRequestPdcCancelModal.accept(pdc);
+        }
+    }
+
+    public void triggerOcrStage() {
+        if (onRequestOcrStageModal != null) {
+            onRequestOcrStageModal.run();
+        }
+    }
+
+    public void triggerOcrReviewOrConvert() {
+        BankingDtos.OcrStagedDocumentDto doc = highlightedBankingRow()
+            .map(BankingReportRenderer.BankingRow::ocrDocRef)
+            .orElseGet(() -> !lastOcrDocuments.isEmpty() ? lastOcrDocuments.get(0) : null);
+        if (doc == null) {
+            statusBannerLabel.setText("Highlight an OCR Staged Document to review or convert [Enter / Alt+V]");
+            return;
+        }
+        if (onRequestOcrReviewModal != null) {
+            onRequestOcrReviewModal.accept(doc);
+        }
+    }
+
+    public void triggerOcrReject() {
+        BankingDtos.OcrStagedDocumentDto doc = highlightedBankingRow()
+            .map(BankingReportRenderer.BankingRow::ocrDocRef)
+            .orElseGet(() -> !lastOcrDocuments.isEmpty() ? lastOcrDocuments.get(0) : null);
+        if (doc == null) {
+            statusBannerLabel.setText("Highlight an OCR Staged Document to reject [Alt+X]");
+            return;
+        }
+        if (onRequestOcrRejectModal != null) {
+            onRequestOcrRejectModal.accept(doc);
+        }
+    }
+
+    public void triggerVaultProfileEditor(boolean editSelected) {
+        GovernmentVaultDtos.GovernmentIntegrationProfileDto existing = editSelected
+            ? highlightedVaultProfile().orElse(null) : null;
+        if (onRequestVaultProfileEditorModal != null) {
+            onRequestVaultProfileEditorModal.accept(existing);
+        }
+    }
+
+    public void triggerVaultCredentialStage(boolean rotateMode) {
+        Optional<GovernmentVaultDtos.GovernmentIntegrationProfileDto> prof = highlightedVaultProfile();
+        if (prof.isEmpty()) {
+            statusBannerLabel.setText("Select a Vault Integration Profile first");
+            return;
+        }
+        if (onRequestVaultCredentialModal != null) {
+            onRequestVaultCredentialModal.accept(prof.get(), rotateMode);
+        }
+    }
+
+    public void triggerVaultValidate() {
+        highlightedVaultProfile().ifPresentOrElse(
+            p -> {
+                if (onRequestVaultValidateAction != null) {
+                    onRequestVaultValidateAction.accept(p);
+                }
+            },
+            () -> statusBannerLabel.setText("Select a Vault Profile to run Safe 202 Probe [Alt+V]")
+        );
+    }
+
+    public void triggerVaultActivate() {
+        highlightedVaultProfile().ifPresentOrElse(
+            p -> {
+                if (onRequestVaultActivateAction != null) {
+                    onRequestVaultActivateAction.accept(p);
+                }
+            },
+            () -> statusBannerLabel.setText("Select a VALIDATED Vault Profile to activate [Ctrl+Shift+A]")
+        );
+    }
+
+    public void triggerVaultDisable() {
+        highlightedVaultProfile().ifPresentOrElse(
+            p -> {
+                if (onRequestVaultDisableModal != null) {
+                    onRequestVaultDisableModal.accept(p);
+                }
+            },
+            () -> statusBannerLabel.setText("Select a Vault Profile to disable [Alt+X]")
+        );
+    }
+
+    public void triggerConnectedBankPull() {
+        highlightedVaultProfile().ifPresentOrElse(
+            p -> {
+                if (onRequestConnectedBankPullModal != null) {
+                    onRequestConnectedBankPullModal.accept(p);
+                }
+            },
+            () -> statusBannerLabel.setText("Select an active Connected Banking Profile to pull statement [F8]")
+        );
+    }
+
+    public void triggerConnectedBankPayout() {
+        highlightedVaultProfile().ifPresentOrElse(
+            p -> {
+                if (onRequestConnectedBankPayoutModal != null) {
+                    onRequestConnectedBankPayoutModal.accept(p);
+                }
+            },
+            () -> statusBannerLabel.setText("Select an active Connected Banking Profile to stage payout [F9]")
+        );
+    }
+
+    private boolean drillIntoBankingOrVaultRow(BankingReportRenderer.BankingRow meta) {
+        if ("BANKING:BRS_SUMMARY".equals(currentRoute) && meta.bankLedgerId() != null) {
+            setSelectedBankLedgerId(meta.bankLedgerId());
+            activateRoute("BANKING:BRS", null);
+            return true;
+        }
+        if ("BANKING:BRS".equals(currentRoute)) {
+            if (meta.statementLineRef() != null && onRequestCreateBankVoucherModal != null) {
+                onRequestCreateBankVoucherModal.accept(List.of(meta.statementLineRef()));
+                return true;
+            }
+            if (meta.allocationRef() != null && onRequestManualReconcileModal != null) {
+                onRequestManualReconcileModal.accept(meta.allocationRef());
+                return true;
+            }
+        }
+        if ("BANKING:DEPOSIT_SLIP".equals(currentRoute) && meta.cashSlipRef() != null
+            && onRequestCashDenominationModal != null) {
+            onRequestCashDenominationModal.accept(meta.cashSlipRef());
+            return true;
+        }
+        if ("BANKING:POST_DATED".equals(currentRoute) && meta.voucherId() != null && onOpenVoucherForAlter != null) {
+            onOpenVoucherForAlter.accept(meta.voucherId());
+            return true;
+        }
+        if ("BANKING:OCR_STAGING".equals(currentRoute) && meta.ocrDocRef() != null && onRequestOcrReviewModal != null) {
+            onRequestOcrReviewModal.accept(meta.ocrDocRef());
+            return true;
+        }
+        if ("AUDIT:GOV_INTEGRATIONS".equals(currentRoute) && meta.govProfileRef() != null
+            && onRequestVaultProfileEditorModal != null) {
+            onRequestVaultProfileEditorModal.accept(meta.govProfileRef());
+            return true;
+        }
+        if (meta.voucherId() != null && onOpenVoucherForAlter != null) {
+            onOpenVoucherForAlter.accept(meta.voucherId());
+            return true;
+        }
+        return false;
+    }
+
+    private void applyBankingTable(BankingReportRenderer.BankingTable rendered) {
+        synchronized (tableModel) {
+            visibleBankingRows.clear();
+            rowVoucherIds.clear();
+            if (rendered.headers() != null && rendered.headers().length > 0
+                && headersChanged(tableModel, rendered.headers())) {
+                tableModel.setColumnIdentifiers(rendered.headers());
+            }
+            tableModel.setRowCount(0);
+            for (BankingReportRenderer.BankingRow r : rendered.rows()) {
+                visibleBankingRows.add(r);
+                rowVoucherIds.add(r.voucherId());
+                tableModel.addRow(r.cells());
+            }
+            this.summaryMetricsLabel.setText(rendered.summaryText());
+            this.statusBannerLabel.setText(rendered.statusText());
+        }
+    }
+
+    private void rerenderCachedBankingView() {
+        if ("BANKING:BRS".equals(currentRoute) && lastBrsSummary != null) {
+            applyBankingTable(BankingReportRenderer.renderBrsDetail(
+                lastBrsSummary, lastBrsPotentialMatches, activeBrsBucket(), selectedRowKeys
+            ));
+        } else if ("BANKING:CHEQUE_PRINT".equals(currentRoute)) {
+            applyBankingTable(BankingReportRenderer.renderChequePendingPrint(
+                lastPendingPrintCheques, lastChequePrintConfig, selectedRowKeys
+            ));
+        } else if ("BANKING:DEPOSIT_SLIP".equals(currentRoute) && lastDepositSlips != null) {
+            applyBankingTable(BankingReportRenderer.renderDepositSlips(lastDepositSlips, selectedRowKeys));
+        } else if ("AUDIT:GOV_INTEGRATIONS".equals(currentRoute)) {
+            DesktopSessionCoordinator coord = coordinatorSupplier.get();
+            if (coord == null || !coord.isSuperAdmin()) {
+                applyBankingTable(BankingReportRenderer.renderSuperAdminDenied());
+                return;
+            }
+            applyBankingTable(BankingReportRenderer.renderGovernmentVault(
+                lastVaultProfiles, lastVaultInventory, lastSpiStatus,
+                activeVaultTab(), currentStepUpCountdownText(),
+                lastVaultAudit, lastConnectedBankStaging
+            ));
         }
     }
 

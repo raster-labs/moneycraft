@@ -477,6 +477,15 @@ public class VoucherService {
             );
 
             insertLinesAndSubLedgers(companyId, journalId, preparedLines);
+            syncChequeLeavesFromStoredAllocations(
+                companyId,
+                journalId,
+                header.status(),
+                header.postingNature(),
+                header.isPostDated(),
+                effectiveDate,
+                header.partyMailingName()
+            );
 
             if (postActiveGl) {
                 insertActiveGlEntries(companyId, journalId, period.id(), effectiveDate, postingBatchNo, preparedLines);
@@ -942,7 +951,17 @@ public class VoucherService {
                 voucherId
             );
 
+            releaseChequeLeavesForVoucher(companyId, voucherId);
             insertLinesAndSubLedgers(companyId, voucherId, preparedLines);
+            syncChequeLeavesFromStoredAllocations(
+                companyId,
+                voucherId,
+                header.status(),
+                header.postingNature(),
+                header.isPostDated(),
+                effectiveDate,
+                header.partyMailingName()
+            );
 
             if (invBridge != null) {
                 Set<UUID> mergedTouched = new TreeSet<>(Comparator.comparing(UUID::toString));
@@ -1438,6 +1457,16 @@ public class VoucherService {
                 statBridge.computeAndPersistJournalStatutory(companyId, voucherId);
             }
 
+            syncChequeLeavesFromStoredAllocations(
+                companyId,
+                voucherId,
+                "POSTED",
+                targetNature,
+                false,
+                existing.effectiveDate(),
+                beforeSnapshot.partyLedgerName()
+            );
+
             VoucherDtos.VoucherDetailDto afterSnapshot = loadVoucherDetail(companyId, voucherId, seq.currencyScale());
             editLogSnapshotService.recordVersion(
                 companyId,
@@ -1700,6 +1729,303 @@ public class VoucherService {
         });
     }
 
+    public RegularizedPdcResult regularizePostDatedVoucher(
+        MoneyCraftPrincipal actor,
+        UUID companyId,
+        UUID voucherId,
+        LocalDate requestedEffectiveDate,
+        String narrationOverride
+    ) {
+        authorityGuard.assertActiveLease();
+        CompanyMasterSequenceHelper.requireMasterWriteRole(rbacGuard, actor, companyId);
+
+        return businessTxTemplate.execute(tx -> {
+            CompanyMasterSequenceHelper.AllocatedMasterSeq seq =
+                sequenceHelper.allocateForAlterOrDelete(companyId, false);
+            ensurePrincipalProjected(actor);
+
+            LockedJournalRow unlocked = readJournalRowUnlocked(companyId, voucherId);
+            LocalDate targetDate = requestedEffectiveDate != null ? requestedEffectiveDate : unlocked.effectiveDate();
+            LockedPeriodRow targetPeriod = findPeriodForDate(companyId, targetDate);
+
+            // MCJ1-TXN-01 lock ordering: lock existing & target periods in canonical UUID order; target MUST be OPEN
+            Set<UUID> orderedPeriods = new TreeSet<>(Comparator.comparing(UUID::toString));
+            orderedPeriods.add(unlocked.periodId());
+            orderedPeriods.add(targetPeriod.id());
+            for (UUID pid : orderedPeriods) {
+                List<LockedPeriodRow> pRows = businessJdbcTemplate.query(
+                    """
+                    SELECT id, fiscal_year_id, code, start_date, end_date, state
+                      FROM mc_period
+                     WHERE company_id = ? AND id = ?
+                       FOR SHARE
+                    """,
+                    this::mapLockedPeriod,
+                    companyId,
+                    pid
+                );
+                if (pRows.isEmpty()) {
+                    throw new MoneyCraftException(
+                        HttpStatus.UNPROCESSABLE_ENTITY,
+                        "MC-ACC-PERIOD-NOT-FOUND",
+                        "Accounting Period Not Found",
+                        "Accounting period " + pid + " does not exist."
+                    );
+                }
+                if (pid.equals(targetPeriod.id()) && !"OPEN".equals(pRows.getFirst().state())) {
+                    throw new MoneyCraftException(
+                        HttpStatus.UNPROCESSABLE_ENTITY,
+                        "MC-ACC-PERIOD-NOT-OPEN",
+                        "Accounting Period Not Open",
+                        "Target period '" + pRows.getFirst().code() + "' is " + pRows.getFirst().state()
+                            + " (expected OPEN)."
+                    );
+                }
+            }
+
+            LockedJournalRow existing = lockJournalById(companyId, voucherId);
+            if (!existing.isPostDated() || !"POSTED".equals(existing.status())) {
+                throw new MoneyCraftException(
+                    HttpStatus.CONFLICT,
+                    "MC-BNK-PDC-INVALID-STATE",
+                    "Voucher Is Not An Active Post-Dated Voucher",
+                    "Only POSTED vouchers with is_post_dated = true can be regularized (current status="
+                        + existing.status() + ", isPostDated=" + existing.isPostDated() + ")."
+                );
+            }
+
+            VoucherTypeMeta vt = resolveVoucherType(companyId, existing.voucherTypeId(), null);
+            String targetNature = ("MEMORANDUM".equals(vt.baseCategory()) || "REVERSING_JOURNAL".equals(vt.baseCategory()))
+                ? existing.postingNature()
+                : "NORMAL";
+
+            if ("FOUR_EYES".equals(existing.approvalPolicy())
+                && "NORMAL".equals(targetNature)
+                && (existing.approvedBy() == null || existing.approvedBy().equals(existing.createdBy()))) {
+                throw new MoneyCraftException(
+                    HttpStatus.FORBIDDEN,
+                    "MC-ACC-FOUR-EYES-VIOLATION",
+                    "Four-Eyes Approval Required Before Regularizing PDC",
+                    "A distinct approver must approve this FOUR_EYES post-dated voucher before regularization."
+                );
+            }
+
+            VoucherDtos.VoucherDetailDto beforeSnapshot = loadVoucherDetail(companyId, voucherId, seq.currencyScale());
+
+            Set<UUID> ledgerIds = collectSnapshotLedgerIds(beforeSnapshot);
+            Map<UUID, LockedLedgerMeta> lockedLedgers = lockLedgersInCanonicalOrder(companyId, ledgerIds);
+
+            VoucherInventoryBridge invBridge = inventoryBridgeProvider.getIfAvailable();
+            if (invBridge != null) {
+                invBridge.lockJournalStockItemsAndBatches(companyId, voucherId);
+            }
+
+            if ("NORMAL".equals(targetNature)) {
+                for (VoucherDtos.VoucherLineDetailDto line : beforeSnapshot.lines()) {
+                    LockedLedgerMeta lm = lockedLedgers.get(line.ledgerId());
+                    if (lm != null && lm.maintainBalancesBillByBill() && line.billAllocations().isEmpty()) {
+                        throw new MoneyCraftException(
+                            HttpStatus.UNPROCESSABLE_ENTITY,
+                            "MC-ACC-BILL-ALLOCATION-REQUIRED",
+                            "Bill-Wise Allocations Required",
+                            "Ledger '" + lm.name() + "' requires bill-wise allocations before regularizing PDC."
+                        );
+                    }
+                }
+            }
+
+            int nextBatch = existing.currentPostingBatchNo();
+            if (shouldHoldActiveGl("POSTED", targetNature, false, vt.postsAccountingEntries())) {
+                nextBatch = nextBatch + 1;
+                insertActiveGlEntriesFromStoredLines(
+                    companyId,
+                    voucherId,
+                    targetPeriod.id(),
+                    targetDate,
+                    nextBatch
+                );
+            }
+
+            LocalDate updatedVoucherDate = requestedEffectiveDate != null
+                ? requestedEffectiveDate
+                : beforeSnapshot.voucherDate();
+            String updatedNarration = (narrationOverride != null && !narrationOverride.isBlank())
+                ? narrationOverride.trim()
+                : beforeSnapshot.narration();
+            long nextVersion = existing.versionNo() + 1L;
+
+            businessJdbcTemplate.update(
+                """
+                UPDATE mc_journal
+                   SET is_post_dated = false,
+                       posting_nature = ?,
+                       period_id = ?,
+                       fiscal_year_id = ?,
+                       voucher_date = ?,
+                       effective_date = ?,
+                       narration = ?,
+                       posted_by = ?,
+                       posted_at = clock_timestamp(),
+                       post_seq = ?,
+                       alter_id = ?,
+                       current_posting_batch_no = ?,
+                       version_no = ?,
+                       updated_by = ?,
+                       updated_at = clock_timestamp()
+                 WHERE company_id = ? AND id = ?
+                """,
+                targetNature,
+                targetPeriod.id(),
+                targetPeriod.fiscalYearId(),
+                updatedVoucherDate,
+                targetDate,
+                updatedNarration,
+                actor.principalId(),
+                seq.alterId(),
+                seq.alterId(),
+                nextBatch,
+                nextVersion,
+                actor.principalId(),
+                companyId,
+                voucherId
+            );
+
+            // Ensure bank allocation rows exist for any bank ledger lines so regularized PDC enters BRS immediately
+            businessJdbcTemplate.update(
+                """
+                WITH RECURSIVE bank_groups AS (
+                    SELECT id, company_id
+                      FROM mc_account_group
+                     WHERE company_id = ?
+                       AND lower(name) IN ('bank accounts', 'bank od a/c', 'bank occ a/c')
+                    UNION ALL
+                    SELECT child.id, child.company_id
+                      FROM mc_account_group child
+                      JOIN bank_groups bg
+                        ON bg.company_id = child.company_id
+                       AND bg.id = child.parent_group_id
+                )
+                INSERT INTO mc_bank_allocation (
+                    id, company_id, journal_id, journal_line_id, bank_ledger_id,
+                    transaction_type, instrument_no, instrument_date,
+                    favouring_name, side, amount, reconciliation_status
+                )
+                SELECT gen_random_uuid(), jl.company_id, jl.journal_id, jl.id, jl.ledger_id,
+                       'OTHERS', j.supplier_invoice_no, j.effective_date,
+                       LEFT(COALESCE(j.narration, ''), 200), jl.side, jl.amount, 'UNRECONCILED'
+                  FROM mc_journal_line jl
+                  JOIN mc_journal j
+                    ON j.company_id = jl.company_id
+                   AND j.id = jl.journal_id
+                  JOIN mc_ledger l
+                    ON l.company_id = jl.company_id
+                   AND l.id = jl.ledger_id
+                  JOIN bank_groups bg
+                    ON bg.company_id = l.company_id
+                   AND bg.id = l.group_id
+                 WHERE jl.company_id = ?
+                   AND jl.journal_id = ?
+                   AND jl.amount > 0
+                   AND NOT EXISTS (
+                       SELECT 1 FROM mc_bank_allocation ba
+                        WHERE ba.company_id = jl.company_id
+                          AND ba.journal_line_id = jl.id
+                   )
+                """,
+                companyId,
+                companyId,
+                voucherId
+            );
+
+            int updatedLeaves = syncChequeLeavesFromStoredAllocations(
+                companyId,
+                voucherId,
+                "POSTED",
+                targetNature,
+                false,
+                targetDate,
+                beforeSnapshot.partyLedgerName()
+            );
+
+            if ("NORMAL".equals(targetNature) && invBridge != null) {
+                invBridge.activateStoredJournalInventoryOnPost(
+                    companyId,
+                    voucherId,
+                    targetDate,
+                    vt.baseCategory(),
+                    vt.movesInventory(),
+                    beforeSnapshot.partyLedgerId(),
+                    existing.voucherNumber()
+                );
+            }
+            VoucherStatutoryBridge statBridge = statutoryBridgeProvider.getIfAvailable();
+            if ("NORMAL".equals(targetNature) && statBridge != null) {
+                statBridge.computeAndPersistJournalStatutory(companyId, voucherId);
+            }
+
+            VoucherDtos.VoucherDetailDto afterSnapshot = loadVoucherDetail(companyId, voucherId, seq.currencyScale());
+            editLogSnapshotService.recordVersion(
+                companyId,
+                "VOUCHER",
+                voucherId,
+                afterSnapshot.masterSeqId(),
+                afterSnapshot.alterId(),
+                afterSnapshot.versionNo(),
+                "ALTER",
+                actor.principalId(),
+                actor.username(),
+                afterSnapshot.voucherNumber(),
+                afterSnapshot.voucherDate(),
+                beforeSnapshot,
+                afterSnapshot
+            );
+
+            auditChainService.appendCompanyEvent(
+                companyId,
+                actor.principalId(),
+                actor.kind(),
+                "PDC_REGULARIZED",
+                "VOUCHER",
+                voucherId.toString(),
+                "SUCCESS",
+                null,
+                Map.of(
+                    "voucherNumber", afterSnapshot.voucherNumber() == null ? "" : afterSnapshot.voucherNumber(),
+                    "effectiveDate", targetDate.toString(),
+                    "updatedChequeLeaves", updatedLeaves,
+                    "versionNo", afterSnapshot.versionNo()
+                )
+            );
+
+            return new RegularizedPdcResult(afterSnapshot, updatedLeaves);
+        });
+    }
+
+    public record RegularizedPdcResult(
+        VoucherDtos.VoucherDetailDto voucher,
+        int updatedChequeLeafCount
+    ) {
+    }
+
+    private void ensurePrincipalProjected(MoneyCraftPrincipal actor) {
+        if (actor == null || actor.principalId() == null) {
+            return;
+        }
+        String kind = "SERVICE".equalsIgnoreCase(actor.kind()) ? "SERVICE" : "PERSON";
+        String uname = actor.username() != null ? actor.username() : actor.principalId().toString();
+        businessJdbcTemplate.update(
+            """
+            INSERT INTO mc_principal_projection (principal_id, kind, username, display_name, enabled, version_no)
+            VALUES (?, ?, ?, ?, true, 1)
+            ON CONFLICT (principal_id) DO NOTHING
+            """,
+            actor.principalId(),
+            kind,
+            uname,
+            uname
+        );
+    }
+
     public VoucherDtos.VoucherDetailDto cancelVoucher(
         MoneyCraftPrincipal actor,
         UUID companyId,
@@ -1778,6 +2104,7 @@ public class VoucherService {
             }
 
             String reason = request == null ? null : request.reason();
+            cancelChequeLeavesForVoucher(companyId, voucherId, actor.principalId(), reason);
             numberingService.recordCancelledForGstr1(
                 companyId,
                 existing.numberSeriesId(),
@@ -2064,10 +2391,226 @@ public class VoucherService {
             journalId
         );
         businessJdbcTemplate.update(
-            "UPDATE mc_cheque_leaf SET journal_id = NULL WHERE company_id = ? AND journal_id = ?",
+            "UPDATE mc_imported_doc_staging SET duplicate_of_journal_id = NULL WHERE company_id = ? AND duplicate_of_journal_id = ?",
             companyId,
             journalId
         );
+        businessJdbcTemplate.update(
+            "UPDATE mc_bank_statement_line SET created_journal_id = NULL WHERE company_id = ? AND created_journal_id = ?",
+            companyId,
+            journalId
+        );
+        businessJdbcTemplate.update(
+            """
+            UPDATE mc_cheque_leaf
+               SET status = CASE WHEN status IN ('ISSUED', 'POST_DATED') THEN 'AVAILABLE' ELSE status END,
+                   journal_id = NULL,
+                   payee_name = CASE WHEN status IN ('ISSUED', 'POST_DATED') THEN NULL ELSE payee_name END,
+                   cheque_date = CASE WHEN status IN ('ISSUED', 'POST_DATED') THEN NULL ELSE cheque_date END,
+                   amount = CASE WHEN status IN ('ISSUED', 'POST_DATED') THEN NULL ELSE amount END,
+                   version_no = version_no + 1,
+                   updated_at = clock_timestamp()
+             WHERE company_id = ? AND journal_id = ?
+            """,
+            companyId,
+            journalId
+        );
+    }
+
+    private void releaseChequeLeavesForVoucher(UUID companyId, UUID journalId) {
+        businessJdbcTemplate.update(
+            """
+            UPDATE mc_cheque_leaf
+               SET status = 'AVAILABLE',
+                   journal_id = NULL,
+                   payee_name = NULL,
+                   cheque_date = NULL,
+                   amount = NULL,
+                   version_no = version_no + 1,
+                   updated_at = clock_timestamp()
+             WHERE company_id = ?
+               AND journal_id = ?
+               AND status IN ('ISSUED', 'POST_DATED')
+            """,
+            companyId,
+            journalId
+        );
+    }
+
+    private void cancelChequeLeavesForVoucher(
+        UUID companyId,
+        UUID journalId,
+        UUID actorPrincipalId,
+        String reason
+    ) {
+        String cleanReason = (reason != null && !reason.isBlank())
+            ? reason.trim()
+            : "Voucher cancelled";
+        if (cleanReason.length() > 255) {
+            cleanReason = cleanReason.substring(0, 255);
+        }
+        businessJdbcTemplate.update(
+            """
+            UPDATE mc_cheque_leaf
+               SET status = 'CANCELLED',
+                   cancel_reason = ?,
+                   cancelled_at = clock_timestamp(),
+                   cancelled_by = ?,
+                   version_no = version_no + 1,
+                   updated_at = clock_timestamp()
+             WHERE company_id = ?
+               AND journal_id = ?
+               AND status IN ('ISSUED', 'POST_DATED')
+            """,
+            cleanReason,
+            actorPrincipalId,
+            companyId,
+            journalId
+        );
+    }
+
+    private int syncChequeLeavesFromStoredAllocations(
+        UUID companyId,
+        UUID journalId,
+        String status,
+        String postingNature,
+        boolean isPostDated,
+        LocalDate fallbackDate,
+        String fallbackPayee
+    ) {
+        if (!"POSTED".equals(status) || !"NORMAL".equals(postingNature)) {
+            return 0;
+        }
+        String targetLeafStatus = isPostDated ? "POST_DATED" : "ISSUED";
+        int updated = 0;
+
+        // First transition any already-linked leaf on this journal (e.g., POST_DATED -> ISSUED)
+        updated += businessJdbcTemplate.update(
+            """
+            UPDATE mc_cheque_leaf
+               SET status = ?,
+                   version_no = version_no + 1,
+                   updated_at = clock_timestamp()
+             WHERE company_id = ?
+               AND journal_id = ?
+               AND status IN ('ISSUED', 'POST_DATED')
+               AND status <> ?
+            """,
+            targetLeafStatus,
+            companyId,
+            journalId,
+            targetLeafStatus
+        );
+
+        List<ChequeAllocSyncRow> chequeAllocs = businessJdbcTemplate.query(
+            """
+            SELECT bank_ledger_id, instrument_no, instrument_date, favouring_name, amount
+              FROM mc_bank_allocation
+             WHERE company_id = ?
+               AND journal_id = ?
+               AND upper(transaction_type) = 'CHEQUE'
+               AND instrument_no IS NOT NULL
+               AND trim(instrument_no) <> ''
+            """,
+            (rs, rowNum) -> new ChequeAllocSyncRow(
+                rs.getObject("bank_ledger_id", UUID.class),
+                rs.getString("instrument_no"),
+                rs.getObject("instrument_date", LocalDate.class),
+                rs.getString("favouring_name"),
+                rs.getBigDecimal("amount")
+            ),
+            companyId,
+            journalId
+        );
+
+        for (ChequeAllocSyncRow alloc : chequeAllocs) {
+            String rawInst = alloc.instrumentNo().trim();
+            Long parsedSeq = rawInst.matches("^[0-9]{1,18}$") ? Long.parseLong(rawInst) : null;
+            List<MatchedChequeLeafRow> candidates = businessJdbcTemplate.query(
+                """
+                SELECT cl.id, cl.status, cl.journal_id
+                  FROM mc_cheque_leaf cl
+                  JOIN mc_cheque_book cb
+                    ON cb.company_id = cl.company_id
+                   AND cb.id = cl.cheque_book_id
+                 WHERE cl.company_id = ?
+                   AND cl.bank_ledger_id = ?
+                   AND (
+                       upper(cl.cheque_number) = upper(?)
+                       OR (?::bigint IS NOT NULL AND cb.prefix = '' AND cl.leaf_seq = ?::bigint)
+                   )
+                 ORDER BY CASE WHEN upper(cl.cheque_number) = upper(?) THEN 0 ELSE 1 END
+                 LIMIT 1
+                   FOR UPDATE OF cl
+                """,
+                (rs, rowNum) -> new MatchedChequeLeafRow(
+                    rs.getObject("id", UUID.class),
+                    rs.getString("status"),
+                    rs.getObject("journal_id", UUID.class)
+                ),
+                companyId,
+                alloc.bankLedgerId(),
+                rawInst,
+                parsedSeq,
+                parsedSeq,
+                rawInst
+            );
+            if (candidates.isEmpty()) {
+                continue;
+            }
+            MatchedChequeLeafRow leaf = candidates.getFirst();
+            boolean canClaim = "AVAILABLE".equals(leaf.status())
+                || "BLANK".equals(leaf.status())
+                || journalId.equals(leaf.journalId());
+            if (!canClaim) {
+                continue;
+            }
+            String payee = (alloc.favouringName() != null && !alloc.favouringName().isBlank())
+                ? alloc.favouringName().trim()
+                : (fallbackPayee != null && !fallbackPayee.isBlank() ? fallbackPayee.trim() : null);
+            if (payee != null && payee.length() > 200) {
+                payee = payee.substring(0, 200);
+            }
+            LocalDate chqDate = alloc.instrumentDate() != null ? alloc.instrumentDate() : fallbackDate;
+            updated += businessJdbcTemplate.update(
+                """
+                UPDATE mc_cheque_leaf
+                   SET status = ?,
+                       journal_id = ?,
+                       payee_name = ?,
+                       cheque_date = ?,
+                       amount = ?,
+                       version_no = version_no + 1,
+                       updated_at = clock_timestamp()
+                 WHERE company_id = ?
+                   AND id = ?
+                """,
+                targetLeafStatus,
+                journalId,
+                payee,
+                chqDate,
+                alloc.amount(),
+                companyId,
+                leaf.id()
+            );
+        }
+        return updated;
+    }
+
+    private record ChequeAllocSyncRow(
+        UUID bankLedgerId,
+        String instrumentNo,
+        LocalDate instrumentDate,
+        String favouringName,
+        BigDecimal amount
+    ) {
+    }
+
+    private record MatchedChequeLeafRow(
+        UUID id,
+        String status,
+        UUID journalId
+    ) {
     }
 
     public CursorPage<VoucherDtos.VoucherSummaryDto> listVouchers(
@@ -4229,7 +4772,8 @@ public class VoucherService {
                    j.approved_by, j.posted_by, j.cancelled_by, j.rejected_by,
                    j.created_at, j.updated_at, j.approved_at, j.posted_at, j.cancelled_at,
                    j.rejected_at, j.rejection_reason,
-                   j.bom_id, j.manufacturing_additional_costs::text AS mfg_addl_costs_json
+                   j.bom_id, j.manufacturing_additional_costs::text AS mfg_addl_costs_json,
+                   j.ocr_document_id
               FROM mc_journal j
               JOIN mc_voucher_type vt
                 ON vt.company_id = j.company_id AND vt.id = j.voucher_type_id
@@ -4299,7 +4843,8 @@ public class VoucherService {
                 List.of(),
                 List.of(),
                 rs.getObject("bom_id", UUID.class),
-                deserializeMfgAdditionalCosts(rs.getString("mfg_addl_costs_json"))
+                deserializeMfgAdditionalCosts(rs.getString("mfg_addl_costs_json")),
+                rs.getObject("ocr_document_id", UUID.class)
             ),
             companyId,
             journalId
@@ -4377,7 +4922,8 @@ public class VoucherService {
             lines,
             inventoryLines,
             hdr.bomId(),
-            hdr.manufacturingAdditionalCosts()
+            hdr.manufacturingAdditionalCosts(),
+            hdr.ocrDocumentId()
         );
     }
 

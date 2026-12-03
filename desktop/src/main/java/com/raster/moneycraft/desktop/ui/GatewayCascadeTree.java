@@ -14,15 +14,50 @@ import java.util.Objects;
  */
 public final class GatewayCascadeTree {
 
-    private final List<MenuNode> rootItems;
+    private List<MenuNode> rootItems;
     private final Deque<MenuLevelFrame> stack = new ArrayDeque<>();
     private int selectedIndex;
     private boolean showMoreMasters;
     private boolean showInactiveMasters;
+    private boolean superAdmin;
 
     public GatewayCascadeTree() {
-        this.rootItems = buildGatewayRootItems();
+        this.rootItems = buildGatewayRootItems(false);
         resetToRoot();
+    }
+
+    public boolean isSuperAdmin() {
+        return superAdmin;
+    }
+
+    public void setSuperAdmin(boolean superAdmin) {
+        if (this.superAdmin == superAdmin) {
+            return;
+        }
+        List<String> priorPath = new ArrayList<>();
+        List<MenuLevelFrame> ordered = new ArrayList<>(stack);
+        Collections.reverse(ordered);
+        for (int i = 1; i < ordered.size(); i++) {
+            priorPath.add(ordered.get(i).title());
+        }
+        this.superAdmin = superAdmin;
+        this.rootItems = buildGatewayRootItems(superAdmin);
+        resetToRoot();
+        for (String title : priorPath) {
+            boolean found = false;
+            List<MenuNode> items = currentItems();
+            for (int i = 0; i < items.size(); i++) {
+                MenuNode n = items.get(i);
+                if (!n.children().isEmpty() && n.label().equals(title)) {
+                    activateNode(n, i);
+                    found = true;
+                    break;
+                }
+            }
+            if (!found) {
+                break;
+            }
+        }
     }
 
     public boolean isShowMoreMasters() {
@@ -142,6 +177,9 @@ public final class GatewayCascadeTree {
                 }
             }
         }
+        if (upper == 'R' && "Gateway > Banking".equals(breadcrumbPath())) {
+            return new DrillOutcome(false, "BANKING:CHEQUE_REGISTER", breadcrumbPath() + " > Cheque Register");
+        }
         return new DrillOutcome(false, null, breadcrumbPath());
     }
 
@@ -197,7 +235,7 @@ public final class GatewayCascadeTree {
         );
     }
 
-    private static List<MenuNode> buildGatewayRootItems() {
+    private static List<MenuNode> buildGatewayRootItems(boolean includeSuperAdminVault) {
         List<MenuNode> createChildren = new ArrayList<>(buildMasterCategoryChildren("MASTER_CREATE:", "STATUTORY_CREATE:"));
         createChildren.add(MenuNode.leaf('M', "Show More (Advanced Masters)", "GATEWAY_TOGGLE:SHOW_MORE"));
         createChildren.add(MenuNode.leaf('X', "Show Inactive (Inactive Masters / F11 Features)", "GATEWAY_TOGGLE:SHOW_INACTIVE"));
@@ -285,13 +323,7 @@ public final class GatewayCascadeTree {
                 MenuNode.leaf('J', "Reversing Journals", "EXCEPTION:REVERSING_JOURNALS"),
                 MenuNode.leaf('A', "Voucher Approval Queue", "EXCEPTION:APPROVAL_QUEUE")
             )),
-            MenuNode.branch('V', "Analysis & Verification", List.of(
-                MenuNode.leaf('E', "MCA Edit Log Explorer (All 18 Types)", "AUDIT:EDIT_LOG"),
-                MenuNode.leaf('H', "MC-AUDIT-2 Hash-Chain Verification", "AUDIT:HASH_CHAIN"),
-                MenuNode.leaf('Q', "Quarantine & Forensic Audit Events", "AUDIT:QUARANTINE"),
-                MenuNode.leaf('O', "Trial Balance Opening Difference Check", "AUDIT:OPENING_DIFF"),
-                MenuNode.leaf('G', "Government & Banking Interface Inventory", "AUDIT:GOV_INTEGRATIONS")
-            ))
+            MenuNode.branch('V', "Analysis & Verification", buildAuditVerificationChildren(includeSuperAdminVault))
         );
 
         List<MenuNode> chartOfAccountsChildren = new ArrayList<>();
@@ -305,13 +337,15 @@ public final class GatewayCascadeTree {
             MenuNode.leaf('V', "Vouchers", MoneyCraftDesktopFrame.VIEW_VOUCHER_ENTRY),
             MenuNode.leaf('K', "Day Book", MoneyCraftDesktopFrame.VIEW_DAY_BOOK),
             MenuNode.branch('N', "Banking", List.of(
-                MenuNode.leaf('P', "Cheque Printing", "BANKING:CHEQUE_PRINT"),
-                MenuNode.leaf('R', "Cheque Register", "BANKING:CHEQUE_REGISTER"),
-                MenuNode.leaf('B', "Bank Reconciliation (Auto/Manual BRS)", "BANKING:BRS"),
-                MenuNode.leaf('D', "Deposit Slip", "BANKING:DEPOSIT_SLIP"),
-                MenuNode.leaf('A', "Payment Advice", "BANKING:PAYMENT_ADVICE"),
-                MenuNode.leaf('S', "Post-Dated Summary", "BANKING:POST_DATED"),
-                MenuNode.leaf('O', "Bank Statement / OCR Staging", "BANKING:OCR_STAGING")
+                MenuNode.leaf('B', "Bank Reconciliation (Auto / Manual BRS)", "BANKING:BRS"),
+                MenuNode.branch('C', "Cheque Register & Printing", List.of(
+                    MenuNode.leaf('R', "Cheque Register (7 Status Buckets)", "BANKING:CHEQUE_REGISTER"),
+                    MenuNode.leaf('P', "Cheque Printing (CTS-2010 A/c Payee PDF)", "BANKING:CHEQUE_PRINT")
+                )),
+                MenuNode.leaf('D', "Deposit Slips (Cash & Cheque)", "BANKING:DEPOSIT_SLIP"),
+                MenuNode.leaf('P', "Post-Dated Summary (Projected Bank Balance)", "BANKING:POST_DATED"),
+                MenuNode.leaf('O', "OCR Document Staging Queue", "BANKING:OCR_STAGING"),
+                MenuNode.leaf('Y', "Payroll & Employees", "BANKING:PAYROLL")
             )),
             MenuNode.branch('M', "Import & Exchange", List.of(
                 MenuNode.leaf('S', "Guided Spreadsheet Import (.xlsx/.ods/.csv)", "EXCHANGE:SPREADSHEET"),
@@ -327,6 +361,18 @@ public final class GatewayCascadeTree {
             MenuNode.branch('D', "Display More Reports", displayMoreChildren),
             MenuNode.branch('O', "Statutory Reports", statutoryReportsChildren)
         );
+    }
+
+    private static List<MenuNode> buildAuditVerificationChildren(boolean includeSuperAdminVault) {
+        List<MenuNode> auditNodes = new ArrayList<>();
+        auditNodes.add(MenuNode.leaf('E', "MCA Edit Log Explorer (All 18 Types)", "AUDIT:EDIT_LOG"));
+        auditNodes.add(MenuNode.leaf('H', "MC-AUDIT-2 Hash-Chain Verification", "AUDIT:HASH_CHAIN"));
+        auditNodes.add(MenuNode.leaf('Q', "Quarantine & Forensic Audit Events", "AUDIT:QUARANTINE"));
+        auditNodes.add(MenuNode.leaf('O', "Trial Balance Opening Difference Check", "AUDIT:OPENING_DIFF"));
+        if (includeSuperAdminVault) {
+            auditNodes.add(MenuNode.leaf('G', "Connected Portals & Banking Vault (SUPER_ADMIN)", "AUDIT:GOV_INTEGRATIONS"));
+        }
+        return List.copyOf(auditNodes);
     }
 
     public record MenuNode(

@@ -585,6 +585,7 @@ class DesktopScreenByScreenWorkflowParityProofTest {
                 frame.commandRegistry()
             );
             frame.attachSessionCoordinator(coordinator);
+            coordinator.setSuperAdmin(true);
             coordinator.selectCompany(new CompanyDto(
                 companyId, "100000", "ABC & Co", "ABC & Co", "IN", "33",
                 "INR", "\u20B9", 2, LocalDate.of(2026, 4, 1), LocalDate.of(2026, 4, 1), 1L
@@ -938,6 +939,7 @@ class DesktopScreenByScreenWorkflowParityProofTest {
                 apiClient, authClient, issuerProfile, frame.epochGuard(), frame.preferencesManager(), frame.commandRegistry()
             );
             frame.attachSessionCoordinator(coordinator);
+            coordinator.setSuperAdmin(true);
             coordinator.selectCompany(new CompanyDto(
                 companyId, "100000", "ABC & Co", "ABC & Co", "IN", "33",
                 "INR", "\u20B9", 2, LocalDate.of(2026, 4, 1), LocalDate.of(2026, 4, 1), 1L
@@ -1054,9 +1056,11 @@ class DesktopScreenByScreenWorkflowParityProofTest {
             }
             return """
                 {"items":[{"id":"%s","name":"Sales Account","aliasCode":"SLS","groupId":"%s","groupName":"Sales Accounts",
-                 "openingBalance":"0.00","openingSide":"CR","currencyCode":"INR","gstin":"33AABCU9603R1ZM","versionNo":1}],
+                 "openingBalance":"0.00","openingSide":"CR","currencyCode":"INR","gstin":"33AABCU9603R1ZM","versionNo":1},
+                 {"id":"11111111-1111-4111-8111-111111111201","name":"HDFC Bank","aliasCode":"HDFC","groupId":"%s","groupName":"Bank Accounts",
+                 "openingBalance":"150000.00","openingSide":"DR","currencyCode":"INR","gstin":null,"versionNo":1}],
                  "nextCursor":null,"hasMore":false}
-                """.formatted(UUID.randomUUID(), UUID.randomUUID());
+                """.formatted(UUID.randomUUID(), UUID.randomUUID(), UUID.randomUUID());
         }
         if (path.endsWith("/vouchers") || path.contains("/vouchers/")) {
             if (path.endsWith("/vouchers")) {
@@ -1159,6 +1163,26 @@ class DesktopScreenByScreenWorkflowParityProofTest {
         }
         if (path.endsWith("/admin/audit/events")) {
             return "{\"events\":[],\"totalReturned\":0,\"quarantined\":false}";
+        }
+        if (path.endsWith("/banking/brs/summary")) {
+            return """
+                [{"bankLedgerId":"11111111-1111-4111-8111-111111111201","bankLedgerName":"HDFC Bank",
+                  "groupName":"Bank Accounts","balanceAsPerCompanyBooks":"150000.00",
+                  "amountsNotReflectedInBankDr":"0.00","amountsNotReflectedInBankCr":"0.00",
+                  "balanceAsPerBankComputed":"150000.00","unreconciledBookCount":0,
+                  "unmatchedStatementLineCount":0,"suggestedMatchCount":0,"reconciledCount":0}]
+                """;
+        }
+        if (path.endsWith("/banking/cheque-books") || path.endsWith("/banking/ocr-staging/documents")
+            || path.endsWith("/banking/cheques/pending-print") || path.endsWith("/admin/government-integration-profiles")) {
+            return "[]";
+        }
+        if (path.endsWith("/admin/outbound-connectors/status")) {
+            return "{\"connectorSpiEnabled\":false,\"airGapPosture\":\"AIR_GAPPED_OFFLINE_DEFAULT\","
+                + "\"egressHostnameAllowlist\":[],\"connectors\":[]}";
+        }
+        if (path.endsWith("/admin/government-interface-inventory")) {
+            return "{\"hostDocumentationVersion\":\"1.1.0\",\"capabilities\":[],\"providers\":[]}";
         }
         if (path.endsWith("/account-groups")) {
             UUID grpId = UUID.fromString("11111111-1111-4111-8111-111111111101");

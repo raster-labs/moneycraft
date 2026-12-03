@@ -38,6 +38,30 @@ public final class DesktopCommandRegistry {
 
     public static final String DESIGNATED_CAPTURE_CLIENT_PROP = "mc.designatedCaptureControl";
 
+    /**
+     * Exact 17 Wave 7 Banking, Auto-BRS, Cheque/Post-Dated, OCR Staging &amp; SUPER_ADMIN Vault
+     * modal/screen context IDs synchronized 1:1 with server {@code UiPreferencesService} ({@code W7-SWG-011}).
+     */
+    public static final Set<String> ADMITTED_WAVE7_CONTEXTS = Set.of(
+        "banking.brs",
+        "banking.statementImport",
+        "banking.brsConfigure",
+        "banking.brsCreateVoucher",
+        "banking.chequeRegister",
+        "banking.chequeBookCreate",
+        "banking.chequeStatus",
+        "banking.chequePrintConfig",
+        "banking.depositSlip",
+        "banking.postDated",
+        "banking.pdcRegularize",
+        "banking.ocrStaging",
+        "banking.ocrReview",
+        "banking.ocrReject",
+        "government.vault",
+        "government.credentialStage",
+        "government.bankLedgerLink"
+    );
+
     private final Map<String, DesktopCommandDefinition> definitions = new LinkedHashMap<>();
     private final Map<String, NativeKeyBindingProfile> admittedProfiles = new LinkedHashMap<>();
     private final Deque<ActiveModalContext> modalStack = new ArrayDeque<>();
@@ -1559,6 +1583,173 @@ public final class DesktopCommandRegistry {
         registerCommand(new DesktopCommandDefinition(
             "audit.quarantineRecover", "Recover from Fail-Closed Quarantine", "admin.owner", StateTokenRole.ACTION_PRIMARY,
             null, false, null, null, "Audit > Recover Quarantine", List.of("WF-STAT-014")
+        ));
+
+        // Wave 7 Banking, Auto-BRS, Cheque/Post-Dated, OCR Staging & SUPER_ADMIN Vault (+33 commands, W7-SWG-011)
+        registerCommand(new DesktopCommandDefinition(
+            "banking.importStatement", "Import Bank Statement (CSV / MT940 / CAMT.053 / Excel)", "voucher.create",
+            StateTokenRole.ACTION_PRIMARY, "mc.icon.import", false, KeyStroke.getKeyStroke("ctrl alt O"),
+            null, "Banking > Import Bank Statement", List.of("KEY-BNK-005", "Panel-scoped Alt+O on BRS")
+        ));
+        registerCommand(new DesktopCommandDefinition(
+            "banking.brsConfigure", "Configure Auto-BRS Options [F12]", "report.read",
+            StateTokenRole.ACTION_SECONDARY, "mc.icon.filter", false, null,
+            null, "Banking > Configure BRS", List.of("KEY-BNK-004")
+        ));
+        registerCommand(new DesktopCommandDefinition(
+            "banking.brsAcceptMatch", "Accept Probable BRS Match", "voucher.create",
+            StateTokenRole.ACTION_PRIMARY, "mc.icon.post-ledger", false, null,
+            null, "Banking > Accept Probable Match", List.of("KEY-BNK-007")
+        ));
+        registerCommand(new DesktopCommandDefinition(
+            "banking.brsRejectMatch", "Reject Probable BRS Match", "voucher.create",
+            StateTokenRole.ACTION_DANGER, "mc.icon.close", false, null,
+            null, "Banking > Reject Probable Match", List.of("KEY-BNK-008")
+        ));
+        registerCommand(new DesktopCommandDefinition(
+            "banking.brsUnmatch", "Unmatch Confirmed BRS Pair", "voucher.create",
+            StateTokenRole.ACTION_DANGER, "mc.icon.close", false, null,
+            null, "Banking > Unmatch BRS Pair", List.of("KEY-BNK-009")
+        ));
+        registerCommand(new DesktopCommandDefinition(
+            "banking.brsCreateVoucher", "Create Voucher from Unreconciled Bank Line", "voucher.create",
+            StateTokenRole.ACTION_PRIMARY, "mc.icon.save-document", false, null,
+            null, "Banking > Create Voucher from Bank Line", List.of("KEY-BNK-011")
+        ));
+        registerCommand(new DesktopCommandDefinition(
+            "banking.brsConsolidateVoucher", "Create Consolidated Multi-Entry Voucher from Selected Bank Lines", "voucher.create",
+            StateTokenRole.ACTION_PRIMARY, "mc.icon.save-document", false, null,
+            null, "Banking > Consolidate Bank Lines to Voucher", List.of("KEY-BNK-012")
+        ));
+        registerCommand(new DesktopCommandDefinition(
+            "banking.brsPrintStatement", "Print Bank Reconciliation Statement PDF", "export",
+            StateTokenRole.ACTION_PRIMARY, "mc.icon.print", false, null,
+            null, "Banking > Print BRS Statement", List.of("KEY-BNK-013")
+        ));
+        registerCommand(new DesktopCommandDefinition(
+            "banking.chequeBookCreate", "Configure Cheque Book Range", "master.write",
+            StateTokenRole.ACTION_PRIMARY, "mc.icon.save-document", false, KeyStroke.getKeyStroke("alt shift N"),
+            null, "Banking > Create Cheque Book", List.of("KEY-BNK-015")
+        ));
+        registerCommand(new DesktopCommandDefinition(
+            "banking.chequeMarkCancelled", "Mark Cheque Leaf Cancelled", "voucher.create",
+            StateTokenRole.ACTION_DANGER, "mc.icon.close", false, null,
+            null, "Banking > Cancel Cheque Leaf", List.of("KEY-BNK-016")
+        ));
+        registerCommand(new DesktopCommandDefinition(
+            "banking.chequeMarkBlank", "Mark Cheque Leaf Blank", "voucher.create",
+            StateTokenRole.ACTION_SECONDARY, "mc.icon.details", false, null,
+            null, "Banking > Mark Cheque Blank", List.of("KEY-BNK-017")
+        ));
+        registerCommand(new DesktopCommandDefinition(
+            "banking.chequePrint", "Print CTS-2010 A/c Payee Cheque PDF", "export",
+            StateTokenRole.ACTION_PRIMARY, "mc.icon.print", false, null,
+            null, "Banking > Print Cheque PDF", List.of("KEY-BNK-018")
+        ));
+        registerCommand(new DesktopCommandDefinition(
+            "banking.chequePrintConfig", "Configure CTS-2010 Cheque Dimensions [F12]", "master.write",
+            StateTokenRole.ACTION_SECONDARY, "mc.icon.filter", false, null,
+            null, "Banking > Cheque Print Dimensions", List.of("KEY-BNK-004")
+        ));
+        registerCommand(new DesktopCommandDefinition(
+            "banking.depositSlipCash", "Switch to Cash Deposit Slip (Denominations)", "report.read",
+            StateTokenRole.ACTION_SECONDARY, null, false, null,
+            null, "Banking > Cash Deposit Slip", List.of("KEY-BNK-019")
+        ));
+        registerCommand(new DesktopCommandDefinition(
+            "banking.depositSlipCheque", "Switch to Cheque Deposit Slip", "report.read",
+            StateTokenRole.ACTION_SECONDARY, null, false, null,
+            null, "Banking > Cheque Deposit Slip", List.of("KEY-BNK-019")
+        ));
+        registerCommand(new DesktopCommandDefinition(
+            "banking.depositSlipSaveDenom", "Save Cash Deposit Slip Denominations (2000..1)", "voucher.create",
+            StateTokenRole.ACTION_PRIMARY, "mc.icon.save-document", false, null,
+            null, "Banking > Save Cash Denominations", List.of("KEY-BNK-020")
+        ));
+        registerCommand(new DesktopCommandDefinition(
+            "banking.depositSlipPrint", "Print Cash / Cheque Deposit Pay-In Slip PDF", "export",
+            StateTokenRole.ACTION_PRIMARY, "mc.icon.print", false, null,
+            null, "Banking > Print Deposit Slip", List.of("KEY-BNK-013")
+        ));
+        registerCommand(new DesktopCommandDefinition(
+            "banking.pdcRegularize", "Regularize Post-Dated Voucher to Normal Posted", "voucher.create",
+            StateTokenRole.ACTION_PRIMARY, "mc.icon.post-ledger", false, null,
+            null, "Banking > Regularize PDC", List.of("KEY-BNK-021")
+        ));
+        registerCommand(new DesktopCommandDefinition(
+            "banking.pdcCancel", "Cancel Post-Dated Voucher", "voucher.create",
+            StateTokenRole.ACTION_DANGER, "mc.icon.close", false, null,
+            null, "Banking > Cancel PDC", List.of("KEY-BNK-023")
+        ));
+        registerCommand(new DesktopCommandDefinition(
+            "banking.pdcPrint", "Print Post-Dated Summary PDF", "export",
+            StateTokenRole.ACTION_PRIMARY, "mc.icon.print", false, null,
+            null, "Banking > Print Post-Dated Summary", List.of("KEY-BNK-013")
+        ));
+        registerCommand(new DesktopCommandDefinition(
+            "banking.ocrStageDocument", "Stage Document for Offline OCR Review", "voucher.create",
+            StateTokenRole.ACTION_PRIMARY, "mc.icon.import", false, null,
+            null, "Banking > Stage OCR Document", List.of("KEY-OCR-001")
+        ));
+        registerCommand(new DesktopCommandDefinition(
+            "banking.ocrEditFields", "Review & Edit Extracted OCR Fields", "voucher.create",
+            StateTokenRole.ACTION_SECONDARY, "mc.icon.details", false, null,
+            null, "Banking > Review OCR Document", List.of("KEY-OCR-002")
+        ));
+        registerCommand(new DesktopCommandDefinition(
+            "banking.ocrConvertVoucher", "Approve & Convert OCR Document to Draft/Posted Voucher", "voucher.create",
+            StateTokenRole.ACTION_PRIMARY, "mc.icon.post-ledger", false, null,
+            null, "Banking > Convert OCR to Voucher", List.of("KEY-OCR-004")
+        ));
+        registerCommand(new DesktopCommandDefinition(
+            "banking.ocrRejectDocument", "Reject / Archive OCR Document", "voucher.create",
+            StateTokenRole.ACTION_DANGER, "mc.icon.close", false, null,
+            null, "Banking > Reject OCR Document", List.of("KEY-OCR-005")
+        ));
+        registerCommand(new DesktopCommandDefinition(
+            "government.openVault", "Open SUPER_ADMIN Connected Portals & Banking Vault", "admin.super",
+            StateTokenRole.ACTION_PRIMARY, "mc.icon.details", false, null,
+            null, "Company > Government & Banking Vault (SUPER_ADMIN)", List.of("KEY-VAULT-001")
+        ));
+        registerCommand(new DesktopCommandDefinition(
+            "government.createProfile", "Create Integration Profile Draft", "admin.super",
+            StateTokenRole.ACTION_PRIMARY, "mc.icon.save-document", false, null,
+            null, "Vault > New Profile Draft", List.of("KEY-VAULT-002")
+        ));
+        registerCommand(new DesktopCommandDefinition(
+            "government.stageCredentials", "Stage Write-Only Tink AEAD Credentials", "admin.super",
+            StateTokenRole.ACTION_PRIMARY, "mc.icon.save-document", false, null,
+            null, "Vault > Stage Credentials", List.of("KEY-VAULT-003")
+        ));
+        registerCommand(new DesktopCommandDefinition(
+            "government.rotateCredentials", "Rotate Write-Only Tink AEAD Credentials", "admin.super",
+            StateTokenRole.ACTION_SECONDARY, "mc.icon.refresh", false, null,
+            null, "Vault > Rotate Credentials", List.of("KEY-VAULT-003")
+        ));
+        registerCommand(new DesktopCommandDefinition(
+            "government.validateConnection", "Run Safe 202 Async Connection Probe", "admin.super",
+            StateTokenRole.ACTION_SECONDARY, "mc.icon.refresh", false, null,
+            null, "Vault > Validate Connection", List.of("KEY-VAULT-004")
+        ));
+        registerCommand(new DesktopCommandDefinition(
+            "government.activateProfile", "Activate Validated Integration Profile", "admin.super",
+            StateTokenRole.ACTION_PRIMARY, "mc.icon.post-ledger", false, KeyStroke.getKeyStroke("ctrl shift A"),
+            null, "Vault > Activate Profile", List.of("KEY-VAULT-005")
+        ));
+        registerCommand(new DesktopCommandDefinition(
+            "government.linkBankLedger", "Map Connected Banking Profile to Company Bank Ledger", "admin.super",
+            StateTokenRole.ACTION_SECONDARY, "mc.icon.details", false, null,
+            null, "Vault > Link Bank Ledger", List.of("WF-VAULT-004")
+        ));
+        registerCommand(new DesktopCommandDefinition(
+            "government.pullBankStatement", "Connected Banking: Pull Bank Statement into Auto-BRS", "admin.super",
+            StateTokenRole.ACTION_PRIMARY, "mc.icon.import", false, null,
+            null, "Vault > Pull Connected Bank Statement", List.of("KEY-VAULT-008")
+        ));
+        registerCommand(new DesktopCommandDefinition(
+            "government.stagePayoutInstruction", "Connected Banking: Stage Air-Gap-Safe Payout Instruction", "admin.super",
+            StateTokenRole.ACTION_SECONDARY, "mc.icon.save-document", false, null,
+            null, "Vault > Stage Payout Instruction", List.of("KEY-VAULT-008")
         ));
     }
 

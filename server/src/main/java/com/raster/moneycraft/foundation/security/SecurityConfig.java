@@ -77,7 +77,9 @@ public class SecurityConfig {
             "Idempotency-Key",
             "Authorization",
             "If-Match",
-            "X-Request-ID"
+            "X-Request-ID",
+            "X-Step-Up-Proof",
+            "X-Step-Up-Intent"
         ));
         config.setExposedHeaders(List.of("ETag", "X-Request-ID", "Content-Disposition"));
         config.setAllowCredentials(true);

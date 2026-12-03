@@ -315,6 +315,30 @@ const BANKING_CHILD_ROUTES: Routes = [
       ),
   },
   {
+    path: 'cheque-printing',
+    data: { bankingTab: 'CHEQUE_PRINTING' },
+    loadComponent: () =>
+      import('./features/banking/banking-brs-workbench.component').then(
+        (m) => m.BankingBrsWorkbenchComponent,
+      ),
+  },
+  {
+    path: 'deposit-slips',
+    data: { bankingTab: 'DEPOSIT_SLIPS' },
+    loadComponent: () =>
+      import('./features/banking/banking-brs-workbench.component').then(
+        (m) => m.BankingBrsWorkbenchComponent,
+      ),
+  },
+  {
+    path: 'post-dated-summary',
+    data: { bankingTab: 'POST_DATED' },
+    loadComponent: () =>
+      import('./features/banking/banking-brs-workbench.component').then(
+        (m) => m.BankingBrsWorkbenchComponent,
+      ),
+  },
+  {
     path: 'ocr-queue',
     data: { bankingTab: 'OCR_QUEUE' },
     loadComponent: () =>

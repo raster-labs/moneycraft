@@ -12,6 +12,7 @@ import {
   viewChild,
 } from '@angular/core';
 import { Router } from '@angular/router';
+import { AuthStore } from '../../../core/auth/auth.store';
 import {
   ActiveModalContextHandle,
   ShortcutCommandRegistry,
@@ -30,6 +31,7 @@ export interface GoToDestination {
   readonly title: string;
   readonly route: string;
   readonly params?: Readonly<Record<string, string>>;
+  readonly superAdminOnly?: boolean;
 }
 
 export const GOTO_DESTINATIONS: readonly GoToDestination[] = [
@@ -53,7 +55,12 @@ export const GOTO_DESTINATIONS: readonly GoToDestination[] = [
   { id: 'reg-daybook', group: 'Registers & Books', title: 'Day Book', route: '/app/daybook' },
   { id: 'reg-vouchers', group: 'Registers & Books', title: 'Voucher Register', route: '/app/daybook' },
   { id: 'reg-banking-brs', group: 'Registers & Books', title: 'Banking / Auto-BRS Reconciliation', route: '/app/banking/brs' },
+  { id: 'reg-banking-brs-summary', group: 'Registers & Books', title: 'Bank Reconciliation Summary (All Banks)', route: '/app/banking/brs', params: { view: 'summary' } },
   { id: 'reg-cheque-books', group: 'Registers & Books', title: 'Cheque Books & Leaf Register', route: '/app/banking/cheque-books' },
+  { id: 'reg-cheque-register', group: 'Registers & Books', title: 'Cheque Register (7 Status Buckets)', route: '/app/banking/cheque-books', params: { view: 'register' } },
+  { id: 'reg-cheque-printing', group: 'Registers & Books', title: 'Cheque Printing (A/c Payee PDF)', route: '/app/banking/cheque-printing' },
+  { id: 'reg-deposit-slips', group: 'Registers & Books', title: 'Deposit Slips (Cash & Cheque)', route: '/app/banking/deposit-slips' },
+  { id: 'reg-post-dated-summary', group: 'Registers & Books', title: 'Post-Dated Summary (Projected Balance)', route: '/app/banking/post-dated-summary' },
   { id: 'reg-ocr-queue', group: 'Registers & Books', title: 'OCR Document Staging Queue', route: '/app/banking/ocr-queue' },
   { id: 'rpt-bs', group: 'Financial Reports', title: 'Balance Sheet', route: '/app/reports/balance-sheet' },
   { id: 'rpt-pnl', group: 'Financial Reports', title: 'Profit & Loss A/c', route: '/app/reports/pnl' },
@@ -106,6 +113,13 @@ export const GOTO_DESTINATIONS: readonly GoToDestination[] = [
   { id: 'ext-workbench', group: 'Statutory & Admin', title: 'Extension Workbench & TDL Importer', route: '/app/extensions' },
   { id: 'adm-security', group: 'Statutory & Admin', title: 'Administration, RBAC & Audit Chain', route: '/app/admin' },
   { id: 'adm-quarantine-forensics', group: 'Statutory & Admin', title: 'Quarantine & Forensic Audit Events', route: '/app/admin', params: { tab: 'quarantine' } },
+  {
+    id: 'adm-gov-vault',
+    group: 'Statutory & Admin',
+    title: 'Connected Portals & Banking Vault (SUPER_ADMIN)',
+    route: '/app/admin/government-integrations',
+    superAdminOnly: true,
+  },
 ];
 
 @Component({
@@ -257,6 +271,7 @@ export const GOTO_DESTINATIONS: readonly GoToDestination[] = [
 })
 export class GoToPaletteComponent {
   readonly navStack = inject(NavigationStackStore);
+  private readonly authStore = inject(AuthStore);
   private readonly shortcutRegistry = inject(ShortcutCommandRegistry);
   private readonly draftCoordinator = inject(EditorDraftCoordinatorService);
   private readonly router = inject(Router);
@@ -284,11 +299,13 @@ export class GoToPaletteComponent {
   );
 
   readonly filteredDestinations = computed(() => {
+    const isSuperAdmin = this.authStore.isSuperAdmin();
+    const visible = GOTO_DESTINATIONS.filter((d) => !d.superAdminOnly || isSuperAdmin);
     const q = this.filterQuery().trim().toLowerCase();
     if (!q) {
-      return GOTO_DESTINATIONS;
+      return visible;
     }
-    return GOTO_DESTINATIONS.filter(
+    return visible.filter(
       (d) => d.title.toLowerCase().includes(q) || d.group.toLowerCase().includes(q),
     );
   });

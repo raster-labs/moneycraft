@@ -530,6 +530,21 @@ paths:
         '403':
           $ref: '#/components/responses/ProblemForbidden'
 
+  /admin/outbound-connectors/status:
+    get:
+      operationId: getOutboundConnectorsStatus
+      tags: [GovernmentIntegrations]
+      summary: Read disabled-by-default Outbound Connector SPI posture, egress hostname allowlist, and registered connector descriptors (SUPER_ADMIN only)
+      responses:
+        '200':
+          description: Outbound Connector SPI status and egress allowlist
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/OutboundConnectorStatusResponse'
+        '403':
+          $ref: '#/components/responses/ProblemForbidden'
+
   /admin/government-integration-profiles:
     get:
       operationId: listGovernmentIntegrationProfiles
@@ -552,6 +567,7 @@ paths:
       summary: Create disabled integration profile draft under fresh Super Admin step-up proof
       parameters:
         - $ref: '#/components/parameters/RequiredIdempotencyKey'
+        - $ref: '#/components/parameters/OptionalStepUpProof'
       requestBody:
         required: true
         content:
@@ -598,6 +614,7 @@ paths:
             format: uuid
         - $ref: '#/components/parameters/RequiredIfMatch'
         - $ref: '#/components/parameters/RequiredIdempotencyKey'
+        - $ref: '#/components/parameters/OptionalStepUpProof'
       requestBody:
         required: true
         content:
@@ -613,6 +630,28 @@ paths:
                 $ref: '#/components/schemas/GovernmentIntegrationProfileDto'
 
   /admin/government-integration-profiles/{profileId}/credential-versions:
+    get:
+      operationId: listGovernmentCredentialVersions
+      tags: [GovernmentIntegrations]
+      summary: List non-secret Tink credential version history metadata for a profile (zero plaintext or ciphertext readback)
+      parameters:
+        - name: profileId
+          in: path
+          required: true
+          schema:
+            type: string
+            format: uuid
+      responses:
+        '200':
+          description: Credential version metadata history
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  $ref: '#/components/schemas/CredentialVersionHistoryDto'
+        '403':
+          $ref: '#/components/responses/ProblemForbidden'
     post:
       operationId: stageGovernmentCredentialVersion
       tags: [GovernmentIntegrations]
@@ -626,6 +665,7 @@ paths:
             format: uuid
         - $ref: '#/components/parameters/RequiredIfMatch'
         - $ref: '#/components/parameters/RequiredIdempotencyKey'
+        - $ref: '#/components/parameters/OptionalStepUpProof'
       requestBody:
         required: true
         content:
@@ -5755,11 +5795,228 @@ paths:
                 items:
                   type: object
 
+  /companies/{companyId}/banking/cheques/register:
+    get:
+      operationId: getChequeRegister
+      tags: [Banking]
+      summary: 7-bucket Cheque Register (AVAILABLE, UNRECONCILED, RECONCILED, BLANK, CANCELLED, POST_DATED, OUT_OF_RANGE) with search and range filters
+      parameters:
+        - $ref: '#/components/parameters/CompanyIdPath'
+        - name: bankLedgerId
+          in: query
+          schema:
+            type: string
+            format: uuid
+        - name: chequeBookId
+          in: query
+          schema:
+            type: string
+            format: uuid
+        - name: statusBucket
+          in: query
+          schema:
+            type: string
+            enum: [ALL, AVAILABLE, UNRECONCILED, RECONCILED, BLANK, CANCELLED, POST_DATED, OUT_OF_RANGE]
+        - name: status
+          in: query
+          description: Alias for statusBucket
+          schema:
+            type: string
+        - name: search
+          in: query
+          schema:
+            type: string
+        - name: fromNumber
+          in: query
+          schema:
+            type: string
+        - name: toNumber
+          in: query
+          schema:
+            type: string
+        - name: minAmount
+          in: query
+          schema:
+            type: string
+        - name: maxAmount
+          in: query
+          schema:
+            type: string
+        - name: fromDate
+          in: query
+          schema:
+            type: string
+            format: date
+        - name: toDate
+          in: query
+          schema:
+            type: string
+            format: date
+      responses:
+        '200':
+          description: 7-bucket Cheque Register summary and entries
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ChequeRegisterResponseDto'
+
+  /companies/{companyId}/banking/cheques/leaves/{leafId}/status:
+    put:
+      operationId: updateChequeLeafStatus
+      tags: [Banking]
+      summary: Mark an unissued cheque leaf BLANK, CANCELLED, BLANK_CANCELLED, or SPOILED with mandatory audit reason
+      parameters:
+        - $ref: '#/components/parameters/CompanyIdPath'
+        - name: leafId
+          in: path
+          required: true
+          schema:
+            type: string
+            format: uuid
+        - $ref: '#/components/parameters/RequiredIdempotencyKey'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/UpdateChequeLeafStatusRequest'
+      responses:
+        '200':
+          description: Updated cheque leaf
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ChequeLeafDto'
+
+  /companies/{companyId}/banking/cheques/print-config/presets:
+    get:
+      operationId: listChequePrintPresets
+      tags: [Banking]
+      summary: List Indian CTS-2010 bank cheque printing geometry presets
+      parameters:
+        - $ref: '#/components/parameters/CompanyIdPath'
+      responses:
+        '200':
+          description: Cheque printing presets
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  $ref: '#/components/schemas/ChequePrintConfigDto'
+
+  /companies/{companyId}/banking/cheques/print-config/{bankLedgerId}:
+    get:
+      operationId: getChequePrintConfig
+      tags: [Banking]
+      summary: Get CTS-2010 millimetre cheque printing configuration for a bank ledger
+      parameters:
+        - $ref: '#/components/parameters/CompanyIdPath'
+        - name: bankLedgerId
+          in: path
+          required: true
+          schema:
+            type: string
+            format: uuid
+      responses:
+        '200':
+          description: Bank ledger cheque print geometry config
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ChequePrintConfigDto'
+    put:
+      operationId: upsertChequePrintConfig
+      tags: [Banking]
+      summary: Save CTS-2010 millimetre cheque printing configuration for a bank ledger
+      parameters:
+        - $ref: '#/components/parameters/CompanyIdPath'
+        - name: bankLedgerId
+          in: path
+          required: true
+          schema:
+            type: string
+            format: uuid
+        - $ref: '#/components/parameters/RequiredIdempotencyKey'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/UpsertChequePrintConfigRequest'
+      responses:
+        '200':
+          description: Saved cheque print config
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ChequePrintConfigDto'
+
+  /companies/{companyId}/banking/cheques/pending-print:
+    get:
+      operationId: listPendingPrintCheques
+      tags: [Banking]
+      summary: List pending or printed cheque vouchers with Indian Amount in Words
+      parameters:
+        - $ref: '#/components/parameters/CompanyIdPath'
+        - name: bankLedgerId
+          in: query
+          schema:
+            type: string
+            format: uuid
+        - name: printStatus
+          in: query
+          schema:
+            type: string
+            enum: [PENDING, PRINTED, ALL]
+        - name: fromDate
+          in: query
+          schema:
+            type: string
+            format: date
+        - name: toDate
+          in: query
+          schema:
+            type: string
+            format: date
+      responses:
+        '200':
+          description: Pending/printed cheque queue
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  $ref: '#/components/schemas/ChequePendingPrintDto'
+
+  /companies/{companyId}/banking/cheques/print-pdf:
+    post:
+      operationId: printChequePdf
+      tags: [Banking]
+      summary: Render millimetre-scaled CTS-2010 A/c Payee Cheque PDF(s) and stamp printed_at on leaves
+      parameters:
+        - $ref: '#/components/parameters/CompanyIdPath'
+        - $ref: '#/components/parameters/RequiredIdempotencyKey'
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/ChequePrintPdfRequest'
+      responses:
+        '200':
+          description: Deterministic CTS-2010 Cheque PDF
+          content:
+            application/pdf:
+              schema:
+                type: string
+                format: binary
+
   /companies/{companyId}/banking/statements/import:
     post:
       operationId: importBankStatement
       tags: [Banking]
-      summary: Import CSV, MT940, or CAMT.053 bank statement lines
+      summary: Import CSV, MT940, CAMT.053, or Apache POI Excel (.xlsx/.xls) bank statement lines with SHA-256 deduplication
       parameters:
         - $ref: '#/components/parameters/CompanyIdPath'
         - $ref: '#/components/parameters/RequiredIdempotencyKey'
@@ -5768,14 +6025,42 @@ paths:
         content:
           application/json:
             schema:
-              type: object
+              $ref: '#/components/schemas/ImportBankStatementRequest'
       responses:
+        '200':
+          description: Idempotent duplicate statement detection replay (0 extra rows inserted)
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/BankStatementImportResponse'
         '201':
           description: Imported bank statement batch
           content:
             application/json:
               schema:
-                type: object
+                $ref: '#/components/schemas/BankStatementImportResponse'
+
+  /companies/{companyId}/banking/brs/summary:
+    get:
+      operationId: listAllBanksBrsSummary
+      tags: [Banking]
+      summary: List Bank Reconciliation overview across all active Bank Accounts and Bank OD/OCC ledgers
+      parameters:
+        - $ref: '#/components/parameters/CompanyIdPath'
+        - name: asOfDate
+          in: query
+          schema:
+            type: string
+            format: date
+      responses:
+        '200':
+          description: All-banks BRS overview
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  $ref: '#/components/schemas/BankLedgerBrsOverviewDto'
 
   /companies/{companyId}/banking/brs:
     get:
@@ -5794,13 +6079,44 @@ paths:
           schema:
             type: string
             format: date
+        - name: fromDate
+          in: query
+          schema:
+            type: string
+            format: date
+        - name: toDate
+          in: query
+          schema:
+            type: string
+            format: date
+        - name: includeReconciled
+          in: query
+          schema:
+            type: boolean
+        - name: includeUnreconciled
+          in: query
+          schema:
+            type: boolean
+        - name: showRemarks
+          in: query
+          schema:
+            type: boolean
+        - name: showFavouringName
+          in: query
+          schema:
+            type: boolean
+        - name: showFavouredBy
+          in: query
+          description: Alias for showFavouringName
+          schema:
+            type: boolean
       responses:
         '200':
           description: BRS summary
           content:
             application/json:
               schema:
-                type: object
+                $ref: '#/components/schemas/BrsSummaryDto'
 
   /companies/{companyId}/banking/brs/auto-match:
     post:
@@ -5814,19 +6130,20 @@ paths:
         content:
           application/json:
             schema:
-              type: object
+              $ref: '#/components/schemas/AutoMatchBrsRequest'
       responses:
         '200':
           description: Auto-BRS match outcome
           content:
             application/json:
               schema:
-                type: object
+                $ref: '#/components/schemas/AutoMatchBrsResponse'
 
   /companies/{companyId}/banking/brs/reconcile:
     put:
       operationId: manualReconcileBankAllocation
       tags: [Banking]
+      summary: Set or clear bankersDate on a bank allocation (clearBankDate=true clears date back to UNRECONCILED)
       parameters:
         - $ref: '#/components/parameters/CompanyIdPath'
         - $ref: '#/components/parameters/RequiredIdempotencyKey'
@@ -5835,14 +6152,284 @@ paths:
         content:
           application/json:
             schema:
-              type: object
+              $ref: '#/components/schemas/ManualReconcileBrsRequest'
       responses:
         '200':
           description: Updated BRS summary
           content:
             application/json:
               schema:
-                type: object
+                $ref: '#/components/schemas/BrsSummaryDto'
+
+  /companies/{companyId}/banking/brs/potential-matches:
+    get:
+      operationId: getBrsPotentialMatchesSummary
+      tags: [Banking]
+      summary: 4-bucket Auto-BRS Potential Matches summary (Exact, Probable/Suggested, Unmatched in Bank, Unmatched in Books)
+      parameters:
+        - $ref: '#/components/parameters/CompanyIdPath'
+        - name: bankLedgerId
+          in: query
+          required: true
+          schema:
+            type: string
+            format: uuid
+        - name: asOfDate
+          in: query
+          schema:
+            type: string
+            format: date
+      responses:
+        '200':
+          description: Potential Matches 4-bucket summary
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/BrsPotentialMatchesSummaryDto'
+
+  /companies/{companyId}/banking/brs/matches/{matchId}/accept:
+    post:
+      operationId: acceptBrsMatch
+      tags: [Banking]
+      summary: Confirm a SUGGESTED probable BRS match, stamping bankersDate and returning refreshed BRS summary
+      parameters:
+        - $ref: '#/components/parameters/CompanyIdPath'
+        - name: matchId
+          in: path
+          required: true
+          schema:
+            type: string
+            format: uuid
+        - $ref: '#/components/parameters/RequiredIdempotencyKey'
+      responses:
+        '200':
+          description: Updated BRS summary
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/BrsSummaryDto'
+
+  /companies/{companyId}/banking/brs/matches/{matchId}/reject:
+    post:
+      operationId: rejectBrsMatch
+      tags: [Banking]
+      summary: Reject a SUGGESTED probable BRS match with reason so auto-match does not re-suggest the same pair
+      parameters:
+        - $ref: '#/components/parameters/CompanyIdPath'
+        - name: matchId
+          in: path
+          required: true
+          schema:
+            type: string
+            format: uuid
+        - $ref: '#/components/parameters/RequiredIdempotencyKey'
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/RejectBrsMatchRequest'
+      responses:
+        '200':
+          description: Updated BRS summary
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/BrsSummaryDto'
+
+  /companies/{companyId}/banking/brs/matches/{matchId}:
+    delete:
+      operationId: unmatchBrsMatch
+      tags: [Banking]
+      summary: Atomically unmatch a CONFIRMED BRS match, restoring bank allocation and statement line to UNRECONCILED/UNMATCHED
+      parameters:
+        - $ref: '#/components/parameters/CompanyIdPath'
+        - name: matchId
+          in: path
+          required: true
+          schema:
+            type: string
+            format: uuid
+        - $ref: '#/components/parameters/RequiredIdempotencyKey'
+      responses:
+        '200':
+          description: Updated BRS summary
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/BrsSummaryDto'
+
+  /companies/{companyId}/banking/brs/create-voucher:
+    post:
+      operationId: createVoucherFromBankLines
+      tags: [Banking]
+      summary: Create a single or consolidated multi-entry Payment/Receipt/Contra voucher from unreconciled statement line(s) with bill-wise allocations and automatic bank_date stamping
+      parameters:
+        - $ref: '#/components/parameters/CompanyIdPath'
+        - $ref: '#/components/parameters/RequiredIdempotencyKey'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/CreateVoucherFromBankLinesRequest'
+      responses:
+        '201':
+          description: Posted consolidated bank voucher and refreshed BRS summary
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/CreateVoucherFromBankLinesResponse'
+
+  /companies/{companyId}/banking/deposit-slips:
+    get:
+      operationId: listDepositSlips
+      tags: [Banking]
+      summary: List Cash Deposit Slips (with denomination breakdown) or Cheque Deposit Slips filtered by bank ledger and date range
+      parameters:
+        - $ref: '#/components/parameters/CompanyIdPath'
+        - name: type
+          in: query
+          schema:
+            type: string
+            enum: [CHEQUE, CASH]
+        - name: bankLedgerId
+          in: query
+          schema:
+            type: string
+            format: uuid
+        - name: fromDate
+          in: query
+          schema:
+            type: string
+            format: date
+        - name: toDate
+          in: query
+          schema:
+            type: string
+            format: date
+      responses:
+        '200':
+          description: Deposit slip register
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/DepositSlipListResponseDto'
+
+  /companies/{companyId}/banking/deposit-slips/cash/{journalId}/denominations:
+    get:
+      operationId: getCashDepositSlip
+      tags: [Banking]
+      summary: Read cash deposit slip denomination breakdown for a bank deposit voucher
+      parameters:
+        - $ref: '#/components/parameters/CompanyIdPath'
+        - name: journalId
+          in: path
+          required: true
+          schema:
+            type: string
+            format: uuid
+      responses:
+        '200':
+          description: Cash deposit slip denominations
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/CashDepositSlipDto'
+    put:
+      operationId: upsertCashDepositSlip
+      tags: [Banking]
+      summary: Persist exact integer 2000..1 currency denominations and coins matching voucher cash amount
+      parameters:
+        - $ref: '#/components/parameters/CompanyIdPath'
+        - name: journalId
+          in: path
+          required: true
+          schema:
+            type: string
+            format: uuid
+        - $ref: '#/components/parameters/RequiredIdempotencyKey'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/UpsertCashDepositSlipRequest'
+      responses:
+        '200':
+          description: Saved cash deposit slip
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/CashDepositSlipDto'
+
+  /companies/{companyId}/banking/post-dated-summary:
+    get:
+      operationId: getPostDatedSummary
+      tags: [Banking]
+      summary: List Post-Dated Vouchers (PDCs) with Current Book Balance vs Projected Balance (including PDCs)
+      parameters:
+        - $ref: '#/components/parameters/CompanyIdPath'
+        - name: ledgerId
+          in: query
+          schema:
+            type: string
+            format: uuid
+        - name: fromDate
+          in: query
+          schema:
+            type: string
+            format: date
+        - name: toDate
+          in: query
+          schema:
+            type: string
+            format: date
+        - name: asOfDate
+          in: query
+          schema:
+            type: string
+            format: date
+        - name: status
+          in: query
+          schema:
+            type: string
+            enum: [ALL, DUE, OVERDUE, OVERDUE_FOR_REGULARIZATION, DUE_TODAY, FUTURE]
+      responses:
+        '200':
+          description: Post-Dated Summary and projected balance schedule
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/PostDatedSummaryDto'
+
+  /companies/{companyId}/banking/post-dated/{voucherId}/regularize:
+    post:
+      operationId: regularizePostDatedVoucher
+      tags: [Banking]
+      summary: Regularize a Post-Dated Voucher into a normal posted GL voucher, syncing cheque leaf POST_DATED -> ISSUED and recording MCA Edit Log
+      parameters:
+        - $ref: '#/components/parameters/CompanyIdPath'
+        - name: voucherId
+          in: path
+          required: true
+          schema:
+            type: string
+            format: uuid
+        - $ref: '#/components/parameters/RequiredIdempotencyKey'
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/RegularizePdcRequest'
+      responses:
+        '200':
+          description: Regularized voucher outcome
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/RegularizePdcResponse'
 
   /companies/{companyId}/banking/payroll/heads:
     get:
@@ -5950,11 +6537,67 @@ paths:
               schema:
                 type: object
 
+  /companies/{companyId}/banking/ocr-staging/documents/{docId}:
+    put:
+      operationId: updateOcrStagedDocument
+      tags: [Banking]
+      summary: Edit/override OCR extracted supplier, GSTIN, invoice, line items, and per-head GST amounts with automatic duplicate invoice check
+      parameters:
+        - $ref: '#/components/parameters/CompanyIdPath'
+        - name: docId
+          in: path
+          required: true
+          schema:
+            type: string
+            format: uuid
+        - $ref: '#/components/parameters/RequiredIdempotencyKey'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/UpdateOcrStagedDocRequest'
+      responses:
+        '200':
+          description: Updated staged OCR document
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/OcrStagedDocumentDto'
+
+  /companies/{companyId}/banking/ocr-staging/documents/{docId}/reject:
+    post:
+      operationId: rejectOcrStagedDocument
+      tags: [Banking]
+      summary: Reject or archive a staged OCR document with mandatory audit reason
+      parameters:
+        - $ref: '#/components/parameters/CompanyIdPath'
+        - name: docId
+          in: path
+          required: true
+          schema:
+            type: string
+            format: uuid
+        - $ref: '#/components/parameters/RequiredIdempotencyKey'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/RejectOcrDocumentRequest'
+      responses:
+        '200':
+          description: Rejected or archived OCR document
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/OcrStagedDocumentDto'
+
   /companies/{companyId}/banking/ocr-staging/documents/{docId}/approve-convert:
     post:
       operationId: approveAndConvertOcrDocument
       tags: [Banking]
-      summary: Human-verified conversion of staged OCR document into a posted voucher
+      summary: Human-verified conversion of staged OCR document into a DRAFT or POSTED voucher with mc_journal.ocr_document_id provenance
       parameters:
         - $ref: '#/components/parameters/CompanyIdPath'
         - name: docId
@@ -5969,14 +6612,99 @@ paths:
         content:
           application/json:
             schema:
-              type: object
+              $ref: '#/components/schemas/ApproveConvertOcrRequest'
       responses:
         '200':
           description: Approved & converted OCR document
           content:
             application/json:
               schema:
-                type: object
+                $ref: '#/components/schemas/ApproveConvertOcrResponse'
+
+  /companies/{companyId}/banking/connected/{profileId}/pull-statement:
+    post:
+      operationId: pullConnectedBankStatement
+      tags: [Banking, GovernmentIntegrations]
+      summary: Pull statement lines from an active Connected Banking profile (air-gap safe; 503 on PRODUCTION when SPI disabled; SUPER_ADMIN only)
+      parameters:
+        - $ref: '#/components/parameters/CompanyIdPath'
+        - name: profileId
+          in: path
+          required: true
+          schema:
+            type: string
+            format: uuid
+        - $ref: '#/components/parameters/RequiredIdempotencyKey'
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/ConnectedBankStatementPullRequest'
+      responses:
+        '200':
+          description: Statement pull staging and BRS import summary
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ConnectedBankStatementPullResponse'
+        '403':
+          $ref: '#/components/responses/ProblemForbidden'
+
+  /companies/{companyId}/banking/connected/{profileId}/stage-payout:
+    post:
+      operationId: stageConnectedBankPayout
+      tags: [Banking, GovernmentIntegrations]
+      summary: Stage an air-gap-safe payment instruction (NEFT/RTGS/IMPS/UPI/IFT) with masked beneficiary account under SUPER_ADMIN guard
+      parameters:
+        - $ref: '#/components/parameters/CompanyIdPath'
+        - name: profileId
+          in: path
+          required: true
+          schema:
+            type: string
+            format: uuid
+        - $ref: '#/components/parameters/RequiredIdempotencyKey'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/StageConnectedBankPayoutRequest'
+      responses:
+        '201':
+          description: Staged connected banking payout metadata (masked account)
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ConnectedBankStagingDto'
+        '403':
+          $ref: '#/components/responses/ProblemForbidden'
+
+  /companies/{companyId}/banking/connected/{profileId}/staging:
+    get:
+      operationId: listConnectedBankStaging
+      tags: [Banking, GovernmentIntegrations]
+      summary: List staged Connected Banking statement pulls and payment instructions for a profile (SUPER_ADMIN only)
+      parameters:
+        - $ref: '#/components/parameters/CompanyIdPath'
+        - name: profileId
+          in: path
+          required: true
+          schema:
+            type: string
+            format: uuid
+      responses:
+        '200':
+          description: Connected banking staging metadata list
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  $ref: '#/components/schemas/ConnectedBankStagingDto'
+        '403':
+          $ref: '#/components/responses/ProblemForbidden'
 
   /companies/{companyId}/imports:
     get:
@@ -6395,6 +7123,15 @@ paths:
               - tds-26q
               - tcs-27eq
               - edit-log
+              - brs
+              - bank-reconciliation
+              - cheque-register
+              - cheque-print
+              - deposit-slip
+              - cash-deposit-slip
+              - cheque-deposit-slip
+              - post-dated-summary
+              - ocr-staging
         - name: sections
           in: query
           required: false
@@ -6412,6 +7149,28 @@ paths:
           schema:
             type: string
             enum: [CREATE, ALTER, CANCEL, DELETE, APPROVE, REJECT, MIGRATE_IN]
+        - name: bankLedgerId
+          in: query
+          required: false
+          schema:
+            type: string
+            format: uuid
+        - name: includeReconciled
+          in: query
+          required: false
+          schema:
+            type: boolean
+        - name: slipType
+          in: query
+          required: false
+          schema:
+            type: string
+            enum: [CHEQUE, CASH]
+        - name: omitDate
+          in: query
+          required: false
+          schema:
+            type: boolean
         - $ref: '#/components/parameters/RequiredIdempotencyKey'
       requestBody:
         required: false
@@ -7204,6 +7963,14 @@ components:
       description: Optional current resource ETag (e.g. "v1") checked for 412 optimistic concurrency when supplied
       schema:
         type: string
+    OptionalStepUpProof:
+      name: X-Step-Up-Proof
+      in: header
+      required: false
+      description: Fresh Super Admin step-up proof UUID header (alias for X-Step-Up-Intent)
+      schema:
+        type: string
+        format: uuid
 
   responses:
     ProblemUnauthorized:
@@ -7640,6 +8407,12 @@ components:
         revision:
           type: string
         etag:
+          type: [string, 'null']
+        mappedBankLedgerId:
+          type: [string, 'null']
+          format: uuid
+          description: Optional company Bank Accounts / Bank OD ledger mapped to a CONNECTED_BANKING profile (Authority V004)
+        mappedBankLedgerName:
           type: [string, 'null']
 
     StagedCredentialVersionResponse:
@@ -8224,6 +8997,8 @@ components:
           type: string
         sortingMethod:
           type: string
+        bankingBrs:
+          $ref: '#/components/schemas/BankingBrsF12ConfigDto'
 
     CreateOrUpdateCompanyRequest:
       type: object
@@ -14245,6 +15020,26 @@ components:
           type: string
         orientation:
           type: string
+        bankLedgerId:
+          type: [string, 'null']
+          format: uuid
+        includeReconciled:
+          type: [boolean, 'null']
+        slipType:
+          type: [string, 'null']
+          enum: [CHEQUE, CASH, null]
+        journalIds:
+          type: array
+          items:
+            type: string
+            format: uuid
+        leafIds:
+          type: array
+          items:
+            type: string
+            format: uuid
+        omitDate:
+          type: [boolean, 'null']
 
     SmartFindHitDto:
       type: object
@@ -14364,3 +15159,1666 @@ components:
           type: boolean
         proofSha256Hex:
           type: string
+
+
+    BankingBrsF12ConfigDto:
+      type: object
+      properties:
+        includeReconciled:
+          type: boolean
+        showRemarks:
+          type: boolean
+        showFavouringName:
+          type: boolean
+        defaultDateToleranceDays:
+          type: integer
+          minimum: 0
+          maximum: 30
+        autoStageProbableMatches:
+          type: boolean
+
+    OutboundConnectorStatusItemDto:
+      type: object
+      required: [connectorCode, displayName, category, approvedHostnames, enabled]
+      properties:
+        connectorCode:
+          type: string
+        displayName:
+          type: string
+        category:
+          type: string
+        approvedHostnames:
+          type: array
+          items:
+            type: string
+        enabled:
+          type: boolean
+
+    OutboundConnectorStatusResponse:
+      type: object
+      required: [connectorSpiEnabled, airGapPosture, egressHostnameAllowlist, connectors]
+      properties:
+        connectorSpiEnabled:
+          type: boolean
+        airGapPosture:
+          type: string
+        egressHostnameAllowlist:
+          type: array
+          items:
+            type: string
+        connectors:
+          type: array
+          items:
+            $ref: '#/components/schemas/OutboundConnectorStatusItemDto'
+
+    CredentialVersionHistoryDto:
+      type: object
+      required: [credentialVersionId, profileId, credentialRevision, environmentNamespace, state, slotKeys, slotCount]
+      properties:
+        credentialVersionId:
+          type: string
+          format: uuid
+        profileId:
+          type: string
+          format: uuid
+        credentialRevision:
+          type: string
+        environmentNamespace:
+          type: string
+        keyId:
+          type: [string, 'null']
+          format: uuid
+        state:
+          type: string
+        slotKeys:
+          type: array
+          items:
+            type: string
+        slotCount:
+          type: integer
+        stagedBy:
+          type: [string, 'null']
+        stagedAt:
+          type: [string, 'null']
+          format: date-time
+        activatedAt:
+          type: [string, 'null']
+          format: date-time
+        retiredAt:
+          type: [string, 'null']
+          format: date-time
+
+    ChequeLeafDto:
+      type: object
+      properties:
+        id:
+          type: string
+          format: uuid
+        chequeBookId:
+          type: string
+          format: uuid
+        bankLedgerId:
+          type: string
+          format: uuid
+        chequeNumber:
+          type: string
+        leafNumber:
+          type: string
+        leafSeq:
+          type: integer
+          format: int64
+        status:
+          type: string
+          enum: [AVAILABLE, ISSUED, BLANK, CANCELLED, BLANK_CANCELLED, SPOILED, POST_DATED]
+        journalId:
+          type: [string, 'null']
+          format: uuid
+        voucherId:
+          type: [string, 'null']
+          format: uuid
+        voucherNumber:
+          type: [string, 'null']
+        payeeName:
+          type: [string, 'null']
+        chequeDate:
+          type: [string, 'null']
+          format: date
+        instrumentDate:
+          type: [string, 'null']
+          format: date
+        amount:
+          type: [string, 'null']
+        remarks:
+          type: [string, 'null']
+        versionNo:
+          type: integer
+          format: int64
+        printedAt:
+          type: [string, 'null']
+          format: date-time
+        printedBy:
+          type: [string, 'null']
+          format: uuid
+        cancelReason:
+          type: [string, 'null']
+        cancelledAt:
+          type: [string, 'null']
+          format: date-time
+        cancelledBy:
+          type: [string, 'null']
+          format: uuid
+
+    ChequeRegisterBucketCountsDto:
+      type: object
+      properties:
+        availableCount:
+          type: integer
+        unreconciledCount:
+          type: integer
+        reconciledCount:
+          type: integer
+        blankCount:
+          type: integer
+        cancelledCount:
+          type: integer
+        postDatedCount:
+          type: integer
+        outOfRangeCount:
+          type: integer
+        totalInRangeLeaves:
+          type: integer
+        unreconciledAmount:
+          type: string
+        reconciledAmount:
+          type: string
+        postDatedAmount:
+          type: string
+        outOfRangeAmount:
+          type: string
+
+    ChequeBookRegisterSummaryDto:
+      type: object
+      properties:
+        chequeBookId:
+          type: string
+          format: uuid
+        bookName:
+          type: string
+        bankLedgerId:
+          type: string
+          format: uuid
+        bankLedgerName:
+          type: string
+        prefix:
+          type: string
+        fromNumber:
+          type: integer
+          format: int64
+        toNumber:
+          type: integer
+          format: int64
+        totalLeaves:
+          type: integer
+        availableCount:
+          type: integer
+        unreconciledCount:
+          type: integer
+        reconciledCount:
+          type: integer
+        blankCount:
+          type: integer
+        cancelledCount:
+          type: integer
+        postDatedCount:
+          type: integer
+
+    ChequeRegisterEntryDto:
+      type: object
+      properties:
+        leafId:
+          type: [string, 'null']
+          format: uuid
+        chequeBookId:
+          type: [string, 'null']
+          format: uuid
+        bookName:
+          type: string
+        bankLedgerId:
+          type: string
+          format: uuid
+        bankLedgerName:
+          type: string
+        chequeNumber:
+          type: string
+        leafSeq:
+          type: [integer, 'null']
+          format: int64
+        registerBucket:
+          type: string
+          enum: [AVAILABLE, UNRECONCILED, RECONCILED, BLANK, CANCELLED, POST_DATED, OUT_OF_RANGE]
+        leafStatus:
+          type: string
+        journalId:
+          type: [string, 'null']
+          format: uuid
+        voucherNumber:
+          type: [string, 'null']
+        voucherDate:
+          type: [string, 'null']
+          format: date
+        payeeName:
+          type: [string, 'null']
+        chequeDate:
+          type: [string, 'null']
+          format: date
+        bankersDate:
+          type: [string, 'null']
+          format: date
+        amount:
+          type: [string, 'null']
+        printedAt:
+          type: [string, 'null']
+          format: date-time
+        cancelReason:
+          type: [string, 'null']
+        cancelledAt:
+          type: [string, 'null']
+          format: date-time
+        remarks:
+          type: [string, 'null']
+        versionNo:
+          type: integer
+          format: int64
+
+    ChequeRegisterResponseDto:
+      type: object
+      properties:
+        bankLedgerId:
+          type: [string, 'null']
+          format: uuid
+        bankLedgerName:
+          type: string
+        buckets:
+          $ref: '#/components/schemas/ChequeRegisterBucketCountsDto'
+        chequeBooks:
+          type: array
+          items:
+            $ref: '#/components/schemas/ChequeBookRegisterSummaryDto'
+        entries:
+          type: array
+          items:
+            $ref: '#/components/schemas/ChequeRegisterEntryDto'
+
+    UpdateChequeLeafStatusRequest:
+      type: object
+      required: [status, reason]
+      properties:
+        status:
+          type: string
+          enum: [BLANK, CANCELLED, BLANK_CANCELLED, SPOILED]
+        targetStatus:
+          type: string
+        reason:
+          type: string
+          minLength: 3
+          maxLength: 255
+
+    ChequePrintConfigDto:
+      type: object
+      properties:
+        companyId:
+          type: [string, 'null']
+          format: uuid
+        bankLedgerId:
+          type: [string, 'null']
+          format: uuid
+        bankLedgerName:
+          type: string
+        templateCode:
+          type: string
+          enum: [CTS_2010_STANDARD, HDFC_CTS_2010, ICICI_CTS_2010, SBI_CTS_2010, AXIS_CTS_2010, CUSTOM]
+        widthMm:
+          type: string
+        heightMm:
+          type: string
+        crossAccountPayee:
+          type: boolean
+        crossText:
+          type: string
+        printCompanyName:
+          type: boolean
+        signatoryLabel:
+          type: string
+        payeeXMm:
+          type: string
+        payeeYMm:
+          type: string
+        dateXMm:
+          type: string
+        dateYMm:
+          type: string
+        dateBoxSpacingMm:
+          type: string
+        amountWordsXMm:
+          type: string
+        amountWordsYMm:
+          type: string
+        amountWordsLine2YMm:
+          type: string
+        amountFiguresXMm:
+          type: string
+        amountFiguresYMm:
+          type: string
+        fontSizePt:
+          type: string
+        versionNo:
+          type: integer
+          format: int64
+        updatedBy:
+          type: [string, 'null']
+          format: uuid
+        updatedAt:
+          type: [string, 'null']
+          format: date-time
+
+    UpsertChequePrintConfigRequest:
+      type: object
+      properties:
+        templateCode:
+          type: string
+          enum: [CTS_2010_STANDARD, HDFC_CTS_2010, ICICI_CTS_2010, SBI_CTS_2010, AXIS_CTS_2010, CUSTOM]
+        widthMm:
+          type: string
+        heightMm:
+          type: string
+        crossAccountPayee:
+          type: boolean
+        crossText:
+          type: string
+        printCompanyName:
+          type: boolean
+        signatoryLabel:
+          type: string
+        payeeXMm:
+          type: string
+        payeeYMm:
+          type: string
+        dateXMm:
+          type: string
+        dateYMm:
+          type: string
+        dateBoxSpacingMm:
+          type: string
+        amountWordsXMm:
+          type: string
+        amountWordsYMm:
+          type: string
+        amountWordsLine2YMm:
+          type: string
+        amountFiguresXMm:
+          type: string
+        amountFiguresYMm:
+          type: string
+        fontSizePt:
+          type: string
+
+    ChequePendingPrintDto:
+      type: object
+      properties:
+        journalId:
+          type: string
+          format: uuid
+        leafId:
+          type: [string, 'null']
+          format: uuid
+        bankLedgerId:
+          type: string
+          format: uuid
+        bankLedgerName:
+          type: string
+        voucherNumber:
+          type: [string, 'null']
+        voucherDate:
+          type: string
+          format: date
+        chequeNumber:
+          type: [string, 'null']
+        chequeDate:
+          type: [string, 'null']
+          format: date
+        payeeName:
+          type: string
+        amount:
+          type: string
+        amountInWords:
+          type: string
+        printed:
+          type: boolean
+        printedAt:
+          type: [string, 'null']
+          format: date-time
+        postDated:
+          type: boolean
+        reconciliationStatus:
+          type: string
+
+    ChequePrintPdfRequest:
+      type: object
+      properties:
+        bankLedgerId:
+          type: [string, 'null']
+          format: uuid
+        journalIds:
+          type: array
+          items:
+            type: string
+            format: uuid
+        leafIds:
+          type: array
+          items:
+            type: string
+            format: uuid
+        omitDate:
+          type: [boolean, 'null']
+        stampPrinted:
+          type: [boolean, 'null']
+        overrideConfig:
+          $ref: '#/components/schemas/UpsertChequePrintConfigRequest'
+
+    StructuredStatementLineInput:
+      type: object
+      properties:
+        txnDate:
+          type: string
+          format: date
+        valueDate:
+          type: [string, 'null']
+          format: date
+        instrumentNo:
+          type: [string, 'null']
+        utrReference:
+          type: [string, 'null']
+        description:
+          type: [string, 'null']
+        withdrawalAmount:
+          type: [string, 'null']
+        depositAmount:
+          type: [string, 'null']
+        runningBalance:
+          type: [string, 'null']
+
+    ImportBankStatementRequest:
+      type: object
+      required: [bankLedgerId]
+      properties:
+        bankLedgerId:
+          type: string
+          format: uuid
+        fileName:
+          type: string
+        sourceFormat:
+          type: string
+          enum: [CSV, MT940, CAMT_053, EXCEL]
+        format:
+          type: string
+        rawContent:
+          type: [string, 'null']
+        content:
+          type: [string, 'null']
+        base64Content:
+          type: [string, 'null']
+          description: Base64-encoded .xlsx or .xls workbook bytes when sourceFormat=EXCEL
+        statementFromDate:
+          type: [string, 'null']
+          format: date
+        statementToDate:
+          type: [string, 'null']
+          format: date
+        openingBalance:
+          type: [string, 'null']
+        closingBalance:
+          type: [string, 'null']
+        lines:
+          type: array
+          items:
+            $ref: '#/components/schemas/StructuredStatementLineInput'
+
+    BankStatementImportResponse:
+      type: object
+      properties:
+        id:
+          type: string
+          format: uuid
+        statementImportId:
+          type: string
+          format: uuid
+        bankLedgerId:
+          type: string
+          format: uuid
+        fileName:
+          type: string
+        sourceFormat:
+          type: string
+        statementFromDate:
+          type: [string, 'null']
+          format: date
+        statementToDate:
+          type: [string, 'null']
+          format: date
+        openingBalance:
+          type: [string, 'null']
+        closingBalance:
+          type: [string, 'null']
+        totalLines:
+          type: integer
+        importedLinesCount:
+          type: integer
+        matchedLines:
+          type: integer
+        importedAt:
+          type: [string, 'null']
+          format: date-time
+        duplicateDetected:
+          type: boolean
+        existingImportId:
+          type: [string, 'null']
+          format: uuid
+        runningBalanceMismatchCount:
+          type: integer
+        fileSha256Hex:
+          type: [string, 'null']
+
+    BankLedgerBrsOverviewDto:
+      type: object
+      properties:
+        bankLedgerId:
+          type: string
+          format: uuid
+        bankLedgerName:
+          type: string
+        groupName:
+          type: string
+        bankIfscCode:
+          type: [string, 'null']
+        bankName:
+          type: [string, 'null']
+        bankBranch:
+          type: [string, 'null']
+        asOfDate:
+          type: string
+          format: date
+        balanceAsPerCompanyBooks:
+          type: string
+        amountsNotReflectedInBankDr:
+          type: string
+        amountsNotReflectedInBankCr:
+          type: string
+        balanceAsPerBankComputed:
+          type: string
+        statementClosingBalance:
+          type: string
+        differenceAmount:
+          type: string
+        unreconciledBookCount:
+          type: integer
+        unmatchedStatementLineCount:
+          type: integer
+        suggestedMatchCount:
+          type: integer
+        reconciledCount:
+          type: integer
+
+    BrsAllocationRowDto:
+      type: object
+      properties:
+        id:
+          type: string
+          format: uuid
+        bankAllocationId:
+          type: string
+          format: uuid
+        voucherId:
+          type: string
+          format: uuid
+        voucherNumber:
+          type: [string, 'null']
+        voucherTypeName:
+          type: string
+        voucherDate:
+          type: string
+          format: date
+        transactionType:
+          type: string
+        instrumentNo:
+          type: [string, 'null']
+        instrumentDate:
+          type: [string, 'null']
+          format: date
+        partyOrNarration:
+          type: [string, 'null']
+        side:
+          type: string
+          enum: [DR, CR]
+        amount:
+          type: string
+        debitAmount:
+          type: string
+        creditAmount:
+          type: string
+        bankersDate:
+          type: [string, 'null']
+          format: date
+        reconciliationStatus:
+          type: string
+        favouringName:
+          type: [string, 'null']
+        bankName:
+          type: [string, 'null']
+        remarks:
+          type: [string, 'null']
+        transferModeRef:
+          type: [string, 'null']
+        reconciled:
+          type: boolean
+
+    BrsStatementLineDto:
+      type: object
+      properties:
+        id:
+          type: string
+          format: uuid
+        lineNo:
+          type: integer
+        txnDate:
+          type: string
+          format: date
+        valueDate:
+          type: [string, 'null']
+          format: date
+        description:
+          type: [string, 'null']
+        instrumentNo:
+          type: [string, 'null']
+        utrReference:
+          type: [string, 'null']
+        debitAmount:
+          type: string
+        creditAmount:
+          type: string
+        withdrawalAmount:
+          type: string
+        depositAmount:
+          type: string
+        runningBalance:
+          type: [string, 'null']
+        matchStatus:
+          type: string
+        createdJournalId:
+          type: [string, 'null']
+          format: uuid
+        ignoredReason:
+          type: [string, 'null']
+
+    BrsMatchRowDto:
+      type: object
+      properties:
+        id:
+          type: string
+          format: uuid
+        bankAllocationId:
+          type: string
+          format: uuid
+        statementLineId:
+          type: string
+          format: uuid
+        voucherNumber:
+          type: [string, 'null']
+        instrumentNo:
+          type: [string, 'null']
+        amount:
+          type: string
+        bankersDate:
+          type: [string, 'null']
+          format: date
+        matchMethod:
+          type: string
+        matchConfidence:
+          type: string
+        matchState:
+          type: string
+          enum: [SUGGESTED, CONFIRMED, REJECTED, UNMATCHED]
+        confidenceScore:
+          type: string
+        rejectedReason:
+          type: [string, 'null']
+
+    BrsSummaryDto:
+      type: object
+      properties:
+        bankLedgerId:
+          type: string
+          format: uuid
+        bankLedgerName:
+          type: string
+        asOfDate:
+          type: string
+          format: date
+        balanceAsPerCompanyBooks:
+          type: string
+        amountsNotReflectedInBankDr:
+          type: string
+        amountsNotReflectedInBankCr:
+          type: string
+        balanceAsPerBankComputed:
+          type: string
+        statementClosingBalance:
+          type: string
+        unreconciledAllocations:
+          type: array
+          items:
+            $ref: '#/components/schemas/BrsAllocationRowDto'
+        unmatchedStatementLines:
+          type: array
+          items:
+            $ref: '#/components/schemas/BrsStatementLineDto'
+        matches:
+          type: array
+          items:
+            $ref: '#/components/schemas/BrsMatchRowDto'
+        fromDate:
+          type: [string, 'null']
+          format: date
+        toDate:
+          type: [string, 'null']
+          format: date
+        differenceAmount:
+          type: string
+        includeReconciled:
+          type: boolean
+        showRemarks:
+          type: boolean
+        showFavouringName:
+          type: boolean
+        reconciledAllocations:
+          type: array
+          items:
+            $ref: '#/components/schemas/BrsAllocationRowDto'
+        allocations:
+          type: array
+          items:
+            $ref: '#/components/schemas/BrsAllocationRowDto'
+
+    AutoMatchBrsRequest:
+      type: object
+      required: [bankLedgerId]
+      properties:
+        bankLedgerId:
+          type: string
+          format: uuid
+        statementImportId:
+          type: [string, 'null']
+          format: uuid
+        dateWindowDays:
+          type: [integer, 'null']
+        dateToleranceDays:
+          type: [integer, 'null']
+        stageProbableAsSuggested:
+          type: [boolean, 'null']
+
+    AutoMatchBrsResponse:
+      type: object
+      properties:
+        matchedCount:
+          type: integer
+        remainingUnreconciledCount:
+          type: integer
+        summary:
+          $ref: '#/components/schemas/BrsSummaryDto'
+        exactMatchedCount:
+          type: integer
+        probableSuggestedCount:
+          type: integer
+
+    ManualReconcileBrsRequest:
+      type: object
+      required: [bankAllocationId]
+      properties:
+        bankAllocationId:
+          type: string
+          format: uuid
+        bankersDate:
+          type: [string, 'null']
+          format: date
+        statementLineId:
+          type: [string, 'null']
+          format: uuid
+        clearBankDate:
+          type: [boolean, 'null']
+        asOfDate:
+          type: [string, 'null']
+          format: date
+        includeReconciled:
+          type: [boolean, 'null']
+
+    BrsPotentialMatchItemDto:
+      type: object
+      properties:
+        matchId:
+          type: string
+          format: uuid
+        bankAllocationId:
+          type: string
+          format: uuid
+        statementLineId:
+          type: string
+          format: uuid
+        voucherId:
+          type: string
+          format: uuid
+        voucherNumber:
+          type: [string, 'null']
+        voucherTypeName:
+          type: string
+        voucherDate:
+          type: string
+          format: date
+        statementTxnDate:
+          type: string
+          format: date
+        bankersDate:
+          type: [string, 'null']
+          format: date
+        dayDelta:
+          type: integer
+        bookInstrumentNo:
+          type: [string, 'null']
+        statementInstrumentNo:
+          type: [string, 'null']
+        utrReference:
+          type: [string, 'null']
+        partyOrNarration:
+          type: [string, 'null']
+        statementDescription:
+          type: [string, 'null']
+        side:
+          type: string
+        amount:
+          type: string
+        matchMethod:
+          type: string
+        matchState:
+          type: string
+        confidenceScore:
+          type: string
+        rejectedReason:
+          type: [string, 'null']
+
+    BrsPotentialMatchesSummaryDto:
+      type: object
+      properties:
+        bankLedgerId:
+          type: string
+          format: uuid
+        bankLedgerName:
+          type: string
+        asOfDate:
+          type: string
+          format: date
+        exactCount:
+          type: integer
+        exactTotalAmount:
+          type: string
+        exactMatches:
+          type: array
+          items:
+            $ref: '#/components/schemas/BrsPotentialMatchItemDto'
+        probableCount:
+          type: integer
+        probableTotalAmount:
+          type: string
+        probableMatches:
+          type: array
+          items:
+            $ref: '#/components/schemas/BrsPotentialMatchItemDto'
+        unmatchedBankCount:
+          type: integer
+        unmatchedBankWithdrawalTotal:
+          type: string
+        unmatchedBankDepositTotal:
+          type: string
+        unmatchedInBank:
+          type: array
+          items:
+            $ref: '#/components/schemas/BrsStatementLineDto'
+        unmatchedBooksCount:
+          type: integer
+        unmatchedBooksDrTotal:
+          type: string
+        unmatchedBooksCrTotal:
+          type: string
+        unmatchedInBooks:
+          type: array
+          items:
+            $ref: '#/components/schemas/BrsAllocationRowDto'
+
+    RejectBrsMatchRequest:
+      type: object
+      properties:
+        reason:
+          type: string
+          maxLength: 255
+
+    BrsCounterpartyAllocationInput:
+      type: object
+      required: [ledgerId, amount]
+      properties:
+        ledgerId:
+          type: string
+          format: uuid
+        amount:
+          type: string
+        lineNarration:
+          type: [string, 'null']
+        billAllocations:
+          type: array
+          items:
+            type: object
+        costAllocations:
+          type: array
+          items:
+            type: object
+
+    CreateVoucherFromBankLinesRequest:
+      type: object
+      required: [bankLedgerId, allocations]
+      properties:
+        bankLedgerId:
+          type: string
+          format: uuid
+        statementLineIds:
+          type: array
+          items:
+            type: string
+            format: uuid
+        statementLineId:
+          type: [string, 'null']
+          format: uuid
+        voucherTypeName:
+          type: string
+        voucherDate:
+          type: [string, 'null']
+          format: date
+        narration:
+          type: [string, 'null']
+        allocations:
+          type: array
+          items:
+            $ref: '#/components/schemas/BrsCounterpartyAllocationInput'
+
+    CreateVoucherFromBankLinesResponse:
+      type: object
+      properties:
+        voucherId:
+          type: string
+          format: uuid
+        voucherNumber:
+          type: [string, 'null']
+        voucherTypeName:
+          type: string
+        voucherDate:
+          type: string
+          format: date
+        stampedBankersDate:
+          type: [string, 'null']
+          format: date
+        consolidatedAmount:
+          type: string
+        reconciledLineCount:
+          type: integer
+        status:
+          type: string
+        brsSummary:
+          $ref: '#/components/schemas/BrsSummaryDto'
+
+    ChequeDepositSlipItemDto:
+      type: object
+      properties:
+        bankAllocationId:
+          type: string
+          format: uuid
+        journalId:
+          type: string
+          format: uuid
+        voucherNumber:
+          type: [string, 'null']
+        voucherDate:
+          type: string
+          format: date
+        bankLedgerId:
+          type: string
+          format: uuid
+        bankLedgerName:
+          type: string
+        partyName:
+          type: string
+        counterpartyBankName:
+          type: [string, 'null']
+        instrumentNo:
+          type: [string, 'null']
+        instrumentDate:
+          type: [string, 'null']
+          format: date
+        transactionType:
+          type: string
+        amount:
+          type: string
+        reconciliationStatus:
+          type: string
+        bankersDate:
+          type: [string, 'null']
+          format: date
+
+    CashDepositSlipDto:
+      type: object
+      properties:
+        id:
+          type: [string, 'null']
+          format: uuid
+        journalId:
+          type: string
+          format: uuid
+        voucherNumber:
+          type: [string, 'null']
+        voucherDate:
+          type: string
+          format: date
+        bankLedgerId:
+          type: string
+          format: uuid
+        bankLedgerName:
+          type: string
+        depositDate:
+          type: string
+          format: date
+        bankBranch:
+          type: [string, 'null']
+        voucherCashAmount:
+          type: string
+        denom2000:
+          type: integer
+        denom500:
+          type: integer
+        denom200:
+          type: integer
+        denom100:
+          type: integer
+        denom50:
+          type: integer
+        denom20:
+          type: integer
+        denom10:
+          type: integer
+        denom5:
+          type: integer
+        denom2:
+          type: integer
+        denom1:
+          type: integer
+        coinsAmount:
+          type: string
+        totalAmount:
+          type: string
+        varianceAmount:
+          type: string
+        denominationsReconciled:
+          type: boolean
+        remarks:
+          type: [string, 'null']
+        versionNo:
+          type: integer
+          format: int64
+
+    UpsertCashDepositSlipRequest:
+      type: object
+      properties:
+        bankLedgerId:
+          type: [string, 'null']
+          format: uuid
+        depositDate:
+          type: [string, 'null']
+          format: date
+        bankBranch:
+          type: [string, 'null']
+        denom2000:
+          type: integer
+          minimum: 0
+        denom500:
+          type: integer
+          minimum: 0
+        denom200:
+          type: integer
+          minimum: 0
+        denom100:
+          type: integer
+          minimum: 0
+        denom50:
+          type: integer
+          minimum: 0
+        denom20:
+          type: integer
+          minimum: 0
+        denom10:
+          type: integer
+          minimum: 0
+        denom5:
+          type: integer
+          minimum: 0
+        denom2:
+          type: integer
+          minimum: 0
+        denom1:
+          type: integer
+          minimum: 0
+        coinsAmount:
+          type: [string, 'null']
+        remarks:
+          type: [string, 'null']
+
+    DepositSlipListResponseDto:
+      type: object
+      properties:
+        type:
+          type: string
+          enum: [CHEQUE, CASH]
+        bankLedgerId:
+          type: [string, 'null']
+          format: uuid
+        bankLedgerName:
+          type: string
+        fromDate:
+          type: [string, 'null']
+          format: date
+        toDate:
+          type: [string, 'null']
+          format: date
+        totalAmount:
+          type: string
+        totalCount:
+          type: integer
+        chequeItems:
+          type: array
+          items:
+            $ref: '#/components/schemas/ChequeDepositSlipItemDto'
+        cashItems:
+          type: array
+          items:
+            $ref: '#/components/schemas/CashDepositSlipDto'
+
+    PostDatedLedgerBalanceDto:
+      type: object
+      properties:
+        ledgerId:
+          type: string
+          format: uuid
+        ledgerName:
+          type: string
+        groupName:
+          type: string
+        currentBookBalance:
+          type: string
+        pendingPdcDr:
+          type: string
+        pendingPdcCr:
+          type: string
+        projectedBalance:
+          type: string
+        pdcCount:
+          type: integer
+
+    PostDatedVoucherRowDto:
+      type: object
+      properties:
+        voucherId:
+          type: string
+          format: uuid
+        voucherNumber:
+          type: [string, 'null']
+        voucherTypeName:
+          type: string
+        voucherDate:
+          type: string
+          format: date
+        effectiveDate:
+          type: string
+          format: date
+        bankOrCashLedgerId:
+          type: [string, 'null']
+          format: uuid
+        bankOrCashLedgerName:
+          type: [string, 'null']
+        partyLedgerId:
+          type: [string, 'null']
+          format: uuid
+        partyLedgerName:
+          type: [string, 'null']
+        instrumentNo:
+          type: [string, 'null']
+        debitAmount:
+          type: string
+        creditAmount:
+          type: string
+        runningProjectedBalance:
+          type: string
+        maturityStatus:
+          type: string
+          enum: [OVERDUE_FOR_REGULARIZATION, DUE_TODAY, FUTURE]
+        narration:
+          type: [string, 'null']
+
+    PostDatedSummaryDto:
+      type: object
+      properties:
+        ledgerId:
+          type: [string, 'null']
+          format: uuid
+        ledgerName:
+          type: string
+        asOfDate:
+          type: string
+          format: date
+        fromDate:
+          type: [string, 'null']
+          format: date
+        toDate:
+          type: [string, 'null']
+          format: date
+        statusFilter:
+          type: string
+        currentBookBalance:
+          type: string
+        pendingPdcDr:
+          type: string
+        pendingPdcCr:
+          type: string
+        projectedBalance:
+          type: string
+        totalPdcCount:
+          type: integer
+        perLedgerSummaries:
+          type: array
+          items:
+            $ref: '#/components/schemas/PostDatedLedgerBalanceDto'
+        vouchers:
+          type: array
+          items:
+            $ref: '#/components/schemas/PostDatedVoucherRowDto'
+
+    RegularizePdcRequest:
+      type: object
+      properties:
+        effectivePostingDate:
+          type: [string, 'null']
+          format: date
+        narration:
+          type: [string, 'null']
+
+    RegularizePdcResponse:
+      type: object
+      properties:
+        voucherId:
+          type: string
+          format: uuid
+        voucherNumber:
+          type: [string, 'null']
+        voucherTypeName:
+          type: string
+        effectivePostingDate:
+          type: string
+          format: date
+        status:
+          type: string
+        isPostDated:
+          type: boolean
+        updatedChequeLeafCount:
+          type: integer
+        totalDebit:
+          type: string
+        totalCredit:
+          type: string
+
+    OcrLineItemDto:
+      type: object
+      properties:
+        description:
+          type: string
+        hsnSacCode:
+          type: [string, 'null']
+        quantity:
+          type: [string, 'null']
+        rate:
+          type: [string, 'null']
+        taxableValue:
+          type: string
+        gstRatePct:
+          type: [string, 'null']
+        taxAmount:
+          type: [string, 'null']
+
+    UpdateOcrStagedDocRequest:
+      type: object
+      properties:
+        targetVoucherCategory:
+          type: [string, 'null']
+        supplierName:
+          type: [string, 'null']
+        supplierGstin:
+          type: [string, 'null']
+        invoiceNumber:
+          type: [string, 'null']
+        invoiceDate:
+          type: [string, 'null']
+          format: date
+        taxableAmount:
+          type: [string, 'null']
+        taxAmount:
+          type: [string, 'null']
+        cgstAmount:
+          type: [string, 'null']
+        sgstAmount:
+          type: [string, 'null']
+        igstAmount:
+          type: [string, 'null']
+        cessAmount:
+          type: [string, 'null']
+        totalAmount:
+          type: [string, 'null']
+        mappedPartyLedgerId:
+          type: [string, 'null']
+          format: uuid
+        extractedText:
+          type: [string, 'null']
+        confidencePct:
+          type: [string, 'null']
+        lineItems:
+          type: array
+          items:
+            $ref: '#/components/schemas/OcrLineItemDto'
+        versionNo:
+          type: [integer, 'null']
+          format: int64
+
+    RejectOcrDocumentRequest:
+      type: object
+      required: [reason]
+      properties:
+        targetStatus:
+          type: string
+          enum: [REJECTED, REJECTED_DUPLICATE, ARCHIVED]
+        reason:
+          type: string
+          minLength: 5
+          maxLength: 512
+
+    OcrStagedDocumentDto:
+      type: object
+      properties:
+        id:
+          type: string
+          format: uuid
+        fileName:
+          type: string
+        contentType:
+          type: string
+        documentType:
+          type: string
+        targetVoucherCategory:
+          type: string
+        supplierName:
+          type: [string, 'null']
+        supplierGstin:
+          type: [string, 'null']
+        invoiceNumber:
+          type: [string, 'null']
+        invoiceDate:
+          type: [string, 'null']
+          format: date
+        taxableAmount:
+          type: string
+        taxAmount:
+          type: string
+        totalAmount:
+          type: string
+        confidencePct:
+          type: string
+        reviewStatus:
+          type: string
+          enum: [EXTRACTED_PENDING_REVIEW, IN_REVIEW, APPROVED_CONVERTED, REJECTED, REJECTED_DUPLICATE, ARCHIVED, FAILED]
+        mappedPartyLedgerId:
+          type: [string, 'null']
+          format: uuid
+        convertedVoucherId:
+          type: [string, 'null']
+          format: uuid
+        promotedJournalId:
+          type: [string, 'null']
+          format: uuid
+        reviewedBy:
+          type: [string, 'null']
+          format: uuid
+        reviewedAt:
+          type: [string, 'null']
+          format: date-time
+        versionNo:
+          type: integer
+          format: int64
+        ocrProvider:
+          type: string
+        cgstAmount:
+          type: string
+        sgstAmount:
+          type: string
+        igstAmount:
+          type: string
+        cessAmount:
+          type: string
+        lineItems:
+          type: array
+          items:
+            $ref: '#/components/schemas/OcrLineItemDto'
+        gstinValid:
+          type: boolean
+        duplicateWarning:
+          type: boolean
+        duplicateOfJournalId:
+          type: [string, 'null']
+          format: uuid
+        duplicateOfDocId:
+          type: [string, 'null']
+          format: uuid
+        rejectionReason:
+          type: [string, 'null']
+        conversionMode:
+          type: string
+          enum: [DRAFT, POSTED]
+        fileSha256Hex:
+          type: [string, 'null']
+        externalOcrConnectorEnabled:
+          type: boolean
+
+    ApproveConvertOcrRequest:
+      type: object
+      properties:
+        voucherTypeName:
+          type: [string, 'null']
+        partyLedgerId:
+          type: [string, 'null']
+          format: uuid
+        expenseOrPurchaseLedgerId:
+          type: [string, 'null']
+          format: uuid
+        verifiedTotalAmount:
+          type: [string, 'null']
+        voucherDate:
+          type: [string, 'null']
+          format: date
+        narration:
+          type: [string, 'null']
+        conversionMode:
+          type: string
+          enum: [DRAFT, POSTED]
+        cgstLedgerId:
+          type: [string, 'null']
+          format: uuid
+        sgstLedgerId:
+          type: [string, 'null']
+          format: uuid
+        igstLedgerId:
+          type: [string, 'null']
+          format: uuid
+        cessLedgerId:
+          type: [string, 'null']
+          format: uuid
+        allowDuplicateOverride:
+          type: [boolean, 'null']
+        billAllocations:
+          type: array
+          items:
+            type: object
+
+    ApproveConvertOcrResponse:
+      type: object
+      properties:
+        documentId:
+          type: string
+          format: uuid
+        convertedVoucherId:
+          type: string
+          format: uuid
+        voucherNumber:
+          type: [string, 'null']
+        status:
+          type: string
+        conversionMode:
+          type: string
+          enum: [DRAFT, POSTED]
+        voucherStatus:
+          type: string
+        ocrDocumentId:
+          type: string
+          format: uuid
+
+    ConnectedBankStatementPullRequest:
+      type: object
+      properties:
+        fromDate:
+          type: [string, 'null']
+          format: date
+        toDate:
+          type: [string, 'null']
+          format: date
+        sandboxLines:
+          type: array
+          items:
+            $ref: '#/components/schemas/StructuredStatementLineInput'
+
+    ConnectedBankStatementPullResponse:
+      type: object
+      properties:
+        stagingId:
+          type: string
+          format: uuid
+        profileId:
+          type: string
+          format: uuid
+        providerCode:
+          type: string
+        environment:
+          type: string
+        bankLedgerId:
+          type: string
+          format: uuid
+        bankLedgerName:
+          type: string
+        status:
+          type: string
+        externalReference:
+          type: string
+        sanitisedNote:
+          type: string
+        statementImport:
+          $ref: '#/components/schemas/BankStatementImportResponse'
+
+    StageConnectedBankPayoutRequest:
+      type: object
+      required: [beneficiaryName, beneficiaryAccountNo, beneficiaryIfsc, amount]
+      properties:
+        journalId:
+          type: [string, 'null']
+          format: uuid
+        beneficiaryName:
+          type: string
+        beneficiaryAccountNo:
+          type: string
+        beneficiaryIfsc:
+          type: string
+        transferMode:
+          type: string
+          enum: [NEFT, RTGS, IMPS, UPI, IFT, E_FUND_TRANSFER]
+        amount:
+          type: string
+        remarks:
+          type: [string, 'null']
+        dispatchLive:
+          type: [boolean, 'null']
+
+    ConnectedBankStagingDto:
+      type: object
+      properties:
+        id:
+          type: string
+          format: uuid
+        companyId:
+          type: string
+          format: uuid
+        bankLedgerId:
+          type: string
+          format: uuid
+        bankLedgerName:
+          type: string
+        govProfileId:
+          type: string
+          format: uuid
+        providerCode:
+          type: string
+        operationType:
+          type: string
+          enum: [STATEMENT_PULL, PAYMENT_INSTRUCTION, BALANCE_INQUIRY]
+        journalId:
+          type: [string, 'null']
+          format: uuid
+        beneficiaryName:
+          type: [string, 'null']
+        beneficiaryAccountMasked:
+          type: [string, 'null']
+        beneficiaryIfsc:
+          type: [string, 'null']
+        transferMode:
+          type: [string, 'null']
+        amount:
+          type: string
+        status:
+          type: string
+          enum: [STAGED, SANDBOX_SIMULATED, SUBMITTED, SETTLED, FAILED, CANCELLED]
+        externalReference:
+          type: [string, 'null']
+        sanitisedNote:
+          type: [string, 'null']
+        createdBy:
+          type: [string, 'null']
+          format: uuid
+        createdAt:
+          type: [string, 'null']
+          format: date-time
+        updatedAt:
+          type: [string, 'null']
+          format: date-time

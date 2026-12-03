@@ -2,6 +2,7 @@ package com.raster.moneycraft.print.dto;
 
 import java.time.LocalDate;
 import java.time.OffsetDateTime;
+import java.util.List;
 import java.util.UUID;
 
 /**
@@ -122,8 +123,94 @@ public final class PrintDtos {
         UUID entityId,
         String sections,
         String tolerance,
-        String operation
+        String operation,
+        UUID bankLedgerId,
+        Boolean includeReconciled,
+        String slipType,
+        List<UUID> journalIds,
+        List<UUID> leafIds,
+        Boolean omitDate
     ) {
+        public ReportPrintRequest(
+            LocalDate fromDate,
+            LocalDate toDate,
+            LocalDate asOfDate,
+            LocalDate comparativeAsOfDate,
+            String format,
+            String type,
+            String entityFormat,
+            String roundingScale,
+            Boolean includeOptional,
+            UUID stockGroupId,
+            String valuationMethodOverride,
+            Boolean includePostDated,
+            UUID groupId,
+            UUID ledgerId,
+            UUID costCategoryId,
+            UUID costCentreId,
+            UUID stockItemId,
+            String bookType,
+            Boolean columnar,
+            String ageingBy,
+            String buckets,
+            String view,
+            Boolean duplicateWatermark,
+            String paperSize,
+            String orientation,
+            UUID gstRegistrationId,
+            String returnPeriod,
+            UUID fiscalYearId,
+            String quarter,
+            String entityType,
+            UUID entityId,
+            String sections,
+            String tolerance,
+            String operation
+        ) {
+            this(
+                fromDate,
+                toDate,
+                asOfDate,
+                comparativeAsOfDate,
+                format,
+                type,
+                entityFormat,
+                roundingScale,
+                includeOptional,
+                stockGroupId,
+                valuationMethodOverride,
+                includePostDated,
+                groupId,
+                ledgerId,
+                costCategoryId,
+                costCentreId,
+                stockItemId,
+                bookType,
+                columnar,
+                ageingBy,
+                buckets,
+                view,
+                duplicateWatermark,
+                paperSize,
+                orientation,
+                gstRegistrationId,
+                returnPeriod,
+                fiscalYearId,
+                quarter,
+                entityType,
+                entityId,
+                sections,
+                tolerance,
+                operation,
+                null,
+                null,
+                null,
+                null,
+                null,
+                null
+            );
+        }
+
         public ReportPrintRequest(
             LocalDate fromDate,
             LocalDate toDate,
@@ -191,6 +278,12 @@ public final class PrintDtos {
                 entityId,
                 null,
                 null,
+                null,
+                null,
+                null,
+                null,
+                null,
+                null,
                 null
             );
         }
@@ -256,6 +349,12 @@ public final class PrintDtos {
                 null,
                 null,
                 null,
+                null,
+                null,
+                null,
+                null,
+                null,
+                null,
                 null
             );
         }
@@ -297,6 +396,12 @@ public final class PrintDtos {
                 null,
                 null,
                 Boolean.FALSE,
+                null,
+                null,
+                null,
+                null,
+                null,
+                null,
                 null,
                 null,
                 null,

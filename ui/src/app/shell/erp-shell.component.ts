@@ -29,6 +29,7 @@ import { ExactDecimal } from '../core/money/exact-decimal';
 import { validateGstin } from '../core/validation/gstin-validator';
 import { BankingBrsWorkbenchComponent } from '../features/banking/banking-brs-workbench.component';
 import { AdminConsoleComponent } from '../features/companies/admin-console.component';
+import { GovernmentIntegrationsComponent } from '../features/companies/government-integrations.component';
 import { MigrationAndExchangeComponent } from '../features/exchange/migration-and-exchange.component';
 import { ExtensionWorkbenchComponent } from '../features/extensions/extension-workbench.component';
 import { GodownWorkbenchComponent } from '../features/inventory/godown-workbench.component';
@@ -183,7 +184,8 @@ const TOP_BAR_MENUS: Record<TopBarMenuKind, readonly TopBarMenuEntry[]> = {
     { id: 'import.gstr2bIms', mnemonic: 'G', label: 'Import GSTR-2B / IMS JSON' },
     { id: 'import.einvoiceOffline', mnemonic: 'E', label: 'Import Offline NIC e-Invoice / EWB JSON' },
     { id: 'import.migrate', mnemonic: 'I', label: 'Migrate Legacy .1800 Snapshot' },
-    { id: 'import.bank', mnemonic: 'B', label: 'Bank Statement & OCR Staging Queue' },
+    { id: 'import.bank', mnemonic: 'B', label: 'Import Bank Statement (CSV / MT940 / CAMT.053 / Excel)' },
+    { id: 'import.ocr', mnemonic: 'O', label: 'Stage Document for OCR Review' },
     { id: 'import.tdl', mnemonic: 'T', label: 'TDL / Extension Package (.tdl)' },
   ],
   EXPORT: [
@@ -250,6 +252,7 @@ const COMMANDS_MENU_ROWS: readonly CommandsMenuRowView[] = INITIAL_BROWSER_MODAL
     EditLogRedlineModalComponent,
     EditLogExplorerComponent,
     AdminConsoleComponent,
+    GovernmentIntegrationsComponent,
     BudgetScenarioWorkbenchComponent,
     CoaExplorerComponent,
     MastersHubComponent,
@@ -1117,22 +1120,100 @@ const COMMANDS_MENU_ROWS: readonly CommandsMenuRowView[] = INITIAL_BROWSER_MODAL
                     />
                   }
                   @case ('/app/banking/brs') {
-                    <mc-banking-brs-workbench [embeddedOverlay]="true" initialTab="BRS" />
+                    <mc-banking-brs-workbench
+                      [embeddedOverlay]="true"
+                      initialTab="BRS"
+                      [initialView]="frame.params['view'] ?? null"
+                      [initialAction]="frame.params['action'] ?? null"
+                    />
                   }
                   @case ('/banking/brs') {
-                    <mc-banking-brs-workbench [embeddedOverlay]="true" initialTab="BRS" />
+                    <mc-banking-brs-workbench
+                      [embeddedOverlay]="true"
+                      initialTab="BRS"
+                      [initialView]="frame.params['view'] ?? null"
+                      [initialAction]="frame.params['action'] ?? null"
+                    />
                   }
                   @case ('/app/banking/cheque-books') {
-                    <mc-banking-brs-workbench [embeddedOverlay]="true" initialTab="CHEQUE_BOOKS" />
+                    <mc-banking-brs-workbench
+                      [embeddedOverlay]="true"
+                      initialTab="CHEQUE_BOOKS"
+                      [initialView]="frame.params['view'] ?? null"
+                      [initialAction]="frame.params['action'] ?? null"
+                    />
                   }
                   @case ('/banking/cheque-books') {
-                    <mc-banking-brs-workbench [embeddedOverlay]="true" initialTab="CHEQUE_BOOKS" />
+                    <mc-banking-brs-workbench
+                      [embeddedOverlay]="true"
+                      initialTab="CHEQUE_BOOKS"
+                      [initialView]="frame.params['view'] ?? null"
+                      [initialAction]="frame.params['action'] ?? null"
+                    />
+                  }
+                  @case ('/app/banking/cheque-printing') {
+                    <mc-banking-brs-workbench
+                      [embeddedOverlay]="true"
+                      initialTab="CHEQUE_PRINTING"
+                      [initialView]="frame.params['view'] ?? null"
+                      [initialAction]="frame.params['action'] ?? null"
+                    />
+                  }
+                  @case ('/banking/cheque-printing') {
+                    <mc-banking-brs-workbench
+                      [embeddedOverlay]="true"
+                      initialTab="CHEQUE_PRINTING"
+                      [initialView]="frame.params['view'] ?? null"
+                      [initialAction]="frame.params['action'] ?? null"
+                    />
+                  }
+                  @case ('/app/banking/deposit-slips') {
+                    <mc-banking-brs-workbench
+                      [embeddedOverlay]="true"
+                      initialTab="DEPOSIT_SLIPS"
+                      [initialView]="frame.params['view'] ?? null"
+                      [initialAction]="frame.params['action'] ?? null"
+                    />
+                  }
+                  @case ('/banking/deposit-slips') {
+                    <mc-banking-brs-workbench
+                      [embeddedOverlay]="true"
+                      initialTab="DEPOSIT_SLIPS"
+                      [initialView]="frame.params['view'] ?? null"
+                      [initialAction]="frame.params['action'] ?? null"
+                    />
+                  }
+                  @case ('/app/banking/post-dated-summary') {
+                    <mc-banking-brs-workbench
+                      [embeddedOverlay]="true"
+                      initialTab="POST_DATED"
+                      [initialView]="frame.params['view'] ?? null"
+                      [initialAction]="frame.params['action'] ?? null"
+                    />
+                  }
+                  @case ('/banking/post-dated-summary') {
+                    <mc-banking-brs-workbench
+                      [embeddedOverlay]="true"
+                      initialTab="POST_DATED"
+                      [initialView]="frame.params['view'] ?? null"
+                      [initialAction]="frame.params['action'] ?? null"
+                    />
                   }
                   @case ('/app/banking/ocr-queue') {
-                    <mc-banking-brs-workbench [embeddedOverlay]="true" initialTab="OCR_QUEUE" />
+                    <mc-banking-brs-workbench
+                      [embeddedOverlay]="true"
+                      initialTab="OCR_QUEUE"
+                      [initialView]="frame.params['view'] ?? null"
+                      [initialAction]="frame.params['action'] ?? null"
+                    />
                   }
                   @case ('/banking/ocr-queue') {
-                    <mc-banking-brs-workbench [embeddedOverlay]="true" initialTab="OCR_QUEUE" />
+                    <mc-banking-brs-workbench
+                      [embeddedOverlay]="true"
+                      initialTab="OCR_QUEUE"
+                      [initialView]="frame.params['view'] ?? null"
+                      [initialAction]="frame.params['action'] ?? null"
+                    />
                   }
                   @case ('/app/banking/payroll') {
                     <mc-banking-brs-workbench [embeddedOverlay]="true" initialTab="PAYROLL" />
@@ -1247,6 +1328,16 @@ const COMMANDS_MENU_ROWS: readonly CommandsMenuRowView[] = INITIAL_BROWSER_MODAL
                   }
                   @case ('/statutory/edit-log') {
                     <mc-edit-log-explorer [embeddedOverlay]="true" />
+                  }
+                  @case ('/app/admin/government-integrations') {
+                    @if (authStore.isSuperAdmin()) {
+                      <mc-government-integrations [embeddedOverlay]="true" />
+                    }
+                  }
+                  @case ('/admin/government-integrations') {
+                    @if (authStore.isSuperAdmin()) {
+                      <mc-government-integrations [embeddedOverlay]="true" />
+                    }
                   }
                   @case ('/app/admin') {
                     <mc-admin-console [initialTab]="frame.params['tab'] ?? null" />
@@ -3877,8 +3968,9 @@ export class ErpShellComponent implements OnInit {
     }
     const hasCompany = Boolean(this.companyContext.activeCompany());
     const gstEnabled = this.companyContext.isGstEnabled();
+    const isSuperAdmin = this.authStore.isSuperAdmin();
     const baseEntries =
-      active === 'COMPANY' && this.authStore.isSuperAdmin()
+      active === 'COMPANY' && isSuperAdmin
         ? [
             ...TOP_BAR_MENUS.COMPANY,
             {
@@ -3887,7 +3979,9 @@ export class ErpShellComponent implements OnInit {
               label: 'Government & Banking Integrations (SUPER_ADMIN)',
             },
           ]
-        : TOP_BAR_MENUS[active];
+        : active === 'EXCHANGE' && !isSuperAdmin
+          ? TOP_BAR_MENUS.EXCHANGE.filter((e) => e.id !== 'exchange.govProfiles')
+          : TOP_BAR_MENUS[active];
 
     return baseEntries.map((entry) => {
       if (
@@ -4265,6 +4359,14 @@ export class ErpShellComponent implements OnInit {
           return false;
         },
         () => this.f11ModalOpen() || this.shellConfigureOpen() || this.printConfigModalOpen(),
+      ),
+      this.shortcutRegistry.bindHandler(
+        'government.openVault',
+        'GLOBAL',
+        () => {
+          void this.router.navigateByUrl('/app/admin/government-integrations');
+        },
+        () => this.authStore.isSuperAdmin(),
       ),
       this.shortcutRegistry.bindHandler('shell.calculator', 'GLOBAL', () =>
         this.openShellCalculator(),
@@ -5192,7 +5294,9 @@ export class ErpShellComponent implements OnInit {
         break;
       case 'company.govIntegrations':
       case 'exchange.govProfiles':
-        void this.router.navigateByUrl('/app/admin/government-integrations');
+        if (this.authStore.isSuperAdmin()) {
+          void this.router.navigateByUrl('/app/admin/government-integrations');
+        }
         break;
       case 'data.backup':
         void this.router.navigate(['/app/admin'], { queryParams: { tab: 'backup' } });
@@ -5254,7 +5358,10 @@ export class ErpShellComponent implements OnInit {
         this.navigateToExchange('SPREADSHEET_WIZARD');
         break;
       case 'import.bank':
-        void this.router.navigateByUrl('/app/banking/ocr-queue');
+        void this.router.navigate(['/app/banking/brs'], { queryParams: { action: 'import' } });
+        break;
+      case 'import.ocr':
+        void this.router.navigate(['/app/banking/ocr-queue'], { queryParams: { action: 'stage' } });
         break;
       case 'import.tdl':
         void this.router.navigateByUrl('/app/extensions');
@@ -5274,7 +5381,7 @@ export class ErpShellComponent implements OnInit {
         void this.router.navigate(['/app/daybook'], { queryParams: { view: 'batch-print' } });
         break;
       case 'print.cheque':
-        void this.router.navigateByUrl('/app/banking/cheque-books');
+        void this.router.navigateByUrl('/app/banking/cheque-printing');
         break;
       case 'print.configure':
         this.openPrintConfigModal();
@@ -5935,9 +6042,9 @@ export class ErpShellComponent implements OnInit {
     if (activeModal === 'journal.approveConfirm') return 'HELP-110-012';
     if (activeModal === 'journal.postConfirm') return 'HELP-110-013';
     if (activeModal === 'report.filters') return 'HELP-110-016';
-    if (activeModal === 'gov.profile') return 'HELP-110-018';
-    if (activeModal === 'gov.credential') return 'HELP-110-019';
-    if (activeModal === 'gov.activate') return 'HELP-110-021';
+    if (activeModal === 'gov.profile' || activeModal === 'government.profileEditor' || activeModal === 'government.bankLedgerLink') return 'HELP-110-018';
+    if (activeModal === 'gov.credential' || activeModal === 'government.credentialStage' || activeModal === 'government.stepUp') return 'HELP-110-019';
+    if (activeModal === 'gov.activate' || activeModal === 'government.disableConfirm') return 'HELP-110-021';
     if (this.commandsMenuOpen() || activeModal === 'commands.menu') {
       return 'HELP-110-026';
     }
@@ -5949,6 +6056,7 @@ export class ErpShellComponent implements OnInit {
     ).split('?')[0];
 
     if (activeRoute.includes('/admin/government-integrations')) return 'HELP-110-018';
+    if (activeRoute.includes('/banking')) return 'HELP-110-016';
     if (activeRoute.includes('/companies')) return 'HELP-110-007';
     if (activeRoute.includes('/masters/ledgers') || activeRoute.includes('/coa')) {
       return 'HELP-110-008';

@@ -3,6 +3,10 @@ package com.raster.moneycraft.print.service;
 import com.raster.moneycraft.accounting.dto.CursorPage;
 import com.raster.moneycraft.accounting.dto.VoucherDtos;
 import com.raster.moneycraft.accounting.service.VoucherService;
+import com.raster.moneycraft.banking.dto.BankingDtos;
+import com.raster.moneycraft.banking.service.BankingAndBrsService;
+import com.raster.moneycraft.banking.service.ChequePrintConfigPresets;
+import com.raster.moneycraft.banking.service.Wave7BankingOperationsService;
 import com.raster.moneycraft.foundation.crypto.ExactMoneyValidator;
 import com.raster.moneycraft.foundation.error.MoneyCraftException;
 import com.raster.moneycraft.foundation.security.MoneyCraftPrincipal;
@@ -27,6 +31,7 @@ import java.nio.charset.StandardCharsets;
 import java.security.MessageDigest;
 import java.security.NoSuchAlgorithmException;
 import java.time.LocalDate;
+import java.time.format.DateTimeFormatter;
 import java.util.ArrayList;
 import java.util.Base64;
 import java.util.HexFormat;
@@ -75,6 +80,9 @@ public class DeterministicPdfPrintService {
     private static final String JETBRAINS_MONO_CLASSPATH = "fonts/JetBrainsMono-Regular.ttf";
 
     private static final BigDecimal THOUSAND = new BigDecimal("1000");
+    private static final BigDecimal MM_TO_PT = new BigDecimal("72")
+        .divide(new BigDecimal("25.4"), 6, RoundingMode.HALF_UP);
+    private static final DateTimeFormatter CHEQUE_DATE_DIGITS_FMT = DateTimeFormatter.ofPattern("ddMMyyyy");
 
     public static final Set<String> SUPPORTED_REPORTS = Set.of(
         "trial-balance",
@@ -117,7 +125,17 @@ public class DeterministicPdfPrintService {
         "tds-26q",
         "tcs-27eq",
         "tds-27eq",
-        "edit-log"
+        "edit-log",
+        // Wave 7 Banking, Cheques, Deposit Slips, PDC & OCR PDF Slugs
+        "brs",
+        "bank-reconciliation",
+        "cheque-register",
+        "cheque-print",
+        "deposit-slip",
+        "cash-deposit-slip",
+        "cheque-deposit-slip",
+        "post-dated-summary",
+        "ocr-staging"
     );
 
     private final RbacAuthorizationService rbacGuard;
@@ -130,6 +148,8 @@ public class DeterministicPdfPrintService {
     private final GstReturnsAndImsService gstReturnsAndImsService;
     private final EInvoiceAndEWayBillService einvoiceAndEWayBillService;
     private final TdsAndEditLogService tdsAndEditLogService;
+    private final BankingAndBrsService bankingAndBrsService;
+    private final Wave7BankingOperationsService wave7BankingOperationsService;
     private final JdbcTemplate businessJdbcTemplate;
     private final TransactionTemplate businessTxTemplate;
     private final String printEngineMode;
@@ -153,6 +173,8 @@ public class DeterministicPdfPrintService {
             valuationService,
             null,
             new PlaywrightBrowserPool(),
+            null,
+            null,
             null,
             null,
             null,
@@ -185,6 +207,42 @@ public class DeterministicPdfPrintService {
             null,
             null,
             null,
+            null,
+            null,
+            businessJdbcTemplate,
+            businessTransactionManager,
+            printEngineMode
+        );
+    }
+
+    public DeterministicPdfPrintService(
+        RbacAuthorizationService rbacGuard,
+        VoucherService voucherService,
+        FinancialStatementService financialStatementService,
+        TallyLevel3ReportingService tallyLevel3ReportingService,
+        ValuationService valuationService,
+        CompanyPrintConfigService companyPrintConfigService,
+        PlaywrightBrowserPool playwrightBrowserPool,
+        GstReturnsAndImsService gstReturnsAndImsService,
+        EInvoiceAndEWayBillService einvoiceAndEWayBillService,
+        TdsAndEditLogService tdsAndEditLogService,
+        @Qualifier("businessJdbcTemplate") JdbcTemplate businessJdbcTemplate,
+        @Qualifier("transactionManager") PlatformTransactionManager businessTransactionManager,
+        @Value("${moneycraft.print.engine:pdfbox}") String printEngineMode
+    ) {
+        this(
+            rbacGuard,
+            voucherService,
+            financialStatementService,
+            tallyLevel3ReportingService,
+            valuationService,
+            companyPrintConfigService,
+            playwrightBrowserPool,
+            gstReturnsAndImsService,
+            einvoiceAndEWayBillService,
+            tdsAndEditLogService,
+            null,
+            null,
             businessJdbcTemplate,
             businessTransactionManager,
             printEngineMode
@@ -203,6 +261,8 @@ public class DeterministicPdfPrintService {
         GstReturnsAndImsService gstReturnsAndImsService,
         EInvoiceAndEWayBillService einvoiceAndEWayBillService,
         TdsAndEditLogService tdsAndEditLogService,
+        BankingAndBrsService bankingAndBrsService,
+        Wave7BankingOperationsService wave7BankingOperationsService,
         @Qualifier("businessJdbcTemplate") JdbcTemplate businessJdbcTemplate,
         @Qualifier("transactionManager") PlatformTransactionManager businessTransactionManager,
         @Value("${moneycraft.print.engine:pdfbox}") String printEngineMode
@@ -217,6 +277,8 @@ public class DeterministicPdfPrintService {
         this.gstReturnsAndImsService = gstReturnsAndImsService;
         this.einvoiceAndEWayBillService = einvoiceAndEWayBillService;
         this.tdsAndEditLogService = tdsAndEditLogService;
+        this.bankingAndBrsService = bankingAndBrsService;
+        this.wave7BankingOperationsService = wave7BankingOperationsService;
         this.businessJdbcTemplate = businessJdbcTemplate;
         this.businessTxTemplate = new TransactionTemplate(businessTransactionManager);
         this.printEngineMode = printEngineMode == null ? "pdfbox" : printEngineMode.trim().toLowerCase(Locale.ROOT);
@@ -459,6 +521,25 @@ public class DeterministicPdfPrintService {
                 "MC-PDF-UNSUPPORTED-REPORT",
                 "Unsupported Report Type",
                 "Supported PDF report types: " + SUPPORTED_REPORTS
+            );
+        }
+
+        if ("cheque-print".equals(reportType)) {
+            PrintDtos.ReportPrintRequest chequeReq = request != null
+                ? request
+                : new PrintDtos.ReportPrintRequest(null, null, null, null, null, null, null, null, false, null, null);
+            UUID bankId = chequeReq.bankLedgerId() != null ? chequeReq.bankLedgerId() : chequeReq.ledgerId();
+            return printChequePdf(
+                principal,
+                companyId,
+                new BankingDtos.ChequePrintPdfRequest(
+                    bankId,
+                    chequeReq.journalIds(),
+                    chequeReq.leafIds(),
+                    chequeReq.omitDate(),
+                    Boolean.TRUE,
+                    null
+                )
             );
         }
 
@@ -1409,6 +1490,256 @@ public class DeterministicPdfPrintService {
                     summarySeed = "EDITLOG-EXP|" + exp.totalReturned();
                 }
             }
+            case "brs", "bank-reconciliation" -> {
+                BankingAndBrsService bSvc = requireService(bankingAndBrsService, "Banking BRS");
+                UUID targetBankId = req.bankLedgerId() != null ? req.bankLedgerId() : req.ledgerId();
+                if (targetBankId == null) {
+                    List<BankingDtos.BankLedgerBrsOverviewDto> overview = bSvc.listAllBanksBrsSummary(
+                        principal, companyId, req.asOfDate() != null ? req.asOfDate() : req.toDate()
+                    );
+                    title = "BANK RECONCILIATION SUMMARY (ALL BANKS)";
+                    codeLabel = "BNK-BRS-ALL";
+                    dateBanner = "As at " + (req.asOfDate() != null ? req.asOfDate()
+                        : (overview.isEmpty() ? LocalDate.now() : overview.getFirst().asOfDate()));
+                    rows.add(PrintSectionRow.sectionHeader("BANK LEDGER", "IFSC / UNREC", "BOOK BALANCE", "BANK COMPUTED"));
+                    BigDecimal sumBooks = BigDecimal.ZERO;
+                    BigDecimal sumBank = BigDecimal.ZERO;
+                    for (BankingDtos.BankLedgerBrsOverviewDto b : overview) {
+                        sumBooks = sumBooks.add(parseDec(b.balanceAsPerCompanyBooks()));
+                        sumBank = sumBank.add(parseDec(b.balanceAsPerBankComputed()));
+                        rows.add(PrintSectionRow.itemLine(
+                            b.bankLedgerName(),
+                            (b.bankIfscCode() != null ? b.bankIfscCode() : b.groupName())
+                                + " (U:" + b.unreconciledBookCount() + ")",
+                            "\u20B9 " + formatSignedDisplay(b.balanceAsPerCompanyBooks()),
+                            "\u20B9 " + formatSignedDisplay(b.balanceAsPerBankComputed())
+                        ));
+                    }
+                    rows.add(PrintSectionRow.totalLine(
+                        "Total Bank Books vs Computed Bank Balance",
+                        "BANKS=" + overview.size(),
+                        "\u20B9 " + formatSignedDisplay(
+                            ExactMoneyValidator.formatExactScale(sumBank, header.currencyScale())
+                        )
+                    ));
+                    summarySeed = "BRS-ALL|" + overview.size() + "|" + sumBooks + "|" + sumBank;
+                } else {
+                    BankingDtos.BrsSummaryDto brs = bSvc.getBrsSummary(
+                        principal,
+                        companyId,
+                        targetBankId,
+                        req.asOfDate() != null ? req.asOfDate() : req.toDate(),
+                        req.fromDate(),
+                        req.toDate(),
+                        req.includeReconciled(),
+                        Boolean.TRUE,
+                        Boolean.TRUE,
+                        Boolean.TRUE
+                    );
+                    title = "BANK RECONCILIATION STATEMENT";
+                    codeLabel = "BNK-BRS";
+                    dateBanner = (brs.fromDate() != null ? brs.fromDate() + " to " : "As at ") + brs.asOfDate();
+                    rows.add(PrintSectionRow.kv("Bank Account", brs.bankLedgerName(),
+                        brs.includeReconciled() ? "ALL+RECONCILED" : "UNRECONCILED"));
+                    rows.add(PrintSectionRow.sectionHeader("PARTICULARS / PARTY", "VCH / INST NO", "BANK DATE / STATUS", "AMOUNT"));
+                    List<BankingDtos.BrsAllocationRowDto> lines = brs.allocations() != null && !brs.allocations().isEmpty()
+                        ? brs.allocations()
+                        : brs.unreconciledAllocations();
+                    for (BankingDtos.BrsAllocationRowDto row : lines) {
+                        String code = (row.voucherNumber() != null ? row.voucherNumber() : "-")
+                            + (row.instrumentNo() != null && !row.instrumentNo().isBlank()
+                                ? " #" + row.instrumentNo() : "");
+                        String bankStatus = row.bankersDate() != null
+                            ? row.bankersDate() + " (" + row.side() + ")"
+                            : "UNRECONCILED (" + row.side() + ")";
+                        rows.add(PrintSectionRow.itemLine(
+                            row.partyOrNarration() != null ? row.partyOrNarration() : row.voucherTypeName(),
+                            code,
+                            bankStatus,
+                            "\u20B9 " + formatSignedDisplay(row.amount())
+                        ));
+                    }
+                    rows.add(PrintSectionRow.itemLine(
+                        "Balance as per Company Books", "BOOKS", "DR-CR",
+                        "\u20B9 " + formatSignedDisplay(brs.balanceAsPerCompanyBooks())
+                    ));
+                    rows.add(PrintSectionRow.itemLine(
+                        "Amounts not reflected in Bank (Debit / Credit)", "UNREC",
+                        "DR \u20B9 " + formatSignedDisplay(brs.amountsNotReflectedInBankDr()),
+                        "CR \u20B9 " + formatSignedDisplay(brs.amountsNotReflectedInBankCr())
+                    ));
+                    rows.add(PrintSectionRow.itemLine(
+                        "Statement Closing Balance", "STMT", "CLOSING",
+                        "\u20B9 " + formatSignedDisplay(brs.statementClosingBalance())
+                    ));
+                    rows.add(PrintSectionRow.totalLine(
+                        "Balance as per Bank (Diff \u20B9 " + formatSignedDisplay(brs.differenceAmount()) + ")",
+                        "BRS-NET",
+                        "\u20B9 " + formatSignedDisplay(brs.balanceAsPerBankComputed())
+                    ));
+                    summarySeed = "BRS|" + brs.bankLedgerId() + "|" + brs.balanceAsPerCompanyBooks()
+                        + "|" + brs.balanceAsPerBankComputed() + "|" + brs.differenceAmount();
+                }
+            }
+            case "cheque-register" -> {
+                Wave7BankingOperationsService w7 = requireService(wave7BankingOperationsService, "Wave 7 Banking");
+                UUID targetBankId = req.bankLedgerId() != null ? req.bankLedgerId() : req.ledgerId();
+                BankingDtos.ChequeRegisterResponseDto reg = w7.getChequeRegister(
+                    principal, companyId, targetBankId, null, req.view(), null, null, null, null, null,
+                    req.fromDate(), req.toDate()
+                );
+                title = "CHEQUE REGISTER (7-BUCKET SUMMARY)";
+                codeLabel = "BNK-CHQ-REG";
+                dateBanner = (req.fromDate() != null ? req.fromDate() + " to " : "As at ")
+                    + (req.toDate() != null ? req.toDate() : LocalDate.now());
+                BankingDtos.ChequeRegisterBucketCountsDto b = reg.buckets();
+                rows.add(PrintSectionRow.kv("Bank Scope", reg.bankLedgerName(),
+                    "IN-RANGE:" + b.totalInRangeLeaves() + " OOR:" + b.outOfRangeCount()));
+                rows.add(PrintSectionRow.proseNote(
+                    "Buckets — Available: " + b.availableCount()
+                        + " | Unreconciled: " + b.unreconciledCount()
+                        + " | Reconciled: " + b.reconciledCount()
+                        + " | Blank: " + b.blankCount()
+                        + " | Cancelled: " + b.cancelledCount()
+                        + " | Post-Dated: " + b.postDatedCount()
+                        + " | Out-of-Range: " + b.outOfRangeCount()
+                ));
+                rows.add(PrintSectionRow.sectionHeader("PAYEE / BANK BOOK", "CHEQUE NO / VCH", "BUCKET / DATE", "AMOUNT"));
+                for (BankingDtos.ChequeRegisterEntryDto e : reg.entries()) {
+                    rows.add(PrintSectionRow.itemLine(
+                        (e.payeeName() != null && !e.payeeName().isBlank() ? e.payeeName() : e.bookName()),
+                        e.chequeNumber() + (e.voucherNumber() != null ? " / " + e.voucherNumber() : ""),
+                        e.registerBucket() + (e.chequeDate() != null ? " " + e.chequeDate() : ""),
+                        e.amount() != null ? "\u20B9 " + formatSignedDisplay(e.amount()) : "-"
+                    ));
+                }
+                rows.add(PrintSectionRow.totalLine(
+                    "Unreconciled \u20B9 " + formatSignedDisplay(b.unreconciledAmount())
+                        + " | Reconciled \u20B9 " + formatSignedDisplay(b.reconciledAmount()),
+                    "PDC=" + b.postDatedCount(),
+                    "\u20B9 " + formatSignedDisplay(b.postDatedAmount())
+                ));
+                summarySeed = "CHQ-REG|" + b.totalInRangeLeaves() + "|" + b.outOfRangeCount() + "|" + b.unreconciledAmount();
+            }
+            case "deposit-slip", "cash-deposit-slip", "cheque-deposit-slip" -> {
+                Wave7BankingOperationsService w7 = requireService(wave7BankingOperationsService, "Wave 7 Banking");
+                String slipType = switch (reportType) {
+                    case "cash-deposit-slip" -> "CASH";
+                    case "cheque-deposit-slip" -> "CHEQUE";
+                    default -> firstNonBlank(req.slipType(), req.type(), "CHEQUE").toUpperCase(Locale.ROOT);
+                };
+                UUID targetBankId = req.bankLedgerId() != null ? req.bankLedgerId() : req.ledgerId();
+                BankingDtos.DepositSlipListResponseDto slips = w7.listDepositSlips(
+                    principal, companyId, slipType, targetBankId, req.fromDate(), req.toDate()
+                );
+                title = "CASH".equals(slips.type()) ? "CASH DEPOSIT PAY-IN SLIP" : "CHEQUE DEPOSIT PAY-IN SLIP";
+                codeLabel = "BNK-DEP-" + slips.type();
+                dateBanner = (req.fromDate() != null ? req.fromDate() + " to " : "As at ")
+                    + (req.toDate() != null ? req.toDate() : LocalDate.now());
+                rows.add(PrintSectionRow.kv("Bank Account", slips.bankLedgerName(), "ITEMS:" + slips.totalCount()));
+                if ("CASH".equals(slips.type())) {
+                    rows.add(PrintSectionRow.sectionHeader("BANK / VOUCHER / BRANCH", "VCH NO / DATE", "DENOMINATIONS", "AMOUNT"));
+                    for (BankingDtos.CashDepositSlipDto c : slips.cashItems()) {
+                        String denomSummary = "2000x" + c.denom2000() + " 500x" + c.denom500()
+                            + " 200x" + c.denom200() + " 100x" + c.denom100()
+                            + " 50x" + c.denom50() + " 20x" + c.denom20() + " 10x" + c.denom10();
+                        rows.add(PrintSectionRow.itemLine(
+                            c.bankLedgerName() + (c.bankBranch() != null ? " (" + c.bankBranch() + ")" : ""),
+                            (c.voucherNumber() != null ? c.voucherNumber() : "-") + " " + c.depositDate(),
+                            denomSummary,
+                            "\u20B9 " + formatSignedDisplay(c.voucherCashAmount())
+                        ));
+                        rows.add(PrintSectionRow.proseNote(
+                            "Denominations (5x" + c.denom5() + ", 2x" + c.denom2() + ", 1x" + c.denom1()
+                                + ", Coins \u20B9 " + formatSignedDisplay(c.coinsAmount())
+                                + ") Total: \u20B9 " + formatSignedDisplay(c.totalAmount())
+                                + " | Reconciled=" + c.denominationsReconciled()
+                                + " | " + IndianAmountInWords.toIndianRupees(c.voucherCashAmount())
+                        ));
+                    }
+                } else {
+                    rows.add(PrintSectionRow.sectionHeader("PARTY / DRAWER BANK", "INST NO / DATE", "VCH / STATUS", "AMOUNT"));
+                    for (BankingDtos.ChequeDepositSlipItemDto c : slips.chequeItems()) {
+                        rows.add(PrintSectionRow.itemLine(
+                            c.partyName() + (c.counterpartyBankName() != null ? " — " + c.counterpartyBankName() : ""),
+                            (c.instrumentNo() != null ? c.instrumentNo() : "-")
+                                + (c.instrumentDate() != null ? " " + c.instrumentDate() : ""),
+                            (c.voucherNumber() != null ? c.voucherNumber() : "-") + " " + c.reconciliationStatus(),
+                            "\u20B9 " + formatSignedDisplay(c.amount())
+                        ));
+                    }
+                }
+                rows.add(PrintSectionRow.totalLine(
+                    "Total Deposit Slip Value (" + IndianAmountInWords.toIndianRupees(slips.totalAmount()) + ")",
+                    "COUNT=" + slips.totalCount(),
+                    "\u20B9 " + formatSignedDisplay(slips.totalAmount())
+                ));
+                summarySeed = "DEP-" + slips.type() + "|" + slips.totalCount() + "|" + slips.totalAmount();
+            }
+            case "post-dated-summary" -> {
+                Wave7BankingOperationsService w7 = requireService(wave7BankingOperationsService, "Wave 7 Banking");
+                UUID targetLedgerId = req.ledgerId() != null ? req.ledgerId() : req.bankLedgerId();
+                BankingDtos.PostDatedSummaryDto pdc = w7.getPostDatedSummary(
+                    principal, companyId, targetLedgerId, req.fromDate(), req.toDate(), req.asOfDate(), req.view()
+                );
+                title = "POST-DATED VOUCHERS SUMMARY & PROJECTED BALANCE";
+                codeLabel = "BNK-PDC-SUM";
+                dateBanner = "As at " + pdc.asOfDate();
+                rows.add(PrintSectionRow.kv("Account Scope", pdc.ledgerName(), "PDCS:" + pdc.totalPdcCount()));
+                rows.add(PrintSectionRow.itemLine(
+                    "Current Book Balance (Excluding PDCs)", "BOOKS", "CURRENT",
+                    "\u20B9 " + formatSignedDisplay(pdc.currentBookBalance())
+                ));
+                rows.add(PrintSectionRow.itemLine(
+                    "Pending Post-Dated Receipts (DR) / Payments (CR)", "PDC-NET",
+                    "DR \u20B9 " + formatSignedDisplay(pdc.pendingPdcDr()),
+                    "CR \u20B9 " + formatSignedDisplay(pdc.pendingPdcCr())
+                ));
+                rows.add(PrintSectionRow.sectionHeader("PARTY / BANK LEDGER", "VCH / CHQ NO", "EFFECTIVE / STATUS", "RUNNING PROJECTED"));
+                for (BankingDtos.PostDatedVoucherRowDto v : pdc.vouchers()) {
+                    rows.add(PrintSectionRow.itemLine(
+                        (v.partyLedgerName() != null ? v.partyLedgerName() : v.voucherTypeName())
+                            + " [" + (v.bankOrCashLedgerName() != null ? v.bankOrCashLedgerName() : "-") + "]",
+                        (v.voucherNumber() != null ? v.voucherNumber() : "-")
+                            + (v.instrumentNo() != null ? " #" + v.instrumentNo() : ""),
+                        v.effectiveDate() + " " + v.maturityStatus(),
+                        "\u20B9 " + formatSignedDisplay(v.runningProjectedBalance())
+                    ));
+                }
+                rows.add(PrintSectionRow.totalLine(
+                    "Projected Balance (Including Post-Dated Vouchers)",
+                    "PDCS=" + pdc.totalPdcCount(),
+                    "\u20B9 " + formatSignedDisplay(pdc.projectedBalance())
+                ));
+                summarySeed = "PDC|" + pdc.currentBookBalance() + "|" + pdc.projectedBalance() + "|" + pdc.totalPdcCount();
+            }
+            case "ocr-staging" -> {
+                BankingAndBrsService bSvc = requireService(bankingAndBrsService, "Banking OCR Staging");
+                List<BankingDtos.OcrStagedDocumentDto> docs = bSvc.listOcrDocuments(principal, companyId);
+                title = "OCR DOCUMENT STAGING & REVIEW REGISTER";
+                codeLabel = "BNK-OCR-QUEUE";
+                dateBanner = "As at " + (req.asOfDate() != null ? req.asOfDate() : LocalDate.now());
+                rows.add(PrintSectionRow.sectionHeader("SUPPLIER / FILE", "INV NO / GSTIN", "STATUS / CONF", "TOTAL AMOUNT"));
+                BigDecimal sumTotal = BigDecimal.ZERO;
+                for (BankingDtos.OcrStagedDocumentDto d : docs) {
+                    sumTotal = sumTotal.add(parseDec(d.totalAmount()));
+                    rows.add(PrintSectionRow.itemLine(
+                        (d.supplierName() != null ? d.supplierName() : d.fileName()) + " [" + d.ocrProvider() + "]",
+                        (d.invoiceNumber() != null ? d.invoiceNumber() : "-")
+                            + (d.supplierGstin() != null ? " " + d.supplierGstin() : ""),
+                        d.reviewStatus() + " " + d.confidencePct() + "%",
+                        "\u20B9 " + formatSignedDisplay(d.totalAmount())
+                    ));
+                }
+                rows.add(PrintSectionRow.totalLine(
+                    "Total Staged OCR Documents",
+                    "DOCS=" + docs.size(),
+                    "\u20B9 " + formatSignedDisplay(
+                        ExactMoneyValidator.formatExactScale(sumTotal, header.currencyScale())
+                    )
+                ));
+                summarySeed = "OCR|" + docs.size() + "|" + sumTotal;
+            }
             default -> {
                 // bills-receivable, bills-payable, ageing
                 LocalDate aDate = req.asOfDate() != null ? req.asOfDate() : req.toDate();
@@ -1470,6 +1801,232 @@ public class DeterministicPdfPrintService {
             config.footerNote()
         );
         return renderDocument(model);
+    }
+
+    /**
+     * Generates exact millimetre-scaled CTS-2010 A/c Payee Cheque PDF(s) for selected vouchers/leaves
+     * using persisted {@code mc_cheque_print_config} (or optional preview override) and stamps
+     * {@code mc_cheque_leaf.printed_at} when requested (W7-SRV-006).
+     */
+    public byte[] printChequePdf(
+        MoneyCraftPrincipal principal,
+        UUID companyId,
+        BankingDtos.ChequePrintPdfRequest request
+    ) {
+        Wave7BankingOperationsService w7 = requireService(wave7BankingOperationsService, "Wave 7 Banking");
+        Wave7BankingOperationsService.PreparedChequePrintBatch batch =
+            w7.prepareChequePrintBatchAndStamp(principal, companyId, request);
+        return renderChequeBatchPdf(batch);
+    }
+
+    public byte[] renderChequeBatchPdf(Wave7BankingOperationsService.PreparedChequePrintBatch batch) {
+        ChequePrintConfigPresets.ValidatedChequeGeometry geom = batch.geometry();
+        float pageWidthPt = mmToPt(geom.widthMm());
+        float pageHeightPt = mmToPt(geom.heightMm());
+        int fontSize = Math.max(6, Math.min(24, geom.fontSizePt().setScale(0, RoundingMode.HALF_UP).intValue()));
+        PDRectangle chequeRect = new PDRectangle(pageWidthPt, pageHeightPt);
+
+        try (PDDocument doc = new PDDocument(); ByteArrayOutputStream out = new ByteArrayOutputStream()) {
+            PDDocumentInformation info = doc.getDocumentInformation();
+            info.setTitle("CTS-2010 Cheque Print — " + sanitizeProse(batch.bankLedgerName()));
+            info.setAuthor("MoneyCraft 1.0.0 Print Engine");
+            info.setCreator("MoneyCraft 1.0.0 (Brand Identity v0.2.0)");
+            info.setProducer("Apache PDFBox 3 CTS-2010 Cheque Renderer");
+
+            PDType0Font manrope;
+            PDType0Font mono;
+            try (
+                InputStream mIn = new ByteArrayInputStream(manropeFontBytes);
+                InputStream jIn = new ByteArrayInputStream(jetBrainsMonoFontBytes)
+            ) {
+                manrope = PDType0Font.load(doc, mIn, true);
+                mono = PDType0Font.load(doc, jIn, true);
+            }
+
+            for (Wave7BankingOperationsService.ChequePrintItem item : batch.items()) {
+                PDPage page = new PDPage(chequeRect);
+                doc.addPage(page);
+
+                try (PDPageContentStream cs = new PDPageContentStream(doc, page)) {
+                    setFillRgb(cs, 15, 23, 42);
+                    setStrokeRgb(cs, 15, 23, 42);
+
+                    // 1. Optional A/C PAYEE ONLY diagonal top-left crossing lines & label
+                    if (geom.crossAccountPayee()) {
+                        cs.setLineWidth(1);
+                        float x1 = mmToPt(new BigDecimal("6.00"));
+                        float y1a = topDownToPdfY(pageHeightPt, new BigDecimal("22.00"));
+                        float x2a = mmToPt(new BigDecimal("40.00"));
+                        float y2a = topDownToPdfY(pageHeightPt, new BigDecimal("4.00"));
+                        cs.moveTo(x1, y1a);
+                        cs.lineTo(x2a, y2a);
+                        cs.stroke();
+
+                        float y1b = topDownToPdfY(pageHeightPt, new BigDecimal("29.00"));
+                        float x2b = mmToPt(new BigDecimal("47.00"));
+                        float y2b = topDownToPdfY(pageHeightPt, new BigDecimal("7.50"));
+                        cs.moveTo(x1, y1b);
+                        cs.lineTo(x2b, y2b);
+                        cs.stroke();
+
+                        drawText(
+                            cs,
+                            manrope,
+                            Math.max(7, fontSize - 2),
+                            Math.round(mmToPt(new BigDecimal("8.00"))),
+                            Math.round(topDownToPdfY(pageHeightPt, new BigDecimal("15.50"))),
+                            sanitizeProse(geom.crossText()),
+                            true
+                        );
+                    }
+
+                    // 2. Date digits spaced across CTS-2010 DDMMYYYY boxes (JetBrains Mono dotted zero)
+                    if (!batch.omitDate() && item.chequeDate() != null) {
+                        String digits = CHEQUE_DATE_DIGITS_FMT.format(item.chequeDate());
+                        int dateY = Math.round(topDownToPdfY(pageHeightPt, geom.dateYMm()));
+                        for (int i = 0; i < digits.length(); i++) {
+                            BigDecimal xMm = geom.dateXMm()
+                                .add(geom.dateBoxSpacingMm().multiply(BigDecimal.valueOf(i)));
+                            drawText(
+                                cs,
+                                mono,
+                                fontSize,
+                                Math.round(mmToPt(xMm)),
+                                dateY,
+                                sanitizeMonoCode(String.valueOf(digits.charAt(i))),
+                                false
+                            );
+                        }
+                    }
+
+                    // 3. Payee name
+                    String payeeText = "*** " + sanitizeProse(item.payeeName()) + " ***";
+                    drawText(
+                        cs,
+                        manrope,
+                        fontSize,
+                        Math.round(mmToPt(geom.payeeXMm())),
+                        Math.round(topDownToPdfY(pageHeightPt, geom.payeeYMm())),
+                        truncate(payeeText, 64),
+                        true
+                    );
+
+                    // 4. Amount in Indian words wrapped cleanly across line 1 and line 2
+                    String words = sanitizeProse(
+                        item.amountInWords() != null && !item.amountInWords().isBlank()
+                            ? item.amountInWords()
+                            : IndianAmountInWords.toIndianRupees(item.amount())
+                    );
+                    String[] wordLines = wrapChequeWords(words, 52);
+                    int wordsX = Math.round(mmToPt(geom.amountWordsXMm()));
+                    drawText(
+                        cs,
+                        manrope,
+                        fontSize,
+                        wordsX,
+                        Math.round(topDownToPdfY(pageHeightPt, geom.amountWordsYMm())),
+                        wordLines[0],
+                        false
+                    );
+                    if (!wordLines[1].isEmpty()) {
+                        drawText(
+                            cs,
+                            manrope,
+                            fontSize,
+                            wordsX,
+                            Math.round(topDownToPdfY(pageHeightPt, geom.amountWordsLine2YMm())),
+                            wordLines[1],
+                            false
+                        );
+                    }
+
+                    // 5. Amount in figures (Manrope tabular-nums with ₹ U+20B9)
+                    String figuresText = "\u20B9 " + formatSignedDisplay(item.amount()) + "/-";
+                    drawText(
+                        cs,
+                        manrope,
+                        fontSize + 1,
+                        Math.round(mmToPt(geom.amountFiguresXMm())),
+                        Math.round(topDownToPdfY(pageHeightPt, geom.amountFiguresYMm())),
+                        sanitizeProse(figuresText),
+                        true
+                    );
+
+                    // 6. Company Name & Authorised Signatory block
+                    if (geom.printCompanyName()) {
+                        BigDecimal sigXMm = geom.widthMm().subtract(new BigDecimal("72.00")).max(new BigDecimal("10.00"));
+                        BigDecimal companyYMm = geom.heightMm().subtract(new BigDecimal("22.00")).max(new BigDecimal("54.00"));
+                        BigDecimal sigYMm = geom.heightMm().subtract(new BigDecimal("8.00")).max(new BigDecimal("66.00"));
+                        drawText(
+                            cs,
+                            manrope,
+                            Math.max(7, fontSize - 2),
+                            Math.round(mmToPt(sigXMm)),
+                            Math.round(topDownToPdfY(pageHeightPt, companyYMm)),
+                            sanitizeProse("For " + truncate(batch.companyName(), 36)),
+                            true
+                        );
+                        drawText(
+                            cs,
+                            manrope,
+                            Math.max(7, fontSize - 2),
+                            Math.round(mmToPt(sigXMm)),
+                            Math.round(topDownToPdfY(pageHeightPt, sigYMm)),
+                            sanitizeProse(truncate(geom.signatoryLabel(), 40)),
+                            false
+                        );
+                    }
+
+                    // 7. Subtle JetBrains Mono audit reference footer (zero ₹ glyph)
+                    String refLine = "CHQ:" + (item.chequeNumber() != null ? item.chequeNumber() : "-")
+                        + " | VCH:" + (item.voucherNumber() != null ? item.voucherNumber() : "-")
+                        + " | TPL:" + geom.templateCode();
+                    drawText(
+                        cs,
+                        mono,
+                        6,
+                        Math.round(mmToPt(new BigDecimal("10.00"))),
+                        Math.round(topDownToPdfY(pageHeightPt, geom.heightMm().subtract(new BigDecimal("4.00")))),
+                        sanitizeMonoCode(refLine),
+                        false
+                    );
+                }
+            }
+
+            doc.save(out);
+            return out.toByteArray();
+        } catch (IOException ex) {
+            throw new MoneyCraftException(
+                HttpStatus.INTERNAL_SERVER_ERROR,
+                "MC-PDF-CHEQUE-RENDER-ERROR",
+                "Cheque PDF Generation Failed",
+                "Failed to render CTS-2010 Cheque PDF: " + ex.getMessage()
+            );
+        }
+    }
+
+    private static float mmToPt(BigDecimal mm) {
+        return mm.multiply(MM_TO_PT).setScale(2, RoundingMode.HALF_UP).floatValue();
+    }
+
+    private static float topDownToPdfY(float pageHeightPt, BigDecimal yFromTopMm) {
+        BigDecimal yPt = BigDecimal.valueOf(pageHeightPt)
+            .subtract(yFromTopMm.multiply(MM_TO_PT))
+            .max(new BigDecimal("4.00"));
+        return yPt.setScale(2, RoundingMode.HALF_UP).floatValue();
+    }
+
+    private static String[] wrapChequeWords(String words, int maxLine1Chars) {
+        if (words == null || words.length() <= maxLine1Chars) {
+            return new String[]{words == null ? "" : words, ""};
+        }
+        int splitIdx = words.lastIndexOf(' ', maxLine1Chars);
+        if (splitIdx <= 10) {
+            splitIdx = maxLine1Chars;
+        }
+        String line1 = words.substring(0, splitIdx).trim();
+        String line2 = words.substring(splitIdx).trim();
+        return new String[]{line1, truncate(line2, 64)};
     }
 
     /**

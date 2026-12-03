@@ -34,6 +34,8 @@ public final class DesktopSessionCoordinator implements AutoCloseable {
 
     private volatile String authenticatedPrincipalId;
     private volatile String authenticatedDisplayName;
+    private volatile boolean superAdmin;
+    private volatile Consumer<Boolean> superAdminListener;
     private volatile CompanyDto activeCompany;
     private volatile String activeCompanyEtag;
     private volatile UUID activeVoucherId;
@@ -82,6 +84,29 @@ public final class DesktopSessionCoordinator implements AutoCloseable {
 
     public Optional<String> authenticatedDisplayName() {
         return Optional.ofNullable(authenticatedDisplayName);
+    }
+
+    public boolean isSuperAdmin() {
+        return superAdmin;
+    }
+
+    public boolean superAdmin() {
+        return superAdmin;
+    }
+
+    public void setSuperAdmin(boolean superAdmin) {
+        this.superAdmin = superAdmin;
+        Consumer<Boolean> listener = this.superAdminListener;
+        if (listener != null) {
+            listener.accept(superAdmin);
+        }
+    }
+
+    public void setSuperAdminListener(Consumer<Boolean> listener) {
+        this.superAdminListener = listener;
+        if (listener != null) {
+            listener.accept(this.superAdmin);
+        }
     }
 
     public Optional<CompanyDto> activeCompany() {
@@ -214,6 +239,11 @@ public final class DesktopSessionCoordinator implements AutoCloseable {
                     if (nameNode != null && !nameNode.isNull()) {
                         this.authenticatedDisplayName = nameNode.asString(null);
                     }
+                    JsonNode superAdminNode = meNode.get("superAdmin");
+                    boolean resolvedSuperAdmin = superAdminNode != null
+                        && !superAdminNode.isNull()
+                        && superAdminNode.asBoolean(false);
+                    setSuperAdmin(resolvedSuperAdmin);
                 }
                 return meNode;
             })
@@ -248,6 +278,7 @@ public final class DesktopSessionCoordinator implements AutoCloseable {
         commandRegistry.clearPreferencesOnLogout();
         this.authenticatedPrincipalId = null;
         this.authenticatedDisplayName = null;
+        setSuperAdmin(false);
         this.activeCompany = null;
         this.activeCompanyEtag = null;
         this.activeVoucherId = null;

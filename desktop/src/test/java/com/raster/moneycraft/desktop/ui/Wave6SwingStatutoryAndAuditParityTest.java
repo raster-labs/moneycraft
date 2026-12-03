@@ -853,7 +853,19 @@ class Wave6SwingStatutoryAndAuditParityTest {
 
             assertTrue(tree.stepBackOnEscape());
             assertTrue(tree.activateByMnemonic('V').drilledIntoSubmenu());
-            Set<String> auditRoutes = Set.copyOf(tree.currentItems().stream().map(GatewayCascadeTree.MenuNode::targetActionId).toList());
+            Set<String> nonSuperAdminAuditRoutes = Set.copyOf(
+                tree.currentItems().stream().map(GatewayCascadeTree.MenuNode::targetActionId).toList()
+            );
+            assertTrue(nonSuperAdminAuditRoutes.containsAll(List.of(
+                "AUDIT:EDIT_LOG", "AUDIT:HASH_CHAIN", "AUDIT:QUARANTINE", "AUDIT:OPENING_DIFF"
+            )));
+            assertFalse(nonSuperAdminAuditRoutes.contains("AUDIT:GOV_INTEGRATIONS"),
+                "W7-SWG-009: Non-SUPER_ADMIN must not see Government & Banking Vault under D -> V");
+
+            SwingUtilities.invokeAndWait(() -> h.coordinator.setSuperAdmin(true));
+            Set<String> auditRoutes = Set.copyOf(
+                tree.currentItems().stream().map(GatewayCascadeTree.MenuNode::targetActionId).toList()
+            );
             assertTrue(auditRoutes.containsAll(List.of(
                 "AUDIT:EDIT_LOG", "AUDIT:HASH_CHAIN", "AUDIT:QUARANTINE", "AUDIT:OPENING_DIFF", "AUDIT:GOV_INTEGRATIONS"
             )));

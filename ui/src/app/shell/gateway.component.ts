@@ -483,13 +483,48 @@ export const GATEWAY_MENU_ITEMS: readonly GatewayMenuItem[] = [
     panelId: 'banking',
     directRoute: '/app/banking/brs',
     children: [
-      { key: 'B', label: 'Bank Reconciliation (Auto/Manual BRS)', route: '/app/banking/brs' },
-      { key: 'C', label: 'Cheque Printing & Cheque Books', route: '/app/banking/cheque-books' },
-      { key: 'R', label: 'Cheque Register', route: '/app/banking/cheque-books?view=register' },
-      { key: 'P', label: 'Post-Dated Summary', route: '/app/reports/exceptions?type=POST_DATED_VOUCHERS' },
-      { key: 'D', label: 'Deposit Slips', route: '/app/banking/cheque-books?view=deposit-slips' },
-      { key: 'A', label: 'Payment Advice', route: '/app/banking/cheque-books?view=payment-advice' },
-      { key: 'O', label: 'Bank Statement / OCR Staging Queue', route: '/app/banking/ocr-queue' },
+      { key: 'B', label: 'Bank Reconciliation (Auto / Manual BRS)', route: '/app/banking/brs' },
+      {
+        key: 'C',
+        label: 'Cheque Register & Printing',
+        children: [
+          {
+            key: 'R',
+            label: 'Cheque Register (7 Status Buckets)',
+            route: '/app/banking/cheque-books?view=register',
+          },
+          {
+            key: 'P',
+            label: 'Cheque Printing (Dimensions & A/c Payee PDF)',
+            route: '/app/banking/cheque-printing',
+          },
+          {
+            key: 'B',
+            label: 'Cheque Books & Ranges',
+            route: '/app/banking/cheque-books',
+          },
+        ],
+      },
+      {
+        key: 'R',
+        label: 'Cheque Register (7 Status Buckets)',
+        route: '/app/banking/cheque-books?view=register',
+      },
+      {
+        key: 'D',
+        label: 'Deposit Slips (Cash & Cheque)',
+        route: '/app/banking/deposit-slips',
+      },
+      {
+        key: 'P',
+        label: 'Post-Dated Summary (Projected Bank Balance)',
+        route: '/app/banking/post-dated-summary',
+      },
+      {
+        key: 'O',
+        label: 'OCR Document Staging Queue',
+        route: '/app/banking/ocr-queue',
+      },
       { key: 'Y', label: 'Payroll & Employees', route: '/app/banking/payroll' },
     ],
   },

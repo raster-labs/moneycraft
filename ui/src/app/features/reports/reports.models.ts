@@ -42,7 +42,16 @@ export type PrintableReportType =
   | 'eway-bill-register'
   | 'tds-26q'
   | 'tcs-27eq'
-  | 'edit-log';
+  | 'edit-log'
+  | 'brs'
+  | 'bank-reconciliation'
+  | 'cheque-register'
+  | 'cheque-print'
+  | 'deposit-slip'
+  | 'cash-deposit-slip'
+  | 'cheque-deposit-slip'
+  | 'post-dated-summary'
+  | 'ocr-staging';
 
 export type BalanceSheetFormat = 'HORIZONTAL' | 'VERTICAL';
 export type ScheduleIiiEntityFormat = 'DIVISION_I' | 'NCE';

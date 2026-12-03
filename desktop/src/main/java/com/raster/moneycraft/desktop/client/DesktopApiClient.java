@@ -4,6 +4,7 @@ import com.raster.moneycraft.desktop.auth.PlatformSecretStoreCredentialVault;
 import com.raster.moneycraft.desktop.client.dto.AccountBookReportDto;
 import com.raster.moneycraft.desktop.client.dto.ApproveVoucherCommand;
 import com.raster.moneycraft.desktop.client.dto.BalanceSheetReportDto;
+import com.raster.moneycraft.desktop.client.dto.BankingDtos;
 import com.raster.moneycraft.desktop.client.dto.CoaTreeDto;
 import com.raster.moneycraft.desktop.client.dto.CompanyDto;
 import com.raster.moneycraft.desktop.client.dto.CompanyF12ConfigDto;
@@ -11,6 +12,7 @@ import com.raster.moneycraft.desktop.client.dto.CreateCompanyCommand;
 import com.raster.moneycraft.desktop.client.dto.CreateLedgerCommand;
 import com.raster.moneycraft.desktop.client.dto.CursorPageDto;
 import com.raster.moneycraft.desktop.client.dto.FinancialReportDtos;
+import com.raster.moneycraft.desktop.client.dto.GovernmentVaultDtos;
 import com.raster.moneycraft.desktop.client.dto.GstComputePreviewDto;
 import com.raster.moneycraft.desktop.client.dto.LedgerDto;
 import com.raster.moneycraft.desktop.client.dto.MasterDtos;
@@ -5202,6 +5204,622 @@ public final class DesktopApiClient implements AutoCloseable {
         );
     }
 
+    // -------------------------------------------------------------------------
+    // Wave 7 Typed Banking, Auto-BRS, Cheques, Deposit Slips, PDC, OCR & Connected Banking
+    // -------------------------------------------------------------------------
+
+    public CompletableFuture<List<BankingDtos.BankLedgerBrsOverviewDto>> listAllBanksBrsSummary(
+        UUID companyId,
+        LocalDate asOfDate
+    ) {
+        Objects.requireNonNull(companyId, "companyId must not be null");
+        Map<String, String> params = new LinkedHashMap<>();
+        if (asOfDate != null) {
+            params.put("asOfDate", asOfDate.toString());
+        }
+        return sendGetJson(
+            buildPathWithQuery("/api/v1/companies/" + companyId + "/banking/brs/summary", params),
+            true,
+            new TypeReference<>() {
+            }
+        );
+    }
+
+    public CompletableFuture<BankingDtos.BrsSummaryDto> getBrsSummaryTyped(
+        UUID companyId,
+        UUID bankLedgerId,
+        LocalDate asOfDate,
+        LocalDate fromDate,
+        LocalDate toDate,
+        Boolean includeReconciled,
+        Boolean showRemarks,
+        Boolean showFavouringName
+    ) {
+        Objects.requireNonNull(companyId, "companyId must not be null");
+        Objects.requireNonNull(bankLedgerId, "bankLedgerId must not be null");
+        Map<String, String> params = new LinkedHashMap<>();
+        params.put("bankLedgerId", bankLedgerId.toString());
+        if (asOfDate != null) {
+            params.put("asOfDate", asOfDate.toString());
+        }
+        if (fromDate != null) {
+            params.put("fromDate", fromDate.toString());
+        }
+        if (toDate != null) {
+            params.put("toDate", toDate.toString());
+        }
+        if (includeReconciled != null) {
+            params.put("includeReconciled", includeReconciled.toString());
+        }
+        if (showRemarks != null) {
+            params.put("showRemarks", showRemarks.toString());
+        }
+        if (showFavouringName != null) {
+            params.put("showFavouringName", showFavouringName.toString());
+        }
+        return sendGetJson(
+            buildPathWithQuery("/api/v1/companies/" + companyId + "/banking/brs", params),
+            true,
+            new TypeReference<>() {
+            }
+        );
+    }
+
+    public CompletableFuture<VersionedResponse<BankingDtos.BankStatementImportResponse>> importBankStatementTyped(
+        UUID companyId,
+        BankingDtos.ImportBankStatementRequest request,
+        UUID intentionId
+    ) {
+        Objects.requireNonNull(companyId, "companyId must not be null");
+        Objects.requireNonNull(request, "request must not be null");
+        UUID resolved = intentionId == null ? UUID.randomUUID() : intentionId;
+        String key = canonicalizer.deriveIdempotencyKey("banking.statement.import", resolved, request);
+        return sendMutationJson(
+            resolved, "banking.statement.import", "POST",
+            "/api/v1/companies/" + companyId + "/banking/statements/import",
+            request, key, null, BankingDtos.BankStatementImportResponse.class
+        );
+    }
+
+    public CompletableFuture<VersionedResponse<BankingDtos.AutoMatchBrsResponse>> autoMatchBrsTyped(
+        UUID companyId,
+        BankingDtos.AutoMatchBrsRequest request,
+        UUID intentionId
+    ) {
+        Objects.requireNonNull(companyId, "companyId must not be null");
+        Objects.requireNonNull(request, "request must not be null");
+        UUID resolved = intentionId == null ? UUID.randomUUID() : intentionId;
+        String key = canonicalizer.deriveIdempotencyKey("banking.brs.autoMatch", resolved, request);
+        return sendMutationJson(
+            resolved, "banking.brs.autoMatch", "POST",
+            "/api/v1/companies/" + companyId + "/banking/brs/auto-match",
+            request, key, null, BankingDtos.AutoMatchBrsResponse.class
+        );
+    }
+
+    public CompletableFuture<VersionedResponse<BankingDtos.BrsSummaryDto>> manualReconcileBrsTyped(
+        UUID companyId,
+        BankingDtos.ManualReconcileBrsRequest request,
+        UUID intentionId
+    ) {
+        Objects.requireNonNull(companyId, "companyId must not be null");
+        Objects.requireNonNull(request, "request must not be null");
+        UUID resolved = intentionId == null ? UUID.randomUUID() : intentionId;
+        String key = canonicalizer.deriveIdempotencyKey("banking.brs.reconcile", resolved, request);
+        return sendMutationJson(
+            resolved, "banking.brs.reconcile", "PUT",
+            "/api/v1/companies/" + companyId + "/banking/brs/reconcile",
+            request, key, null, BankingDtos.BrsSummaryDto.class
+        );
+    }
+
+    public CompletableFuture<BankingDtos.BrsPotentialMatchesSummaryDto> getBrsPotentialMatches(
+        UUID companyId,
+        UUID bankLedgerId,
+        LocalDate asOfDate
+    ) {
+        Objects.requireNonNull(companyId, "companyId must not be null");
+        Objects.requireNonNull(bankLedgerId, "bankLedgerId must not be null");
+        Map<String, String> params = new LinkedHashMap<>();
+        params.put("bankLedgerId", bankLedgerId.toString());
+        if (asOfDate != null) {
+            params.put("asOfDate", asOfDate.toString());
+        }
+        return sendGetJson(
+            buildPathWithQuery("/api/v1/companies/" + companyId + "/banking/brs/potential-matches", params),
+            true,
+            new TypeReference<>() {
+            }
+        );
+    }
+
+    public CompletableFuture<VersionedResponse<BankingDtos.BrsSummaryDto>> acceptBrsMatch(
+        UUID companyId,
+        UUID matchId,
+        UUID intentionId
+    ) {
+        Objects.requireNonNull(companyId, "companyId must not be null");
+        Objects.requireNonNull(matchId, "matchId must not be null");
+        UUID resolved = intentionId == null ? UUID.randomUUID() : intentionId;
+        Map<String, Object> body = Map.of();
+        String key = canonicalizer.deriveIdempotencyKey("banking.brs.acceptMatch", resolved, body);
+        return sendMutationJson(
+            resolved, "banking.brs.acceptMatch", "POST",
+            "/api/v1/companies/" + companyId + "/banking/brs/matches/" + matchId + "/accept",
+            body, key, null, BankingDtos.BrsSummaryDto.class
+        );
+    }
+
+    public CompletableFuture<VersionedResponse<BankingDtos.BrsSummaryDto>> rejectBrsMatch(
+        UUID companyId,
+        UUID matchId,
+        String reason,
+        UUID intentionId
+    ) {
+        Objects.requireNonNull(companyId, "companyId must not be null");
+        Objects.requireNonNull(matchId, "matchId must not be null");
+        UUID resolved = intentionId == null ? UUID.randomUUID() : intentionId;
+        BankingDtos.RejectBrsMatchRequest body = new BankingDtos.RejectBrsMatchRequest(reason);
+        String key = canonicalizer.deriveIdempotencyKey("banking.brs.rejectMatch", resolved, body);
+        return sendMutationJson(
+            resolved, "banking.brs.rejectMatch", "POST",
+            "/api/v1/companies/" + companyId + "/banking/brs/matches/" + matchId + "/reject",
+            body, key, null, BankingDtos.BrsSummaryDto.class
+        );
+    }
+
+    public CompletableFuture<VersionedResponse<BankingDtos.BrsSummaryDto>> unmatchBrsMatch(
+        UUID companyId,
+        UUID matchId,
+        UUID intentionId
+    ) {
+        Objects.requireNonNull(companyId, "companyId must not be null");
+        Objects.requireNonNull(matchId, "matchId must not be null");
+        UUID resolved = intentionId == null ? UUID.randomUUID() : intentionId;
+        String key = canonicalizer.deriveIdempotencyKey("banking.brs.unmatch", resolved, Map.of("matchId", matchId.toString()));
+        return sendDeleteJson(
+            "/api/v1/companies/" + companyId + "/banking/brs/matches/" + matchId,
+            key,
+            BankingDtos.BrsSummaryDto.class
+        );
+    }
+
+    public CompletableFuture<VersionedResponse<BankingDtos.CreateVoucherFromBankLinesResponse>> createVoucherFromBankLines(
+        UUID companyId,
+        BankingDtos.CreateVoucherFromBankLinesRequest request,
+        UUID intentionId
+    ) {
+        Objects.requireNonNull(companyId, "companyId must not be null");
+        Objects.requireNonNull(request, "request must not be null");
+        UUID resolved = intentionId == null ? UUID.randomUUID() : intentionId;
+        String key = canonicalizer.deriveIdempotencyKey("banking.brs.createVoucher", resolved, request);
+        return sendMutationJson(
+            resolved, "banking.brs.createVoucher", "POST",
+            "/api/v1/companies/" + companyId + "/banking/brs/create-voucher",
+            request, key, null, BankingDtos.CreateVoucherFromBankLinesResponse.class
+        );
+    }
+
+    public CompletableFuture<List<BankingDtos.ChequeBookDto>> listChequeBooksTyped(UUID companyId) {
+        Objects.requireNonNull(companyId, "companyId must not be null");
+        return sendGetJson(
+            "/api/v1/companies/" + companyId + "/banking/cheque-books",
+            true,
+            new TypeReference<>() {
+            }
+        );
+    }
+
+    public CompletableFuture<VersionedResponse<BankingDtos.ChequeBookDto>> createChequeBookTyped(
+        UUID companyId,
+        BankingDtos.CreateChequeBookRequest request,
+        UUID intentionId
+    ) {
+        Objects.requireNonNull(companyId, "companyId must not be null");
+        Objects.requireNonNull(request, "request must not be null");
+        UUID resolved = intentionId == null ? UUID.randomUUID() : intentionId;
+        String key = canonicalizer.deriveIdempotencyKey("banking.chequeBook.create", resolved, request);
+        return sendMutationJson(
+            resolved, "banking.chequeBook.create", "POST",
+            "/api/v1/companies/" + companyId + "/banking/cheque-books",
+            request, key, null, BankingDtos.ChequeBookDto.class
+        );
+    }
+
+    public CompletableFuture<BankingDtos.ChequeRegisterResponseDto> getChequeRegister(
+        UUID companyId,
+        UUID bankLedgerId,
+        UUID chequeBookId,
+        String statusBucket,
+        String search,
+        String fromNumber,
+        String toNumber,
+        String minAmount,
+        String maxAmount,
+        LocalDate fromDate,
+        LocalDate toDate
+    ) {
+        Objects.requireNonNull(companyId, "companyId must not be null");
+        Map<String, String> params = new LinkedHashMap<>();
+        if (bankLedgerId != null) {
+            params.put("bankLedgerId", bankLedgerId.toString());
+        }
+        if (chequeBookId != null) {
+            params.put("chequeBookId", chequeBookId.toString());
+        }
+        if (statusBucket != null && !statusBucket.isBlank() && !"ALL".equalsIgnoreCase(statusBucket)) {
+            params.put("statusBucket", statusBucket.trim());
+        }
+        if (search != null && !search.isBlank()) {
+            params.put("search", search.trim());
+        }
+        if (fromNumber != null && !fromNumber.isBlank()) {
+            params.put("fromNumber", fromNumber.trim());
+        }
+        if (toNumber != null && !toNumber.isBlank()) {
+            params.put("toNumber", toNumber.trim());
+        }
+        if (minAmount != null && !minAmount.isBlank()) {
+            params.put("minAmount", minAmount.trim());
+        }
+        if (maxAmount != null && !maxAmount.isBlank()) {
+            params.put("maxAmount", maxAmount.trim());
+        }
+        if (fromDate != null) {
+            params.put("fromDate", fromDate.toString());
+        }
+        if (toDate != null) {
+            params.put("toDate", toDate.toString());
+        }
+        return sendGetJson(
+            buildPathWithQuery("/api/v1/companies/" + companyId + "/banking/cheques/register", params),
+            true,
+            new TypeReference<>() {
+            }
+        );
+    }
+
+    public CompletableFuture<VersionedResponse<BankingDtos.ChequeLeafDto>> updateChequeLeafStatus(
+        UUID companyId,
+        UUID leafId,
+        BankingDtos.UpdateChequeLeafStatusRequest request,
+        UUID intentionId
+    ) {
+        Objects.requireNonNull(companyId, "companyId must not be null");
+        Objects.requireNonNull(leafId, "leafId must not be null");
+        Objects.requireNonNull(request, "request must not be null");
+        UUID resolved = intentionId == null ? UUID.randomUUID() : intentionId;
+        String key = canonicalizer.deriveIdempotencyKey("banking.cheque.updateStatus", resolved, request);
+        return sendMutationJson(
+            resolved, "banking.cheque.updateStatus", "PUT",
+            "/api/v1/companies/" + companyId + "/banking/cheques/leaves/" + leafId + "/status",
+            request, key, null, BankingDtos.ChequeLeafDto.class
+        );
+    }
+
+    public CompletableFuture<List<BankingDtos.ChequePrintConfigDto>> listChequePrintPresets(UUID companyId) {
+        Objects.requireNonNull(companyId, "companyId must not be null");
+        return sendGetJson(
+            "/api/v1/companies/" + companyId + "/banking/cheques/print-config/presets",
+            true,
+            new TypeReference<>() {
+            }
+        );
+    }
+
+    public CompletableFuture<BankingDtos.ChequePrintConfigDto> getChequePrintConfig(
+        UUID companyId,
+        UUID bankLedgerId
+    ) {
+        Objects.requireNonNull(companyId, "companyId must not be null");
+        Objects.requireNonNull(bankLedgerId, "bankLedgerId must not be null");
+        return sendGetJson(
+            "/api/v1/companies/" + companyId + "/banking/cheques/print-config/" + bankLedgerId,
+            true,
+            new TypeReference<>() {
+            }
+        );
+    }
+
+    public CompletableFuture<VersionedResponse<BankingDtos.ChequePrintConfigDto>> upsertChequePrintConfig(
+        UUID companyId,
+        UUID bankLedgerId,
+        BankingDtos.UpsertChequePrintConfigRequest request,
+        UUID intentionId
+    ) {
+        Objects.requireNonNull(companyId, "companyId must not be null");
+        Objects.requireNonNull(bankLedgerId, "bankLedgerId must not be null");
+        Objects.requireNonNull(request, "request must not be null");
+        UUID resolved = intentionId == null ? UUID.randomUUID() : intentionId;
+        String key = canonicalizer.deriveIdempotencyKey("banking.cheque.printConfig", resolved, request);
+        return sendMutationJson(
+            resolved, "banking.cheque.printConfig", "PUT",
+            "/api/v1/companies/" + companyId + "/banking/cheques/print-config/" + bankLedgerId,
+            request, key, null, BankingDtos.ChequePrintConfigDto.class
+        );
+    }
+
+    public CompletableFuture<List<BankingDtos.ChequePendingPrintDto>> listPendingPrintCheques(
+        UUID companyId,
+        UUID bankLedgerId,
+        String printStatus,
+        LocalDate fromDate,
+        LocalDate toDate
+    ) {
+        Objects.requireNonNull(companyId, "companyId must not be null");
+        Map<String, String> params = new LinkedHashMap<>();
+        if (bankLedgerId != null) {
+            params.put("bankLedgerId", bankLedgerId.toString());
+        }
+        if (printStatus != null && !printStatus.isBlank()) {
+            params.put("printStatus", printStatus.trim());
+        }
+        if (fromDate != null) {
+            params.put("fromDate", fromDate.toString());
+        }
+        if (toDate != null) {
+            params.put("toDate", toDate.toString());
+        }
+        return sendGetJson(
+            buildPathWithQuery("/api/v1/companies/" + companyId + "/banking/cheques/pending-print", params),
+            true,
+            new TypeReference<>() {
+            }
+        );
+    }
+
+    public CompletableFuture<byte[]> streamChequePrintPdf(
+        UUID companyId,
+        BankingDtos.ChequePrintPdfRequest request,
+        UUID intentionId
+    ) {
+        Objects.requireNonNull(companyId, "companyId must not be null");
+        UUID resolved = intentionId == null ? UUID.randomUUID() : intentionId;
+        Object payload = request == null ? Map.of() : request;
+        String key = canonicalizer.deriveIdempotencyKey("banking.cheque.printPdf", resolved, payload);
+        return streamPdfPost("/api/v1/companies/" + companyId + "/banking/cheques/print-pdf", payload, key);
+    }
+
+    public CompletableFuture<BankingDtos.DepositSlipListResponseDto> listDepositSlips(
+        UUID companyId,
+        String type,
+        UUID bankLedgerId,
+        LocalDate fromDate,
+        LocalDate toDate
+    ) {
+        Objects.requireNonNull(companyId, "companyId must not be null");
+        Map<String, String> params = new LinkedHashMap<>();
+        if (type != null && !type.isBlank()) {
+            params.put("type", type.trim());
+        }
+        if (bankLedgerId != null) {
+            params.put("bankLedgerId", bankLedgerId.toString());
+        }
+        if (fromDate != null) {
+            params.put("fromDate", fromDate.toString());
+        }
+        if (toDate != null) {
+            params.put("toDate", toDate.toString());
+        }
+        return sendGetJson(
+            buildPathWithQuery("/api/v1/companies/" + companyId + "/banking/deposit-slips", params),
+            true,
+            new TypeReference<>() {
+            }
+        );
+    }
+
+    public CompletableFuture<BankingDtos.CashDepositSlipDto> getCashDepositSlip(UUID companyId, UUID journalId) {
+        Objects.requireNonNull(companyId, "companyId must not be null");
+        Objects.requireNonNull(journalId, "journalId must not be null");
+        return sendGetJson(
+            "/api/v1/companies/" + companyId + "/banking/deposit-slips/cash/" + journalId + "/denominations",
+            true,
+            new TypeReference<>() {
+            }
+        );
+    }
+
+    public CompletableFuture<VersionedResponse<BankingDtos.CashDepositSlipDto>> upsertCashDepositSlip(
+        UUID companyId,
+        UUID journalId,
+        BankingDtos.UpsertCashDepositSlipRequest request,
+        UUID intentionId
+    ) {
+        Objects.requireNonNull(companyId, "companyId must not be null");
+        Objects.requireNonNull(journalId, "journalId must not be null");
+        Objects.requireNonNull(request, "request must not be null");
+        UUID resolved = intentionId == null ? UUID.randomUUID() : intentionId;
+        String key = canonicalizer.deriveIdempotencyKey("banking.depositSlip.saveDenom", resolved, request);
+        return sendMutationJson(
+            resolved, "banking.depositSlip.saveDenom", "PUT",
+            "/api/v1/companies/" + companyId + "/banking/deposit-slips/cash/" + journalId + "/denominations",
+            request, key, null, BankingDtos.CashDepositSlipDto.class
+        );
+    }
+
+    public CompletableFuture<BankingDtos.PostDatedSummaryDto> getPostDatedSummary(
+        UUID companyId,
+        UUID ledgerId,
+        LocalDate fromDate,
+        LocalDate toDate,
+        LocalDate asOfDate,
+        String status
+    ) {
+        Objects.requireNonNull(companyId, "companyId must not be null");
+        Map<String, String> params = new LinkedHashMap<>();
+        if (ledgerId != null) {
+            params.put("ledgerId", ledgerId.toString());
+        }
+        if (fromDate != null) {
+            params.put("fromDate", fromDate.toString());
+        }
+        if (toDate != null) {
+            params.put("toDate", toDate.toString());
+        }
+        if (asOfDate != null) {
+            params.put("asOfDate", asOfDate.toString());
+        }
+        if (status != null && !status.isBlank() && !"ALL".equalsIgnoreCase(status)) {
+            params.put("status", status.trim());
+        }
+        return sendGetJson(
+            buildPathWithQuery("/api/v1/companies/" + companyId + "/banking/post-dated-summary", params),
+            true,
+            new TypeReference<>() {
+            }
+        );
+    }
+
+    public CompletableFuture<VersionedResponse<BankingDtos.RegularizePdcResponse>> regularizePostDatedVoucher(
+        UUID companyId,
+        UUID voucherId,
+        BankingDtos.RegularizePdcRequest request,
+        UUID intentionId
+    ) {
+        Objects.requireNonNull(companyId, "companyId must not be null");
+        Objects.requireNonNull(voucherId, "voucherId must not be null");
+        UUID resolved = intentionId == null ? UUID.randomUUID() : intentionId;
+        BankingDtos.RegularizePdcRequest body = request == null
+            ? new BankingDtos.RegularizePdcRequest(null, null) : request;
+        String key = canonicalizer.deriveIdempotencyKey("banking.pdc.regularize", resolved, body);
+        return sendMutationJson(
+            resolved, "banking.pdc.regularize", "POST",
+            "/api/v1/companies/" + companyId + "/banking/post-dated/" + voucherId + "/regularize",
+            body, key, null, BankingDtos.RegularizePdcResponse.class
+        );
+    }
+
+    public CompletableFuture<List<BankingDtos.OcrStagedDocumentDto>> listOcrDocumentsTyped(UUID companyId) {
+        Objects.requireNonNull(companyId, "companyId must not be null");
+        return sendGetJson(
+            "/api/v1/companies/" + companyId + "/banking/ocr-staging/documents",
+            true,
+            new TypeReference<>() {
+            }
+        );
+    }
+
+    public CompletableFuture<VersionedResponse<BankingDtos.OcrStagedDocumentDto>> stageOcrDocument(
+        UUID companyId,
+        BankingDtos.CreateOcrStagedDocRequest request,
+        UUID intentionId
+    ) {
+        Objects.requireNonNull(companyId, "companyId must not be null");
+        Objects.requireNonNull(request, "request must not be null");
+        UUID resolved = intentionId == null ? UUID.randomUUID() : intentionId;
+        String key = canonicalizer.deriveIdempotencyKey("banking.ocr.stage", resolved, request);
+        return sendMutationJson(
+            resolved, "banking.ocr.stage", "POST",
+            "/api/v1/companies/" + companyId + "/banking/ocr-staging/documents",
+            request, key, null, BankingDtos.OcrStagedDocumentDto.class
+        );
+    }
+
+    public CompletableFuture<VersionedResponse<BankingDtos.OcrStagedDocumentDto>> updateOcrDocument(
+        UUID companyId,
+        UUID docId,
+        BankingDtos.UpdateOcrStagedDocRequest request,
+        UUID intentionId
+    ) {
+        Objects.requireNonNull(companyId, "companyId must not be null");
+        Objects.requireNonNull(docId, "docId must not be null");
+        Objects.requireNonNull(request, "request must not be null");
+        UUID resolved = intentionId == null ? UUID.randomUUID() : intentionId;
+        String key = canonicalizer.deriveIdempotencyKey("banking.ocr.update", resolved, request);
+        return sendMutationJson(
+            resolved, "banking.ocr.update", "PUT",
+            "/api/v1/companies/" + companyId + "/banking/ocr-staging/documents/" + docId,
+            request, key, null, BankingDtos.OcrStagedDocumentDto.class
+        );
+    }
+
+    public CompletableFuture<VersionedResponse<BankingDtos.OcrStagedDocumentDto>> rejectOcrDocument(
+        UUID companyId,
+        UUID docId,
+        BankingDtos.RejectOcrDocumentRequest request,
+        UUID intentionId
+    ) {
+        Objects.requireNonNull(companyId, "companyId must not be null");
+        Objects.requireNonNull(docId, "docId must not be null");
+        Objects.requireNonNull(request, "request must not be null");
+        UUID resolved = intentionId == null ? UUID.randomUUID() : intentionId;
+        String key = canonicalizer.deriveIdempotencyKey("banking.ocr.reject", resolved, request);
+        return sendMutationJson(
+            resolved, "banking.ocr.reject", "POST",
+            "/api/v1/companies/" + companyId + "/banking/ocr-staging/documents/" + docId + "/reject",
+            request, key, null, BankingDtos.OcrStagedDocumentDto.class
+        );
+    }
+
+    public CompletableFuture<VersionedResponse<BankingDtos.ApproveConvertOcrResponse>> approveConvertOcrDocument(
+        UUID companyId,
+        UUID docId,
+        BankingDtos.ApproveConvertOcrRequest request,
+        UUID intentionId
+    ) {
+        Objects.requireNonNull(companyId, "companyId must not be null");
+        Objects.requireNonNull(docId, "docId must not be null");
+        Objects.requireNonNull(request, "request must not be null");
+        UUID resolved = intentionId == null ? UUID.randomUUID() : intentionId;
+        String key = canonicalizer.deriveIdempotencyKey("banking.ocr.convert", resolved, request);
+        return sendMutationJson(
+            resolved, "banking.ocr.convert", "POST",
+            "/api/v1/companies/" + companyId + "/banking/ocr-staging/documents/" + docId + "/approve-convert",
+            request, key, null, BankingDtos.ApproveConvertOcrResponse.class
+        );
+    }
+
+    public CompletableFuture<VersionedResponse<BankingDtos.ConnectedBankStatementPullResponse>> pullConnectedBankStatement(
+        UUID companyId,
+        UUID profileId,
+        BankingDtos.ConnectedBankStatementPullRequest request,
+        UUID intentionId
+    ) {
+        Objects.requireNonNull(companyId, "companyId must not be null");
+        Objects.requireNonNull(profileId, "profileId must not be null");
+        UUID resolved = intentionId == null ? UUID.randomUUID() : intentionId;
+        Object body = request == null ? Map.of() : request;
+        String key = canonicalizer.deriveIdempotencyKey("banking.connected.pullStmt", resolved, body);
+        return sendMutationJson(
+            resolved, "banking.connected.pullStmt", "POST",
+            "/api/v1/companies/" + companyId + "/banking/connected/" + profileId + "/pull-statement",
+            body, key, null, BankingDtos.ConnectedBankStatementPullResponse.class
+        );
+    }
+
+    public CompletableFuture<VersionedResponse<BankingDtos.ConnectedBankStagingDto>> stageConnectedBankPayout(
+        UUID companyId,
+        UUID profileId,
+        BankingDtos.StageConnectedBankPayoutRequest request,
+        UUID intentionId
+    ) {
+        Objects.requireNonNull(companyId, "companyId must not be null");
+        Objects.requireNonNull(profileId, "profileId must not be null");
+        Objects.requireNonNull(request, "request must not be null");
+        UUID resolved = intentionId == null ? UUID.randomUUID() : intentionId;
+        String key = canonicalizer.deriveIdempotencyKey("banking.connected.stagePayout", resolved, request);
+        return sendMutationJson(
+            resolved, "banking.connected.stagePayout", "POST",
+            "/api/v1/companies/" + companyId + "/banking/connected/" + profileId + "/stage-payout",
+            request, key, null, BankingDtos.ConnectedBankStagingDto.class
+        );
+    }
+
+    public CompletableFuture<List<BankingDtos.ConnectedBankStagingDto>> listConnectedBankStaging(
+        UUID companyId,
+        UUID profileId
+    ) {
+        Objects.requireNonNull(companyId, "companyId must not be null");
+        Objects.requireNonNull(profileId, "profileId must not be null");
+        return sendGetJson(
+            "/api/v1/companies/" + companyId + "/banking/connected/" + profileId + "/staging",
+            true,
+            new TypeReference<>() {
+            }
+        );
+    }
+
     // =========================================================================
     // Domain 10: Import, Exchange, Legacy .1800 Migration & Extensions
     // =========================================================================
@@ -5555,6 +6173,274 @@ public final class DesktopApiClient implements AutoCloseable {
             new TypeReference<>() {
             }
         );
+    }
+
+    // -------------------------------------------------------------------------
+    // Wave 7 SUPER_ADMIN Connected Portals & Banking Vault + Step-Up Auth
+    // -------------------------------------------------------------------------
+
+    public CompletableFuture<VersionedResponse<GovernmentVaultDtos.PasswordStepUpResponse>> createPasswordStepUpIntent(
+        GovernmentVaultDtos.PasswordStepUpRequest request
+    ) {
+        Objects.requireNonNull(request, "request must not be null");
+        return CompletableFuture.supplyAsync(() -> {
+            recordOffEdtExecution();
+            URI uri = resolvePath("/api/v1/auth/step-up/password");
+            String wireJson = canonicalizer.writeWireJson(request);
+            HttpRequest httpRequest = baseRequest(uri, true)
+                .header("Content-Type", "application/json")
+                .POST(HttpRequest.BodyPublishers.ofString(wireJson, StandardCharsets.UTF_8))
+                .build();
+            return executeJsonVersioned(httpRequest, GovernmentVaultDtos.PasswordStepUpResponse.class);
+        }, ioExecutor);
+    }
+
+    public CompletableFuture<GovernmentVaultDtos.OutboundConnectorStatusResponse> getOutboundConnectorsStatus() {
+        return sendGetJson(
+            "/api/v1/admin/outbound-connectors/status",
+            true,
+            new TypeReference<>() {
+            }
+        );
+    }
+
+    public CompletableFuture<GovernmentVaultDtos.GovernmentInterfaceInventoryResponse> getGovernmentInterfaceInventoryTyped() {
+        return sendGetJson(
+            "/api/v1/admin/government-interface-inventory",
+            true,
+            new TypeReference<>() {
+            }
+        );
+    }
+
+    public CompletableFuture<List<GovernmentVaultDtos.GovernmentIntegrationProfileDto>> listGovernmentIntegrationProfilesTyped() {
+        return sendGetJson(
+            "/api/v1/admin/government-integration-profiles",
+            true,
+            new TypeReference<>() {
+            }
+        );
+    }
+
+    public CompletableFuture<VersionedResponse<GovernmentVaultDtos.GovernmentIntegrationProfileDto>> getGovernmentIntegrationProfile(
+        UUID profileId
+    ) {
+        Objects.requireNonNull(profileId, "profileId must not be null");
+        return sendGetVersioned(
+            "/api/v1/admin/government-integration-profiles/" + profileId,
+            GovernmentVaultDtos.GovernmentIntegrationProfileDto.class
+        );
+    }
+
+    public CompletableFuture<VersionedResponse<GovernmentVaultDtos.GovernmentIntegrationProfileDto>> createGovernmentIntegrationProfile(
+        Map<String, Object> body,
+        String stepUpProof,
+        UUID intentionId
+    ) {
+        Objects.requireNonNull(body, "body must not be null");
+        UUID resolved = intentionId == null ? UUID.randomUUID() : intentionId;
+        return sendVaultMutationJson(
+            "POST",
+            "/api/v1/admin/government-integration-profiles",
+            body,
+            resolved.toString(),
+            null,
+            stepUpProof,
+            GovernmentVaultDtos.GovernmentIntegrationProfileDto.class
+        );
+    }
+
+    public CompletableFuture<VersionedResponse<GovernmentVaultDtos.GovernmentIntegrationProfileDto>> updateGovernmentIntegrationProfile(
+        UUID profileId,
+        Map<String, Object> body,
+        String ifMatchEtag,
+        String stepUpProof,
+        UUID intentionId
+    ) {
+        Objects.requireNonNull(profileId, "profileId must not be null");
+        Objects.requireNonNull(body, "body must not be null");
+        UUID resolved = intentionId == null ? UUID.randomUUID() : intentionId;
+        return sendVaultMutationJson(
+            "PUT",
+            "/api/v1/admin/government-integration-profiles/" + profileId,
+            body,
+            resolved.toString(),
+            ifMatchEtag,
+            stepUpProof,
+            GovernmentVaultDtos.GovernmentIntegrationProfileDto.class
+        );
+    }
+
+    public CompletableFuture<List<GovernmentVaultDtos.CredentialVersionHistoryDto>> listGovernmentCredentialVersions(
+        UUID profileId
+    ) {
+        Objects.requireNonNull(profileId, "profileId must not be null");
+        return sendGetJson(
+            "/api/v1/admin/government-integration-profiles/" + profileId + "/credential-versions",
+            true,
+            new TypeReference<>() {
+            }
+        );
+    }
+
+    public CompletableFuture<VersionedResponse<GovernmentVaultDtos.StagedCredentialVersionResponse>> stageGovernmentCredentials(
+        UUID profileId,
+        Map<String, Object> body,
+        String ifMatchEtag,
+        String stepUpProof,
+        UUID intentionId
+    ) {
+        Objects.requireNonNull(profileId, "profileId must not be null");
+        Objects.requireNonNull(body, "body must not be null");
+        UUID resolved = intentionId == null ? UUID.randomUUID() : intentionId;
+        return sendVaultMutationJson(
+            "POST",
+            "/api/v1/admin/government-integration-profiles/" + profileId + "/credential-versions",
+            body,
+            resolved.toString(),
+            ifMatchEtag,
+            stepUpProof,
+            GovernmentVaultDtos.StagedCredentialVersionResponse.class
+        );
+    }
+
+    public CompletableFuture<VersionedResponse<GovernmentVaultDtos.ValidationOutcomeDto>> startGovernmentValidation(
+        UUID profileId,
+        Map<String, Object> body,
+        String ifMatchEtag,
+        String stepUpProof,
+        UUID intentionId
+    ) {
+        Objects.requireNonNull(profileId, "profileId must not be null");
+        UUID resolved = intentionId == null ? UUID.randomUUID() : intentionId;
+        return sendVaultMutationJson(
+            "POST",
+            "/api/v1/admin/government-integration-profiles/" + profileId + "/validations",
+            body == null ? Map.of() : body,
+            resolved.toString(),
+            ifMatchEtag,
+            stepUpProof,
+            GovernmentVaultDtos.ValidationOutcomeDto.class
+        );
+    }
+
+    public CompletableFuture<GovernmentVaultDtos.ValidationOutcomeDto> getGovernmentValidation(
+        UUID profileId,
+        UUID validationId
+    ) {
+        Objects.requireNonNull(profileId, "profileId must not be null");
+        Objects.requireNonNull(validationId, "validationId must not be null");
+        return sendGetJson(
+            "/api/v1/admin/government-integration-profiles/" + profileId + "/validations/" + validationId,
+            true,
+            new TypeReference<>() {
+            }
+        );
+    }
+
+    public CompletableFuture<VersionedResponse<GovernmentVaultDtos.GovernmentIntegrationProfileDto>> activateGovernmentProfile(
+        UUID profileId,
+        Map<String, Object> body,
+        String ifMatchEtag,
+        String stepUpProof,
+        UUID intentionId
+    ) {
+        Objects.requireNonNull(profileId, "profileId must not be null");
+        Objects.requireNonNull(body, "body must not be null");
+        UUID resolved = intentionId == null ? UUID.randomUUID() : intentionId;
+        return sendVaultMutationJson(
+            "POST",
+            "/api/v1/admin/government-integration-profiles/" + profileId + "/activate",
+            body,
+            resolved.toString(),
+            ifMatchEtag,
+            stepUpProof,
+            GovernmentVaultDtos.GovernmentIntegrationProfileDto.class
+        );
+    }
+
+    public CompletableFuture<VersionedResponse<GovernmentVaultDtos.GovernmentIntegrationProfileDto>> disableGovernmentProfile(
+        UUID profileId,
+        Map<String, Object> body,
+        String ifMatchEtag,
+        String stepUpProof,
+        UUID intentionId
+    ) {
+        Objects.requireNonNull(profileId, "profileId must not be null");
+        Objects.requireNonNull(body, "body must not be null");
+        UUID resolved = intentionId == null ? UUID.randomUUID() : intentionId;
+        return sendVaultMutationJson(
+            "POST",
+            "/api/v1/admin/government-integration-profiles/" + profileId + "/disable",
+            body,
+            resolved.toString(),
+            ifMatchEtag,
+            stepUpProof,
+            GovernmentVaultDtos.GovernmentIntegrationProfileDto.class
+        );
+    }
+
+    public CompletableFuture<List<GovernmentVaultDtos.ProfileAuditEntryDto>> getGovernmentProfileAudit(
+        UUID profileId,
+        int limit
+    ) {
+        Objects.requireNonNull(profileId, "profileId must not be null");
+        Map<String, String> params = new LinkedHashMap<>();
+        params.put("limit", Integer.toString(Math.max(1, limit)));
+        return sendGetJson(
+            buildPathWithQuery("/api/v1/admin/government-integration-profiles/" + profileId + "/audit", params),
+            true,
+            new TypeReference<>() {
+            }
+        );
+    }
+
+    private <T> CompletableFuture<VersionedResponse<T>> sendVaultMutationJson(
+        String method,
+        String path,
+        Object payload,
+        String uuidIdempotencyKey,
+        String ifMatchEtag,
+        String stepUpProof,
+        Class<T> responseType
+    ) {
+        return CompletableFuture.supplyAsync(() -> {
+            recordOffEdtExecution();
+            URI uri = resolvePath(path);
+            String wireJson = canonicalizer.writeWireJson(payload == null ? Map.of() : payload);
+            HttpRequest.Builder reqBuilder = baseRequest(uri, true)
+                .header("Content-Type", "application/json")
+                .header("Idempotency-Key", uuidIdempotencyKey);
+            if (ifMatchEtag != null && !ifMatchEtag.isBlank()) {
+                reqBuilder.header("If-Match", ifMatchEtag);
+            }
+            if (stepUpProof != null && !stepUpProof.isBlank()) {
+                reqBuilder.header("X-Step-Up-Proof", stepUpProof.trim());
+                reqBuilder.header("X-Step-Up-Intent", stepUpProof.trim());
+            }
+            HttpRequest request = reqBuilder.method(
+                method,
+                HttpRequest.BodyPublishers.ofString(wireJson, StandardCharsets.UTF_8)
+            ).build();
+            return executeJsonVersioned(request, responseType);
+        }, ioExecutor);
+    }
+
+    private <T> CompletableFuture<VersionedResponse<T>> sendDeleteJson(
+        String path,
+        String idempotencyKey,
+        Class<T> responseType
+    ) {
+        return CompletableFuture.supplyAsync(() -> {
+            recordOffEdtExecution();
+            URI uri = resolvePath(path);
+            HttpRequest.Builder reqBuilder = baseRequest(uri, true);
+            if (idempotencyKey != null && !idempotencyKey.isBlank()) {
+                reqBuilder.header("Idempotency-Key", idempotencyKey);
+            }
+            HttpRequest request = reqBuilder.DELETE().build();
+            return executeJsonVersioned(request, responseType);
+        }, ioExecutor);
     }
 
     @Override

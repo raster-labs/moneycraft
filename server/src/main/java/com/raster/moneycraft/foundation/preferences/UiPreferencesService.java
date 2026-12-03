@@ -148,7 +148,25 @@ public class UiPreferencesService {
         "statutory.tds26q",
         "statutory.tcs27eq",
         "statutory.editLogExplorer",
-        "statutory.auditChain"
+        "statutory.auditChain",
+        // Wave 7 Banking, Auto-BRS, Cheque/Post-Dated, OCR Staging & SUPER_ADMIN Vault (+17)
+        "banking.brs",
+        "banking.statementImport",
+        "banking.brsConfigure",
+        "banking.brsCreateVoucher",
+        "banking.chequeRegister",
+        "banking.chequeBookCreate",
+        "banking.chequeStatus",
+        "banking.chequePrintConfig",
+        "banking.depositSlip",
+        "banking.postDated",
+        "banking.pdcRegularize",
+        "banking.ocrStaging",
+        "banking.ocrReview",
+        "banking.ocrReject",
+        "government.vault",
+        "government.credentialStage",
+        "government.bankLedgerLink"
     );
 
     /**
@@ -379,7 +397,41 @@ public class UiPreferencesService {
         "audit.verifyChain",
         "audit.toggleAlteredOnly",
         "audit.quarantineEnter",
-        "audit.quarantineRecover"
+        "audit.quarantineRecover",
+        // Wave 7 Banking, Auto-BRS, Cheque/Post-Dated, OCR Staging & SUPER_ADMIN Vault (+33)
+        "banking.importStatement",
+        "banking.brsConfigure",
+        "banking.brsAcceptMatch",
+        "banking.brsRejectMatch",
+        "banking.brsUnmatch",
+        "banking.brsCreateVoucher",
+        "banking.brsConsolidateVoucher",
+        "banking.brsPrintStatement",
+        "banking.chequeBookCreate",
+        "banking.chequeMarkCancelled",
+        "banking.chequeMarkBlank",
+        "banking.chequePrint",
+        "banking.chequePrintConfig",
+        "banking.depositSlipCash",
+        "banking.depositSlipCheque",
+        "banking.depositSlipSaveDenom",
+        "banking.depositSlipPrint",
+        "banking.pdcRegularize",
+        "banking.pdcCancel",
+        "banking.pdcPrint",
+        "banking.ocrStageDocument",
+        "banking.ocrEditFields",
+        "banking.ocrConvertVoucher",
+        "banking.ocrRejectDocument",
+        "government.openVault",
+        "government.createProfile",
+        "government.stageCredentials",
+        "government.rotateCredentials",
+        "government.validateConnection",
+        "government.activateProfile",
+        "government.linkBankLedger",
+        "government.pullBankStatement",
+        "government.stagePayoutInstruction"
     );
 
     /**

@@ -102,6 +102,18 @@ public final class CompanyDtos {
         }
     }
 
+    public record BankingBrsF12ConfigDto(
+        boolean includeReconciled,
+        boolean showRemarks,
+        boolean showFavouringName,
+        int defaultDateToleranceDays,
+        boolean autoStageProbableMatches
+    ) {
+        public static BankingBrsF12ConfigDto defaults() {
+            return new BankingBrsF12ConfigDto(false, true, true, 5, true);
+        }
+    }
+
     public record CompanyF12ConfigDto(
         boolean useCrDrInsteadOfToBy,
         boolean provideReferenceNoAndDate,
@@ -133,14 +145,85 @@ public final class CompanyDtos {
         boolean showPercentages,
         String reportFormat,
         String scaleFactor,
-        String sortingMethod
+        String sortingMethod,
+        @JsonAlias("BANKING_BRS") BankingBrsF12ConfigDto bankingBrs
     ) {
+        public CompanyF12ConfigDto(
+            boolean useCrDrInsteadOfToBy,
+            boolean provideReferenceNoAndDate,
+            boolean provideDispatchOrderExportDetails,
+            boolean warnOnNegativeCash,
+            boolean warnOnNegativeStock,
+            boolean preallocateBills,
+            boolean showBillWiseList,
+            boolean showBillFinalBalances,
+            boolean useSingleEntryForPaymentReceiptContra,
+            boolean showLedgerCurrentBalance,
+            boolean showBalancesAsOnVoucherDate,
+            boolean provideLineNarration,
+            boolean provideCommonNarration,
+            boolean consolidateStockItemsWithSameRate,
+            boolean allowGstRateOverride,
+            boolean provideAliases,
+            boolean billWiseForNonTradingAccounts,
+            boolean provideCreditLimits,
+            boolean provideLedgerAddresses,
+            boolean provideLedgerBankDetails,
+            boolean providePartNumbers,
+            boolean provideAlternateUnits,
+            boolean provideStandardRates,
+            boolean showOpeningBalances,
+            boolean showTransactions,
+            boolean showNettTransactionsOnly,
+            boolean showClosingBalances,
+            boolean showPercentages,
+            String reportFormat,
+            String scaleFactor,
+            String sortingMethod
+        ) {
+            this(
+                useCrDrInsteadOfToBy,
+                provideReferenceNoAndDate,
+                provideDispatchOrderExportDetails,
+                warnOnNegativeCash,
+                warnOnNegativeStock,
+                preallocateBills,
+                showBillWiseList,
+                showBillFinalBalances,
+                useSingleEntryForPaymentReceiptContra,
+                showLedgerCurrentBalance,
+                showBalancesAsOnVoucherDate,
+                provideLineNarration,
+                provideCommonNarration,
+                consolidateStockItemsWithSameRate,
+                allowGstRateOverride,
+                provideAliases,
+                billWiseForNonTradingAccounts,
+                provideCreditLimits,
+                provideLedgerAddresses,
+                provideLedgerBankDetails,
+                providePartNumbers,
+                provideAlternateUnits,
+                provideStandardRates,
+                showOpeningBalances,
+                showTransactions,
+                showNettTransactionsOnly,
+                showClosingBalances,
+                showPercentages,
+                reportFormat,
+                scaleFactor,
+                sortingMethod,
+                BankingBrsF12ConfigDto.defaults()
+            );
+        }
+
         public static CompanyF12ConfigDto defaults() {
             return new CompanyF12ConfigDto(
                 true, true, true, true, true, true, true, true, true, true,
                 true, false, true, false, true,
                 true, false, true, true, true, true, true, true,
-                false, false, false, true, false, "CONDENSED", "DEFAULT", "DEFAULT"
+                false, false, false, true, false, "CONDENSED", "DEFAULT", "DEFAULT",
+                BankingBrsF12ConfigDto.defaults()
             );
         }
     }

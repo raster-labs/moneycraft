@@ -1656,6 +1656,10 @@ public class CompanyService {
             if (node == null || !node.isObject() || node.isEmpty()) {
                 return d;
             }
+            JsonNode brsNode = node.has("bankingBrs")
+                ? node.get("bankingBrs")
+                : node.get("BANKING_BRS");
+            CompanyDtos.BankingBrsF12ConfigDto brsCfg = parseBankingBrsF12Node(brsNode);
             return new CompanyDtos.CompanyF12ConfigDto(
                 boolOr(node, "useCrDrInsteadOfToBy", d.useCrDrInsteadOfToBy()),
                 boolOr(node, "provideReferenceNoAndDate", d.provideReferenceNoAndDate()),
@@ -1687,11 +1691,29 @@ public class CompanyService {
                 boolOr(node, "showPercentages", d.showPercentages()),
                 strOr(node, "reportFormat", d.reportFormat()),
                 strOr(node, "scaleFactor", d.scaleFactor()),
-                strOr(node, "sortingMethod", d.sortingMethod())
+                strOr(node, "sortingMethod", d.sortingMethod()),
+                brsCfg
             );
         } catch (JacksonException ex) {
             return d;
         }
+    }
+
+    private static CompanyDtos.BankingBrsF12ConfigDto parseBankingBrsF12Node(JsonNode brsNode) {
+        CompanyDtos.BankingBrsF12ConfigDto bd = CompanyDtos.BankingBrsF12ConfigDto.defaults();
+        if (brsNode == null || !brsNode.isObject()) {
+            return bd;
+        }
+        int tol = brsNode.hasNonNull("defaultDateToleranceDays")
+            ? brsNode.get("defaultDateToleranceDays").asInt(bd.defaultDateToleranceDays())
+            : bd.defaultDateToleranceDays();
+        return new CompanyDtos.BankingBrsF12ConfigDto(
+            boolOr(brsNode, "includeReconciled", bd.includeReconciled()),
+            boolOr(brsNode, "showRemarks", bd.showRemarks()),
+            boolOr(brsNode, "showFavouringName", bd.showFavouringName()),
+            Math.max(0, Math.min(30, tol)),
+            boolOr(brsNode, "autoStageProbableMatches", bd.autoStageProbableMatches())
+        );
     }
 
     private static CompanyDtos.CompanyF12ConfigDto normalizeF12Config(CompanyDtos.CompanyF12ConfigDto req) {
@@ -1708,6 +1730,16 @@ public class CompanyService {
         String sort = req.sortingMethod() == null || req.sortingMethod().isBlank()
             ? d.sortingMethod()
             : req.sortingMethod().trim().toUpperCase(Locale.ROOT);
+        CompanyDtos.BankingBrsF12ConfigDto rawBrs = req.bankingBrs();
+        CompanyDtos.BankingBrsF12ConfigDto normalizedBrs = rawBrs == null
+            ? CompanyDtos.BankingBrsF12ConfigDto.defaults()
+            : new CompanyDtos.BankingBrsF12ConfigDto(
+                rawBrs.includeReconciled(),
+                rawBrs.showRemarks(),
+                rawBrs.showFavouringName(),
+                Math.max(0, Math.min(30, rawBrs.defaultDateToleranceDays())),
+                rawBrs.autoStageProbableMatches()
+            );
         return new CompanyDtos.CompanyF12ConfigDto(
             req.useCrDrInsteadOfToBy(),
             req.provideReferenceNoAndDate(),
@@ -1739,7 +1771,8 @@ public class CompanyService {
             req.showPercentages(),
             fmt,
             scale,
-            sort
+            sort,
+            normalizedBrs
         );
     }
 

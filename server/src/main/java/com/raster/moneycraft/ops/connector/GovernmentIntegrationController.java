@@ -34,6 +34,13 @@ public class GovernmentIntegrationController {
         this.integrationService = integrationService;
     }
 
+    @GetMapping("/outbound-connectors/status")
+    public ResponseEntity<GovernmentIntegrationDtos.OutboundConnectorStatusResponse> getOutboundConnectorsStatus() {
+        return ResponseEntity.ok()
+            .header(HttpHeaders.CACHE_CONTROL, "no-store")
+            .body(integrationService.getOutboundConnectorsStatus());
+    }
+
     @GetMapping("/government-interface-inventory")
     public ResponseEntity<GovernmentIntegrationDtos.GovernmentInterfaceInventoryResponse> getCapabilityInventory() {
         return ResponseEntity.ok()
@@ -51,12 +58,16 @@ public class GovernmentIntegrationController {
     @PostMapping("/government-integration-profiles")
     public ResponseEntity<GovernmentIntegrationDtos.GovernmentIntegrationProfileDto> createProfile(
         @RequestHeader(value = "Idempotency-Key", required = false) String idempotencyKey,
+        @RequestHeader(value = "X-Step-Up-Proof", required = false) String stepUpProofHeader,
         @RequestHeader(value = "X-Step-Up-Intent", required = false) String stepUpHeader,
         HttpServletRequest request
     ) throws IOException {
         byte[] rawBody = StreamUtils.copyToByteArray(request.getInputStream());
-        GovernmentIntegrationService.ProfileMutationResult res =
-            integrationService.createProfile(idempotencyKey, stepUpHeader, rawBody);
+        GovernmentIntegrationService.ProfileMutationResult res = integrationService.createProfile(
+            idempotencyKey,
+            resolveStepUpHeader(stepUpProofHeader, stepUpHeader),
+            rawBody
+        );
         ResponseEntity.BodyBuilder builder = ResponseEntity.status(HttpStatus.CREATED)
             .header(HttpHeaders.CACHE_CONTROL, "no-store")
             .header(HttpHeaders.ETAG, res.etag());
@@ -82,12 +93,18 @@ public class GovernmentIntegrationController {
         @PathVariable("profileId") UUID profileId,
         @RequestHeader(value = HttpHeaders.IF_MATCH, required = false) String ifMatch,
         @RequestHeader(value = "Idempotency-Key", required = false) String idempotencyKey,
+        @RequestHeader(value = "X-Step-Up-Proof", required = false) String stepUpProofHeader,
         @RequestHeader(value = "X-Step-Up-Intent", required = false) String stepUpHeader,
         HttpServletRequest request
     ) throws IOException {
         byte[] rawBody = StreamUtils.copyToByteArray(request.getInputStream());
-        GovernmentIntegrationService.ProfileMutationResult res =
-            integrationService.updateProfile(profileId, ifMatch, idempotencyKey, stepUpHeader, rawBody);
+        GovernmentIntegrationService.ProfileMutationResult res = integrationService.updateProfile(
+            profileId,
+            ifMatch,
+            idempotencyKey,
+            resolveStepUpHeader(stepUpProofHeader, stepUpHeader),
+            rawBody
+        );
         ResponseEntity.BodyBuilder builder = ResponseEntity.ok()
             .header(HttpHeaders.CACHE_CONTROL, "no-store")
             .header(HttpHeaders.ETAG, res.etag());
@@ -97,17 +114,32 @@ public class GovernmentIntegrationController {
         return builder.body(res.profile());
     }
 
+    @GetMapping("/government-integration-profiles/{profileId}/credential-versions")
+    public ResponseEntity<List<GovernmentIntegrationDtos.CredentialVersionHistoryDto>> listCredentialVersions(
+        @PathVariable("profileId") UUID profileId
+    ) {
+        return ResponseEntity.ok()
+            .header(HttpHeaders.CACHE_CONTROL, "no-store")
+            .body(integrationService.listCredentialVersions(profileId));
+    }
+
     @PostMapping("/government-integration-profiles/{profileId}/credential-versions")
     public ResponseEntity<GovernmentIntegrationDtos.StagedCredentialVersionResponse> stageCredentials(
         @PathVariable("profileId") UUID profileId,
         @RequestHeader(value = HttpHeaders.IF_MATCH, required = false) String ifMatch,
         @RequestHeader(value = "Idempotency-Key", required = false) String idempotencyKey,
+        @RequestHeader(value = "X-Step-Up-Proof", required = false) String stepUpProofHeader,
         @RequestHeader(value = "X-Step-Up-Intent", required = false) String stepUpHeader,
         HttpServletRequest request
     ) throws IOException {
         byte[] rawBody = StreamUtils.copyToByteArray(request.getInputStream());
-        GovernmentIntegrationService.CredentialStageResult res =
-            integrationService.stageCredentialVersion(profileId, ifMatch, idempotencyKey, stepUpHeader, rawBody);
+        GovernmentIntegrationService.CredentialStageResult res = integrationService.stageCredentialVersion(
+            profileId,
+            ifMatch,
+            idempotencyKey,
+            resolveStepUpHeader(stepUpProofHeader, stepUpHeader),
+            rawBody
+        );
         ResponseEntity.BodyBuilder builder = ResponseEntity.status(HttpStatus.CREATED)
             .header(HttpHeaders.CACHE_CONTROL, "no-store")
             .header(HttpHeaders.ETAG, res.etag());
@@ -122,12 +154,18 @@ public class GovernmentIntegrationController {
         @PathVariable("profileId") UUID profileId,
         @RequestHeader(value = HttpHeaders.IF_MATCH, required = false) String ifMatch,
         @RequestHeader(value = "Idempotency-Key", required = false) String idempotencyKey,
+        @RequestHeader(value = "X-Step-Up-Proof", required = false) String stepUpProofHeader,
         @RequestHeader(value = "X-Step-Up-Intent", required = false) String stepUpHeader,
         HttpServletRequest request
     ) throws IOException {
         byte[] rawBody = StreamUtils.copyToByteArray(request.getInputStream());
-        GovernmentIntegrationService.ValidationStartResult res =
-            integrationService.startSafeValidation(profileId, ifMatch, idempotencyKey, stepUpHeader, rawBody);
+        GovernmentIntegrationService.ValidationStartResult res = integrationService.startSafeValidation(
+            profileId,
+            ifMatch,
+            idempotencyKey,
+            resolveStepUpHeader(stepUpProofHeader, stepUpHeader),
+            rawBody
+        );
         ResponseEntity.BodyBuilder builder = ResponseEntity.status(HttpStatus.ACCEPTED)
             .header(HttpHeaders.CACHE_CONTROL, "no-store")
             .header(HttpHeaders.ETAG, res.etag())
@@ -153,12 +191,18 @@ public class GovernmentIntegrationController {
         @PathVariable("profileId") UUID profileId,
         @RequestHeader(value = HttpHeaders.IF_MATCH, required = false) String ifMatch,
         @RequestHeader(value = "Idempotency-Key", required = false) String idempotencyKey,
+        @RequestHeader(value = "X-Step-Up-Proof", required = false) String stepUpProofHeader,
         @RequestHeader(value = "X-Step-Up-Intent", required = false) String stepUpHeader,
         HttpServletRequest request
     ) throws IOException {
         byte[] rawBody = StreamUtils.copyToByteArray(request.getInputStream());
-        GovernmentIntegrationService.ProfileMutationResult res =
-            integrationService.activateProfile(profileId, ifMatch, idempotencyKey, stepUpHeader, rawBody);
+        GovernmentIntegrationService.ProfileMutationResult res = integrationService.activateProfile(
+            profileId,
+            ifMatch,
+            idempotencyKey,
+            resolveStepUpHeader(stepUpProofHeader, stepUpHeader),
+            rawBody
+        );
         ResponseEntity.BodyBuilder builder = ResponseEntity.ok()
             .header(HttpHeaders.CACHE_CONTROL, "no-store")
             .header(HttpHeaders.ETAG, res.etag());
@@ -173,12 +217,18 @@ public class GovernmentIntegrationController {
         @PathVariable("profileId") UUID profileId,
         @RequestHeader(value = HttpHeaders.IF_MATCH, required = false) String ifMatch,
         @RequestHeader(value = "Idempotency-Key", required = false) String idempotencyKey,
+        @RequestHeader(value = "X-Step-Up-Proof", required = false) String stepUpProofHeader,
         @RequestHeader(value = "X-Step-Up-Intent", required = false) String stepUpHeader,
         HttpServletRequest request
     ) throws IOException {
         byte[] rawBody = StreamUtils.copyToByteArray(request.getInputStream());
-        GovernmentIntegrationService.ProfileMutationResult res =
-            integrationService.disableProfile(profileId, ifMatch, idempotencyKey, stepUpHeader, rawBody);
+        GovernmentIntegrationService.ProfileMutationResult res = integrationService.disableProfile(
+            profileId,
+            ifMatch,
+            idempotencyKey,
+            resolveStepUpHeader(stepUpProofHeader, stepUpHeader),
+            rawBody
+        );
         ResponseEntity.BodyBuilder builder = ResponseEntity.ok()
             .header(HttpHeaders.CACHE_CONTROL, "no-store")
             .header(HttpHeaders.ETAG, res.etag());
@@ -196,5 +246,15 @@ public class GovernmentIntegrationController {
         return ResponseEntity.ok()
             .header(HttpHeaders.CACHE_CONTROL, "no-store")
             .body(integrationService.getProfileAudit(profileId, limit));
+    }
+
+    private static String resolveStepUpHeader(String stepUpProofHeader, String stepUpIntentHeader) {
+        if (stepUpProofHeader != null && !stepUpProofHeader.isBlank()) {
+            return stepUpProofHeader.trim();
+        }
+        if (stepUpIntentHeader != null && !stepUpIntentHeader.isBlank()) {
+            return stepUpIntentHeader.trim();
+        }
+        return null;
     }
 }

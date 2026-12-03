@@ -178,4 +178,17 @@ public class StatutoryConnectorConfiguration {
             egressValidator
         );
     }
+
+    @Bean
+    public StatutoryConnectorHttpAdapter ocrEngineConnectorAdapter(EgressAllowlistValidator egressValidator) {
+        return new StatutoryConnectorHttpAdapter(
+            new OutboundConnectorDescriptor(
+                "OCR_ENGINE",
+                "Optional External OCR Document Extraction Adapter",
+                "DOCUMENT_OCR",
+                List.of("ocr.moneycraft.local")
+            ),
+            egressValidator
+        );
+    }
 }

@@ -6,6 +6,7 @@ import {
   OnInit,
   computed,
   inject,
+  input,
   signal,
 } from '@angular/core';
 import { FormsModule } from '@angular/forms';
@@ -18,12 +19,18 @@ import {
   ShortcutCommandRegistry,
   asciiPair,
 } from '../../core/keyboard/shortcut-command.registry';
+import { ExactDecimal } from '../../core/money/exact-decimal';
+import { IndianCurrencyPipe } from '../../core/money/indian-currency.pipe';
 import { CodeBadgeComponent } from '../../shared/components/code-badge/code-badge.component';
 import { HelpPanelComponent } from '../../shared/components/contextual-help/help-panel.component';
 import { HelpTooltipDirective } from '../../shared/components/contextual-help/help-tooltip.directive';
 import { HelpTriggerComponent } from '../../shared/components/contextual-help/help-trigger.component';
 import { SemanticIconComponent } from '../../shared/components/semantic-icon/semantic-icon.component';
 import { CompanyContextStore } from '../../state/company-context.store';
+import { ConnectedBankStagingDto } from '../banking/banking.models';
+import { BankingService } from '../banking/banking.service';
+import { AccountingMastersService } from '../masters/accounting-masters.service';
+import { LedgerTypeaheadItem } from '../masters/masters.models';
 import { GstRegistrationMaster } from '../statutory/statutory.models';
 
 /**
@@ -145,6 +152,37 @@ export interface GovernmentIntegrationProfileView {
   readonly revision: string;
   readonly etag: string | null;
   readonly updatedAt: string | null;
+  readonly mappedBankLedgerId?: string | null;
+  readonly mappedBankLedgerName?: string | null;
+}
+
+export interface CredentialVersionHistoryView {
+  readonly credentialVersionId: string;
+  readonly profileId: string;
+  readonly credentialRevision: string;
+  readonly environmentNamespace: string;
+  readonly state: string;
+  readonly slotKeys: readonly string[];
+  readonly slotCount: number;
+  readonly stagedBy: string | null;
+  readonly stagedAt: string | null;
+  readonly activatedAt: string | null;
+  readonly retiredAt: string | null;
+}
+
+export interface OutboundConnectorStatusItemView {
+  readonly connectorCode: string;
+  readonly displayName: string;
+  readonly category: string;
+  readonly approvedHostnames: readonly string[];
+  readonly enabled: boolean;
+}
+
+export interface OutboundConnectorStatusView {
+  readonly connectorSpiEnabled: boolean;
+  readonly airGapPosture: string;
+  readonly egressHostnameAllowlist: readonly string[];
+  readonly connectors: readonly OutboundConnectorStatusItemView[];
 }
 
 export interface GovernmentProfileAuditEntry {
@@ -155,6 +193,7 @@ export interface GovernmentProfileAuditEntry {
   readonly revision: string;
   readonly result: string;
   readonly reason: string | null;
+  readonly detail?: string | null;
   readonly correlationId: string | null;
 }
 
@@ -1310,6 +1349,7 @@ function generateIdempotencyKey(): string {
   imports: [
     FormsModule,
     CodeBadgeComponent,
+    IndianCurrencyPipe,
     SemanticIconComponent,
     HelpTriggerComponent,
     HelpTooltipDirective,
@@ -1323,6 +1363,16 @@ function generateIdempotencyKey(): string {
           <div class="mc-gov-title-row">
             <h1>Government Statutory &amp; Connected Banking Integrations</h1>
             <span class="mc-badge mc-badge-slate">SUPER_ADMIN ONLY</span>
+            @if (stepUpCountdownBadgeText(); as countdownText) {
+              <span
+                class="mc-badge"
+                [class]="stepUpCountdownBadgeClass()"
+                data-testid="gov-step-up-countdown"
+                role="status"
+              >
+                {{ countdownText }}
+              </span>
+            }
             <mc-help-trigger
               helpId="HELP-110-018"
               controlName="government integration profiles"
@@ -1405,6 +1455,30 @@ function generateIdempotencyKey(): string {
           </span>
           <mc-help-trigger helpId="HELP-110-022" controlName="statutory filing status" />
         </div>
+
+        @if (outboundConnectorStatus(); as spi) {
+          <section class="mc-card mc-gov-spi-card" data-testid="gov-spi-status-card">
+            <div class="mc-gov-spi-row">
+              <strong>Outbound Connector SPI Posture:</strong>
+              @if (spi.connectorSpiEnabled) {
+                <span class="mc-badge mc-badge-warning">OUTBOUND SPI ENABLED ({{ spi.airGapPosture }})</span>
+              } @else {
+                <span class="mc-badge mc-badge-jade">AIR-GAPPED DEFAULT (SPI DISABLED — {{ spi.airGapPosture }})</span>
+              }
+              <span class="mc-gov-cell-sub">
+                Registered Adapters: <strong>{{ spi.connectors.length }}</strong>
+              </span>
+            </div>
+            <div class="mc-gov-spi-allowlist">
+              <span>Approved Egress Hostname Allowlist:</span>
+              @for (host of spi.egressHostnameAllowlist; track host) {
+                <mc-code-badge [code]="host" />
+              } @empty {
+                <span class="mc-gov-cell-sub">None configured (zero outbound egress permitted)</span>
+              }
+            </div>
+          </section>
+        }
 
         <!-- Tabs: 1. Configured Profiles & Vault | 2. Capability & Adapter Inventory (GOV-D01..39 + Banking) -->
         <div class="mc-gov-tabs" role="tablist" aria-label="Integration Administration Views">
@@ -1552,6 +1626,29 @@ function generateIdempotencyKey(): string {
                     <dt>Certificate SHA-256</dt>
                     <dd class="mc-code">{{ sel.certificateFingerprintSha256 || 'None' }}</dd>
                   </div>
+                  @if (sel.domainCategory === 'CONNECTED_BANKING') {
+                    <div>
+                      <dt>Mapped Company Bank Ledger</dt>
+                      <dd data-testid="gov-selected-bank-ledger">
+                        @if (sel.mappedBankLedgerName || sel.mappedBankLedgerId) {
+                          <strong>{{ sel.mappedBankLedgerName || sel.mappedBankLedgerId }}</strong>
+                          @if (sel.mappedBankLedgerId) {
+                            <span class="mc-gov-cell-sub"> (<span class="mc-code">{{ sel.mappedBankLedgerId }}</span>)</span>
+                          }
+                        } @else {
+                          <span class="mc-badge mc-badge-warning">Not Linked</span>
+                        }
+                        <button
+                          type="button"
+                          class="mc-btn mc-btn-secondary"
+                          data-testid="gov-link-bank-ledger-btn"
+                          (click)="openBankLedgerLinkModal(sel)"
+                        >
+                          Link Bank Ledger (Alt+L)
+                        </button>
+                      </dd>
+                    </div>
+                  }
                 </dl>
 
                 <hr class="mc-gov-divider" />
@@ -1622,7 +1719,7 @@ function generateIdempotencyKey(): string {
                       [mcHelpTooltip]="'HELP-110-019'"
                     >
                       <mc-icon name="save-document" [size]="16" />
-                      <span>Stage Replacement Credentials</span>
+                      <span>Stage / Rotate Replacement Credentials</span>
                     </button>
                     <button
                       type="button"
@@ -1633,6 +1730,200 @@ function generateIdempotencyKey(): string {
                     </button>
                   </div>
                 </form>
+
+                <!-- Write-Only Credential Version History Metadata (Zero Secrets / Zero Ciphertext) -->
+                @if (credentialVersions().length > 0) {
+                  <div class="mc-gov-section-title-row">
+                    <h4>Credential Version Custody History (Write-Only Metadata)</h4>
+                  </div>
+                  <div class="mc-table-scroll-region">
+                    <table
+                      class="mc-table"
+                      aria-label="Credential Version History"
+                      data-testid="gov-cred-versions-table"
+                    >
+                      <thead>
+                        <tr>
+                          <th>Cred Rev</th>
+                          <th>State</th>
+                          <th>Staged Slots</th>
+                          <th>Staged At</th>
+                          <th>Activated At</th>
+                        </tr>
+                      </thead>
+                      <tbody>
+                        @for (cv of credentialVersions(); track cv.credentialVersionId) {
+                          <tr data-testid="gov-cred-version-row">
+                            <td class="mc-code">cred:v{{ cv.credentialRevision }}</td>
+                            <td>
+                              <span
+                                class="mc-badge"
+                                [class]="cv.state === 'ACTIVE' ? 'mc-badge-jade' : cv.state === 'REVOKED' || cv.state === 'COMPROMISED' ? 'mc-badge-danger' : 'mc-badge-slate'"
+                              >
+                                {{ cv.state }}
+                              </span>
+                            </td>
+                            <td class="mc-code">{{ cv.slotKeys.join(', ') }}</td>
+                            <td class="mc-code">{{ cv.stagedAt || '—' }}</td>
+                            <td class="mc-code">{{ cv.activatedAt || '—' }}</td>
+                          </tr>
+                        }
+                      </tbody>
+                    </table>
+                  </div>
+                }
+
+                @if (sel.domainCategory === 'CONNECTED_BANKING') {
+                  <hr class="mc-gov-divider" />
+                  <div class="mc-gov-section-title-row">
+                    <h3>Connected Banking Air-Gap-Safe Operations ({{ sel.providerCode }})</h3>
+                  </div>
+                  <div class="mc-gov-connected-ops" data-testid="gov-connected-banking-ops">
+                    <div class="mc-gov-btn-row">
+                      <button
+                        type="button"
+                        class="mc-btn mc-btn-primary"
+                        data-testid="gov-pull-stmt-btn"
+                        [disabled]="sel.status !== 'ACTIVE' || !sel.mappedBankLedgerId"
+                        (click)="pullConnectedBankStatement(sel)"
+                      >
+                        Pull Bank Statement to Auto-BRS (F8)
+                      </button>
+                      <button
+                        type="button"
+                        class="mc-btn mc-btn-secondary"
+                        data-testid="gov-toggle-payout-form-btn"
+                        [disabled]="sel.status !== 'ACTIVE' || !sel.mappedBankLedgerId"
+                        (click)="payoutFormOpen.set(!payoutFormOpen())"
+                      >
+                        Stage Payment Instruction (F9)
+                      </button>
+                    </div>
+
+                    @if (payoutFormOpen()) {
+                      <form
+                        class="mc-gov-payout-form"
+                        data-testid="gov-stage-payout-form"
+                        (ngSubmit)="submitConnectedBankPayout(sel)"
+                      >
+                        <div class="mc-two-col">
+                          <label class="mc-field-label">
+                            <span>Beneficiary Name</span>
+                            <input
+                              type="text"
+                              name="cbBenefName"
+                              class="mc-input"
+                              data-testid="gov-payout-benef-name"
+                              [(ngModel)]="payoutBeneficiaryName"
+                              required
+                            />
+                          </label>
+                          <label class="mc-field-label">
+                            <span>Beneficiary Account No</span>
+                            <input
+                              type="text"
+                              name="cbBenefAcct"
+                              class="mc-input mc-code"
+                              data-testid="gov-payout-benef-acct"
+                              [(ngModel)]="payoutBeneficiaryAcct"
+                              required
+                            />
+                          </label>
+                        </div>
+                        <div class="mc-two-col">
+                          <label class="mc-field-label">
+                            <span>Beneficiary IFSC</span>
+                            <input
+                              type="text"
+                              name="cbBenefIfsc"
+                              class="mc-input mc-code"
+                              data-testid="gov-payout-benef-ifsc"
+                              [(ngModel)]="payoutBeneficiaryIfsc"
+                              required
+                            />
+                          </label>
+                          <label class="mc-field-label">
+                            <span>Mode &amp; Exact Amount (₹)</span>
+                            <div class="mc-two-col">
+                              <select name="cbMode" class="mc-select" [(ngModel)]="payoutTransferMode">
+                                <option value="NEFT">NEFT</option>
+                                <option value="RTGS">RTGS</option>
+                                <option value="IMPS">IMPS</option>
+                                <option value="UPI">UPI</option>
+                              </select>
+                              <input
+                                type="text"
+                                name="cbAmt"
+                                class="mc-input mc-amount"
+                                data-testid="gov-payout-amount"
+                                [(ngModel)]="payoutAmount"
+                                required
+                              />
+                            </div>
+                          </label>
+                        </div>
+                        <div class="mc-gov-btn-row">
+                          <button
+                            type="submit"
+                            class="mc-btn mc-btn-primary"
+                            data-testid="gov-stage-payout-submit-btn"
+                          >
+                            Stage Payout (Air-Gap Safe — Zero Live Fund Transfer)
+                          </button>
+                        </div>
+                      </form>
+                    }
+
+                    @if (connectedStagingRows().length > 0) {
+                      <div class="mc-table-scroll-region">
+                        <table
+                          class="mc-table"
+                          aria-label="Connected Banking Staged Instructions"
+                          data-testid="gov-connected-staging-table"
+                        >
+                          <thead>
+                            <tr>
+                              <th>Operation</th>
+                              <th>Beneficiary / Masked Account</th>
+                              <th>IFSC / Mode</th>
+                              <th class="mc-amount">Amount</th>
+                              <th>Status</th>
+                            </tr>
+                          </thead>
+                          <tbody>
+                            @for (st of connectedStagingRows(); track st.id) {
+                              <tr>
+                                <td class="mc-code">{{ st.operationType }}</td>
+                                <td>
+                                  <div>{{ st.beneficiaryName || 'Statement Pull' }}</div>
+                                  @if (st.beneficiaryAccountMasked) {
+                                    <mc-code-badge [code]="st.beneficiaryAccountMasked" />
+                                  }
+                                </td>
+                                <td class="mc-code">
+                                  {{ st.beneficiaryIfsc || '—' }} {{ st.transferMode ? '/ ' + st.transferMode : '' }}
+                                </td>
+                                <td class="mc-amount">
+                                  @if (st.amount) {
+                                    {{ st.amount | mcIndianCurrency }}
+                                  } @else {
+                                    <span>—</span>
+                                  }
+                                </td>
+                                <td>
+                                  <span class="mc-badge mc-badge-slate">{{ st.status }}</span>
+                                  @if (st.sanitisedNote) {
+                                    <div class="mc-gov-cell-sub">{{ st.sanitisedNote }}</div>
+                                  }
+                                </td>
+                              </tr>
+                            }
+                          </tbody>
+                        </table>
+                      </div>
+                    }
+                  </div>
+                }
 
                 <hr class="mc-gov-divider" />
 
@@ -1737,6 +2028,7 @@ function generateIdempotencyKey(): string {
                           <th>Action</th>
                           <th>Rev</th>
                           <th>Outcome</th>
+                          <th>Detail / Reason</th>
                           <th>Correlation ID</th>
                         </tr>
                       </thead>
@@ -1748,6 +2040,9 @@ function generateIdempotencyKey(): string {
                             <td class="mc-code">{{ ev.action }}</td>
                             <td class="mc-code">r{{ ev.revision }}</td>
                             <td>{{ ev.result }}</td>
+                            <td data-testid="gov-audit-detail">
+                              {{ ev.detail || ev.reason || '—' }}
+                            </td>
                             <td>
                               @if (ev.correlationId) {
                                 <mc-code-badge [code]="ev.correlationId" />
@@ -2001,6 +2296,25 @@ function generateIdempotencyKey(): string {
                   </div>
                 </div>
 
+                @if (currentDraftProviderSpec().domainCategory === 'CONNECTED_BANKING') {
+                  <div>
+                    <label class="mc-field-label" for="gov-prof-bank-ledger">
+                      Mapped Company Bank Ledger (Bank Accounts / Bank OD A/c)
+                    </label>
+                    <select
+                      id="gov-prof-bank-ledger"
+                      class="mc-select"
+                      data-testid="gov-draft-bank-ledger-select"
+                      [(ngModel)]="draftBankLedgerId"
+                    >
+                      <option value="">-- Select Bank Ledger (Optional on Draft) --</option>
+                      @for (bl of companyBankLedgers(); track bl.id) {
+                        <option [value]="bl.id">{{ bl.name }} ({{ bl.groupName }})</option>
+                      }
+                    </select>
+                  </div>
+                }
+
                 <fieldset class="mc-gov-ops-fieldset">
                   <legend class="mc-field-label">Permitted Closed Operations</legend>
                   <div class="mc-gov-ops-checks">
@@ -2223,6 +2537,67 @@ function generateIdempotencyKey(): string {
                   </div>
                 </div>
               </form>
+            </div>
+          </div>
+        }
+        <!-- Link Connected Banking Company Bank Ledger Modal (government.bankLedgerLink) -->
+        @if (bankLedgerLinkModalOpen() && selectedProfile(); as linkProf) {
+          <div
+            class="mc-modal-backdrop"
+            role="dialog"
+            aria-modal="true"
+            aria-label="Link Company Bank Ledger"
+            data-testid="gov-bank-ledger-link-modal"
+            (keydown.escape)="closeBankLedgerLinkModal()"
+          >
+            <div class="mc-modal-dialog">
+              <div class="mc-modal-header">
+                <span>Link Bank Ledger — {{ linkProf.profileName }}</span>
+                <button type="button" class="mc-btn" (click)="closeBankLedgerLinkModal()">Esc</button>
+              </div>
+              <div class="mc-modal-body mc-gov-modal-stack">
+                <label class="mc-field-label" for="gov-link-bank-select">
+                  Company Bank Account / Bank OD Ledger
+                </label>
+                <select
+                  id="gov-link-bank-select"
+                  class="mc-select"
+                  data-testid="gov-link-bank-ledger-select"
+                  [(ngModel)]="linkBankLedgerSelectionId"
+                >
+                  <option value="">-- Select Bank Ledger --</option>
+                  @for (bl of companyBankLedgers(); track bl.id) {
+                    <option [value]="bl.id">{{ bl.name }} ({{ bl.groupName }})</option>
+                  }
+                </select>
+              </div>
+              <div class="mc-modal-footer">
+                <span>Requires fresh 5-minute step-up verification.</span>
+                <div class="mc-gov-btn-row">
+                  <button
+                    type="button"
+                    class="mc-btn mc-btn-primary"
+                    data-testid="gov-link-bank-save-btn"
+                    [disabled]="!linkBankLedgerSelectionId"
+                    (click)="confirmBankLedgerLink(linkProf)"
+                  >
+                    <span>Link Ledger</span>
+                    @if (modalActionHint('government.bankLedgerLink', 'government.linkBankLedger', 'S/s'); as h) {
+                      <span class="mc-action-key-badge" aria-hidden="true">[{{ h }}]</span>
+                    }
+                  </button>
+                  <button
+                    type="button"
+                    class="mc-btn mc-btn-secondary"
+                    (click)="closeBankLedgerLinkModal()"
+                  >
+                    <span>Cancel</span>
+                    @if (modalActionHint('government.bankLedgerLink', 'editor.close', 'C/c'); as h) {
+                      <span class="mc-action-key-badge" aria-hidden="true">[{{ h }}]</span>
+                    }
+                  </button>
+                </div>
+              </div>
             </div>
           </div>
         }
@@ -2484,14 +2859,50 @@ function generateIdempotencyKey(): string {
       font-size: var(--mc-font-size-xs);
       cursor: pointer;
     }
+
+    .mc-gov-spi-card {
+      padding: var(--mc-space-2) var(--mc-space-3);
+      display: flex;
+      flex-direction: column;
+      gap: 0.35rem;
+    }
+
+    .mc-gov-spi-row,
+    .mc-gov-spi-allowlist {
+      display: flex;
+      align-items: center;
+      flex-wrap: wrap;
+      gap: 0.45rem;
+      font-size: var(--mc-font-size-xs);
+    }
+
+    .mc-gov-connected-ops {
+      display: flex;
+      flex-direction: column;
+      gap: var(--mc-space-2);
+    }
+
+    .mc-gov-payout-form {
+      padding: var(--mc-space-2) var(--mc-space-3);
+      border: var(--mc-border-subtle);
+      border-radius: var(--mc-radius-xs);
+      background: var(--mc-color-canvas);
+      display: flex;
+      flex-direction: column;
+      gap: var(--mc-space-2);
+    }
   `,
 })
 export class GovernmentIntegrationsComponent implements OnInit {
+  readonly embeddedOverlay = input<boolean>(false);
+
   readonly companyContext = inject(CompanyContextStore);
   private readonly authStore = inject(AuthStore);
   private readonly http = inject(HttpClient);
   private readonly runtimeConfig = inject(RuntimeConfigService);
   private readonly shortcutRegistry = inject(ShortcutCommandRegistry);
+  private readonly mastersService = inject(AccountingMastersService);
+  private readonly bankingService = inject(BankingService);
   private readonly destroyRef = inject(DestroyRef);
 
   readonly admittedProviders = ADMITTED_INTEGRATION_PROVIDERS;
@@ -2504,16 +2915,44 @@ export class GovernmentIntegrationsComponent implements OnInit {
   readonly profiles = signal<readonly GovernmentIntegrationProfileView[]>([]);
   readonly selectedProfileId = signal<string | null>(null);
   readonly auditEvents = signal<readonly GovernmentProfileAuditEntry[]>([]);
+  readonly credentialVersions = signal<readonly CredentialVersionHistoryView[]>([]);
+  readonly outboundConnectorStatus = signal<OutboundConnectorStatusView | null>(null);
+  readonly connectedStagingRows = signal<readonly ConnectedBankStagingDto[]>([]);
   readonly inventoryRows = signal<readonly GovernmentCapabilityInventoryRow[]>(
     STATIC_GOVERNMENT_AND_BANKING_INVENTORY,
   );
   readonly companyGstRegistrations = signal<readonly GstRegistrationMaster[]>([]);
+  readonly companyBankLedgers = signal<readonly LedgerTypeaheadItem[]>([]);
 
   readonly inventoryFilterQuery = signal<string>('');
   readonly inventoryChannelFilter = signal<string>('ALL');
 
   readonly statusBanner = signal<string | null>(null);
   readonly errorBanner = signal<string | null>(null);
+
+  // Live 5-minute Step-Up Countdown Badge state
+  readonly stepUpExpiresAtIso = signal<string | null>(null);
+  readonly stepUpRemainingSeconds = signal<number>(0);
+  private stepUpTimerHandle: ReturnType<typeof setInterval> | null = null;
+
+  readonly stepUpCountdownBadgeText = computed<string | null>(() => {
+    const expIso = this.stepUpExpiresAtIso();
+    if (!expIso) return null;
+    const rem = this.stepUpRemainingSeconds();
+    if (rem <= 0) {
+      return 'Step-Up Expired — Re-Verify Required';
+    }
+    const mins = Math.floor(rem / 60);
+    const secs = rem % 60;
+    return `Step-Up Verified: ${String(mins).padStart(2, '0')}:${String(secs).padStart(2, '0')}`;
+  });
+
+  readonly stepUpCountdownBadgeClass = computed<string>(() => {
+    const rem = this.stepUpRemainingSeconds();
+    if (rem <= 0) return 'mc-badge-danger';
+    if (rem < 60) return 'mc-badge-warning';
+    return 'mc-badge-jade';
+  });
 
   // Transient write-only credential slot inputs (never persisted, wiped immediately after staging)
   readonly stagedSlotInputs = signal<Readonly<Record<string, string>>>({});
@@ -2528,7 +2967,18 @@ export class GovernmentIntegrationsComponent implements OnInit {
   draftRegistrationRef = '';
   draftConsentEvidenceRef = '';
   draftCertFingerprint = '';
+  draftBankLedgerId = '';
   readonly draftAllowedOps = signal<readonly string[]>(['GOV-D12', 'GOV-D13', 'GOV-D15', 'GOV-D17']);
+
+  // Connected Banking Link Bank Ledger & Payout Staging state
+  readonly bankLedgerLinkModalOpen = signal<boolean>(false);
+  linkBankLedgerSelectionId = '';
+  readonly payoutFormOpen = signal<boolean>(false);
+  payoutBeneficiaryName = '';
+  payoutBeneficiaryAcct = '';
+  payoutBeneficiaryIfsc = '';
+  payoutTransferMode: 'NEFT' | 'RTGS' | 'IMPS' | 'UPI' = 'NEFT';
+  payoutAmount = '';
 
   // Disable Modal state
   readonly disableModalOpen = signal<boolean>(false);
@@ -2610,10 +3060,17 @@ export class GovernmentIntegrationsComponent implements OnInit {
     });
   });
 
+  private shortcutDisposers: (() => void)[] = [];
+
   constructor() {
     this.destroyRef.onDestroy(() => {
       this.clearTransientCredentialInputs();
       this.stepUpPasswordInput = '';
+      this.stopStepUpCountdown();
+      for (const dispose of this.shortcutDisposers) {
+        dispose();
+      }
+      this.shortcutDisposers = [];
       this.releaseModalContext();
     });
   }
@@ -2624,9 +3081,143 @@ export class GovernmentIntegrationsComponent implements OnInit {
       this.draftCompanyId = activeCompany.id;
       this.draftRegistrationRef = activeCompany.features.gstin || '';
     }
+    this.registerVaultShortcuts();
     if (this.isSuperAdmin()) {
       void this.reloadAll();
     }
+  }
+
+  private registerVaultShortcuts(): void {
+    const canOperate = () => this.isSuperAdmin() && !this.stepUpModalOpen() && !this.profileModalOpen() && !this.disableModalOpen() && !this.bankLedgerLinkModalOpen();
+    this.shortcutDisposers.push(
+      this.shortcutRegistry.bindHandler(
+        'government.createProfile',
+        'VAULT',
+        () => this.openCreateProfileModal(),
+        canOperate,
+      ),
+      this.shortcutRegistry.bindHandler(
+        'government.stageCredentials',
+        'VAULT',
+        () => {
+          const sel = this.selectedProfile();
+          if (sel) this.stageCredentialVersion(sel);
+        },
+        () => canOperate() && this.selectedProfile() !== null,
+      ),
+      this.shortcutRegistry.bindHandler(
+        'government.rotateCredentials',
+        'VAULT',
+        () => {
+          const sel = this.selectedProfile();
+          if (sel) this.stageCredentialVersion(sel);
+        },
+        () => canOperate() && this.selectedProfile() !== null,
+      ),
+      this.shortcutRegistry.bindHandler(
+        'government.validateConnection',
+        'VAULT',
+        () => {
+          const sel = this.selectedProfile();
+          if (sel) this.startSafeValidation(sel);
+        },
+        () => canOperate() && this.selectedProfile() !== null,
+      ),
+      this.shortcutRegistry.bindHandler(
+        'government.activateProfile',
+        'VAULT',
+        () => {
+          const sel = this.selectedProfile();
+          if (sel && this.canActivateProfile(sel)) {
+            this.activateValidatedProfile(sel);
+          }
+        },
+        () => {
+          const sel = this.selectedProfile();
+          return canOperate() && sel !== null && this.canActivateProfile(sel);
+        },
+      ),
+      this.shortcutRegistry.bindHandler(
+        'government.disable',
+        'VAULT',
+        () => {
+          const sel = this.selectedProfile();
+          if (sel && sel.status !== 'DISABLED') {
+            this.openDisableModal(sel);
+          }
+        },
+        () => {
+          const sel = this.selectedProfile();
+          return canOperate() && sel !== null && sel.status !== 'DISABLED';
+        },
+      ),
+      this.shortcutRegistry.bindHandler(
+        'government.linkBankLedger',
+        'VAULT',
+        () => {
+          const sel = this.selectedProfile();
+          if (sel && sel.domainCategory === 'CONNECTED_BANKING') {
+            this.openBankLedgerLinkModal(sel);
+          }
+        },
+        () => {
+          const sel = this.selectedProfile();
+          return canOperate() && sel !== null && sel.domainCategory === 'CONNECTED_BANKING';
+        },
+      ),
+      this.shortcutRegistry.bindHandler(
+        'government.pullBankStatement',
+        'VAULT',
+        () => {
+          const sel = this.selectedProfile();
+          if (sel && sel.domainCategory === 'CONNECTED_BANKING' && sel.status === 'ACTIVE' && sel.mappedBankLedgerId) {
+            void this.pullConnectedBankStatement(sel);
+          }
+        },
+        () => {
+          const sel = this.selectedProfile();
+          return (
+            canOperate() &&
+            sel !== null &&
+            sel.domainCategory === 'CONNECTED_BANKING' &&
+            sel.status === 'ACTIVE' &&
+            Boolean(sel.mappedBankLedgerId)
+          );
+        },
+      ),
+      this.shortcutRegistry.bindHandler(
+        'voucher.receipt',
+        'VAULT',
+        () => this.activeTab.set('PROFILES'),
+        canOperate,
+      ),
+      this.shortcutRegistry.bindHandler(
+        'voucher.journal',
+        'VAULT',
+        () => this.activeTab.set('INVENTORY'),
+        canOperate,
+      ),
+      this.shortcutRegistry.bindHandler(
+        'government.stagePayoutInstruction',
+        'VAULT',
+        () => {
+          const sel = this.selectedProfile();
+          if (sel && sel.domainCategory === 'CONNECTED_BANKING' && sel.status === 'ACTIVE' && sel.mappedBankLedgerId) {
+            this.payoutFormOpen.set(true);
+          }
+        },
+        () => {
+          const sel = this.selectedProfile();
+          return (
+            canOperate() &&
+            sel !== null &&
+            sel.domainCategory === 'CONNECTED_BANKING' &&
+            sel.status === 'ACTIVE' &&
+            Boolean(sel.mappedBankLedgerId)
+          );
+        },
+      ),
+    );
   }
 
   async reloadAll(): Promise<void> {
@@ -2641,10 +3232,126 @@ export class GovernmentIntegrationsComponent implements OnInit {
         this.draftCompanyId = first.id;
       }
     }
+    void this.loadOutboundConnectorStatus();
     await Promise.all([this.loadProfiles(), this.loadInventory()]);
     const sel = this.selectedProfile();
     if (sel) {
+      void this.loadCredentialVersions(sel.id);
+      void this.loadConnectedBankStaging(sel);
       await this.loadProfileAudit(sel.id);
+    }
+  }
+
+  async loadOutboundConnectorStatus(): Promise<void> {
+    try {
+      const raw = await firstValueFrom(
+        this.http.get<unknown>(this.runtimeConfig.url('/admin/outbound-connectors/status'), {
+          withCredentials: true,
+        }),
+      );
+      if (!raw || typeof raw !== 'object') {
+        return;
+      }
+      const r = raw as Record<string, unknown>;
+      const allowlistRaw = Array.isArray(r['egressHostnameAllowlist'])
+        ? (r['egressHostnameAllowlist'] as unknown[])
+        : [];
+      const connectorsRaw = Array.isArray(r['connectors'])
+        ? (r['connectors'] as unknown[])
+        : [];
+      this.outboundConnectorStatus.set({
+        connectorSpiEnabled: Boolean(r['connectorSpiEnabled']),
+        airGapPosture: String(r['airGapPosture'] ?? 'AIR_GAPPED_DEFAULT'),
+        egressHostnameAllowlist: allowlistRaw.map((h) => String(h)),
+        connectors: connectorsRaw.map((c) => {
+          const cr = (c ?? {}) as Record<string, unknown>;
+          const hosts = Array.isArray(cr['approvedHostnames'])
+            ? (cr['approvedHostnames'] as unknown[]).map((h) => String(h))
+            : [];
+          return {
+            connectorCode: String(cr['connectorCode'] ?? ''),
+            displayName: String(cr['displayName'] ?? ''),
+            category: String(cr['category'] ?? ''),
+            approvedHostnames: hosts,
+            enabled: Boolean(cr['enabled']),
+          };
+        }),
+      });
+    } catch {
+      // Quiet fallback when SPI status endpoint is absent in minimal mocks
+    }
+  }
+
+  async loadCredentialVersions(profileId: string): Promise<void> {
+    try {
+      const raw = await firstValueFrom(
+        this.http.get<unknown>(
+          this.runtimeConfig.url(
+            `/admin/government-integration-profiles/${encodeURIComponent(profileId)}/credential-versions`,
+          ),
+          { withCredentials: true },
+        ),
+      );
+      const list = Array.isArray(raw)
+        ? raw
+        : raw && typeof raw === 'object' && Array.isArray((raw as Record<string, unknown>)['items'])
+          ? ((raw as Record<string, unknown>)['items'] as unknown[])
+          : [];
+      this.credentialVersions.set(
+        list.map((item, idx) => {
+          const r = (item ?? {}) as Record<string, unknown>;
+          const keys = Array.isArray(r['slotKeys'])
+            ? (r['slotKeys'] as unknown[]).map((k) => String(k))
+            : [];
+          return {
+            credentialVersionId: String(r['credentialVersionId'] ?? r['id'] ?? `cv-${idx}`),
+            profileId: String(r['profileId'] ?? profileId),
+            credentialRevision: String(r['credentialRevision'] ?? '1'),
+            environmentNamespace: String(r['environmentNamespace'] ?? 'SANDBOX'),
+            state: String(r['state'] ?? 'STAGED'),
+            slotKeys: keys,
+            slotCount: typeof r['slotCount'] === 'number' ? r['slotCount'] : keys.length,
+            stagedBy: String(r['stagedBy'] ?? 'SUPER_ADMIN'),
+            stagedAt: r['stagedAt'] ? String(r['stagedAt']) : null,
+            activatedAt: r['activatedAt'] ? String(r['activatedAt']) : null,
+            retiredAt: r['retiredAt'] ? String(r['retiredAt']) : null,
+          };
+        }),
+      );
+    } catch {
+      this.credentialVersions.set([]);
+    }
+  }
+
+  async loadConnectedBankStaging(profile: GovernmentIntegrationProfileView): Promise<void> {
+    if (profile.domainCategory !== 'CONNECTED_BANKING' || !profile.companyId) {
+      this.connectedStagingRows.set([]);
+      return;
+    }
+    try {
+      const rows = await this.bankingService.listConnectedBankStaging(
+        profile.companyId,
+        profile.id,
+      );
+      this.connectedStagingRows.set(Array.isArray(rows) ? rows : []);
+    } catch {
+      this.connectedStagingRows.set([]);
+    }
+  }
+
+  async loadCompanyBankLedgers(companyId: string): Promise<void> {
+    if (!companyId) {
+      this.companyBankLedgers.set([]);
+      return;
+    }
+    try {
+      const rows = await this.mastersService.searchLedgerTypeahead(companyId, '', 'CASH_BANK');
+      const bankOnly = rows.filter(
+        (l) => !(l.groupName ?? '').toLowerCase().includes('cash-in-hand'),
+      );
+      this.companyBankLedgers.set(bankOnly.length > 0 ? bankOnly : rows);
+    } catch {
+      this.companyBankLedgers.set([]);
     }
   }
 
@@ -2710,9 +3417,12 @@ export class GovernmentIntegrationsComponent implements OnInit {
 
   selectProfile(profile: GovernmentIntegrationProfileView): void {
     this.clearTransientCredentialInputs();
+    this.payoutFormOpen.set(false);
     this.selectedProfileId.set(profile.id);
     void this.refreshSingleProfile(profile.id);
     void this.loadProfileAudit(profile.id);
+    void this.loadCredentialVersions(profile.id);
+    void this.loadConnectedBankStaging(profile);
   }
 
   async refreshSingleProfile(profileId: string): Promise<void> {
@@ -2760,6 +3470,7 @@ export class GovernmentIntegrationsComponent implements OnInit {
             revision: String(r['revision'] ?? '0'),
             result: String(r['result'] ?? r['outcome'] ?? 'COMMITTED'),
             reason: r['reason'] ? String(r['reason']) : null,
+            detail: r['detail'] ? String(r['detail']) : null,
             correlationId: r['correlationId'] ? String(r['correlationId']) : null,
           };
         }),
@@ -2868,9 +3579,13 @@ export class GovernmentIntegrationsComponent implements OnInit {
     this.draftRegistrationRef = activeComp?.features.gstin ?? '';
     this.draftConsentEvidenceRef = '';
     this.draftCertFingerprint = '';
+    this.draftBankLedgerId = '';
     this.draftAllowedOps.set([...this.currentDraftProviderSpec().allowedOperations]);
     if (this.draftCompanyId) {
       void this.loadCompanyGstRegistrations(this.draftCompanyId);
+      if (this.currentDraftProviderSpec().domainCategory === 'CONNECTED_BANKING') {
+        void this.loadCompanyBankLedgers(this.draftCompanyId);
+      }
     }
     this.profileModalOpen.set(true);
     this.bindProfileEditorModalShortcuts();
@@ -2885,9 +3600,13 @@ export class GovernmentIntegrationsComponent implements OnInit {
     this.draftRegistrationRef = profile.registrationRef;
     this.draftConsentEvidenceRef = profile.consentEvidenceRef;
     this.draftCertFingerprint = profile.certificateFingerprintSha256 ?? '';
+    this.draftBankLedgerId = profile.mappedBankLedgerId ?? '';
     this.draftAllowedOps.set([...profile.allowedOperationIds]);
     if (profile.companyId) {
       void this.loadCompanyGstRegistrations(profile.companyId);
+      if (profile.domainCategory === 'CONNECTED_BANKING') {
+        void this.loadCompanyBankLedgers(profile.companyId);
+      }
     }
     this.profileModalOpen.set(true);
     this.bindProfileEditorModalShortcuts();
@@ -2903,6 +3622,11 @@ export class GovernmentIntegrationsComponent implements OnInit {
     const spec = this.providerSpecFor(providerCode);
     if (spec) {
       this.draftAllowedOps.set([...spec.allowedOperations]);
+      if (spec.domainCategory === 'CONNECTED_BANKING' && this.draftCompanyId) {
+        void this.loadCompanyBankLedgers(this.draftCompanyId);
+      } else if (spec.domainCategory !== 'CONNECTED_BANKING') {
+        this.draftBankLedgerId = '';
+      }
     }
   }
 
@@ -2913,6 +3637,9 @@ export class GovernmentIntegrationsComponent implements OnInit {
       this.draftRegistrationRef = comp.features.gstin;
     }
     void this.loadCompanyGstRegistrations(companyId);
+    if (this.currentDraftProviderSpec().domainCategory === 'CONNECTED_BANKING') {
+      void this.loadCompanyBankLedgers(companyId);
+    }
   }
 
   toggleDraftOperation(opId: string): void {
@@ -2944,10 +3671,14 @@ export class GovernmentIntegrationsComponent implements OnInit {
     const action: StepUpAdminAction = editId
       ? 'government.profile.update'
       : 'government.profile.create';
+    const mappedBankLedger =
+      spec.domainCategory === 'CONNECTED_BANKING' && this.draftBankLedgerId.trim().length > 0
+        ? this.draftBankLedgerId.trim()
+        : null;
 
     this.closeProfileModal();
     this.requestStepUpAndRun(action, editId, existing?.revision ?? null, async (stepUpIntentId) => {
-      const payload = {
+      const payload: Record<string, unknown> = {
         profileName: name,
         providerCode: spec.providerCode,
         adapterCode: spec.adapterCode,
@@ -2961,6 +3692,10 @@ export class GovernmentIntegrationsComponent implements OnInit {
         certificateFingerprintSha256: this.draftCertFingerprint.trim() || null,
         stepUpIntentId,
       };
+      if (mappedBankLedger) {
+        payload['bankLedgerId'] = mappedBankLedger;
+        payload['mappedBankLedgerId'] = mappedBankLedger;
+      }
 
       if (!editId) {
         const resp = await firstValueFrom(
@@ -3055,6 +3790,7 @@ export class GovernmentIntegrationsComponent implements OnInit {
           );
           await this.refreshSingleProfile(profile.id);
           await this.loadProfileAudit(profile.id);
+          void this.loadCredentialVersions(profile.id);
           this.statusBanner.set(
             'Staged encrypted credential version. Stored secrets remain server-side only; run Validate connection next.',
           );
@@ -3063,6 +3799,174 @@ export class GovernmentIntegrationsComponent implements OnInit {
         }
       },
     );
+  }
+
+  openBankLedgerLinkModal(profile: GovernmentIntegrationProfileView): void {
+    this.selectedProfileId.set(profile.id);
+    this.linkBankLedgerSelectionId = profile.mappedBankLedgerId ?? '';
+    if (profile.companyId) {
+      void this.loadCompanyBankLedgers(profile.companyId);
+    }
+    this.bankLedgerLinkModalOpen.set(true);
+    this.releaseModalContext();
+    const actions: readonly ModalActionDefinition[] = [
+      {
+        contextId: 'government.bankLedgerLink',
+        locale: 'en-GB',
+        commandId: 'government.linkBankLedger',
+        label: 'Link Ledger',
+        letterPair: asciiPair('S/s'),
+        permissionRef: 'superAdmin',
+        effect: 'Link selected company bank ledger to this Connected Banking profile.',
+        enabledWhen: () => this.linkBankLedgerSelectionId.trim().length > 0,
+        normalActivation: () => this.confirmBankLedgerLink(profile),
+        iconSemanticId: 'mc.icon.save-document',
+        stateTokenRole: 'action.primary',
+        isMutation: true,
+      },
+      {
+        contextId: 'government.bankLedgerLink',
+        locale: 'en-GB',
+        commandId: 'editor.close',
+        label: 'Cancel',
+        letterPair: asciiPair('C/c'),
+        permissionRef: 'superAdmin',
+        effect: 'Close bank ledger linking dialog without changes.',
+        normalActivation: () => this.closeBankLedgerLinkModal(),
+        iconSemanticId: 'mc.icon.close',
+        stateTokenRole: 'action.secondary',
+      },
+    ];
+    this.modalContextHandle = this.shortcutRegistry.openModalContext(actions, 'en-GB');
+  }
+
+  closeBankLedgerLinkModal(): void {
+    this.bankLedgerLinkModalOpen.set(false);
+    this.releaseModalContext();
+  }
+
+  confirmBankLedgerLink(profile: GovernmentIntegrationProfileView): void {
+    const chosenId = this.linkBankLedgerSelectionId.trim();
+    if (!chosenId) {
+      this.errorBanner.set('Select a Company Bank Account / Bank OD ledger first.');
+      return;
+    }
+    this.closeBankLedgerLinkModal();
+    this.requestStepUpAndRun(
+      'government.profile.update',
+      profile.id,
+      profile.revision,
+      async (stepUpIntentId) => {
+        const resp = await firstValueFrom(
+          this.http.put<unknown>(
+            this.runtimeConfig.url(
+              `/admin/government-integration-profiles/${encodeURIComponent(profile.id)}`,
+            ),
+            {
+              profileName: profile.profileName,
+              providerCode: profile.providerCode,
+              adapterCode: profile.adapterCode,
+              endpointProfileId: profile.endpointProfileId,
+              domainCategory: profile.domainCategory,
+              environment: profile.environment,
+              companyId: profile.companyId,
+              registrationRef: profile.registrationRef,
+              allowedOperationIds: profile.allowedOperationIds,
+              consentEvidenceRef: profile.consentEvidenceRef,
+              certificateFingerprintSha256: profile.certificateFingerprintSha256,
+              bankLedgerId: chosenId,
+              mappedBankLedgerId: chosenId,
+              stepUpIntentId,
+            },
+            {
+              headers: this.buildMutationHeaders(
+                stepUpIntentId,
+                this.resolveProfileIfMatch(profile),
+              ),
+              observe: 'response',
+              withCredentials: true,
+            },
+          ),
+        );
+        const updated = this.normalizeProfile(resp.body, resp.headers.get('ETag'));
+        if (updated) {
+          this.upsertProfileInList(updated);
+          await this.loadProfileAudit(updated.id);
+        }
+        this.statusBanner.set(
+          `Linked Connected Banking profile "${profile.profileName}" to company bank ledger.`,
+        );
+      },
+    );
+  }
+
+  async pullConnectedBankStatement(profile: GovernmentIntegrationProfileView): Promise<void> {
+    if (!profile.companyId || !profile.mappedBankLedgerId) {
+      this.errorBanner.set('Link a company bank ledger and activate the profile before pulling statements.');
+      return;
+    }
+    this.errorBanner.set(null);
+    try {
+      const staged = await this.bankingService.pullConnectedBankStatement(
+        profile.companyId,
+        profile.id,
+        {},
+      );
+      await this.loadConnectedBankStaging(profile);
+      this.statusBanner.set(
+        `Connected Banking statement pull recorded (${staged.status}): ${staged.sanitisedNote ?? 'Air-gap safe staging'}.`,
+      );
+    } catch (err: unknown) {
+      this.errorBanner.set(
+        err instanceof Error
+          ? err.message
+          : 'Unable to pull Connected Banking statement. Check profile status and SPI allowlist.',
+      );
+    }
+  }
+
+  async submitConnectedBankPayout(profile: GovernmentIntegrationProfileView): Promise<void> {
+    if (!profile.companyId || !profile.mappedBankLedgerId) {
+      this.errorBanner.set('Link a company bank ledger and activate the profile before staging payouts.');
+      return;
+    }
+    const name = this.payoutBeneficiaryName.trim();
+    const acct = this.payoutBeneficiaryAcct.trim();
+    const ifsc = this.payoutBeneficiaryIfsc.trim().toUpperCase();
+    const parsedAmt = ExactDecimal.tryParse(this.payoutAmount.trim(), 2, 'HALF_UP');
+    if (!name || !acct || !ifsc || !parsedAmt || !parsedAmt.isPositive()) {
+      this.errorBanner.set('Enter valid beneficiary name, account number, IFSC, and positive exact amount.');
+      return;
+    }
+    this.errorBanner.set(null);
+    try {
+      const staged = await this.bankingService.stageConnectedBankPayout(
+        profile.companyId,
+        profile.id,
+        {
+          beneficiaryName: name,
+          beneficiaryAccountNo: acct,
+          beneficiaryIfsc: ifsc,
+          transferMode: this.payoutTransferMode,
+          amount: parsedAmt.toWireString(2),
+        },
+      );
+      this.payoutBeneficiaryName = '';
+      this.payoutBeneficiaryAcct = '';
+      this.payoutBeneficiaryIfsc = '';
+      this.payoutAmount = '';
+      this.payoutFormOpen.set(false);
+      await this.loadConnectedBankStaging(profile);
+      this.statusBanner.set(
+        `Staged air-gap-safe ${staged.transferMode ?? this.payoutTransferMode} payout (${staged.status}) for ${staged.beneficiaryName ?? name}.`,
+      );
+    } catch (err: unknown) {
+      this.errorBanner.set(
+        err instanceof Error
+          ? err.message
+          : 'Unable to stage Connected Banking payment instruction.',
+      );
+    }
   }
 
   startSafeValidation(profile: GovernmentIntegrationProfileView): void {
@@ -3320,6 +4224,10 @@ export class GovernmentIntegrationsComponent implements OnInit {
         return;
       }
 
+      if (stepUpResp.expiresAt) {
+        this.startStepUpCountdown(stepUpResp.expiresAt);
+      }
+
       // Close step-up modal and wipe transient password before running target mutation
       this.stepUpPasswordInput = '';
       this.stepUpModalOpen.set(false);
@@ -3336,6 +4244,35 @@ export class GovernmentIntegrationsComponent implements OnInit {
       );
     } finally {
       this.stepUpPasswordInput = '';
+    }
+  }
+
+  startStepUpCountdown(expiresAtIso: string): void {
+    this.stopStepUpCountdown();
+    this.stepUpExpiresAtIso.set(expiresAtIso);
+    const updateRemaining = () => {
+      const targetMs = Date.parse(expiresAtIso);
+      if (Number.isNaN(targetMs)) {
+        this.stepUpRemainingSeconds.set(0);
+        this.stopStepUpCountdown();
+        return;
+      }
+      const rem = Math.max(0, Math.ceil((targetMs - Date.now()) / 1000));
+      this.stepUpRemainingSeconds.set(rem);
+      if (rem <= 0) {
+        this.stopStepUpCountdown();
+      }
+    };
+    updateRemaining();
+    if (this.stepUpRemainingSeconds() > 0 && typeof setInterval === 'function') {
+      this.stepUpTimerHandle = setInterval(updateRemaining, 1000);
+    }
+  }
+
+  private stopStepUpCountdown(): void {
+    if (this.stepUpTimerHandle !== null) {
+      clearInterval(this.stepUpTimerHandle);
+      this.stepUpTimerHandle = null;
     }
   }
 
@@ -3451,6 +4388,7 @@ export class GovernmentIntegrationsComponent implements OnInit {
   private buildMutationHeaders(stepUpIntentId: string, ifMatch: string | null): HttpHeaders {
     const map: Record<string, string> = {
       'Idempotency-Key': generateIdempotencyKey(),
+      'X-Step-Up-Proof': stepUpIntentId,
       'X-Step-Up-Intent': stepUpIntentId,
     };
     if (ifMatch) {
@@ -3594,6 +4532,12 @@ export class GovernmentIntegrationsComponent implements OnInit {
       revision,
       etag: headerEtag ?? (r['etag'] ? String(r['etag']) : null),
       updatedAt: r['updatedAt'] ? String(r['updatedAt']) : null,
+      mappedBankLedgerId: r['mappedBankLedgerId']
+        ? String(r['mappedBankLedgerId'])
+        : r['bankLedgerId']
+          ? String(r['bankLedgerId'])
+          : null,
+      mappedBankLedgerName: r['mappedBankLedgerName'] ? String(r['mappedBankLedgerName']) : null,
     };
   }
 

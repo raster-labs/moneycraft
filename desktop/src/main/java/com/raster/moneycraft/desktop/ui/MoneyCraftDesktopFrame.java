@@ -12,6 +12,7 @@ import com.raster.moneycraft.desktop.client.dto.AccountBookReportDto;
 import com.raster.moneycraft.desktop.client.dto.ApproveVoucherCommand;
 import com.raster.moneycraft.desktop.client.dto.BalanceSheetReportDto;
 import com.raster.moneycraft.desktop.client.dto.BankAllocationDto;
+import com.raster.moneycraft.desktop.client.dto.BankingDtos;
 import com.raster.moneycraft.desktop.client.dto.BatchAllocationDto;
 import com.raster.moneycraft.desktop.client.dto.BillAllocationDto;
 import com.raster.moneycraft.desktop.client.dto.CoaTreeDto;
@@ -20,6 +21,7 @@ import com.raster.moneycraft.desktop.client.dto.CompanyF12ConfigDto;
 import com.raster.moneycraft.desktop.client.dto.CostAllocationDto;
 import com.raster.moneycraft.desktop.client.dto.CreateCompanyCommand;
 import com.raster.moneycraft.desktop.client.dto.FinancialReportDtos;
+import com.raster.moneycraft.desktop.client.dto.GovernmentVaultDtos;
 import com.raster.moneycraft.desktop.client.dto.GstComputePreviewDto;
 import com.raster.moneycraft.desktop.client.dto.LedgerDto;
 import com.raster.moneycraft.desktop.client.dto.MasterDtos;
@@ -414,6 +416,10 @@ public final class MoneyCraftDesktopFrame {
     private SecondaryMasterModalPanel activeSecondaryMasterPanel;
     private EditLogRedlinePanel activeEditLogRedlinePanel;
     private JPanel activeStatutoryDialogPanel;
+    private JPanel activeBankingDialogPanel;
+    private JPanel activeVaultDialogPanel;
+    private JMenuItem companyVaultMenuItem;
+    private JMenuItem exchangeVaultMenuItem;
     private StrictMasterComboBox.SpellingErrorEvent activeSpellingErrorEvent;
     private VoucherEntryPanel.OtherVouchersPickerWidget activeOtherVouchersPickerWidget;
     private BillWiseAllocationDialog activeBillWiseDialog;
@@ -1134,6 +1140,18 @@ public final class MoneyCraftDesktopFrame {
     public void attachSessionCoordinator(DesktopSessionCoordinator coordinator) {
         this.sessionCoordinator = coordinator;
         invalidateVoucherMastersCache();
+        if (coordinator != null) {
+            coordinator.setSuperAdminListener(isSa -> {
+                if (SwingUtilities.isEventDispatchThread()) {
+                    applySuperAdminUiVisibility(Boolean.TRUE.equals(isSa));
+                } else {
+                    SwingUtilities.invokeLater(() -> applySuperAdminUiVisibility(Boolean.TRUE.equals(isSa)));
+                }
+            });
+            applySuperAdminUiVisibility(coordinator.isSuperAdmin());
+        } else {
+            applySuperAdminUiVisibility(false);
+        }
         if (coordinator != null && coordinator.apiClient() != null) {
             DesktopApiClient api = coordinator.apiClient();
             syncBackendApiFieldsFromOrigin(api.config().baseApiUri());
@@ -2179,6 +2197,15 @@ public final class MoneyCraftDesktopFrame {
      * {@code GET/PUT /api/v1/companies/{companyId}/f12-config} (WF-SHL-009, GAP-W1-SWG-005).
      */
     public long openF12ConfigureModal() {
+        if (VIEW_REPORTS_EXPLORER.equals(activeViewName) && reportsExplorerPanel != null) {
+            String rt = reportsExplorerPanel.currentRoute();
+            if ("BANKING:BRS".equals(rt)) {
+                return openBrsConfigureModal();
+            }
+            if ("BANKING:CHEQUE_PRINT".equals(rt) || "BANKING:CHEQUE_REGISTER".equals(rt)) {
+                return openChequePrintConfigModal();
+            }
+        }
         f12ErrorLabel.setText(" ");
         hydrateF12ControlsFromConfig(activeF12Config);
         if (sessionCoordinator != null && epochGuard.activeCompanyId() != null) {
@@ -2366,6 +2393,9 @@ public final class MoneyCraftDesktopFrame {
                 resp -> {
                     this.activeF12Config = resp.body();
                     this.activeF12ConfigEtag = resp.etag();
+                    if (reportsExplorerPanel != null && resp.body().bankingBrs() != null) {
+                        reportsExplorerPanel.setBrsF12Config(resp.body().bankingBrs());
+                    }
                     applyF12EffectsToActiveScreen(resp.body());
                     statusBannerLabel.setText("F12 Configuration saved");
                     closeModal("company.configure");
@@ -2406,6 +2436,9 @@ public final class MoneyCraftDesktopFrame {
                 if (resp != null && resp.body() != null) {
                     this.activeF12Config = resp.body();
                     this.activeF12ConfigEtag = resp.etag();
+                    if (reportsExplorerPanel != null && resp.body().bankingBrs() != null) {
+                        reportsExplorerPanel.setBrsF12Config(resp.body().bankingBrs());
+                    }
                     applyF12EffectsToActiveScreen(resp.body());
                     if ("company.configure".equals(commandRegistry.activeModalContextId().orElse(null))) {
                         hydrateF12ControlsFromConfig(resp.body());
@@ -2579,7 +2612,7 @@ public final class MoneyCraftDesktopFrame {
     }
 
     private List<GoToDestination> buildAllGoToDestinations() {
-        return List.of(
+        List<GoToDestination> destinations = new ArrayList<>(List.of(
             new GoToDestination("trial-balance", "Report", "Trial Balance", "tb accounting", () -> {
                 showView(VIEW_TRIAL_BALANCE);
                 loadTrialBalanceFromServerIfConnected();
@@ -2780,8 +2813,32 @@ public final class MoneyCraftDesktopFrame {
                 reportsExplorerPanel.activateRoute("AUDIT:HASH_CHAIN", this::loadTrialBalanceFromServerIfConnected);
                 showView(VIEW_REPORTS_EXPLORER);
             }),
-            new GoToDestination("brs", "Banking", "Bank Reconciliation (BRS)", "banking cheque statement", () -> {
+            new GoToDestination("brs", "Banking", "Bank Reconciliation (Auto / Manual BRS)", "banking brs cheque statement", () -> {
                 reportsExplorerPanel.activateRoute("BANKING:BRS", this::loadTrialBalanceFromServerIfConnected);
+                showView(VIEW_REPORTS_EXPLORER);
+            }),
+            new GoToDestination("brs-summary", "Banking", "Bank Reconciliation Summary (All Banks)", "banking brs summary all banks", () -> {
+                reportsExplorerPanel.activateRoute("BANKING:BRS_SUMMARY", this::loadTrialBalanceFromServerIfConnected);
+                showView(VIEW_REPORTS_EXPLORER);
+            }),
+            new GoToDestination("cheque-register", "Banking", "Cheque Register (7 Status Buckets)", "cheque register books leaves cancelled blank", () -> {
+                reportsExplorerPanel.activateRoute("BANKING:CHEQUE_REGISTER", this::loadTrialBalanceFromServerIfConnected);
+                showView(VIEW_REPORTS_EXPLORER);
+            }),
+            new GoToDestination("cheque-printing", "Banking", "Cheque Printing (CTS-2010 A/c Payee PDF)", "cheque print cts2010 dimensions payee", () -> {
+                reportsExplorerPanel.activateRoute("BANKING:CHEQUE_PRINT", this::loadTrialBalanceFromServerIfConnected);
+                showView(VIEW_REPORTS_EXPLORER);
+            }),
+            new GoToDestination("deposit-slips", "Banking", "Deposit Slips (Cash & Cheque)", "deposit slip cash denominations cheque pay-in", () -> {
+                reportsExplorerPanel.activateRoute("BANKING:DEPOSIT_SLIP", this::loadTrialBalanceFromServerIfConnected);
+                showView(VIEW_REPORTS_EXPLORER);
+            }),
+            new GoToDestination("post-dated-summary", "Banking", "Post-Dated Summary (Projected Bank Balance)", "pdc post dated projected regularize", () -> {
+                reportsExplorerPanel.activateRoute("BANKING:POST_DATED", this::loadTrialBalanceFromServerIfConnected);
+                showView(VIEW_REPORTS_EXPLORER);
+            }),
+            new GoToDestination("ocr-queue", "Banking", "OCR Document Staging Queue", "ocr document invoice staging review", () -> {
+                reportsExplorerPanel.activateRoute("BANKING:OCR_STAGING", this::loadTrialBalanceFromServerIfConnected);
                 showView(VIEW_REPORTS_EXPLORER);
             }),
             new GoToDestination("create-voucher", "Action", "Create Voucher", "journal sales payment receipt", () ->
@@ -2811,7 +2868,17 @@ public final class MoneyCraftDesktopFrame {
             new GoToDestination("devices", "Utility", "Local Print & Device Console", "printer scale barcode spooler", () ->
                 showView(VIEW_DEVICE_CONSOLE)
             )
-        );
+        ));
+        if (isSessionSuperAdmin()) {
+            destinations.add(new GoToDestination(
+                "gov-vault",
+                "Vault",
+                "Connected Portals & Banking Vault (SUPER_ADMIN)",
+                "government vault connected banking icici hdfc axis sbi step-up tink",
+                this::openGovernmentVaultIfSuperAdmin
+            ));
+        }
+        return List.copyOf(destinations);
     }
 
     private void pushCurrentFrameOntoGoToStack(Component focusOwnerOrNull) {
@@ -3190,12 +3257,23 @@ public final class MoneyCraftDesktopFrame {
                 case "company.initial", "company.pick", "company.features", "f11.companyFeatures", "company.configure" -> "HELP-110-007";
                 case "ledger.lookup", "ledger.create" -> "HELP-110-008";
                 case "error.recoverable", "message.details" -> "HELP-110-015";
+                case "banking.brs", "banking.statementImport", "banking.brsConfigure", "banking.brsCreateVoucher",
+                    "banking.chequeRegister", "banking.chequeBookCreate", "banking.chequeStatus",
+                    "banking.chequePrintConfig", "banking.depositSlip", "banking.postDated", "banking.pdcRegularize",
+                    "banking.ocrStaging", "banking.ocrReview", "banking.ocrReject",
+                    "government.vault", "government.stepUp", "government.profileEditor", "government.credentialStage",
+                    "government.disableConfirm", "government.bankLedgerLink" -> "HELP-110-018";
                 default -> "HELP-110-026";
             };
         }
         if (VIEW_REPORTS_EXPLORER.equals(activeViewName)
             && reportsExplorerPanel.currentRoute().startsWith("STAT_REPORT:")) {
             return "HELP-110-022";
+        }
+        if (VIEW_REPORTS_EXPLORER.equals(activeViewName)
+            && (reportsExplorerPanel.currentRoute().startsWith("BANKING:")
+                || "AUDIT:GOV_INTEGRATIONS".equals(reportsExplorerPanel.currentRoute()))) {
+            return "HELP-110-018";
         }
         return switch (activeViewName) {
             case VIEW_COMPANY_SELECTOR, VIEW_COMPANY_CREATE, VIEW_COMPANY_ALTER -> "HELP-110-007";
@@ -4101,7 +4179,10 @@ public final class MoneyCraftDesktopFrame {
                 || "journal.approveConfirm".equals(contextId)
                 || "editor.dirty".equals(contextId)
                 || "audit.quarantineConfirm".equals(contextId)
-                || "gst.einvoiceCancel".equals(contextId))) {
+                || "gst.einvoiceCancel".equals(contextId)
+                || "government.disableConfirm".equals(contextId)
+                || "banking.ocrReject".equals(contextId)
+                || "banking.chequeStatus".equals(contextId))) {
             JButton safeBtn = currentModalButtons.get(safeIndex);
             this.lastInitialFocusedModalButton = safeBtn;
             safeBtn.requestFocusInWindow();
@@ -4111,6 +4192,7 @@ public final class MoneyCraftDesktopFrame {
     }
 
     public void closeModal(String contextId) {
+        wipeActiveSensitiveModalBuffers();
         commandRegistry.popModalContext(contextId);
         if (!modalUiStack.isEmpty() && modalUiStack.peek().contextId().equals(contextId)) {
             modalUiStack.pop();
@@ -4125,6 +4207,8 @@ public final class MoneyCraftDesktopFrame {
         activeSecondaryMasterPanel = null;
         activeEditLogRedlinePanel = null;
         activeStatutoryDialogPanel = null;
+        activeBankingDialogPanel = null;
+        activeVaultDialogPanel = null;
         activeSpellingErrorEvent = null;
         activeOtherVouchersPickerWidget = null;
         activeBillWiseDialog = null;
@@ -4463,6 +4547,8 @@ public final class MoneyCraftDesktopFrame {
             this.mastersPanel.activateRoute(target);
             showView(VIEW_MASTERS);
             statusBannerLabel.setText("Opened " + target + " (" + mastersPanel.activeMode() + ")");
+        } else if ("AUDIT:GOV_INTEGRATIONS".equals(target)) {
+            openGovernmentVaultIfSuperAdmin();
         } else if (target.startsWith("BOOK:") || target.startsWith("STATEMENT:")
             || target.startsWith("INV_") || target.startsWith("STAT_REPORT:")
             || target.startsWith("EXCEPTION:") || target.startsWith("REPORT:")
@@ -4800,7 +4886,11 @@ public final class MoneyCraftDesktopFrame {
         JMenuBar bar = new JMenuBar();
         topMenusByKey.clear();
 
-        bar.add(registerTopMenu("COMPANY", "K: Company", KeyEvent.VK_K, List.of(
+        this.companyVaultMenuItem = menuItem(
+            "Government & Banking Integrations (SUPER_ADMIN)",
+            this::openGovernmentVaultIfSuperAdmin
+        );
+        List<JMenuItem> companyItems = new ArrayList<>(List.of(
             menuItem("Create Company", this::openCreateCompanyView),
             menuItem("Alter Company", this::openAlterCompanyView),
             menuItem("Change Company [F3]", () -> showView(VIEW_COMPANY_SELECTOR)),
@@ -4820,7 +4910,11 @@ public final class MoneyCraftDesktopFrame {
             menuItem("Backend API Server (IP & Port)", () -> showView(VIEW_PREFERENCES_AND_HELP)),
             menuItem("Sign In via External Browser (PKCE S256)", this::triggerExternalBrowserSignIn),
             menuItem("Sign Out", this::triggerSignOut)
-        )));
+        ));
+        if (isSessionSuperAdmin()) {
+            companyItems.add(companyVaultMenuItem);
+        }
+        bar.add(registerTopMenu("COMPANY", "K: Company", KeyEvent.VK_K, companyItems));
 
         bar.add(registerTopMenu("DATA", "Y: Data", KeyEvent.VK_Y, List.of(
             menuItem("Backup Company Data", () -> {
@@ -4845,7 +4939,15 @@ public final class MoneyCraftDesktopFrame {
             menuItem("Data Path & Integrity Status", () -> showView(VIEW_PREFERENCES_AND_HELP))
         )));
 
-        bar.add(registerTopMenu("EXCHANGE", "Z: Exchange", KeyEvent.VK_Z, List.of(
+        this.exchangeVaultMenuItem = menuItem(
+            "Government & Connected Banking Vault (SUPER_ADMIN)",
+            this::openGovernmentVaultIfSuperAdmin
+        );
+        List<JMenuItem> exchangeItems = new ArrayList<>(List.of(
+            menuItem("Bank Reconciliation / Connected Statement Sync", () -> {
+                reportsExplorerPanel.activateRoute("BANKING:BRS", this::loadTrialBalanceFromServerIfConnected);
+                showView(VIEW_REPORTS_EXPLORER);
+            }),
             menuItem("Send for e-Invoice / e-Way Bill (NIC Console)", () -> {
                 reportsExplorerPanel.activateRoute("STAT_REPORT:EINVOICE", this::loadTrialBalanceFromServerIfConnected);
                 showView(VIEW_REPORTS_EXPLORER);
@@ -4862,7 +4964,11 @@ public final class MoneyCraftDesktopFrame {
             }),
             menuItem("Synchronisation Configuration", () -> showView(VIEW_PREFERENCES_AND_HELP)),
             menuItem("Backend API Server (IP & Port)", () -> showView(VIEW_PREFERENCES_AND_HELP))
-        )));
+        ));
+        if (isSessionSuperAdmin()) {
+            exchangeItems.add(0, exchangeVaultMenuItem);
+        }
+        bar.add(registerTopMenu("EXCHANGE", "Z: Exchange", KeyEvent.VK_Z, exchangeItems));
 
         bar.add(registerTopMenu("GOTO", "G: Go To", KeyEvent.VK_G, List.of(
             menuItem("Go To... [Alt+G]", () -> openGoToLauncherModal(false)),
@@ -4901,10 +5007,15 @@ public final class MoneyCraftDesktopFrame {
                 showView(VIEW_REPORTS_EXPLORER);
                 statusBannerLabel.setText("Import Transactions workspace");
             }),
-            menuItem("Import Bank Statement (CSV / MT940)", () -> {
+            menuItem("Import Bank Statement (CSV / MT940 / CAMT.053 / Excel)", () -> {
                 reportsExplorerPanel.activateRoute("BANKING:BRS", this::loadTrialBalanceFromServerIfConnected);
                 showView(VIEW_REPORTS_EXPLORER);
-                statusBannerLabel.setText("Bank Statement import ready");
+                openBankStatementImportModal();
+            }),
+            menuItem("Stage Document for OCR Review", () -> {
+                reportsExplorerPanel.activateRoute("BANKING:OCR_STAGING", this::loadTrialBalanceFromServerIfConnected);
+                showView(VIEW_REPORTS_EXPLORER);
+                openOcrStageDocumentModal();
             }),
             menuItem("Guided Spreadsheet Import (.xlsx/.ods/.csv)", () -> {
                 reportsExplorerPanel.activateRoute("EXCHANGE:SPREADSHEET", this::loadTrialBalanceFromServerIfConnected);
@@ -4966,6 +5077,10 @@ public final class MoneyCraftDesktopFrame {
                 this::executeDefaultPrintDispatch,
                 this::executeDefaultPdfExportDispatch
             )),
+            menuItem("Cheque Printing (CTS-2010 A/c Payee PDF)", () -> {
+                reportsExplorerPanel.activateRoute("BANKING:CHEQUE_PRINT", this::loadTrialBalanceFromServerIfConnected);
+                showView(VIEW_REPORTS_EXPLORER);
+            }),
             menuItem("Print Configuration", this::openPrintConfigurationModal),
             menuItem("Local Printer & Peripheral Profiles", () -> showView(VIEW_DEVICE_CONSOLE))
         )));
@@ -5620,6 +5735,29 @@ public final class MoneyCraftDesktopFrame {
         panel.setOnSaveExportedBytes((fileName, bytes, summary) ->
             saveExportedBytesAndNotify(fileName, bytes, fileName != null && fileName.endsWith(".xlsx"), summary)
         );
+        // Wave 7 Banking, Auto-BRS, Cheques, Deposit Slips, PDC, OCR & SUPER_ADMIN Vault callbacks
+        panel.setOnRequestBankStatementImportModal(this::openBankStatementImportModal);
+        panel.setOnRequestBrsConfigureModal(this::openBrsConfigureModal);
+        panel.setOnRequestManualReconcileModal(this::openManualReconcileModal);
+        panel.setOnRequestRejectBrsMatchModal(this::openRejectBrsMatchModal);
+        panel.setOnRequestCreateBankVoucherModal(this::openCreateVoucherFromBankLinesModal);
+        panel.setOnRequestChequeBookCreateModal(this::openChequeBookCreateModal);
+        panel.setOnRequestChequeStatusModal(this::openChequeStatusModal);
+        panel.setOnRequestChequePrintConfigModal(this::openChequePrintConfigModal);
+        panel.setOnRequestChequePrintPdfDispatch(this::dispatchChequePrintPdf);
+        panel.setOnRequestCashDenominationModal(this::openCashDenominationModal);
+        panel.setOnRequestPdcRegularizeModal(this::openPdcRegularizeModal);
+        panel.setOnRequestPdcCancelModal(this::openPdcCancelModal);
+        panel.setOnRequestOcrStageModal(this::openOcrStageDocumentModal);
+        panel.setOnRequestOcrReviewModal(this::openOcrReviewAndConvertModal);
+        panel.setOnRequestOcrRejectModal(this::openOcrRejectModal);
+        panel.setOnRequestVaultProfileEditorModal(this::openVaultProfileEditorModal);
+        panel.setOnRequestVaultCredentialModal(this::openVaultCredentialModal);
+        panel.setOnRequestVaultValidateAction(this::triggerVaultValidateWithStepUp);
+        panel.setOnRequestVaultActivateAction(this::triggerVaultActivateWithStepUp);
+        panel.setOnRequestVaultDisableModal(this::openVaultDisableModal);
+        panel.setOnRequestConnectedBankPullModal(this::openConnectedBankPullModal);
+        panel.setOnRequestConnectedBankPayoutModal(this::openConnectedBankPayoutModal);
         return panel;
     }
 
@@ -7151,6 +7289,1437 @@ public final class MoneyCraftDesktopFrame {
             )
         );
         return openModal("admin.quarantineRecover", "Recover From Quarantine (Admin Receipt)", panel, specs, doRecover);
+    }
+
+    // =========================================================================
+    // Wave 7: SUPER_ADMIN RBAC Visibility, Banking, Auto-BRS, Cheques,
+    // Deposit Slips, PDC, OCR Staging & Connected Portals / Banking Vault
+    // =========================================================================
+
+    public boolean isSessionSuperAdmin() {
+        return sessionCoordinator != null && sessionCoordinator.isSuperAdmin();
+    }
+
+    public void applySuperAdminUiVisibility(boolean isSuperAdmin) {
+        gatewayTree.setSuperAdmin(isSuperAdmin);
+        gatewayBreadcrumbLabel.setText(gatewayTree.breadcrumbPath());
+        rebuildGatewayMenuButtons();
+
+        JMenu companyMenu = topMenusByKey.get("COMPANY");
+        if (companyMenu != null && companyVaultMenuItem != null) {
+            boolean present = isMenuItemPresent(companyMenu, companyVaultMenuItem);
+            if (isSuperAdmin && !present) {
+                companyMenu.add(companyVaultMenuItem);
+            } else if (!isSuperAdmin && present) {
+                companyMenu.remove(companyVaultMenuItem);
+            }
+            companyMenu.revalidate();
+        }
+        JMenu exchangeMenu = topMenusByKey.get("EXCHANGE");
+        if (exchangeMenu != null && exchangeVaultMenuItem != null) {
+            boolean present = isMenuItemPresent(exchangeMenu, exchangeVaultMenuItem);
+            if (isSuperAdmin && !present) {
+                exchangeMenu.insert(exchangeVaultMenuItem, 0);
+            } else if (!isSuperAdmin && present) {
+                exchangeMenu.remove(exchangeVaultMenuItem);
+            }
+            exchangeMenu.revalidate();
+        }
+        if (!isSuperAdmin
+            && VIEW_REPORTS_EXPLORER.equals(activeViewName)
+            && reportsExplorerPanel != null
+            && "AUDIT:GOV_INTEGRATIONS".equals(reportsExplorerPanel.currentRoute())) {
+            showView(VIEW_GATEWAY);
+            statusBannerLabel.setText("Closed SUPER_ADMIN Vault — active session is not SUPER_ADMIN.");
+        }
+    }
+
+    private static boolean isMenuItemPresent(JMenu menu, JMenuItem target) {
+        for (int i = 0; i < menu.getItemCount(); i++) {
+            if (menu.getItem(i) == target) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    private void wipeActiveSensitiveModalBuffers() {
+        if (activeVaultDialogPanel instanceof GovernmentVaultDialog.StepUpAuthPanel stepUpPanel) {
+            stepUpPanel.wipeSecrets();
+        } else if (activeVaultDialogPanel instanceof GovernmentVaultDialog.CredentialStagePanel credPanel) {
+            credPanel.wipeSecrets();
+        } else if (activeVaultDialogPanel instanceof GovernmentVaultDialog.ConnectedBankPayoutPanel payoutPanel) {
+            payoutPanel.wipeSecrets();
+        }
+    }
+
+    public JPanel activeBankingDialogPanel() {
+        return activeBankingDialogPanel;
+    }
+
+    public JPanel activeVaultDialogPanel() {
+        return activeVaultDialogPanel;
+    }
+
+    public void openGovernmentVaultIfSuperAdmin() {
+        if (!isSessionSuperAdmin()) {
+            statusBannerLabel.setText(
+                "Access denied: Connected Portals & Banking Vault requires SUPER_ADMIN role."
+            );
+            return;
+        }
+        reportsExplorerPanel.activateRoute("AUDIT:GOV_INTEGRATIONS", this::loadTrialBalanceFromServerIfConnected);
+        showView(VIEW_REPORTS_EXPLORER);
+    }
+
+    public long openBankStatementImportModal() {
+        BankingActionDialogs.StatementImportPanel panel = new BankingActionDialogs.StatementImportPanel(
+            theme,
+            reportsExplorerPanel.selectedBankLedgerName(),
+            activeReportFromDate,
+            activeReportToDate
+        );
+        this.activeBankingDialogPanel = panel;
+        Runnable doImport = () -> {
+            UUID bankLedgerId = reportsExplorerPanel.selectedBankLedgerId();
+            BankingDtos.ImportBankStatementRequest req;
+            try {
+                req = panel.buildRequest(bankLedgerId);
+            } catch (IllegalArgumentException ex) {
+                statusBannerLabel.setText("Statement import validation: " + ex.getMessage());
+                return;
+            }
+            if (sessionCoordinator == null || epochGuard.activeCompanyId() == null) {
+                closeModal("banking.statementImport");
+                statusBannerLabel.setText("Connect to MoneyCraft server to import bank statement.");
+                return;
+            }
+            UUID cid = epochGuard.activeCompanyId();
+            ContextEpochGuard.EpochSnapshot snap = epochGuard.captureSnapshot();
+            DesktopApiClient.deliverOnEdtIfCurrent(
+                epochGuard, snap,
+                sessionCoordinator.apiClient().importBankStatementTyped(cid, req, UUID.randomUUID()),
+                resp -> {
+                    closeModal("banking.statementImport");
+                    BankingDtos.BankStatementImportResponse body = resp.body();
+                    if (body != null && body.duplicateDetected()) {
+                        statusBannerLabel.setText(
+                            "Duplicate bank statement detected (SHA-256 "
+                                + nonNull(body.fileSha256Hex()) + ") — existing import retained"
+                        );
+                    } else {
+                        statusBannerLabel.setText(
+                            "Imported bank statement (" + (body != null ? body.importedLinesCount() : 0)
+                                + " lines, format " + req.sourceFormat() + ")"
+                        );
+                        reportsExplorerPanel.loadRouteFromServerIfConnected("BANKING:BRS", null);
+                    }
+                },
+                err -> statusBannerLabel.setText("Bank statement import failed: " + extractErrorMessage(err)),
+                null
+            );
+        };
+        List<ModalActionSpec> specs = List.of(
+            new ModalActionSpec(
+                "banking.statementImport", "en-GB", "banking.importStatement", "Import Statement", 'i', 'I',
+                KeyStroke.getKeyStroke("ctrl shift I"), StateTokenRole.ACTION_PRIMARY,
+                "mc.icon.import", "banking.write", () -> !systemQuarantined, doImport
+            ),
+            new ModalActionSpec(
+                "banking.statementImport", "en-GB", "editor.close", "Cancel", 'c', 'C',
+                KeyStroke.getKeyStroke("ctrl shift C"), StateTokenRole.ACTION_SECONDARY,
+                "mc.icon.close", "authenticated", () -> true, () -> closeModal("banking.statementImport")
+            )
+        );
+        return openModal("banking.statementImport", "Import Bank Statement [Alt+O]", panel, specs, doImport);
+    }
+
+    public long openBrsConfigureModal() {
+        BankingActionDialogs.BrsConfigurePanel panel = new BankingActionDialogs.BrsConfigurePanel(
+            theme, reportsExplorerPanel.brsF12Config()
+        );
+        this.activeBankingDialogPanel = panel;
+        Runnable doSave = () -> {
+            CompanyF12ConfigDto.BankingBrsF12ConfigDto cfg = panel.buildConfig();
+            reportsExplorerPanel.setBrsF12Config(cfg);
+            CompanyF12ConfigDto base = activeF12Config != null ? activeF12Config : CompanyF12ConfigDto.defaults();
+            CompanyF12ConfigDto updated = base.withBankingBrs(cfg);
+            if (sessionCoordinator == null || epochGuard.activeCompanyId() == null) {
+                this.activeF12Config = updated;
+                closeModal("banking.brsConfigure");
+                statusBannerLabel.setText(
+                    "BRS F12 applied: includeReconciled=" + cfg.includeReconciled()
+                        + ", tolerance=" + cfg.defaultDateToleranceDays() + "d"
+                );
+                return;
+            }
+            UUID cid = epochGuard.activeCompanyId();
+            ContextEpochGuard.EpochSnapshot snap = epochGuard.captureSnapshot();
+            DesktopApiClient.deliverOnEdtIfCurrent(
+                epochGuard, snap,
+                sessionCoordinator.apiClient().updateF12Config(cid, updated, activeF12ConfigEtag, UUID.randomUUID()),
+                resp -> {
+                    if (resp != null && resp.body() != null) {
+                        this.activeF12Config = resp.body();
+                        this.activeF12ConfigEtag = resp.etag();
+                        if (resp.body().bankingBrs() != null) {
+                            reportsExplorerPanel.setBrsF12Config(resp.body().bankingBrs());
+                        }
+                    }
+                    closeModal("banking.brsConfigure");
+                    statusBannerLabel.setText(
+                        "Saved BRS F12 configuration (includeReconciled=" + cfg.includeReconciled()
+                            + ", tolerance=" + cfg.defaultDateToleranceDays() + " days)"
+                    );
+                    reportsExplorerPanel.loadRouteFromServerIfConnected("BANKING:BRS", null);
+                },
+                err -> statusBannerLabel.setText("BRS F12 save failed: " + extractErrorMessage(err)),
+                null
+            );
+        };
+        List<ModalActionSpec> specs = List.of(
+            new ModalActionSpec(
+                "banking.brsConfigure", "en-GB", "banking.brsConfigure", "Apply BRS Config", 'a', 'A',
+                KeyStroke.getKeyStroke("ctrl shift A"), StateTokenRole.ACTION_PRIMARY,
+                "mc.icon.confirmed", "banking.write", () -> true, doSave
+            ),
+            new ModalActionSpec(
+                "banking.brsConfigure", "en-GB", "editor.close", "Cancel", 'c', 'C',
+                KeyStroke.getKeyStroke("ctrl shift C"), StateTokenRole.ACTION_SECONDARY,
+                "mc.icon.close", "authenticated", () -> true, () -> closeModal("banking.brsConfigure")
+            )
+        );
+        return openModal("banking.brsConfigure", "F12: Configure Bank Reconciliation (BRS)", panel, specs, doSave);
+    }
+
+    public long openManualReconcileModal(BankingDtos.BrsAllocationRowDto row) {
+        Objects.requireNonNull(row, "row must not be null");
+        BankingActionDialogs.ManualReconcilePanel panel = new BankingActionDialogs.ManualReconcilePanel(theme, row);
+        this.activeBankingDialogPanel = panel;
+        Runnable doReconcile = () -> {
+            BankingDtos.ManualReconcileBrsRequest req;
+            try {
+                req = panel.buildRequest(
+                    row.bankAllocationId(),
+                    activeReportToDate,
+                    reportsExplorerPanel.brsF12Config().includeReconciled()
+                );
+            } catch (RuntimeException ex) {
+                statusBannerLabel.setText("Manual BRS validation: " + ex.getMessage());
+                return;
+            }
+            if (sessionCoordinator == null || epochGuard.activeCompanyId() == null) {
+                closeModal("banking.brs");
+                return;
+            }
+            UUID cid = epochGuard.activeCompanyId();
+            ContextEpochGuard.EpochSnapshot snap = epochGuard.captureSnapshot();
+            DesktopApiClient.deliverOnEdtIfCurrent(
+                epochGuard, snap,
+                sessionCoordinator.apiClient().manualReconcileBrsTyped(cid, req, UUID.randomUUID()),
+                resp -> {
+                    closeModal("banking.brs");
+                    statusBannerLabel.setText(
+                        Boolean.TRUE.equals(req.clearBankDate())
+                            ? "Cleared bank date for #" + nonNull(row.voucherNumber())
+                            : "Set bank date " + req.bankersDate() + " for #" + nonNull(row.voucherNumber())
+                    );
+                    reportsExplorerPanel.loadRouteFromServerIfConnected("BANKING:BRS", null);
+                },
+                err -> statusBannerLabel.setText("Manual BRS update failed: " + extractErrorMessage(err)),
+                null
+            );
+        };
+        List<ModalActionSpec> specs = List.of(
+            new ModalActionSpec(
+                "banking.brs", "en-GB", "banking.brsAcceptMatch", "Save Bank Date", 's', 'S',
+                KeyStroke.getKeyStroke("ctrl shift S"), StateTokenRole.ACTION_PRIMARY,
+                "mc.icon.save-document", "banking.write", () -> !systemQuarantined, doReconcile
+            ),
+            new ModalActionSpec(
+                "banking.brs", "en-GB", "editor.close", "Cancel", 'c', 'C',
+                KeyStroke.getKeyStroke("ctrl shift C"), StateTokenRole.ACTION_SECONDARY,
+                "mc.icon.close", "authenticated", () -> true, () -> closeModal("banking.brs")
+            )
+        );
+        return openModal("banking.brs", "Manual Bank Reconciliation Date", panel, specs, doReconcile);
+    }
+
+    public long openRejectBrsMatchModal(BankingDtos.BrsPotentialMatchItemDto item) {
+        Objects.requireNonNull(item, "item must not be null");
+        BankingActionDialogs.StatusReasonPanel panel = new BankingActionDialogs.StatusReasonPanel(
+            theme, "Reject Suggested Match:", new String[]{"REJECTED"}, "REJECTED", 3
+        );
+        this.activeBankingDialogPanel = panel;
+        Runnable doReject = () -> {
+            String reason;
+            try {
+                reason = panel.validatedReason();
+            } catch (IllegalArgumentException ex) {
+                statusBannerLabel.setText(ex.getMessage());
+                return;
+            }
+            if (sessionCoordinator == null || epochGuard.activeCompanyId() == null) {
+                closeModal("banking.brs");
+                return;
+            }
+            UUID cid = epochGuard.activeCompanyId();
+            ContextEpochGuard.EpochSnapshot snap = epochGuard.captureSnapshot();
+            DesktopApiClient.deliverOnEdtIfCurrent(
+                epochGuard, snap,
+                sessionCoordinator.apiClient().rejectBrsMatch(cid, item.matchId(), reason, UUID.randomUUID()),
+                resp -> {
+                    closeModal("banking.brs");
+                    statusBannerLabel.setText("Rejected probable BRS match (" + reason + ")");
+                    reportsExplorerPanel.loadRouteFromServerIfConnected("BANKING:BRS", null);
+                },
+                err -> statusBannerLabel.setText("Reject BRS match failed: " + extractErrorMessage(err)),
+                null
+            );
+        };
+        List<ModalActionSpec> specs = List.of(
+            new ModalActionSpec(
+                "banking.brs", "en-GB", "banking.brsRejectMatch", "Reject Match", 'r', 'R',
+                KeyStroke.getKeyStroke("ctrl shift R"), StateTokenRole.ACTION_DANGER,
+                "mc.icon.close", "banking.write", () -> !systemQuarantined, doReject
+            ),
+            new ModalActionSpec(
+                "banking.brs", "en-GB", "editor.close", "Cancel", 'c', 'C',
+                KeyStroke.getKeyStroke("ctrl shift C"), StateTokenRole.ACTION_SECONDARY,
+                "mc.icon.back", "authenticated", () -> true, () -> closeModal("banking.brs")
+            )
+        );
+        return openModal("banking.brs", "Reject Probable BRS Match [Alt+R]", panel, specs, doReject);
+    }
+
+    public long openCreateVoucherFromBankLinesModal(List<BankingDtos.BrsStatementLineDto> lines) {
+        Objects.requireNonNull(lines, "lines must not be null");
+        BankingActionDialogs.CreateVoucherFromBankLinesPanel panel =
+            new BankingActionDialogs.CreateVoucherFromBankLinesPanel(
+                theme, lines, reportsExplorerPanel.cachedAllCompanyLedgers()
+            );
+        this.activeBankingDialogPanel = panel;
+        String cmdId = lines.size() > 1 ? "banking.brsConsolidateVoucher" : "banking.brsCreateVoucher";
+        Runnable doCreate = () -> {
+            BankingDtos.CreateVoucherFromBankLinesRequest req;
+            try {
+                req = panel.buildRequest(reportsExplorerPanel.selectedBankLedgerId());
+            } catch (RuntimeException ex) {
+                statusBannerLabel.setText("Create Bank Voucher validation: " + ex.getMessage());
+                return;
+            }
+            if (sessionCoordinator == null || epochGuard.activeCompanyId() == null) {
+                closeModal("banking.brsCreateVoucher");
+                return;
+            }
+            UUID cid = epochGuard.activeCompanyId();
+            ContextEpochGuard.EpochSnapshot snap = epochGuard.captureSnapshot();
+            DesktopApiClient.deliverOnEdtIfCurrent(
+                epochGuard, snap,
+                sessionCoordinator.apiClient().createVoucherFromBankLines(cid, req, UUID.randomUUID()),
+                resp -> {
+                    closeModal("banking.brsCreateVoucher");
+                    BankingDtos.CreateVoucherFromBankLinesResponse body = resp.body();
+                    statusBannerLabel.setText(
+                        "Created & reconciled " + req.voucherTypeName() + " #"
+                            + (body != null ? nonNull(body.voucherNumber()) : "-")
+                            + " (" + (body != null ? body.reconciledLineCount() : lines.size()) + " bank line(s))"
+                    );
+                    reportsExplorerPanel.loadRouteFromServerIfConnected("BANKING:BRS", null);
+                },
+                err -> statusBannerLabel.setText("Create Bank Voucher failed: " + extractErrorMessage(err)),
+                null
+            );
+        };
+        List<ModalActionSpec> specs = List.of(
+            new ModalActionSpec(
+                "banking.brsCreateVoucher", "en-GB", cmdId, "Create & Reconcile", 's', 'S',
+                KeyStroke.getKeyStroke("ctrl shift S"), StateTokenRole.ACTION_PRIMARY,
+                "mc.icon.save-document", "voucher.create", () -> !systemQuarantined, doCreate
+            ),
+            new ModalActionSpec(
+                "banking.brsCreateVoucher", "en-GB", "editor.close", "Cancel", 'c', 'C',
+                KeyStroke.getKeyStroke("ctrl shift C"), StateTokenRole.ACTION_SECONDARY,
+                "mc.icon.close", "authenticated", () -> true, () -> closeModal("banking.brsCreateVoucher")
+            )
+        );
+        String title = lines.size() > 1
+            ? "Create Consolidated Multi-Entry Bank Voucher (" + lines.size() + " lines) [Alt+J]"
+            : "Create Bank Voucher from Unreconciled Statement Line [Alt+J]";
+        return openModal("banking.brsCreateVoucher", title, panel, specs, doCreate);
+    }
+
+    public long openChequeBookCreateModal() {
+        BankingActionDialogs.ChequeBookCreatePanel panel = new BankingActionDialogs.ChequeBookCreatePanel(
+            theme,
+            reportsExplorerPanel.cachedBankLedgers(),
+            reportsExplorerPanel.selectedBankLedgerId()
+        );
+        this.activeBankingDialogPanel = panel;
+        Runnable doCreate = () -> {
+            BankingDtos.CreateChequeBookRequest req;
+            try {
+                req = panel.buildRequest();
+            } catch (RuntimeException ex) {
+                statusBannerLabel.setText("Cheque Book validation: " + ex.getMessage());
+                return;
+            }
+            if (sessionCoordinator == null || epochGuard.activeCompanyId() == null) {
+                closeModal("banking.chequeBookCreate");
+                return;
+            }
+            UUID cid = epochGuard.activeCompanyId();
+            ContextEpochGuard.EpochSnapshot snap = epochGuard.captureSnapshot();
+            DesktopApiClient.deliverOnEdtIfCurrent(
+                epochGuard, snap,
+                sessionCoordinator.apiClient().createChequeBookTyped(cid, req, UUID.randomUUID()),
+                resp -> {
+                    closeModal("banking.chequeBookCreate");
+                    BankingDtos.ChequeBookDto created = resp.body();
+                    statusBannerLabel.setText(
+                        "Created Cheque Book '" + (created != null ? nonNull(created.bookName()) : req.bookName())
+                            + "' (" + req.fromNumber() + ".." + req.toNumber() + ")"
+                    );
+                    reportsExplorerPanel.loadRouteFromServerIfConnected(reportsExplorerPanel.currentRoute(), null);
+                },
+                err -> statusBannerLabel.setText("Create Cheque Book failed: " + extractErrorMessage(err)),
+                null
+            );
+        };
+        List<ModalActionSpec> specs = List.of(
+            new ModalActionSpec(
+                "banking.chequeBookCreate", "en-GB", "banking.chequeBookCreate", "Create Book", 's', 'S',
+                KeyStroke.getKeyStroke("ctrl shift S"), StateTokenRole.ACTION_PRIMARY,
+                "mc.icon.save-document", "banking.write", () -> !systemQuarantined, doCreate
+            ),
+            new ModalActionSpec(
+                "banking.chequeBookCreate", "en-GB", "editor.close", "Cancel", 'c', 'C',
+                KeyStroke.getKeyStroke("ctrl shift C"), StateTokenRole.ACTION_SECONDARY,
+                "mc.icon.close", "authenticated", () -> true, () -> closeModal("banking.chequeBookCreate")
+            )
+        );
+        return openModal("banking.chequeBookCreate", "Create Cheque Book Range [Alt+C]", panel, specs, doCreate);
+    }
+
+    public long openChequeStatusModal(BankingDtos.ChequeRegisterEntryDto entry, String targetStatus) {
+        Objects.requireNonNull(entry, "entry must not be null");
+        String initial = "BLANK".equalsIgnoreCase(targetStatus) ? "BLANK" : "CANCELLED";
+        BankingActionDialogs.StatusReasonPanel panel = new BankingActionDialogs.StatusReasonPanel(
+            theme,
+            "Cheque #" + nonNull(entry.chequeNumber()) + " Status:",
+            new String[]{"CANCELLED", "BLANK"},
+            initial,
+            3
+        );
+        this.activeBankingDialogPanel = panel;
+        String cmdId = "BLANK".equals(initial) ? "banking.chequeMarkBlank" : "banking.chequeMarkCancelled";
+        Runnable doUpdate = () -> {
+            String reason;
+            try {
+                reason = panel.validatedReason();
+            } catch (IllegalArgumentException ex) {
+                statusBannerLabel.setText(ex.getMessage());
+                return;
+            }
+            String chosenStatus = panel.selectedStatus();
+            if (sessionCoordinator == null || epochGuard.activeCompanyId() == null) {
+                closeModal("banking.chequeStatus");
+                return;
+            }
+            UUID cid = epochGuard.activeCompanyId();
+            ContextEpochGuard.EpochSnapshot snap = epochGuard.captureSnapshot();
+            DesktopApiClient.deliverOnEdtIfCurrent(
+                epochGuard, snap,
+                sessionCoordinator.apiClient().updateChequeLeafStatus(
+                    cid, entry.leafId(),
+                    new BankingDtos.UpdateChequeLeafStatusRequest(chosenStatus, reason),
+                    UUID.randomUUID()
+                ),
+                resp -> {
+                    closeModal("banking.chequeStatus");
+                    statusBannerLabel.setText(
+                        "Marked Cheque #" + nonNull(entry.chequeNumber()) + " as " + chosenStatus
+                    );
+                    reportsExplorerPanel.loadRouteFromServerIfConnected("BANKING:CHEQUE_REGISTER", null);
+                },
+                err -> statusBannerLabel.setText("Cheque status update failed: " + extractErrorMessage(err)),
+                null
+            );
+        };
+        List<ModalActionSpec> specs = List.of(
+            new ModalActionSpec(
+                "banking.chequeStatus", "en-GB", cmdId, "Update Leaf", 'u', 'U',
+                KeyStroke.getKeyStroke("ctrl shift U"), StateTokenRole.ACTION_DANGER,
+                "mc.icon.warning", "banking.write", () -> !systemQuarantined, doUpdate
+            ),
+            new ModalActionSpec(
+                "banking.chequeStatus", "en-GB", "editor.close", "Cancel", 'c', 'C',
+                KeyStroke.getKeyStroke("ctrl shift C"), StateTokenRole.ACTION_SECONDARY,
+                "mc.icon.close", "authenticated", () -> true, () -> closeModal("banking.chequeStatus")
+            )
+        );
+        return openModal(
+            "banking.chequeStatus",
+            "Mark Cheque #" + nonNull(entry.chequeNumber()) + " as " + initial,
+            panel, specs, doUpdate
+        );
+    }
+
+    public long openChequePrintConfigModal() {
+        BankingActionDialogs.ChequePrintConfigPanel panel = new BankingActionDialogs.ChequePrintConfigPanel(
+            theme, reportsExplorerPanel.lastChequePrintConfig()
+        );
+        this.activeBankingDialogPanel = panel;
+        Runnable doSave = () -> saveChequePrintConfig(panel, false);
+        Runnable doSaveAndPrint = () -> saveChequePrintConfig(panel, true);
+        List<ModalActionSpec> specs = List.of(
+            new ModalActionSpec(
+                "banking.chequePrintConfig", "en-GB", "banking.chequePrintConfig", "Save Config", 's', 'S',
+                KeyStroke.getKeyStroke("ctrl shift S"), StateTokenRole.ACTION_PRIMARY,
+                "mc.icon.save-document", "banking.write", () -> !systemQuarantined, doSave
+            ),
+            new ModalActionSpec(
+                "banking.chequePrintConfig", "en-GB", "banking.chequePrint", "Save & Print PDF", 'p', 'P',
+                KeyStroke.getKeyStroke("ctrl shift P"), StateTokenRole.ACTION_SECONDARY,
+                "mc.icon.print", "banking.write", () -> !systemQuarantined, doSaveAndPrint
+            ),
+            new ModalActionSpec(
+                "banking.chequePrintConfig", "en-GB", "editor.close", "Cancel", 'c', 'C',
+                KeyStroke.getKeyStroke("ctrl shift C"), StateTokenRole.ACTION_SECONDARY,
+                "mc.icon.close", "authenticated", () -> true, () -> closeModal("banking.chequePrintConfig")
+            )
+        );
+        return openModal(
+            "banking.chequePrintConfig",
+            "CTS-2010 Cheque Printing Dimensions [F12]",
+            panel, specs, doSave
+        );
+    }
+
+    private void saveChequePrintConfig(BankingActionDialogs.ChequePrintConfigPanel panel, boolean printAfterSave) {
+        UUID bankId = reportsExplorerPanel.selectedBankLedgerId();
+        if (bankId == null) {
+            statusBannerLabel.setText("Select a valid Bank Ledger before configuring CTS-2010 cheque dimensions.");
+            return;
+        }
+        BankingDtos.UpsertChequePrintConfigRequest req;
+        try {
+            req = panel.buildRequest();
+        } catch (RuntimeException ex) {
+            statusBannerLabel.setText("CTS-2010 config validation: " + ex.getMessage());
+            return;
+        }
+        if (sessionCoordinator == null || epochGuard.activeCompanyId() == null) {
+            closeModal("banking.chequePrintConfig");
+            return;
+        }
+        UUID cid = epochGuard.activeCompanyId();
+        ContextEpochGuard.EpochSnapshot snap = epochGuard.captureSnapshot();
+        DesktopApiClient.deliverOnEdtIfCurrent(
+            epochGuard, snap,
+            sessionCoordinator.apiClient().upsertChequePrintConfig(cid, bankId, req, UUID.randomUUID()),
+            resp -> {
+                boolean omitDate = panel.omitDateCheck().isSelected();
+                boolean stampPrinted = panel.stampPrintedCheck().isSelected();
+                closeModal("banking.chequePrintConfig");
+                statusBannerLabel.setText(
+                    "Saved CTS-2010 cheque config (" + req.templateCode() + ", "
+                        + req.widthMm() + "x" + req.heightMm() + " mm)"
+                );
+                reportsExplorerPanel.loadRouteFromServerIfConnected(reportsExplorerPanel.currentRoute(), null);
+                if (printAfterSave) {
+                    dispatchChequePrintPdf(omitDate, stampPrinted);
+                }
+            },
+            err -> statusBannerLabel.setText("Save CTS-2010 config failed: " + extractErrorMessage(err)),
+            null
+        );
+    }
+
+    public void dispatchChequePrintPdf() {
+        dispatchChequePrintPdf(false, true);
+    }
+
+    public void dispatchChequePrintPdf(boolean omitDate, boolean stampPrinted) {
+        if (sessionCoordinator == null || epochGuard.activeCompanyId() == null) {
+            statusBannerLabel.setText("Connect to MoneyCraft server to print CTS-2010 cheques.");
+            return;
+        }
+        UUID cid = epochGuard.activeCompanyId();
+        UUID bankId = reportsExplorerPanel.selectedBankLedgerId();
+        if (bankId == null) {
+            statusBannerLabel.setText("Select a valid Bank Ledger before printing cheques.");
+            return;
+        }
+        List<UUID> journalIds = reportsExplorerPanel.selectedOrHighlightedBankingJournalIds();
+        List<UUID> leafIds = reportsExplorerPanel.selectedOrHighlightedChequeLeafIds();
+        BankingDtos.ChequePrintPdfRequest req = new BankingDtos.ChequePrintPdfRequest(
+            bankId, journalIds, leafIds, omitDate, stampPrinted, null
+        );
+        ContextEpochGuard.EpochSnapshot snap = epochGuard.captureSnapshot();
+        DeviceAuthorityContext auth = DesktopPrintCoordinator.interactiveAuthority(cid, "operator");
+        UUID docId = UUID.nameUUIDFromBytes((cid + ":cheque-print:" + bankId).getBytes(StandardCharsets.UTF_8));
+        Map<String, Object> filterBody = buildActiveReportPdfFilterBody("cheque-print", "BANKING:CHEQUE_PRINT", false);
+        PrintableDocumentModel printableModel = buildActivePrintableModel(
+            cid, docId, 1L, "cheque-print", DesktopPrintCoordinator.OutputProfileKind.OS_PAGE_PDF
+        );
+        DesktopApiClient.deliverOnEdtIfCurrent(
+            epochGuard, snap,
+            sessionCoordinator.apiClient().streamChequePrintPdf(cid, req, UUID.randomUUID()),
+            pdfBytes -> {
+                PrintAttemptRecord rec = printCoordinator.dispatchServerPdf(
+                    auth, docId, 1L, pdfBytes, false, null, "cheque-print", filterBody, printableModel
+                );
+                refreshPrintAttempts(cid);
+                statusBannerLabel.setText(
+                    "Dispatched CTS-2010 cheque PDF (" + pdfBytes.length + " bytes, " + rec.state() + ")"
+                );
+                reportsExplorerPanel.loadRouteFromServerIfConnected("BANKING:CHEQUE_PRINT", null);
+            },
+            err -> statusBannerLabel.setText("CTS-2010 cheque print failed: " + extractErrorMessage(err)),
+            null
+        );
+    }
+
+    public long openCashDenominationModal(BankingDtos.CashDepositSlipDto slip) {
+        Objects.requireNonNull(slip, "slip must not be null");
+        BankingActionDialogs.CashDenominationPanel panel =
+            new BankingActionDialogs.CashDenominationPanel(theme, slip);
+        this.activeBankingDialogPanel = panel;
+        Runnable doSave = () -> {
+            BankingDtos.UpsertCashDepositSlipRequest req;
+            try {
+                UUID bankId = slip.bankLedgerId() != null
+                    ? slip.bankLedgerId()
+                    : reportsExplorerPanel.selectedBankLedgerId();
+                req = panel.buildRequest(bankId);
+            } catch (RuntimeException ex) {
+                statusBannerLabel.setText("Cash Denomination validation: " + ex.getMessage());
+                return;
+            }
+            if (sessionCoordinator == null || epochGuard.activeCompanyId() == null) {
+                closeModal("banking.depositSlip");
+                return;
+            }
+            UUID cid = epochGuard.activeCompanyId();
+            ContextEpochGuard.EpochSnapshot snap = epochGuard.captureSnapshot();
+            DesktopApiClient.deliverOnEdtIfCurrent(
+                epochGuard, snap,
+                sessionCoordinator.apiClient().upsertCashDepositSlip(cid, slip.journalId(), req, UUID.randomUUID()),
+                resp -> {
+                    closeModal("banking.depositSlip");
+                    statusBannerLabel.setText(
+                        "Saved cash denominations for #" + nonNull(slip.voucherNumber())
+                            + " (Total \u20B9 " + panel.computedDenominationTotal().toPlainString() + ")"
+                    );
+                    reportsExplorerPanel.loadRouteFromServerIfConnected("BANKING:DEPOSIT_SLIP", null);
+                },
+                err -> statusBannerLabel.setText("Save cash denominations failed: " + extractErrorMessage(err)),
+                null
+            );
+        };
+        List<ModalActionSpec> specs = List.of(
+            new ModalActionSpec(
+                "banking.depositSlip", "en-GB", "banking.depositSlipSaveDenom", "Save Denominations", 's', 'S',
+                KeyStroke.getKeyStroke("ctrl shift S"), StateTokenRole.ACTION_PRIMARY,
+                "mc.icon.save-document", "banking.write", () -> !systemQuarantined, doSave
+            ),
+            new ModalActionSpec(
+                "banking.depositSlip", "en-GB", "editor.close", "Cancel", 'c', 'C',
+                KeyStroke.getKeyStroke("ctrl shift C"), StateTokenRole.ACTION_SECONDARY,
+                "mc.icon.close", "authenticated", () -> true, () -> closeModal("banking.depositSlip")
+            )
+        );
+        return openModal(
+            "banking.depositSlip",
+            "Cash Deposit Slip Denomination Breakdown (\u20B9 2000..1) [Alt+S]",
+            panel, specs, doSave
+        );
+    }
+
+    public long openPdcRegularizeModal(BankingDtos.PostDatedVoucherRowDto pdc) {
+        Objects.requireNonNull(pdc, "pdc must not be null");
+        BankingActionDialogs.RegularizePdcPanel panel = new BankingActionDialogs.RegularizePdcPanel(theme, pdc);
+        this.activeBankingDialogPanel = panel;
+        Runnable doRegularize = () -> {
+            BankingDtos.RegularizePdcRequest req;
+            try {
+                req = panel.buildRequest();
+            } catch (RuntimeException ex) {
+                statusBannerLabel.setText("Regularize PDC validation: " + ex.getMessage());
+                return;
+            }
+            if (sessionCoordinator == null || epochGuard.activeCompanyId() == null) {
+                closeModal("banking.pdcRegularize");
+                return;
+            }
+            UUID cid = epochGuard.activeCompanyId();
+            ContextEpochGuard.EpochSnapshot snap = epochGuard.captureSnapshot();
+            DesktopApiClient.deliverOnEdtIfCurrent(
+                epochGuard, snap,
+                sessionCoordinator.apiClient().regularizePostDatedVoucher(cid, pdc.voucherId(), req, UUID.randomUUID()),
+                resp -> {
+                    closeModal("banking.pdcRegularize");
+                    BankingDtos.RegularizePdcResponse body = resp.body();
+                    statusBannerLabel.setText(
+                        "Regularized PDC #" + (body != null ? nonNull(body.voucherNumber()) : nonNull(pdc.voucherNumber()))
+                            + " -> " + (body != null ? nonNull(body.status()) : "POSTED")
+                            + " (Effective " + req.effectivePostingDate() + ")"
+                    );
+                    reportsExplorerPanel.loadRouteFromServerIfConnected("BANKING:POST_DATED", null);
+                },
+                err -> statusBannerLabel.setText("Regularize PDC failed: " + extractErrorMessage(err)),
+                null
+            );
+        };
+        List<ModalActionSpec> specs = List.of(
+            new ModalActionSpec(
+                "banking.pdcRegularize", "en-GB", "banking.pdcRegularize", "Regularize PDC", 'r', 'R',
+                KeyStroke.getKeyStroke("ctrl shift R"), StateTokenRole.ACTION_PRIMARY,
+                "mc.icon.post-ledger", "voucher.post", () -> !systemQuarantined, doRegularize
+            ),
+            new ModalActionSpec(
+                "banking.pdcRegularize", "en-GB", "editor.close", "Cancel", 'c', 'C',
+                KeyStroke.getKeyStroke("ctrl shift C"), StateTokenRole.ACTION_SECONDARY,
+                "mc.icon.close", "authenticated", () -> true, () -> closeModal("banking.pdcRegularize")
+            )
+        );
+        return openModal("banking.pdcRegularize", "Regularize Post-Dated Voucher [Alt+R]", panel, specs, doRegularize);
+    }
+
+    public long openPdcCancelModal(BankingDtos.PostDatedVoucherRowDto pdc) {
+        Objects.requireNonNull(pdc, "pdc must not be null");
+        BankingActionDialogs.StatusReasonPanel panel = new BankingActionDialogs.StatusReasonPanel(
+            theme,
+            "Cancel Post-Dated Voucher #" + nonNull(pdc.voucherNumber()) + ":",
+            new String[]{"CANCELLED"},
+            "CANCELLED",
+            3
+        );
+        this.activeBankingDialogPanel = panel;
+        Runnable doCancel = () -> {
+            String reason;
+            try {
+                reason = panel.validatedReason();
+            } catch (IllegalArgumentException ex) {
+                statusBannerLabel.setText(ex.getMessage());
+                return;
+            }
+            if (sessionCoordinator == null || epochGuard.activeCompanyId() == null) {
+                closeModal("banking.postDated");
+                return;
+            }
+            UUID cid = epochGuard.activeCompanyId();
+            ContextEpochGuard.EpochSnapshot snap = epochGuard.captureSnapshot();
+            DesktopApiClient.deliverOnEdtIfCurrent(
+                epochGuard, snap,
+                sessionCoordinator.apiClient().cancelVoucher(cid, pdc.voucherId(), reason, null, UUID.randomUUID()),
+                resp -> {
+                    closeModal("banking.postDated");
+                    statusBannerLabel.setText("Cancelled Post-Dated Voucher #" + nonNull(pdc.voucherNumber()));
+                    reportsExplorerPanel.loadRouteFromServerIfConnected("BANKING:POST_DATED", null);
+                },
+                err -> statusBannerLabel.setText("Cancel PDC failed: " + extractErrorMessage(err)),
+                null
+            );
+        };
+        List<ModalActionSpec> specs = List.of(
+            new ModalActionSpec(
+                "banking.postDated", "en-GB", "banking.pdcCancel", "Cancel PDC", 'x', 'X',
+                KeyStroke.getKeyStroke("ctrl shift X"), StateTokenRole.ACTION_DANGER,
+                "mc.icon.delete", "voucher.cancel", () -> !systemQuarantined, doCancel
+            ),
+            new ModalActionSpec(
+                "banking.postDated", "en-GB", "editor.close", "Close", 'c', 'C',
+                KeyStroke.getKeyStroke("ctrl shift C"), StateTokenRole.ACTION_SECONDARY,
+                "mc.icon.close", "authenticated", () -> true, () -> closeModal("banking.postDated")
+            )
+        );
+        return openModal("banking.postDated", "Cancel Post-Dated Voucher [Alt+X]", panel, specs, doCancel);
+    }
+
+    public long openOcrStageDocumentModal() {
+        BankingActionDialogs.OcrStageDocumentPanel panel = new BankingActionDialogs.OcrStageDocumentPanel(theme);
+        this.activeBankingDialogPanel = panel;
+        Runnable doStage = () -> {
+            BankingDtos.CreateOcrStagedDocRequest req;
+            try {
+                req = panel.buildRequest();
+            } catch (RuntimeException ex) {
+                statusBannerLabel.setText("OCR Stage validation: " + ex.getMessage());
+                return;
+            }
+            if (sessionCoordinator == null || epochGuard.activeCompanyId() == null) {
+                closeModal("banking.ocrStaging");
+                return;
+            }
+            UUID cid = epochGuard.activeCompanyId();
+            ContextEpochGuard.EpochSnapshot snap = epochGuard.captureSnapshot();
+            DesktopApiClient.deliverOnEdtIfCurrent(
+                epochGuard, snap,
+                sessionCoordinator.apiClient().stageOcrDocument(cid, req, UUID.randomUUID()),
+                resp -> {
+                    closeModal("banking.ocrStaging");
+                    BankingDtos.OcrStagedDocumentDto staged = resp.body();
+                    String dupWarn = staged != null && staged.duplicateWarning() ? " [DUPLICATE WARNING!]" : "";
+                    statusBannerLabel.setText(
+                        "Staged OCR document '" + req.fileName() + "' (Confidence "
+                            + (staged != null ? nonNull(staged.confidencePct()) : req.confidencePct())
+                            + "%)" + dupWarn
+                    );
+                    reportsExplorerPanel.loadRouteFromServerIfConnected("BANKING:OCR_STAGING", null);
+                },
+                err -> statusBannerLabel.setText("OCR stage failed: " + extractErrorMessage(err)),
+                null
+            );
+        };
+        List<ModalActionSpec> specs = List.of(
+            new ModalActionSpec(
+                "banking.ocrStaging", "en-GB", "banking.ocrStageDocument", "Stage Document", 's', 'S',
+                KeyStroke.getKeyStroke("ctrl shift S"), StateTokenRole.ACTION_PRIMARY,
+                "mc.icon.import", "banking.write", () -> !systemQuarantined, doStage
+            ),
+            new ModalActionSpec(
+                "banking.ocrStaging", "en-GB", "editor.close", "Cancel", 'c', 'C',
+                KeyStroke.getKeyStroke("ctrl shift C"), StateTokenRole.ACTION_SECONDARY,
+                "mc.icon.close", "authenticated", () -> true, () -> closeModal("banking.ocrStaging")
+            )
+        );
+        return openModal("banking.ocrStaging", "Stage Invoice / Receipt for OCR Review [Alt+O]", panel, specs, doStage);
+    }
+
+    public long openOcrReviewAndConvertModal(BankingDtos.OcrStagedDocumentDto doc) {
+        Objects.requireNonNull(doc, "doc must not be null");
+        BankingActionDialogs.OcrReviewAndConvertPanel panel = new BankingActionDialogs.OcrReviewAndConvertPanel(
+            theme, doc, reportsExplorerPanel.cachedAllCompanyLedgers()
+        );
+        this.activeBankingDialogPanel = panel;
+
+        Runnable doSaveOverrides = () -> {
+            BankingDtos.UpdateOcrStagedDocRequest req;
+            try {
+                req = panel.buildUpdateRequest();
+            } catch (RuntimeException ex) {
+                statusBannerLabel.setText("OCR Edit validation: " + ex.getMessage());
+                return;
+            }
+            if (sessionCoordinator == null || epochGuard.activeCompanyId() == null) {
+                closeModal("banking.ocrReview");
+                return;
+            }
+            UUID cid = epochGuard.activeCompanyId();
+            ContextEpochGuard.EpochSnapshot snap = epochGuard.captureSnapshot();
+            DesktopApiClient.deliverOnEdtIfCurrent(
+                epochGuard, snap,
+                sessionCoordinator.apiClient().updateOcrDocument(cid, doc.id(), req, UUID.randomUUID()),
+                resp -> {
+                    closeModal("banking.ocrReview");
+                    BankingDtos.OcrStagedDocumentDto updated = resp.body();
+                    statusBannerLabel.setText(
+                        "Saved OCR field overrides (Confidence "
+                            + (updated != null ? nonNull(updated.confidencePct()) : nonNull(doc.confidencePct())) + "%)"
+                    );
+                    reportsExplorerPanel.loadRouteFromServerIfConnected("BANKING:OCR_STAGING", null);
+                },
+                err -> statusBannerLabel.setText("OCR edit failed: " + extractErrorMessage(err)),
+                null
+            );
+        };
+
+        Runnable doApproveConvert = () -> {
+            BankingDtos.ApproveConvertOcrRequest req;
+            try {
+                req = panel.buildConvertRequest();
+            } catch (RuntimeException ex) {
+                statusBannerLabel.setText("OCR Convert validation: " + ex.getMessage());
+                return;
+            }
+            if (sessionCoordinator == null || epochGuard.activeCompanyId() == null) {
+                closeModal("banking.ocrReview");
+                return;
+            }
+            UUID cid = epochGuard.activeCompanyId();
+            ContextEpochGuard.EpochSnapshot snap = epochGuard.captureSnapshot();
+            DesktopApiClient.deliverOnEdtIfCurrent(
+                epochGuard, snap,
+                sessionCoordinator.apiClient().approveConvertOcrDocument(cid, doc.id(), req, UUID.randomUUID()),
+                resp -> {
+                    closeModal("banking.ocrReview");
+                    BankingDtos.ApproveConvertOcrResponse body = resp.body();
+                    statusBannerLabel.setText(
+                        "Converted OCR document to " + req.voucherTypeName() + " #"
+                            + (body != null ? nonNull(body.voucherNumber()) : "-")
+                            + " [" + (body != null ? nonNull(body.voucherStatus()) : req.conversionMode()) + "]"
+                    );
+                    reportsExplorerPanel.loadRouteFromServerIfConnected("BANKING:OCR_STAGING", null);
+                },
+                err -> statusBannerLabel.setText("OCR convert failed: " + extractErrorMessage(err)),
+                null
+            );
+        };
+
+        List<ModalActionSpec> specs = List.of(
+            new ModalActionSpec(
+                "banking.ocrReview", "en-GB", "banking.ocrEditFields", "Save Overrides", 's', 'S',
+                KeyStroke.getKeyStroke("ctrl shift S"), StateTokenRole.ACTION_SECONDARY,
+                "mc.icon.save-document", "banking.write", () -> !systemQuarantined, doSaveOverrides
+            ),
+            new ModalActionSpec(
+                "banking.ocrReview", "en-GB", "banking.ocrConvertVoucher", "Approve & Convert", 'v', 'V',
+                KeyStroke.getKeyStroke("ctrl shift V"), StateTokenRole.ACTION_PRIMARY,
+                "mc.icon.post-ledger", "voucher.create", () -> !systemQuarantined, doApproveConvert
+            ),
+            new ModalActionSpec(
+                "banking.ocrReview", "en-GB", "editor.close", "Cancel", 'c', 'C',
+                KeyStroke.getKeyStroke("ctrl shift C"), StateTokenRole.ACTION_SECONDARY,
+                "mc.icon.close", "authenticated", () -> true, () -> closeModal("banking.ocrReview")
+            )
+        );
+        return openModal(
+            "banking.ocrReview",
+            "Review & Convert OCR Document (DRAFT / POSTED) [Alt+V]",
+            panel, specs, doApproveConvert
+        );
+    }
+
+    public long openOcrRejectModal(BankingDtos.OcrStagedDocumentDto doc) {
+        Objects.requireNonNull(doc, "doc must not be null");
+        BankingActionDialogs.StatusReasonPanel panel = new BankingActionDialogs.StatusReasonPanel(
+            theme,
+            "Reject OCR Document '" + nonNull(doc.fileName()) + "':",
+            new String[]{"REJECTED"},
+            "REJECTED",
+            5
+        );
+        this.activeBankingDialogPanel = panel;
+        Runnable doReject = () -> {
+            String reason;
+            try {
+                reason = panel.validatedReason();
+            } catch (IllegalArgumentException ex) {
+                statusBannerLabel.setText(ex.getMessage());
+                return;
+            }
+            if (sessionCoordinator == null || epochGuard.activeCompanyId() == null) {
+                closeModal("banking.ocrReject");
+                return;
+            }
+            UUID cid = epochGuard.activeCompanyId();
+            ContextEpochGuard.EpochSnapshot snap = epochGuard.captureSnapshot();
+            DesktopApiClient.deliverOnEdtIfCurrent(
+                epochGuard, snap,
+                sessionCoordinator.apiClient().rejectOcrDocument(
+                    cid, doc.id(), new BankingDtos.RejectOcrDocumentRequest("REJECTED", reason), UUID.randomUUID()
+                ),
+                resp -> {
+                    closeModal("banking.ocrReject");
+                    statusBannerLabel.setText("Rejected OCR document '" + nonNull(doc.fileName()) + "'");
+                    reportsExplorerPanel.loadRouteFromServerIfConnected("BANKING:OCR_STAGING", null);
+                },
+                err -> statusBannerLabel.setText("OCR reject failed: " + extractErrorMessage(err)),
+                null
+            );
+        };
+        List<ModalActionSpec> specs = List.of(
+            new ModalActionSpec(
+                "banking.ocrReject", "en-GB", "banking.ocrRejectDocument", "Reject Document", 'r', 'R',
+                KeyStroke.getKeyStroke("ctrl shift R"), StateTokenRole.ACTION_DANGER,
+                "mc.icon.delete", "banking.write", () -> !systemQuarantined, doReject
+            ),
+            new ModalActionSpec(
+                "banking.ocrReject", "en-GB", "editor.close", "Cancel", 'c', 'C',
+                KeyStroke.getKeyStroke("ctrl shift C"), StateTokenRole.ACTION_SECONDARY,
+                "mc.icon.close", "authenticated", () -> true, () -> closeModal("banking.ocrReject")
+            )
+        );
+        return openModal("banking.ocrReject", "Reject OCR Document [Alt+R]", panel, specs, doReject);
+    }
+
+    public long openVaultStepUpAndRun(
+        String action,
+        UUID targetProfileId,
+        Long expectedRevision,
+        String summaryDescription,
+        Consumer<String> onStepUpProof
+    ) {
+        if (!isSessionSuperAdmin()) {
+            statusBannerLabel.setText("SUPER_ADMIN role required for Vault Step-Up verification.");
+            return -1L;
+        }
+        GovernmentVaultDialog.StepUpAuthPanel panel = new GovernmentVaultDialog.StepUpAuthPanel(
+            theme, action, targetProfileId, expectedRevision, summaryDescription
+        );
+        this.activeVaultDialogPanel = panel;
+        Runnable doVerify = () -> {
+            GovernmentVaultDtos.PasswordStepUpRequest req;
+            try {
+                req = panel.consumeAndBuildRequest();
+            } catch (IllegalArgumentException ex) {
+                statusBannerLabel.setText(ex.getMessage());
+                return;
+            }
+            if (sessionCoordinator == null) {
+                closeModal("government.stepUp");
+                return;
+            }
+            ContextEpochGuard.EpochSnapshot snap = epochGuard.captureSnapshot();
+            DesktopApiClient.deliverOnEdtIfCurrent(
+                epochGuard, snap,
+                sessionCoordinator.apiClient().createPasswordStepUpIntent(req),
+                resp -> {
+                    GovernmentVaultDtos.PasswordStepUpResponse body = resp.body();
+                    closeModal("government.stepUp");
+                    if (body == null || body.stepUpIntentId() == null) {
+                        statusBannerLabel.setText("Step-Up verification returned no proof token.");
+                        return;
+                    }
+                    reportsExplorerPanel.updateActiveStepUpExpiry(body.expiresAt());
+                    statusBannerLabel.setText("Step-Up verified for " + action + " (5-min single-use proof)");
+                    if (onStepUpProof != null) {
+                        onStepUpProof.accept(body.stepUpIntentId().toString());
+                    }
+                },
+                err -> statusBannerLabel.setText("Step-Up auth failed: " + extractErrorMessage(err)),
+                null
+            );
+        };
+        List<ModalActionSpec> specs = List.of(
+            new ModalActionSpec(
+                "government.stepUp", "en-GB", "government.openVault", "Verify Step-Up", 'v', 'V',
+                KeyStroke.getKeyStroke("ctrl shift V"), StateTokenRole.ACTION_PRIMARY,
+                "mc.icon.confirmed", "super_admin", () -> true, doVerify
+            ),
+            new ModalActionSpec(
+                "government.stepUp", "en-GB", "editor.close", "Cancel", 'c', 'C',
+                KeyStroke.getKeyStroke("ctrl shift C"), StateTokenRole.ACTION_SECONDARY,
+                "mc.icon.close", "authenticated", () -> true, () -> closeModal("government.stepUp")
+            )
+        );
+        return openModal(
+            "government.stepUp",
+            "SUPER_ADMIN Step-Up Verification (5-Min Proof) — " + action,
+            panel, specs, doVerify
+        );
+    }
+
+    public long openVaultProfileEditorModal(GovernmentVaultDtos.GovernmentIntegrationProfileDto existing) {
+        if (!isSessionSuperAdmin()) {
+            statusBannerLabel.setText("SUPER_ADMIN role required to manage Connected Portals & Banking profiles.");
+            return -1L;
+        }
+        String ctxId = (existing != null && "CONNECTED_BANKING".equalsIgnoreCase(existing.domainCategory()))
+            ? "government.bankLedgerLink"
+            : "government.profileEditor";
+        GovernmentVaultDialog.ProfileEditorPanel panel = new GovernmentVaultDialog.ProfileEditorPanel(
+            theme,
+            reportsExplorerPanel.cachedVaultProviders(),
+            reportsExplorerPanel.cachedBankLedgers(),
+            existing
+        );
+        this.activeVaultDialogPanel = panel;
+        Runnable doSave = () -> {
+            UUID cid = epochGuard.activeCompanyId();
+            if (cid == null) {
+                statusBannerLabel.setText("Select an active company before creating or updating a Vault profile.");
+                return;
+            }
+            Map<String, Object> payload;
+            try {
+                payload = panel.buildClosedUpsertPayload(cid);
+            } catch (IllegalArgumentException ex) {
+                statusBannerLabel.setText("Vault profile validation: " + ex.getMessage());
+                return;
+            }
+            closeModal(ctxId);
+            String action = existing == null ? "CREATE" : "UPDATE";
+            UUID targetId = existing == null ? null : existing.id();
+            Long expectedRev = existing == null ? null : existing.numericRevision();
+            String label = String.valueOf(payload.getOrDefault("profileCode", "Profile"));
+            openVaultStepUpAndRun(action, targetId, expectedRev, label, stepUpProof -> {
+                if (sessionCoordinator == null) {
+                    return;
+                }
+                ContextEpochGuard.EpochSnapshot snap = epochGuard.captureSnapshot();
+                var future = existing == null
+                    ? sessionCoordinator.apiClient().createGovernmentIntegrationProfile(
+                        payload, stepUpProof, UUID.randomUUID()
+                    )
+                    : sessionCoordinator.apiClient().updateGovernmentIntegrationProfile(
+                        existing.id(), payload, existing.resolvedIfMatchEtag(), stepUpProof, UUID.randomUUID()
+                    );
+                DesktopApiClient.deliverOnEdtIfCurrent(
+                    epochGuard, snap,
+                    future,
+                    resp -> {
+                        GovernmentVaultDtos.GovernmentIntegrationProfileDto saved = resp.body();
+                        statusBannerLabel.setText(
+                            (existing == null ? "Created" : "Updated") + " Vault profile "
+                                + (saved != null ? nonNull(saved.profileCode()) : label)
+                        );
+                        reportsExplorerPanel.loadRouteFromServerIfConnected("AUDIT:GOV_INTEGRATIONS", null);
+                    },
+                    err -> statusBannerLabel.setText("Save Vault profile failed: " + extractErrorMessage(err)),
+                    null
+                );
+            });
+        };
+        String cmdId = existing == null ? "government.createProfile" : "government.linkBankLedger";
+        List<ModalActionSpec> specs = List.of(
+            new ModalActionSpec(
+                ctxId, "en-GB", cmdId, existing == null ? "Save & Step-Up" : "Update & Step-Up", 's', 'S',
+                KeyStroke.getKeyStroke("ctrl shift S"), StateTokenRole.ACTION_PRIMARY,
+                "mc.icon.save-document", "super_admin", () -> !systemQuarantined, doSave
+            ),
+            new ModalActionSpec(
+                ctxId, "en-GB", "editor.close", "Cancel", 'c', 'C',
+                KeyStroke.getKeyStroke("ctrl shift C"), StateTokenRole.ACTION_SECONDARY,
+                "mc.icon.close", "authenticated", () -> true, () -> closeModal(ctxId)
+            )
+        );
+        String title = existing == null
+            ? "New Connected Portal / Banking Profile [Alt+C]"
+            : "Alter Profile & Bank Ledger Link — " + nonNull(existing.profileCode());
+        return openModal(ctxId, title, panel, specs, doSave);
+    }
+
+    public long openVaultCredentialModal(
+        GovernmentVaultDtos.GovernmentIntegrationProfileDto profile,
+        boolean rotateMode
+    ) {
+        Objects.requireNonNull(profile, "profile must not be null");
+        if (!isSessionSuperAdmin()) {
+            statusBannerLabel.setText("SUPER_ADMIN role required for write-only Tink AEAD credential custody.");
+            return -1L;
+        }
+        GovernmentVaultDtos.AdmittedProviderSchemaDto schema = reportsExplorerPanel.cachedVaultProviders().stream()
+            .filter(p -> p.providerCode().equalsIgnoreCase(profile.providerCode()))
+            .findFirst()
+            .orElse(null);
+        GovernmentVaultDialog.CredentialStagePanel panel = new GovernmentVaultDialog.CredentialStagePanel(
+            theme, profile, schema, List.of(), rotateMode
+        );
+        this.activeVaultDialogPanel = panel;
+        if (sessionCoordinator != null && profile.id() != null) {
+            ContextEpochGuard.EpochSnapshot snap = epochGuard.captureSnapshot();
+            DesktopApiClient.deliverOnEdtIfCurrent(
+                epochGuard, snap,
+                sessionCoordinator.apiClient().listGovernmentCredentialVersions(profile.id()),
+                versions -> {
+                    panel.historyModel().setRowCount(0);
+                    if (versions != null) {
+                        for (GovernmentVaultDtos.CredentialVersionHistoryDto v : versions) {
+                            panel.historyModel().addRow(new Object[]{
+                                nonNull(v.credentialRevision()),
+                                nonNull(v.state()),
+                                v.slotCount() + " (" + String.join(", ", v.slotKeys()) + ")",
+                                nonNull(v.stagedBy()),
+                                v.stagedAt() != null ? v.stagedAt().toString() : "-"
+                            });
+                        }
+                    }
+                },
+                ignored -> {
+                },
+                null
+            );
+        }
+        Runnable doStage = () -> {
+            Map<String, Object> payload;
+            try {
+                payload = panel.consumeAndBuildPayload(profile.numericRevision());
+            } catch (IllegalArgumentException ex) {
+                statusBannerLabel.setText(ex.getMessage());
+                return;
+            }
+            closeModal("government.credentialStage");
+            String action = rotateMode ? "ROTATE" : "STAGE_CREDENTIAL";
+            openVaultStepUpAndRun(action, profile.id(), profile.numericRevision(), profile.profileCode(), stepUpProof -> {
+                if (sessionCoordinator == null) {
+                    return;
+                }
+                ContextEpochGuard.EpochSnapshot snap = epochGuard.captureSnapshot();
+                DesktopApiClient.deliverOnEdtIfCurrent(
+                    epochGuard, snap,
+                    sessionCoordinator.apiClient().stageGovernmentCredentials(
+                        profile.id(), payload, profile.resolvedIfMatchEtag(), stepUpProof, UUID.randomUUID()
+                    ),
+                    resp -> {
+                        GovernmentVaultDtos.StagedCredentialVersionResponse body = resp.body();
+                        statusBannerLabel.setText(
+                            (rotateMode ? "Rotated" : "Staged") + " write-only Tink AEAD credentials ("
+                                + (body != null ? nonNull(body.credentialRevision()) : "staged") + ")"
+                        );
+                        reportsExplorerPanel.loadRouteFromServerIfConnected("AUDIT:GOV_INTEGRATIONS", null);
+                    },
+                    err -> statusBannerLabel.setText("Credential staging failed: " + extractErrorMessage(err)),
+                    null
+                );
+            });
+        };
+        String cmdId = rotateMode ? "government.rotateCredentials" : "government.stageCredentials";
+        List<ModalActionSpec> specs = List.of(
+            new ModalActionSpec(
+                "government.credentialStage", "en-GB", cmdId,
+                rotateMode ? "Rotate & Step-Up" : "Stage & Step-Up", 's', 'S',
+                KeyStroke.getKeyStroke("ctrl shift S"), StateTokenRole.ACTION_PRIMARY,
+                "mc.icon.save-document", "super_admin", () -> !systemQuarantined, doStage
+            ),
+            new ModalActionSpec(
+                "government.credentialStage", "en-GB", "editor.close", "Cancel", 'c', 'C',
+                KeyStroke.getKeyStroke("ctrl shift C"), StateTokenRole.ACTION_SECONDARY,
+                "mc.icon.close", "authenticated", () -> true, () -> closeModal("government.credentialStage")
+            )
+        );
+        return openModal(
+            "government.credentialStage",
+            (rotateMode ? "Rotate" : "Stage") + " Write-Only Tink AEAD Credentials — " + nonNull(profile.profileCode()),
+            panel, specs, doStage
+        );
+    }
+
+    public void triggerVaultValidateWithStepUp(GovernmentVaultDtos.GovernmentIntegrationProfileDto profile) {
+        Objects.requireNonNull(profile, "profile must not be null");
+        if (!isSessionSuperAdmin()) {
+            statusBannerLabel.setText("SUPER_ADMIN role required to validate portal / bank connection.");
+            return;
+        }
+        openVaultStepUpAndRun("VALIDATE", profile.id(), profile.numericRevision(), profile.profileCode(), stepUpProof -> {
+            if (sessionCoordinator == null) {
+                return;
+            }
+            ContextEpochGuard.EpochSnapshot snap = epochGuard.captureSnapshot();
+            Map<String, Object> body = Map.of("expectedRevision", profile.numericRevision());
+            DesktopApiClient.deliverOnEdtIfCurrent(
+                epochGuard, snap,
+                sessionCoordinator.apiClient().startGovernmentValidation(
+                    profile.id(), body, profile.resolvedIfMatchEtag(), stepUpProof, UUID.randomUUID()
+                ),
+                resp -> {
+                    GovernmentVaultDtos.ValidationOutcomeDto started = resp.body();
+                    if (started != null && started.validationId() != null) {
+                        DesktopApiClient.deliverOnEdtIfCurrent(
+                            epochGuard, snap,
+                            sessionCoordinator.apiClient().getGovernmentValidation(profile.id(), started.validationId()),
+                            polled -> {
+                                statusBannerLabel.setText(
+                                    "Validation probe " + nonNull(polled.status()) + " — "
+                                        + nonNull(polled.summaryMessage())
+                                );
+                                reportsExplorerPanel.loadRouteFromServerIfConnected("AUDIT:GOV_INTEGRATIONS", null);
+                            },
+                            err -> statusBannerLabel.setText("Poll validation failed: " + extractErrorMessage(err)),
+                            null
+                        );
+                    } else {
+                        statusBannerLabel.setText("Triggered safe async validation probe (202)");
+                        reportsExplorerPanel.loadRouteFromServerIfConnected("AUDIT:GOV_INTEGRATIONS", null);
+                    }
+                },
+                err -> statusBannerLabel.setText("Start validation probe failed: " + extractErrorMessage(err)),
+                null
+            );
+        });
+    }
+
+    public void triggerVaultActivateWithStepUp(GovernmentVaultDtos.GovernmentIntegrationProfileDto profile) {
+        Objects.requireNonNull(profile, "profile must not be null");
+        if (!isSessionSuperAdmin()) {
+            statusBannerLabel.setText("SUPER_ADMIN role required to activate portal / bank profile.");
+            return;
+        }
+        openVaultStepUpAndRun("ACTIVATE", profile.id(), profile.numericRevision(), profile.profileCode(), stepUpProof -> {
+            if (sessionCoordinator == null) {
+                return;
+            }
+            ContextEpochGuard.EpochSnapshot snap = epochGuard.captureSnapshot();
+            Map<String, Object> body = new LinkedHashMap<>();
+            body.put("expectedRevision", profile.numericRevision());
+            if (profile.lastValidation() != null && profile.lastValidation().validationId() != null) {
+                body.put("validationId", profile.lastValidation().validationId().toString());
+            }
+            DesktopApiClient.deliverOnEdtIfCurrent(
+                epochGuard, snap,
+                sessionCoordinator.apiClient().activateGovernmentProfile(
+                    profile.id(), body, profile.resolvedIfMatchEtag(), stepUpProof, UUID.randomUUID()
+                ),
+                resp -> {
+                    statusBannerLabel.setText("Activated Vault profile " + nonNull(profile.profileCode()));
+                    reportsExplorerPanel.loadRouteFromServerIfConnected("AUDIT:GOV_INTEGRATIONS", null);
+                },
+                err -> statusBannerLabel.setText("Activate profile failed: " + extractErrorMessage(err)),
+                null
+            );
+        });
+    }
+
+    public long openVaultDisableModal(GovernmentVaultDtos.GovernmentIntegrationProfileDto profile) {
+        Objects.requireNonNull(profile, "profile must not be null");
+        if (!isSessionSuperAdmin()) {
+            statusBannerLabel.setText("SUPER_ADMIN role required to disable Vault profile.");
+            return -1L;
+        }
+        GovernmentVaultDialog.DisableProfilePanel panel = new GovernmentVaultDialog.DisableProfilePanel(theme, profile);
+        this.activeVaultDialogPanel = panel;
+        Runnable doDisable = () -> {
+            Map<String, Object> payload = panel.buildPayload(profile.numericRevision());
+            closeModal("government.disableConfirm");
+            openVaultStepUpAndRun("DISABLE", profile.id(), profile.numericRevision(), profile.profileCode(), stepUpProof -> {
+                if (sessionCoordinator == null) {
+                    return;
+                }
+                ContextEpochGuard.EpochSnapshot snap = epochGuard.captureSnapshot();
+                DesktopApiClient.deliverOnEdtIfCurrent(
+                    epochGuard, snap,
+                    sessionCoordinator.apiClient().disableGovernmentProfile(
+                        profile.id(), payload, profile.resolvedIfMatchEtag(), stepUpProof, UUID.randomUUID()
+                    ),
+                    resp -> {
+                        statusBannerLabel.setText("Disabled Vault profile " + nonNull(profile.profileCode()));
+                        reportsExplorerPanel.loadRouteFromServerIfConnected("AUDIT:GOV_INTEGRATIONS", null);
+                    },
+                    err -> statusBannerLabel.setText("Disable profile failed: " + extractErrorMessage(err)),
+                    null
+                );
+            });
+        };
+        List<ModalActionSpec> specs = List.of(
+            new ModalActionSpec(
+                "government.disableConfirm", "en-GB", "government.disable", "Disable & Step-Up", 'd', 'D',
+                KeyStroke.getKeyStroke("ctrl shift D"), StateTokenRole.ACTION_DANGER,
+                "mc.icon.warning", "super_admin", () -> !systemQuarantined, doDisable
+            ),
+            new ModalActionSpec(
+                "government.disableConfirm", "en-GB", "editor.close", "Cancel", 'c', 'C',
+                KeyStroke.getKeyStroke("ctrl shift C"), StateTokenRole.ACTION_SECONDARY,
+                "mc.icon.close", "authenticated", () -> true, () -> closeModal("government.disableConfirm")
+            )
+        );
+        return openModal(
+            "government.disableConfirm",
+            "Disable Connected Integration Profile — " + nonNull(profile.profileCode()),
+            panel, specs, doDisable
+        );
+    }
+
+    public long openConnectedBankPullModal(GovernmentVaultDtos.GovernmentIntegrationProfileDto profile) {
+        Objects.requireNonNull(profile, "profile must not be null");
+        if (!isSessionSuperAdmin()) {
+            statusBannerLabel.setText("SUPER_ADMIN role required for Connected Banking statement pull.");
+            return -1L;
+        }
+        GovernmentVaultDialog.ConnectedBankStatementPullPanel panel =
+            new GovernmentVaultDialog.ConnectedBankStatementPullPanel(
+                theme, profile, activeReportFromDate, activeReportToDate
+            );
+        this.activeVaultDialogPanel = panel;
+        Runnable doPull = () -> {
+            BankingDtos.ConnectedBankStatementPullRequest req;
+            try {
+                req = panel.buildRequest();
+            } catch (RuntimeException ex) {
+                statusBannerLabel.setText("Connected statement pull validation: " + ex.getMessage());
+                return;
+            }
+            if (sessionCoordinator == null || epochGuard.activeCompanyId() == null) {
+                closeModal("government.vault");
+                return;
+            }
+            UUID cid = epochGuard.activeCompanyId();
+            ContextEpochGuard.EpochSnapshot snap = epochGuard.captureSnapshot();
+            DesktopApiClient.deliverOnEdtIfCurrent(
+                epochGuard, snap,
+                sessionCoordinator.apiClient().pullConnectedBankStatement(cid, profile.id(), req, UUID.randomUUID()),
+                resp -> {
+                    closeModal("government.vault");
+                    BankingDtos.ConnectedBankStatementPullResponse body = resp.body();
+                    int pulledCount = body != null && body.statementImport() != null
+                        ? body.statementImport().importedLinesCount() : 0;
+                    statusBannerLabel.setText(
+                        "Connected Bank Pull (" + (body != null ? nonNull(body.status()) : "OK") + "): "
+                            + pulledCount + " line(s) — "
+                            + (body != null ? nonNull(body.sanitisedNote()) : "")
+                    );
+                    reportsExplorerPanel.loadRouteFromServerIfConnected("AUDIT:GOV_INTEGRATIONS", null);
+                },
+                err -> statusBannerLabel.setText("Connected Bank statement pull failed: " + extractErrorMessage(err)),
+                null
+            );
+        };
+        List<ModalActionSpec> specs = List.of(
+            new ModalActionSpec(
+                "government.vault", "en-GB", "government.pullBankStatement", "Pull Statement", 'p', 'P',
+                KeyStroke.getKeyStroke("ctrl shift P"), StateTokenRole.ACTION_PRIMARY,
+                "mc.icon.import", "super_admin", () -> !systemQuarantined, doPull
+            ),
+            new ModalActionSpec(
+                "government.vault", "en-GB", "editor.close", "Cancel", 'c', 'C',
+                KeyStroke.getKeyStroke("ctrl shift C"), StateTokenRole.ACTION_SECONDARY,
+                "mc.icon.close", "authenticated", () -> true, () -> closeModal("government.vault")
+            )
+        );
+        return openModal(
+            "government.vault",
+            "Connected Banking Statement Pull [F8] — " + nonNull(profile.providerCode()),
+            panel, specs, doPull
+        );
+    }
+
+    public long openConnectedBankPayoutModal(GovernmentVaultDtos.GovernmentIntegrationProfileDto profile) {
+        Objects.requireNonNull(profile, "profile must not be null");
+        if (!isSessionSuperAdmin()) {
+            statusBannerLabel.setText("SUPER_ADMIN role required for Connected Banking payout staging.");
+            return -1L;
+        }
+        GovernmentVaultDialog.ConnectedBankPayoutPanel panel =
+            new GovernmentVaultDialog.ConnectedBankPayoutPanel(theme, profile);
+        this.activeVaultDialogPanel = panel;
+        Runnable doStagePayout = () -> {
+            BankingDtos.StageConnectedBankPayoutRequest req;
+            try {
+                req = panel.consumeAndBuildRequest();
+            } catch (RuntimeException ex) {
+                statusBannerLabel.setText("Connected payout validation: " + ex.getMessage());
+                return;
+            }
+            if (sessionCoordinator == null || epochGuard.activeCompanyId() == null) {
+                closeModal("government.vault");
+                return;
+            }
+            UUID cid = epochGuard.activeCompanyId();
+            ContextEpochGuard.EpochSnapshot snap = epochGuard.captureSnapshot();
+            DesktopApiClient.deliverOnEdtIfCurrent(
+                epochGuard, snap,
+                sessionCoordinator.apiClient().stageConnectedBankPayout(cid, profile.id(), req, UUID.randomUUID()),
+                resp -> {
+                    closeModal("government.vault");
+                    BankingDtos.ConnectedBankStagingDto staged = resp.body();
+                    statusBannerLabel.setText(
+                        "Staged Connected Bank Payout (" + (staged != null ? nonNull(staged.status()) : "STAGED")
+                            + ") for " + req.beneficiaryName() + " \u20B9 " + req.amount()
+                    );
+                    reportsExplorerPanel.loadRouteFromServerIfConnected("AUDIT:GOV_INTEGRATIONS", null);
+                },
+                err -> statusBannerLabel.setText("Connected payout staging failed: " + extractErrorMessage(err)),
+                null
+            );
+        };
+        List<ModalActionSpec> specs = List.of(
+            new ModalActionSpec(
+                "government.vault", "en-GB", "government.stagePayoutInstruction", "Stage Payout", 's', 'S',
+                KeyStroke.getKeyStroke("ctrl shift S"), StateTokenRole.ACTION_PRIMARY,
+                "mc.icon.post-ledger", "super_admin", () -> !systemQuarantined, doStagePayout
+            ),
+            new ModalActionSpec(
+                "government.vault", "en-GB", "editor.close", "Cancel", 'c', 'C',
+                KeyStroke.getKeyStroke("ctrl shift C"), StateTokenRole.ACTION_SECONDARY,
+                "mc.icon.close", "authenticated", () -> true, () -> closeModal("government.vault")
+            )
+        );
+        return openModal(
+            "government.vault",
+            "Stage Connected Banking Payout Instruction [F9] — " + nonNull(profile.providerCode()),
+            panel, specs, doStagePayout
+        );
     }
 
     public long openSpellingErrorModal(StrictMasterComboBox.SpellingErrorEvent event) {
@@ -9713,6 +11282,14 @@ public final class MoneyCraftDesktopFrame {
                     reportsExplorerPanel.triggerStatutoryImport();
                     return;
                 }
+                if ("BANKING:BRS".equals(route)) {
+                    openBankStatementImportModal();
+                    return;
+                }
+                if ("BANKING:OCR_STAGING".equals(route)) {
+                    openOcrStageDocumentModal();
+                    return;
+                }
             }
             openTopMenuDropdown("IMPORT");
         });
@@ -9726,7 +11303,14 @@ public final class MoneyCraftDesktopFrame {
             }
             openTopMenuDropdown("EXPORT");
         });
-        h.put("menu.share", () -> openTopMenuDropdown("SHARE"));
+        h.put("menu.share", () -> {
+            if (VIEW_REPORTS_EXPLORER.equals(activeViewName)
+                && "BANKING:BRS".equals(reportsExplorerPanel.currentRoute())) {
+                reportsExplorerPanel.triggerAutoMatchBrs();
+                return;
+            }
+            openTopMenuDropdown("SHARE");
+        });
         h.put("menu.print", () -> {
             if (VIEW_REPORTS_EXPLORER.equals(activeViewName)
                 && "EXCEPTION:APPROVAL_QUEUE".equals(reportsExplorerPanel.currentRoute())) {
@@ -9742,6 +11326,9 @@ public final class MoneyCraftDesktopFrame {
             if (VIEW_DAY_BOOK.equals(activeViewName)) {
                 openDayBookVoucherTypeFilterModal();
             } else if (VIEW_REPORTS_EXPLORER.equals(activeViewName)
+                && reportsExplorerPanel.isBankingRouteActive()) {
+                reportsExplorerPanel.cycleSelectedBankLedger();
+            } else if (VIEW_REPORTS_EXPLORER.equals(activeViewName)
                 && reportsExplorerPanel.isAnalyticalReportRouteActive()) {
                 reportsExplorerPanel.cycleSwitchGroupOrItem();
             } else if (VIEW_TRIAL_BALANCE.equals(activeViewName)) {
@@ -9754,6 +11341,18 @@ public final class MoneyCraftDesktopFrame {
         h.put("report.refresh", this::handleF5ShortcutOrPayment);
         h.put("voucher.receipt", () -> {
             if (VIEW_REPORTS_EXPLORER.equals(activeViewName)
+                && "BANKING:CHEQUE_REGISTER".equals(reportsExplorerPanel.currentRoute())) {
+                reportsExplorerPanel.activateRoute("BANKING:CHEQUE_PRINT", this::loadTrialBalanceFromServerIfConnected);
+            } else if (VIEW_REPORTS_EXPLORER.equals(activeViewName)
+                && "BANKING:CHEQUE_PRINT".equals(reportsExplorerPanel.currentRoute())) {
+                reportsExplorerPanel.activateRoute("BANKING:CHEQUE_REGISTER", this::loadTrialBalanceFromServerIfConnected);
+            } else if (VIEW_REPORTS_EXPLORER.equals(activeViewName)
+                && "BANKING:DEPOSIT_SLIP".equals(reportsExplorerPanel.currentRoute())) {
+                reportsExplorerPanel.setDepositSlipType("CHEQUE");
+            } else if (VIEW_REPORTS_EXPLORER.equals(activeViewName)
+                && "AUDIT:GOV_INTEGRATIONS".equals(reportsExplorerPanel.currentRoute())) {
+                reportsExplorerPanel.setActiveVaultTab("PROFILES");
+            } else if (VIEW_REPORTS_EXPLORER.equals(activeViewName)
                 && "STAT_REPORT:IMS".equals(reportsExplorerPanel.currentRoute())) {
                 reportsExplorerPanel.setImsViewMode("DEFAULT");
             } else if (VIEW_REPORTS_EXPLORER.equals(activeViewName)
@@ -9767,6 +11366,12 @@ public final class MoneyCraftDesktopFrame {
         });
         h.put("voucher.journal", () -> {
             if (VIEW_REPORTS_EXPLORER.equals(activeViewName)
+                && "BANKING:DEPOSIT_SLIP".equals(reportsExplorerPanel.currentRoute())) {
+                reportsExplorerPanel.setDepositSlipType("CASH");
+            } else if (VIEW_REPORTS_EXPLORER.equals(activeViewName)
+                && "AUDIT:GOV_INTEGRATIONS".equals(reportsExplorerPanel.currentRoute())) {
+                reportsExplorerPanel.setActiveVaultTab("INVENTORY");
+            } else if (VIEW_REPORTS_EXPLORER.equals(activeViewName)
                 && "STAT_REPORT:IMS".equals(reportsExplorerPanel.currentRoute())) {
                 reportsExplorerPanel.setImsViewMode("RECON");
             } else if (VIEW_REPORTS_EXPLORER.equals(activeViewName)
@@ -9780,6 +11385,9 @@ public final class MoneyCraftDesktopFrame {
         });
         h.put("voucher.sales", () -> {
             if (VIEW_REPORTS_EXPLORER.equals(activeViewName)
+                && "AUDIT:GOV_INTEGRATIONS".equals(reportsExplorerPanel.currentRoute())) {
+                reportsExplorerPanel.triggerConnectedBankPull();
+            } else if (VIEW_REPORTS_EXPLORER.equals(activeViewName)
                 && "STAT_REPORT:IMS".equals(reportsExplorerPanel.currentRoute())) {
                 reportsExplorerPanel.setImsViewMode("ACTION");
             } else if (VIEW_REPORTS_EXPLORER.equals(activeViewName)
@@ -9801,6 +11409,9 @@ public final class MoneyCraftDesktopFrame {
         });
         h.put("voucher.purchase", () -> {
             if (VIEW_REPORTS_EXPLORER.equals(activeViewName)
+                && "AUDIT:GOV_INTEGRATIONS".equals(reportsExplorerPanel.currentRoute())) {
+                reportsExplorerPanel.triggerConnectedBankPayout();
+            } else if (VIEW_REPORTS_EXPLORER.equals(activeViewName)
                 && "STAT_REPORT:IMS".equals(reportsExplorerPanel.currentRoute())) {
                 reportsExplorerPanel.setImsViewMode("BOOKS");
             } else {
@@ -9894,6 +11505,9 @@ public final class MoneyCraftDesktopFrame {
                     seed,
                     saved -> voucherLedgerCombo.addOrUpdateAndSelect(saved.toOption())
                 );
+            } else if (VIEW_REPORTS_EXPLORER.equals(activeViewName)
+                && "BANKING:BRS".equals(reportsExplorerPanel.currentRoute())) {
+                reportsExplorerPanel.triggerCreateVoucherFromSelectedBankLines();
             } else if (VIEW_REPORTS_EXPLORER.equals(activeViewName)
                 && reportsExplorerPanel.isAnalyticalReportRouteActive()) {
                 openComparativeColumnModal(false);
@@ -10008,7 +11622,16 @@ public final class MoneyCraftDesktopFrame {
 
         // Day Book & Report row actions (Alt+A, Alt+2, Alt+I, Alt+D, Alt+X, Space, Ctrl+Space, Alt+R, Alt+U, Ctrl+U, Shift+Enter, Alt+N, Alt+Q, Ctrl+O, Ctrl+B, Ctrl+J, Ctrl+Alt+M)
         h.put("daybook.add", () -> {
-            if (VIEW_TRIAL_BALANCE.equals(activeViewName)
+            if (VIEW_REPORTS_EXPLORER.equals(activeViewName)
+                && "BANKING:BRS".equals(reportsExplorerPanel.currentRoute())) {
+                reportsExplorerPanel.triggerAcceptProbableMatch();
+            } else if (VIEW_REPORTS_EXPLORER.equals(activeViewName)
+                && "BANKING:OCR_STAGING".equals(reportsExplorerPanel.currentRoute())) {
+                reportsExplorerPanel.triggerOcrStage();
+            } else if (VIEW_REPORTS_EXPLORER.equals(activeViewName)
+                && "AUDIT:GOV_INTEGRATIONS".equals(reportsExplorerPanel.currentRoute())) {
+                reportsExplorerPanel.triggerVaultProfileEditor(false);
+            } else if (VIEW_TRIAL_BALANCE.equals(activeViewName)
                 || (VIEW_REPORTS_EXPLORER.equals(activeViewName)
                     && reportsExplorerPanel.isAnalyticalReportRouteActive())) {
                 openComparativeColumnModal(true);
@@ -10068,6 +11691,29 @@ public final class MoneyCraftDesktopFrame {
             commandRegistry.markMutationCompleted("daybook.delete");
         });
         h.put("daybook.cancel", () -> {
+            if (VIEW_REPORTS_EXPLORER.equals(activeViewName)) {
+                String rt = reportsExplorerPanel.currentRoute();
+                if ("BANKING:CHEQUE_REGISTER".equals(rt)) {
+                    reportsExplorerPanel.triggerChequeLeafStatusModal("CANCELLED");
+                    commandRegistry.markMutationCompleted("daybook.cancel");
+                    return;
+                }
+                if ("BANKING:POST_DATED".equals(rt)) {
+                    reportsExplorerPanel.triggerPdcCancel();
+                    commandRegistry.markMutationCompleted("daybook.cancel");
+                    return;
+                }
+                if ("BANKING:OCR_STAGING".equals(rt)) {
+                    reportsExplorerPanel.triggerOcrReject();
+                    commandRegistry.markMutationCompleted("daybook.cancel");
+                    return;
+                }
+                if ("AUDIT:GOV_INTEGRATIONS".equals(rt)) {
+                    reportsExplorerPanel.triggerVaultDisable();
+                    commandRegistry.markMutationCompleted("daybook.cancel");
+                    return;
+                }
+            }
             if (VIEW_DAY_BOOK.equals(activeViewName) && dayBookPanel.highlightedVoucher().isPresent()) {
                 openCancelVoucherConfirmModal(dayBookPanel.highlightedVoucher().get());
                 return;
@@ -10102,7 +11748,8 @@ public final class MoneyCraftDesktopFrame {
             } else if (VIEW_TRIAL_BALANCE.equals(activeViewName)) {
                 toggleTrialBalanceSelectHighlightedRow();
             } else if (VIEW_REPORTS_EXPLORER.equals(activeViewName)
-                && reportsExplorerPanel.isAnalyticalReportRouteActive()) {
+                && (reportsExplorerPanel.isAnalyticalReportRouteActive()
+                    || reportsExplorerPanel.isBankingOrVaultRouteActive())) {
                 reportsExplorerPanel.toggleSelectHighlightedRow();
             }
         });
@@ -10112,13 +11759,29 @@ public final class MoneyCraftDesktopFrame {
             } else if (VIEW_TRIAL_BALANCE.equals(activeViewName)) {
                 toggleTrialBalanceSelectAllRows();
             } else if (VIEW_REPORTS_EXPLORER.equals(activeViewName)
-                && reportsExplorerPanel.isAnalyticalReportRouteActive()) {
+                && (reportsExplorerPanel.isAnalyticalReportRouteActive()
+                    || reportsExplorerPanel.isBankingOrVaultRouteActive())) {
                 reportsExplorerPanel.toggleSelectAllVisibleRows();
             }
         });
         h.put("grid.removeLine", () -> {
             if (VIEW_VOUCHER_ENTRY.equals(activeViewName)) {
                 executeRepeatNarration();
+                return;
+            }
+            if (VIEW_REPORTS_EXPLORER.equals(activeViewName)
+                && "BANKING:BRS".equals(reportsExplorerPanel.currentRoute())) {
+                reportsExplorerPanel.triggerRejectProbableMatch();
+                return;
+            }
+            if (VIEW_REPORTS_EXPLORER.equals(activeViewName)
+                && "BANKING:POST_DATED".equals(reportsExplorerPanel.currentRoute())) {
+                reportsExplorerPanel.triggerPdcRegularize();
+                return;
+            }
+            if (VIEW_REPORTS_EXPLORER.equals(activeViewName)
+                && "AUDIT:GOV_INTEGRATIONS".equals(reportsExplorerPanel.currentRoute())) {
+                reportsExplorerPanel.triggerVaultCredentialStage(true);
                 return;
             }
             if (VIEW_REPORTS_EXPLORER.equals(activeViewName)
@@ -10136,6 +11799,11 @@ public final class MoneyCraftDesktopFrame {
             }
         });
         h.put("grid.restoreLine", () -> {
+            if (VIEW_REPORTS_EXPLORER.equals(activeViewName)
+                && "BANKING:BRS".equals(reportsExplorerPanel.currentRoute())) {
+                reportsExplorerPanel.triggerUnmatchConfirmedMatch();
+                return;
+            }
             if (VIEW_DAY_BOOK.equals(activeViewName)) {
                 dayBookPanel.restoreLastHiddenBatch();
             } else if (VIEW_TRIAL_BALANCE.equals(activeViewName)) {
@@ -10347,7 +12015,9 @@ public final class MoneyCraftDesktopFrame {
         });
         reportPanelHandlers.put("inventory.stockQuery", () -> {
             String rt = reportsExplorerPanel.currentRoute();
-            if ("STAT_REPORT:GST_UNCERTAIN".equals(rt) || "STAT_REPORT:GSTR_2B".equals(rt)) {
+            if ("AUDIT:GOV_INTEGRATIONS".equals(rt)) {
+                reportsExplorerPanel.triggerVaultCredentialStage(false);
+            } else if ("STAT_REPORT:GST_UNCERTAIN".equals(rt) || "STAT_REPORT:GSTR_2B".equals(rt)) {
                 reportsExplorerPanel.triggerStatutoryResolveOrMatch();
             } else {
                 reportsExplorerPanel.triggerStockQueryForHighlightedRow();
@@ -10360,12 +12030,34 @@ public final class MoneyCraftDesktopFrame {
         reportPanelHandlers.put("ims.setAction", () -> reportsExplorerPanel.triggerImsSetAction());
         reportPanelHandlers.put("gst.einvoiceGenerate", () -> reportsExplorerPanel.triggerNicGenerate());
         reportPanelHandlers.put("gst.einvoiceCancel", () -> reportsExplorerPanel.triggerNicCancel());
-        reportPanelHandlers.put("gst.ewbPartB", () -> reportsExplorerPanel.triggerEwbPartB());
+        reportPanelHandlers.put("gst.ewbPartB", () -> {
+            if ("BANKING:CHEQUE_REGISTER".equals(reportsExplorerPanel.currentRoute())) {
+                reportsExplorerPanel.triggerChequeLeafStatusModal("BLANK");
+            } else {
+                reportsExplorerPanel.triggerEwbPartB();
+            }
+        });
         reportPanelHandlers.put("tds.validateFvu", () -> {
-            if ("STAT_REPORT:EWAY_BILL".equals(reportsExplorerPanel.currentRoute())) {
+            String rt = reportsExplorerPanel.currentRoute();
+            if ("BANKING:BRS".equals(rt)) {
+                reportsExplorerPanel.triggerCreateVoucherFromSelectedBankLines();
+            } else if ("BANKING:OCR_STAGING".equals(rt)) {
+                reportsExplorerPanel.triggerOcrReviewOrConvert();
+            } else if ("AUDIT:GOV_INTEGRATIONS".equals(rt)) {
+                reportsExplorerPanel.triggerVaultValidate();
+            } else if ("STAT_REPORT:EWAY_BILL".equals(rt)) {
                 reportsExplorerPanel.triggerEwbExtend();
             } else {
                 reportsExplorerPanel.triggerValidateTdsFvu();
+            }
+        });
+        reportPanelHandlers.put("banking.chequeBookCreate", () -> reportsExplorerPanel.triggerCreateChequeBook());
+        reportPanelHandlers.put("government.activateProfile", () -> {
+            String rt = reportsExplorerPanel.currentRoute();
+            if ("BANKING:OCR_STAGING".equals(rt)) {
+                reportsExplorerPanel.triggerOcrReviewOrConvert();
+            } else if ("AUDIT:GOV_INTEGRATIONS".equals(rt)) {
+                reportsExplorerPanel.triggerVaultActivate();
             }
         });
 
@@ -10406,7 +12098,8 @@ public final class MoneyCraftDesktopFrame {
         reportPanelPredicates.put("inventory.stockQuery", () -> VIEW_REPORTS_EXPLORER.equals(activeViewName)
             && (reportsExplorerPanel.isInventoryRouteActive()
                 || "STAT_REPORT:GST_UNCERTAIN".equals(reportsExplorerPanel.currentRoute())
-                || "STAT_REPORT:GSTR_2B".equals(reportsExplorerPanel.currentRoute())));
+                || "STAT_REPORT:GSTR_2B".equals(reportsExplorerPanel.currentRoute())
+                || "AUDIT:GOV_INTEGRATIONS".equals(reportsExplorerPanel.currentRoute())));
         reportPanelPredicates.put("report.drillDown", () -> VIEW_REPORTS_EXPLORER.equals(activeViewName));
         reportPanelPredicates.put("report.stepUp", () -> VIEW_REPORTS_EXPLORER.equals(activeViewName)
             && (reportsExplorerPanel.drillStackDepth() > 0 || reportsExplorerPanel.financialDrillStackDepth() > 0));
@@ -10423,10 +12116,20 @@ public final class MoneyCraftDesktopFrame {
             && ("STAT_REPORT:EINVOICE".equals(reportsExplorerPanel.currentRoute())
                 || "STAT_REPORT:EWAY_BILL".equals(reportsExplorerPanel.currentRoute())));
         reportPanelPredicates.put("gst.ewbPartB", () -> VIEW_REPORTS_EXPLORER.equals(activeViewName)
-            && "STAT_REPORT:EWAY_BILL".equals(reportsExplorerPanel.currentRoute()));
+            && ("STAT_REPORT:EWAY_BILL".equals(reportsExplorerPanel.currentRoute())
+                || "BANKING:CHEQUE_REGISTER".equals(reportsExplorerPanel.currentRoute())));
         reportPanelPredicates.put("tds.validateFvu", () -> VIEW_REPORTS_EXPLORER.equals(activeViewName)
             && (ReportsWorkbenchPanel.isTdsOrTcsRoute(reportsExplorerPanel.currentRoute())
-                || "STAT_REPORT:EWAY_BILL".equals(reportsExplorerPanel.currentRoute())));
+                || "STAT_REPORT:EWAY_BILL".equals(reportsExplorerPanel.currentRoute())
+                || "BANKING:BRS".equals(reportsExplorerPanel.currentRoute())
+                || "BANKING:OCR_STAGING".equals(reportsExplorerPanel.currentRoute())
+                || "AUDIT:GOV_INTEGRATIONS".equals(reportsExplorerPanel.currentRoute())));
+        reportPanelPredicates.put("banking.chequeBookCreate", () -> VIEW_REPORTS_EXPLORER.equals(activeViewName)
+            && ("BANKING:CHEQUE_REGISTER".equals(reportsExplorerPanel.currentRoute())
+                || "BANKING:CHEQUE_PRINT".equals(reportsExplorerPanel.currentRoute())));
+        reportPanelPredicates.put("government.activateProfile", () -> VIEW_REPORTS_EXPLORER.equals(activeViewName)
+            && ("AUDIT:GOV_INTEGRATIONS".equals(reportsExplorerPanel.currentRoute())
+                || "BANKING:OCR_STAGING".equals(reportsExplorerPanel.currentRoute())));
 
         commandRegistry.bindScopedCommands(reportsExplorerPanel, reportPanelHandlers, reportPanelPredicates);
     }
@@ -10546,7 +12249,8 @@ public final class MoneyCraftDesktopFrame {
         DeviceAuthorityContext auth = DesktopPrintCoordinator.interactiveAuthority(cid, "operator");
         DesktopPrintCoordinator.OutputProfileKind profileKind = printCoordinator.selectedProfileKind();
         String activeRoute = reportsExplorerPanel != null ? reportsExplorerPanel.currentRoute() : "";
-        String slug = DesktopPrintCoordinator.resolveReportPdfSlug(activeViewName, activeRoute);
+        String slipType = reportsExplorerPanel != null ? reportsExplorerPanel.activeDepositSlipType() : null;
+        String slug = DesktopPrintCoordinator.resolveReportPdfSlug(activeViewName, activeRoute, slipType);
         UUID activeVoucherId = resolveActiveVoucherIdForPrint();
         boolean isVoucherDoc = VIEW_VOUCHER_ENTRY.equals(activeViewName) && activeVoucherId != null;
         UUID docId = isVoucherDoc ? activeVoucherId : UUID.nameUUIDFromBytes((cid + ":" + slug).getBytes(StandardCharsets.UTF_8));
@@ -10664,7 +12368,8 @@ public final class MoneyCraftDesktopFrame {
             return;
         }
         String activeRoute = reportsExplorerPanel != null ? reportsExplorerPanel.currentRoute() : "";
-        String slug = DesktopPrintCoordinator.resolveReportPdfSlug(activeViewName, activeRoute);
+        String slipType = reportsExplorerPanel != null ? reportsExplorerPanel.activeDepositSlipType() : null;
+        String slug = DesktopPrintCoordinator.resolveReportPdfSlug(activeViewName, activeRoute, slipType);
         Map<String, Object> filterBody = buildActiveReportPdfFilterBody(slug, activeRoute, false);
         String suggested = slug + "-" + activeReportToDate + ".pdf";
         DesktopApiClient.deliverOnEdtIfCurrent(
@@ -10829,7 +12534,8 @@ public final class MoneyCraftDesktopFrame {
         // Fallback when reprinting an externally recorded ledger attempt with no metadata cache:
         // stream real duplicate PDF from server if connected, or compile real duplicate raw document.
         String activeRoute = reportsExplorerPanel != null ? reportsExplorerPanel.currentRoute() : "";
-        String slug = DesktopPrintCoordinator.resolveReportPdfSlug(activeViewName, activeRoute);
+        String slipType = reportsExplorerPanel != null ? reportsExplorerPanel.activeDepositSlipType() : null;
+        String slug = DesktopPrintCoordinator.resolveReportPdfSlug(activeViewName, activeRoute, slipType);
         if (sessionCoordinator != null) {
             ContextEpochGuard.EpochSnapshot snap = epochGuard.captureSnapshot();
             Map<String, Object> dupFilter = buildActiveReportPdfFilterBody(slug, activeRoute, true);
@@ -10919,6 +12625,30 @@ public final class MoneyCraftDesktopFrame {
             if ("edit-log".equals(slug) && reportsExplorerPanel.editLogEntityId() != null) {
                 body.put("entityType", reportsExplorerPanel.editLogEntityType());
                 body.put("entityId", reportsExplorerPanel.editLogEntityId().toString());
+            }
+        }
+        if (reportsExplorerPanel != null && reportsExplorerPanel.isBankingRouteActive()) {
+            UUID bankId = reportsExplorerPanel.selectedBankLedgerId();
+            if (bankId != null) {
+                body.put("bankLedgerId", bankId.toString());
+                body.put("ledgerId", bankId.toString());
+            }
+            if ("brs".equals(slug)) {
+                body.put("includeReconciled", reportsExplorerPanel.brsF12Config().includeReconciled());
+            }
+            if ("deposit-slip".equals(slug) || "cash-deposit-slip".equals(slug) || "cheque-deposit-slip".equals(slug)) {
+                body.put("slipType", reportsExplorerPanel.activeDepositSlipType());
+                body.put("type", reportsExplorerPanel.activeDepositSlipType());
+            }
+            if ("cheque-print".equals(slug)) {
+                List<UUID> jIds = reportsExplorerPanel.selectedOrHighlightedBankingJournalIds();
+                if (!jIds.isEmpty()) {
+                    body.put("journalIds", jIds.stream().map(UUID::toString).toList());
+                }
+                List<UUID> lIds = reportsExplorerPanel.selectedOrHighlightedChequeLeafIds();
+                if (!lIds.isEmpty()) {
+                    body.put("leafIds", lIds.stream().map(UUID::toString).toList());
+                }
             }
         }
         return body;

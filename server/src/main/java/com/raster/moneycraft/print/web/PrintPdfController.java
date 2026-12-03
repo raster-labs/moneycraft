@@ -5,6 +5,7 @@ import com.raster.moneycraft.print.dto.PrintDtos;
 import com.raster.moneycraft.print.service.CompanyPrintConfigService;
 import com.raster.moneycraft.print.service.DeterministicPdfPrintService;
 import java.time.LocalDate;
+import java.util.List;
 import java.util.UUID;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.format.annotation.DateTimeFormat;
@@ -131,6 +132,12 @@ public class PrintPdfController {
         @RequestParam(required = false) String sections,
         @RequestParam(required = false) String tolerance,
         @RequestParam(required = false) String operation,
+        @RequestParam(required = false) UUID bankLedgerId,
+        @RequestParam(required = false) Boolean includeReconciled,
+        @RequestParam(required = false) String slipType,
+        @RequestParam(required = false) List<UUID> journalIds,
+        @RequestParam(required = false) List<UUID> leafIds,
+        @RequestParam(required = false) Boolean omitDate,
         @RequestBody(required = false) PrintDtos.ReportPrintRequest body
     ) {
         PrintDtos.ReportPrintRequest merged = new PrintDtos.ReportPrintRequest(
@@ -167,7 +174,13 @@ public class PrintPdfController {
             firstNonNull(entityId, body != null ? body.entityId() : null),
             firstNonNull(sections, body != null ? body.sections() : null),
             firstNonNull(tolerance, body != null ? body.tolerance() : null),
-            firstNonNull(operation, body != null ? body.operation() : null)
+            firstNonNull(operation, body != null ? body.operation() : null),
+            firstNonNull(bankLedgerId, body != null ? body.bankLedgerId() : null),
+            firstNonNull(includeReconciled, body != null ? body.includeReconciled() : null),
+            firstNonNull(slipType, body != null ? body.slipType() : null),
+            firstNonNull(journalIds, body != null ? body.journalIds() : null),
+            firstNonNull(leafIds, body != null ? body.leafIds() : null),
+            firstNonNull(omitDate, body != null ? body.omitDate() : null)
         );
         byte[] pdfBytes = printService.printReportPdf(principal, companyId, reportType, merged);
         HttpHeaders headers = new HttpHeaders();

@@ -113,8 +113,46 @@ public final class GovernmentIntegrationDtos {
         String reconciliationNote,
         String revision,
         String etag,
-        OffsetDateTime updatedAt
+        OffsetDateTime updatedAt,
+        UUID mappedBankLedgerId,
+        String mappedBankLedgerName
     ) {
+        public GovernmentIntegrationProfileDto(
+            UUID id,
+            String profileCode,
+            String profileName,
+            String providerCode,
+            String adapterCode,
+            String endpointProfileId,
+            String domainCategory,
+            String environment,
+            UUID companyId,
+            String registrationKind,
+            String registrationRef,
+            List<String> allowedOperationIds,
+            String consentEvidenceRef,
+            String status,
+            String credentialRevision,
+            String activeCredentialRevision,
+            List<CredentialSlotMetadataDto> credentialSlots,
+            String certificateFingerprintSha256,
+            OffsetDateTime certificateExpiresAt,
+            ValidationOutcomeDto lastValidation,
+            String disabledReason,
+            String reconciliationNote,
+            String revision,
+            String etag,
+            OffsetDateTime updatedAt
+        ) {
+            this(
+                id, profileCode, profileName, providerCode, adapterCode, endpointProfileId,
+                domainCategory, environment, companyId, registrationKind, registrationRef,
+                allowedOperationIds, consentEvidenceRef, status, credentialRevision,
+                activeCredentialRevision, credentialSlots, certificateFingerprintSha256,
+                certificateExpiresAt, lastValidation, disabledReason, reconciliationNote,
+                revision, etag, updatedAt, null, null
+            );
+        }
     }
 
     public record StagedCredentialVersionResponse(
@@ -125,6 +163,57 @@ public final class GovernmentIntegrationDtos {
         String environmentNamespace,
         List<CredentialSlotMetadataDto> credentialSlots,
         String etag
+    ) {
+    }
+
+    public record CredentialVersionHistoryDto(
+        UUID credentialVersionId,
+        UUID profileId,
+        String credentialRevision,
+        String environmentNamespace,
+        UUID keyId,
+        String state,
+        List<String> slotKeys,
+        int slotCount,
+        String stagedBy,
+        OffsetDateTime stagedAt,
+        OffsetDateTime activatedAt,
+        OffsetDateTime retiredAt
+    ) {
+    }
+
+    public record OutboundConnectorStatusItemDto(
+        String connectorCode,
+        String displayName,
+        String category,
+        List<String> approvedHostnames,
+        boolean enabled
+    ) {
+    }
+
+    public record OutboundConnectorStatusResponse(
+        boolean connectorSpiEnabled,
+        String airGapPosture,
+        List<String> egressHostnameAllowlist,
+        List<OutboundConnectorStatusItemDto> connectors
+    ) {
+    }
+
+    public record ConnectedBankingProfileBinding(
+        UUID profileId,
+        String profileCode,
+        String displayName,
+        String providerCode,
+        String connectorCode,
+        String environment,
+        UUID companyId,
+        String registrationRef,
+        String status,
+        UUID mappedBankLedgerId,
+        String mappedBankLedgerName,
+        List<String> allowedOperations,
+        long revision,
+        String probeUri
     ) {
     }
 

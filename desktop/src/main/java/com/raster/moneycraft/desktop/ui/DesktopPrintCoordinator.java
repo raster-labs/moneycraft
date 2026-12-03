@@ -198,9 +198,18 @@ public final class DesktopPrintCoordinator {
 
     /**
      * Resolves the exact backend {@code /reports/{reportType}/pdf} slug for the active Swing
-     * view and report route (covers all 25 backend report slugs — never hardcoding {@code trial-balance}).
+     * view and report route (covers all Financial, Inventory, Statutory, Audit, and Wave 7 Banking
+     * report slugs — NEVER falling back to {@code trial-balance} for any {@code BANKING:*} route).
      */
     public static String resolveReportPdfSlug(String activeViewName, String activeReportRoute) {
+        return resolveReportPdfSlug(activeViewName, activeReportRoute, null);
+    }
+
+    public static String resolveReportPdfSlug(
+        String activeViewName,
+        String activeReportRoute,
+        String depositSlipType
+    ) {
         if (MoneyCraftDesktopFrame.VIEW_TRIAL_BALANCE.equals(activeViewName)) {
             return "trial-balance";
         }
@@ -241,7 +250,25 @@ public final class DesktopPrintCoordinator {
             case "STAT_REPORT:TDS_26Q", "STAT_REPORT:TDS_CHALLAN", "STAT_REPORT:TDS_OUTSTANDINGS" -> "tds-26q";
             case "STAT_REPORT:TCS_27EQ" -> "tcs-27eq";
             case "AUDIT:EDIT_LOG" -> "edit-log";
+            // Wave 7 Banking, Auto-BRS, Cheque Register/Print, Deposit Slips, Post-Dated & OCR Slugs (W7-SWG-010)
+            case "BANKING:BRS", "BANKING:BRS_SUMMARY" -> "brs";
+            case "BANKING:CHEQUE_REGISTER", "BANKING:PAYMENT_ADVICE" -> "cheque-register";
+            case "BANKING:CHEQUE_PRINT" -> "cheque-print";
+            case "BANKING:DEPOSIT_SLIP" -> {
+                if ("CASH".equalsIgnoreCase(depositSlipType)) {
+                    yield "cash-deposit-slip";
+                }
+                if ("CHEQUE".equalsIgnoreCase(depositSlipType)) {
+                    yield "cheque-deposit-slip";
+                }
+                yield "deposit-slip";
+            }
+            case "BANKING:POST_DATED" -> "post-dated-summary";
+            case "BANKING:OCR_STAGING" -> "ocr-staging";
             default -> {
+                if (activeReportRoute.startsWith("BANKING:")) {
+                    yield "brs";
+                }
                 if (activeReportRoute.startsWith("BOOK:")) {
                     yield "account-book";
                 }

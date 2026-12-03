@@ -50,6 +50,22 @@ export interface CompanyFeaturesConfig {
   readonly mcaEditLogEnforced: boolean;
 }
 
+export interface BankingBrsF12Config {
+  readonly includeReconciled: boolean;
+  readonly showRemarks: boolean;
+  readonly showFavouringName: boolean;
+  readonly defaultDateToleranceDays: number;
+  readonly autoStageProbableMatches: boolean;
+}
+
+export const DEFAULT_BANKING_BRS_F12_CONFIG: BankingBrsF12Config = {
+  includeReconciled: false,
+  showRemarks: true,
+  showFavouringName: true,
+  defaultDateToleranceDays: 5,
+  autoStageProbableMatches: true,
+};
+
 export interface CompanyF12Config {
   readonly useCrDrInsteadOfToBy: boolean;
   readonly provideReferenceNoAndDate: boolean;
@@ -82,6 +98,7 @@ export interface CompanyF12Config {
   readonly reportFormat: string;
   readonly scaleFactor: string;
   readonly sortingMethod: string;
+  readonly bankingBrs?: BankingBrsF12Config;
 }
 
 export const DEFAULT_COMPANY_F12_CONFIG: CompanyF12Config = {
@@ -116,6 +133,7 @@ export const DEFAULT_COMPANY_F12_CONFIG: CompanyF12Config = {
   reportFormat: 'CONDENSED',
   scaleFactor: 'DEFAULT',
   sortingMethod: 'DEFAULT',
+  bankingBrs: DEFAULT_BANKING_BRS_F12_CONFIG,
 };
 
 export const DEFAULT_F12_CONFIG = DEFAULT_COMPANY_F12_CONFIG;

@@ -83,6 +83,8 @@ public class GovernmentIntegrationService {
         "consentEvidenceRef",
         "certificateFingerprintSha256",
         "certificateExpiresAt",
+        "bankLedgerId",
+        "mappedBankLedgerId",
         "stepUpIntentId"
     );
     private static final Set<String> ALLOWED_CREDENTIAL_STAGE_KEYS = Set.of(
@@ -168,6 +170,232 @@ public class GovernmentIntegrationService {
         this.businessJdbcTemplate = businessJdbcTemplate;
         this.authorityTxTemplate = new TransactionTemplate(authorityTransactionManager);
         this.businessTxTemplate = new TransactionTemplate(businessTransactionManager);
+    }
+
+    public GovernmentIntegrationDtos.OutboundConnectorStatusResponse getOutboundConnectorsStatus() {
+        requireSuperAdminWithAudit("OUTBOUND_CONNECTOR_STATUS_READ", null);
+        boolean enabled = connectorRegistry.isConnectorSpiEnabled();
+        List<String> allowlist = properties.getConnector().getEgressHostnameAllowlist() == null
+            ? List.of()
+            : properties.getConnector().getEgressHostnameAllowlist().stream()
+                .filter(Objects::nonNull)
+                .map(String::trim)
+                .filter(s -> !s.isEmpty())
+                .sorted()
+                .toList();
+        List<GovernmentIntegrationDtos.OutboundConnectorStatusItemDto> connectors =
+            connectorRegistry.listRegisteredDescriptors().stream()
+                .sorted((a, b) -> a.connectorCode().compareToIgnoreCase(b.connectorCode()))
+                .map(d -> new GovernmentIntegrationDtos.OutboundConnectorStatusItemDto(
+                    d.connectorCode(),
+                    d.displayName(),
+                    d.category(),
+                    d.requiredHostnames() == null ? List.of() : List.copyOf(d.requiredHostnames()),
+                    enabled
+                ))
+                .toList();
+        return new GovernmentIntegrationDtos.OutboundConnectorStatusResponse(
+            enabled,
+            enabled ? "CONNECTOR_SPI_ENABLED" : "AIR_GAPPED_DISABLED_BY_DEFAULT",
+            allowlist,
+            connectors
+        );
+    }
+
+    public List<GovernmentIntegrationDtos.CredentialVersionHistoryDto> listCredentialVersions(UUID profileId) {
+        requireSuperAdminWithAudit("CREDENTIAL_VERSION_LIST", profileId);
+        UUID installationId = loadActiveInstallationId();
+        Integer count = authorityJdbcTemplate.queryForObject(
+            "SELECT COUNT(*) FROM ma_gov_integration_profile WHERE profile_id = ? AND installation_id = ?",
+            Integer.class,
+            profileId,
+            installationId
+        );
+        if (count == null || count == 0) {
+            throw new MoneyCraftException(
+                HttpStatus.NOT_FOUND,
+                "MC-GOV-PROFILE-NOT-FOUND",
+                "Integration Profile Not Found",
+                "Government integration profile " + profileId + " was not found."
+            );
+        }
+        return authorityJdbcTemplate.query(
+            """
+            SELECT cv.credential_version_id, cv.profile_id, cv.credential_revision,
+                   cv.environment_namespace, cv.key_id, cv.slot_metadata_json::text AS meta_json,
+                   cv.state, COALESCE(p.username::text, cv.staged_by::text) AS staged_by_label,
+                   cv.staged_at, cv.activated_at, cv.retired_at
+              FROM ma_gov_credential_version cv
+              LEFT JOIN ma_principal p ON p.principal_id = cv.staged_by
+             WHERE cv.profile_id = ?
+             ORDER BY cv.credential_revision DESC
+            """,
+            (rs, rowNum) -> {
+                List<String> slotKeys = extractSlotKeysFromMetadata(rs.getString("meta_json"));
+                return new GovernmentIntegrationDtos.CredentialVersionHistoryDto(
+                    rs.getObject("credential_version_id", UUID.class),
+                    rs.getObject("profile_id", UUID.class),
+                    String.valueOf(rs.getLong("credential_revision")),
+                    rs.getString("environment_namespace"),
+                    rs.getObject("key_id", UUID.class),
+                    rs.getString("state"),
+                    slotKeys,
+                    slotKeys.size(),
+                    rs.getString("staged_by_label"),
+                    rs.getObject("staged_at", OffsetDateTime.class),
+                    rs.getObject("activated_at", OffsetDateTime.class),
+                    rs.getObject("retired_at", OffsetDateTime.class)
+                );
+            },
+            profileId
+        );
+    }
+
+    public GovernmentIntegrationDtos.ConnectedBankingProfileBinding requireActiveConnectedBankingProfile(
+        UUID companyId,
+        UUID profileId,
+        Set<String> requiredAnyOperation,
+        String auditAction
+    ) {
+        requireSuperAdminWithAudit(auditAction, profileId);
+        UUID installationId = loadActiveInstallationId();
+        GovernmentIntegrationDtos.ConnectedBankingProfileBinding binding = loadConnectedBankingBinding(
+            installationId, companyId, profileId
+        );
+        if (!"ACTIVE".equals(binding.status())) {
+            throw new MoneyCraftException(
+                HttpStatus.CONFLICT,
+                "MC-GOV-PROFILE-NOT-ACTIVE",
+                "Connected Banking Profile Not Active",
+                "Profile '" + binding.profileCode() + "' is in status " + binding.status()
+                    + " and must be ACTIVE before connected banking operations."
+            );
+        }
+        if (binding.mappedBankLedgerId() == null) {
+            throw new MoneyCraftException(
+                HttpStatus.UNPROCESSABLE_ENTITY,
+                "MC-GOV-BANK-LEDGER-REQUIRED",
+                "Mapped Company Bank Ledger Required",
+                "Map a company Bank Accounts / Bank OD ledger to Connected Banking profile '"
+                    + binding.profileCode() + "' before pulling statements or staging payouts."
+            );
+        }
+        if (requiredAnyOperation != null && !requiredAnyOperation.isEmpty()) {
+            boolean permitted = binding.allowedOperations().stream().anyMatch(requiredAnyOperation::contains);
+            if (!permitted) {
+                throw new MoneyCraftException(
+                    HttpStatus.FORBIDDEN,
+                    "MC-GOV-OPERATION-NOT-PERMITTED",
+                    "Connected Banking Operation Not Permitted",
+                    "Profile '" + binding.profileCode() + "' does not allow any of " + requiredAnyOperation + "."
+                );
+            }
+        }
+        return binding;
+    }
+
+    public GovernmentIntegrationDtos.ConnectedBankingProfileBinding requireConnectedBankingProfileForRead(
+        UUID companyId,
+        UUID profileId
+    ) {
+        requireSuperAdminWithAudit("CONNECTED_BANKING_STAGING_READ", profileId);
+        UUID installationId = loadActiveInstallationId();
+        return loadConnectedBankingBinding(installationId, companyId, profileId);
+    }
+
+    public void recordConnectedBankingAudit(
+        GovernmentIntegrationDtos.ConnectedBankingProfileBinding binding,
+        MoneyCraftPrincipal actor,
+        String action,
+        String outcome,
+        String reasonCode,
+        String sanitisedDetail
+    ) {
+        UUID installationId = loadActiveInstallationId();
+        appendAudit(
+            installationId,
+            binding.profileId(),
+            actor,
+            binding.companyId(),
+            binding.registrationRef(),
+            binding.providerCode(),
+            binding.environment(),
+            binding.revision(),
+            action,
+            outcome,
+            reasonCode,
+            sanitisedDetail
+        );
+    }
+
+    private GovernmentIntegrationDtos.ConnectedBankingProfileBinding loadConnectedBankingBinding(
+        UUID installationId,
+        UUID companyId,
+        UUID profileId
+    ) {
+        List<ProfileViewRow> rows = authorityJdbcTemplate.query(
+            """
+            SELECT profile_id, profile_code, display_name, provider_family, adapter_code,
+                   endpoint_profile_id, environment, company_id, registration_type, registration_ref,
+                   allowed_operations::text AS ops_json, consent_evidence_ref,
+                   certificate_fingerprint_sha256, certificate_expires_at, status,
+                   active_credential_revision, staged_credential_revision, last_validation_id,
+                   disabled_reason, reconciliation_note, revision, updated_at,
+                   mapped_bank_ledger_id, mapped_bank_ledger_name
+              FROM ma_gov_integration_profile
+             WHERE profile_id = ? AND installation_id = ?
+            """,
+            (rs, rowNum) -> mapProfileViewRow(rs),
+            profileId,
+            installationId
+        );
+        if (rows.isEmpty()) {
+            throw new MoneyCraftException(
+                HttpStatus.NOT_FOUND,
+                "MC-GOV-PROFILE-NOT-FOUND",
+                "Integration Profile Not Found",
+                "Government integration profile " + profileId + " was not found."
+            );
+        }
+        ProfileViewRow row = rows.getFirst();
+        if (!companyId.equals(row.companyId())) {
+            throw new MoneyCraftException(
+                HttpStatus.FORBIDDEN,
+                "MC-GOV-COMPANY-MISMATCH",
+                "Integration Profile Company Mismatch",
+                "Profile " + profileId + " does not belong to company " + companyId + "."
+            );
+        }
+        if (!"CONNECTED_BANKING".equals(row.providerFamily())) {
+            throw new MoneyCraftException(
+                HttpStatus.UNPROCESSABLE_ENTITY,
+                "MC-GOV-NOT-CONNECTED-BANKING",
+                "Profile Is Not Connected Banking",
+                "Profile '" + row.profileCode() + "' belongs to family " + row.providerFamily() + "."
+            );
+        }
+        GovernmentInterfaceCatalogue.AdmittedProviderDefinition provider = catalogue.findProvider(row.adapterCode());
+        String connectorCode = provider != null ? provider.connectorCode() : row.adapterCode();
+        String overrideUri = properties.getConnector().getEndpointProfileOverrides().get(row.endpointProfileId());
+        String probeUri = overrideUri != null && !overrideUri.isBlank()
+            ? overrideUri.trim()
+            : (provider != null ? provider.defaultProbeUri(row.environment()).toString() : "https://localhost");
+        return new GovernmentIntegrationDtos.ConnectedBankingProfileBinding(
+            row.profileId(),
+            row.profileCode(),
+            row.displayName(),
+            row.adapterCode(),
+            connectorCode,
+            row.environment(),
+            row.companyId(),
+            row.registrationRef(),
+            row.status(),
+            row.mappedBankLedgerId(),
+            row.mappedBankLedgerName(),
+            rbacGuard.parseStringArray(row.opsJson()),
+            row.revision(),
+            probeUri
+        );
     }
 
     public GovernmentIntegrationDtos.GovernmentInterfaceInventoryResponse getInventory() {
@@ -276,9 +504,10 @@ public class GovernmentIntegrationService {
                     profile_id, installation_id, profile_code, display_name, provider_family,
                     adapter_code, endpoint_profile_id, environment, company_id,
                     registration_type, registration_ref, allowed_operations, consent_evidence_ref,
-                    certificate_fingerprint_sha256, certificate_expires_at, status,
+                    certificate_fingerprint_sha256, certificate_expires_at,
+                    mapped_bank_ledger_id, mapped_bank_ledger_name, status,
                     last_validation_status, revision, created_by, updated_by, created_at, updated_at
-                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?::jsonb, ?, ?, ?, 'DRAFT', 'NOT_VALIDATED', 1, ?, ?, ?, ?)
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?::jsonb, ?, ?, ?, ?, ?, 'DRAFT', 'NOT_VALIDATED', 1, ?, ?, ?, ?)
                 """,
                 profileId,
                 installationId,
@@ -295,6 +524,8 @@ public class GovernmentIntegrationService {
                 draft.consentEvidenceRef(),
                 draft.certificateFingerprintSha256(),
                 draft.certificateExpiresAt(),
+                draft.mappedBankLedgerId(),
+                draft.mappedBankLedgerName(),
                 actor.principalId(),
                 actor.principalId(),
                 nowTs,
@@ -412,6 +643,8 @@ public class GovernmentIntegrationService {
                        consent_evidence_ref = ?,
                        certificate_fingerprint_sha256 = ?,
                        certificate_expires_at = ?,
+                       mapped_bank_ledger_id = ?,
+                       mapped_bank_ledger_name = ?,
                        status = ?,
                        last_validation_status = CASE
                            WHEN last_validation_status = 'NOT_VALIDATED' THEN 'NOT_VALIDATED'
@@ -434,6 +667,8 @@ public class GovernmentIntegrationService {
                 draft.consentEvidenceRef(),
                 draft.certificateFingerprintSha256(),
                 draft.certificateExpiresAt(),
+                draft.mappedBankLedgerId(),
+                draft.mappedBankLedgerName(),
                 nextStatus,
                 nextRev,
                 actor.principalId(),
@@ -1739,6 +1974,13 @@ public class GovernmentIntegrationService {
             }
         }
 
+        UUID mappedBankLedgerId = parseOptionalUuidField(root, "bankLedgerId", "mappedBankLedgerId");
+        String mappedBankLedgerName = verifyAndResolveBankLedgerMapping(
+            companyId,
+            provider.schema().domainCategory(),
+            mappedBankLedgerId
+        );
+
         return new ValidatedDraftInput(
             profileCode,
             profileName,
@@ -1752,8 +1994,88 @@ public class GovernmentIntegrationService {
             List.copyOf(sortedOps),
             consentRef,
             certFp == null ? null : certFp.toLowerCase(Locale.ROOT),
-            certExpiresAt
+            certExpiresAt,
+            mappedBankLedgerId,
+            mappedBankLedgerName
         );
+    }
+
+    private String verifyAndResolveBankLedgerMapping(
+        UUID companyId,
+        String domainCategory,
+        UUID bankLedgerId
+    ) {
+        if (bankLedgerId == null) {
+            return null;
+        }
+        if (!"CONNECTED_BANKING".equals(domainCategory)) {
+            throw new MoneyCraftException(
+                HttpStatus.UNPROCESSABLE_ENTITY,
+                "MC-GOV-BANK-LEDGER-MISMATCH",
+                "Bank Ledger Mapping Restricted To Connected Banking",
+                "bankLedgerId is permitted only on CONNECTED_BANKING integration profiles."
+            );
+        }
+        List<String> matched = TenantContextHolder.callWithSystemBypass("gov-bank-ledger-check", () ->
+            businessJdbcTemplate.query(
+                """
+                WITH RECURSIVE bank_groups AS (
+                    SELECT id, company_id, name
+                      FROM mc_account_group
+                     WHERE company_id = ?
+                       AND lower(name) IN ('bank accounts', 'bank od a/c', 'bank occ a/c')
+                    UNION ALL
+                    SELECT child.id, child.company_id, child.name
+                      FROM mc_account_group child
+                      JOIN bank_groups bg
+                        ON bg.company_id = child.company_id
+                       AND bg.id = child.parent_group_id
+                )
+                SELECT l.name
+                  FROM mc_ledger l
+                  JOIN bank_groups bg
+                    ON bg.company_id = l.company_id
+                   AND bg.id = l.group_id
+                 WHERE l.company_id = ?
+                   AND l.id = ?
+                   AND l.active = true
+                """,
+                (rs, rowNum) -> rs.getString("name"),
+                companyId,
+                companyId,
+                bankLedgerId
+            )
+        );
+        if (matched.isEmpty()) {
+            throw new MoneyCraftException(
+                HttpStatus.UNPROCESSABLE_ENTITY,
+                "MC-GOV-BANK-LEDGER-MISMATCH",
+                "Invalid Connected Banking Ledger Mapping",
+                "Bank ledger " + bankLedgerId + " must be an active ledger under 'Bank Accounts' or 'Bank OD A/c'"
+                    + " belonging to company " + companyId + "."
+            );
+        }
+        return safeTruncate(matched.getFirst(), 160);
+    }
+
+    private static UUID parseOptionalUuidField(JsonNode root, String primaryField, String aliasField) {
+        String raw = optionalBoundedText(root, primaryField, 64);
+        if (raw == null && aliasField != null) {
+            raw = optionalBoundedText(root, aliasField, 64);
+        }
+        if (raw == null) {
+            return null;
+        }
+        try {
+            return UUID.fromString(raw);
+        } catch (IllegalArgumentException ex) {
+            throw new MoneyCraftException(
+                HttpStatus.BAD_REQUEST,
+                "MC-GOV-UUID-INVALID",
+                "Invalid UUID Field",
+                "Field '" + primaryField + "' must be a valid UUID."
+            );
+        }
     }
 
     private void verifyCompanyAndRegistrationBinding(UUID companyId, String registrationKind, JsonNode root) {
@@ -1822,34 +2144,12 @@ public class GovernmentIntegrationService {
                    allowed_operations::text AS ops_json, consent_evidence_ref,
                    certificate_fingerprint_sha256, certificate_expires_at, status,
                    active_credential_revision, staged_credential_revision, last_validation_id,
-                   disabled_reason, reconciliation_note, revision, updated_at
+                   disabled_reason, reconciliation_note, revision, updated_at,
+                   mapped_bank_ledger_id, mapped_bank_ledger_name
               FROM ma_gov_integration_profile
              WHERE profile_id = ? AND installation_id = ?
             """,
-            (rs, rowNum) -> new ProfileViewRow(
-                rs.getObject("profile_id", UUID.class),
-                rs.getString("profile_code"),
-                rs.getString("display_name"),
-                rs.getString("provider_family"),
-                rs.getString("adapter_code"),
-                rs.getString("endpoint_profile_id"),
-                rs.getString("environment"),
-                rs.getObject("company_id", UUID.class),
-                rs.getString("registration_type"),
-                rs.getString("registration_ref"),
-                rs.getString("ops_json"),
-                rs.getString("consent_evidence_ref"),
-                rs.getString("certificate_fingerprint_sha256"),
-                rs.getObject("certificate_expires_at", OffsetDateTime.class),
-                rs.getString("status"),
-                rs.getObject("active_credential_revision", Long.class),
-                rs.getObject("staged_credential_revision", Long.class),
-                rs.getObject("last_validation_id", UUID.class),
-                rs.getString("disabled_reason"),
-                rs.getString("reconciliation_note"),
-                rs.getLong("revision"),
-                rs.getObject("updated_at", OffsetDateTime.class)
-            ),
+            (rs, rowNum) -> mapProfileViewRow(rs),
             profileId,
             installationId
         );
@@ -1902,8 +2202,60 @@ public class GovernmentIntegrationService {
             r.reconciliationNote(),
             String.valueOf(r.revision()),
             etag,
-            r.updatedAt()
+            r.updatedAt(),
+            r.mappedBankLedgerId(),
+            r.mappedBankLedgerName()
         );
+    }
+
+    private static ProfileViewRow mapProfileViewRow(java.sql.ResultSet rs) throws java.sql.SQLException {
+        return new ProfileViewRow(
+            rs.getObject("profile_id", UUID.class),
+            rs.getString("profile_code"),
+            rs.getString("display_name"),
+            rs.getString("provider_family"),
+            rs.getString("adapter_code"),
+            rs.getString("endpoint_profile_id"),
+            rs.getString("environment"),
+            rs.getObject("company_id", UUID.class),
+            rs.getString("registration_type"),
+            rs.getString("registration_ref"),
+            rs.getString("ops_json"),
+            rs.getString("consent_evidence_ref"),
+            rs.getString("certificate_fingerprint_sha256"),
+            rs.getObject("certificate_expires_at", OffsetDateTime.class),
+            rs.getString("status"),
+            rs.getObject("active_credential_revision", Long.class),
+            rs.getObject("staged_credential_revision", Long.class),
+            rs.getObject("last_validation_id", UUID.class),
+            rs.getString("disabled_reason"),
+            rs.getString("reconciliation_note"),
+            rs.getLong("revision"),
+            rs.getObject("updated_at", OffsetDateTime.class),
+            rs.getObject("mapped_bank_ledger_id", UUID.class),
+            rs.getString("mapped_bank_ledger_name")
+        );
+    }
+
+    private List<String> extractSlotKeysFromMetadata(String metaJson) {
+        if (metaJson == null || metaJson.isBlank()) {
+            return List.of();
+        }
+        List<String> keys = new ArrayList<>();
+        try {
+            JsonNode arr = objectMapper.readTree(metaJson);
+            if (arr != null && arr.isArray()) {
+                for (JsonNode item : arr) {
+                    String slotKey = item.path("slotKey").asString("");
+                    if (!slotKey.isBlank()) {
+                        keys.add(slotKey);
+                    }
+                }
+            }
+        } catch (JacksonException ignored) {
+            // Non-secret metadata fallback
+        }
+        return List.copyOf(keys);
     }
 
     private List<GovernmentIntegrationDtos.CredentialSlotMetadataDto> loadSlotMetadataViews(
@@ -2637,7 +2989,9 @@ public class GovernmentIntegrationService {
         List<String> allowedOperations,
         String consentEvidenceRef,
         String certificateFingerprintSha256,
-        OffsetDateTime certificateExpiresAt
+        OffsetDateTime certificateExpiresAt,
+        UUID mappedBankLedgerId,
+        String mappedBankLedgerName
     ) {
     }
 
@@ -2680,7 +3034,9 @@ public class GovernmentIntegrationService {
         String disabledReason,
         String reconciliationNote,
         long revision,
-        OffsetDateTime updatedAt
+        OffsetDateTime updatedAt,
+        UUID mappedBankLedgerId,
+        String mappedBankLedgerName
     ) {
     }
 

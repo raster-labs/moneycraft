@@ -11,8 +11,10 @@ import com.raster.moneycraft.foundation.crypto.TinkCryptoService;
 import com.raster.moneycraft.foundation.error.MoneyCraftException;
 import com.raster.moneycraft.foundation.security.MoneyCraftPrincipal;
 import com.raster.moneycraft.foundation.security.RbacAuthorizationService;
+import com.raster.moneycraft.ops.connector.OutboundConnectorRegistry;
 import java.io.ByteArrayInputStream;
 import java.math.BigDecimal;
+import java.net.URI;
 import java.nio.charset.StandardCharsets;
 import java.security.MessageDigest;
 import java.security.NoSuchAlgorithmException;
@@ -26,6 +28,8 @@ import java.util.ArrayList;
 import java.util.Base64;
 import java.util.Comparator;
 import java.util.HashSet;
+import java.util.HexFormat;
+import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
@@ -36,6 +40,7 @@ import java.util.regex.Pattern;
 import javax.xml.XMLConstants;
 import javax.xml.parsers.DocumentBuilder;
 import javax.xml.parsers.DocumentBuilderFactory;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.beans.factory.annotation.Qualifier;
 import org.springframework.http.HttpStatus;
 import org.springframework.jdbc.core.JdbcTemplate;
@@ -45,6 +50,8 @@ import org.springframework.transaction.support.TransactionTemplate;
 import org.w3c.dom.Document;
 import org.w3c.dom.Element;
 import org.w3c.dom.NodeList;
+import tools.jackson.core.JacksonException;
+import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
 
 /**
@@ -83,6 +90,7 @@ public class BankingAndBrsService {
     private final TinkCryptoService tinkCryptoService;
     private final VoucherService voucherService;
     private final AuditChainService auditChainService;
+    private final OutboundConnectorRegistry outboundConnectorRegistry;
     private final ObjectMapper objectMapper;
     private final JdbcTemplate businessJdbcTemplate;
     private final TransactionTemplate businessTxTemplate;
@@ -98,12 +106,32 @@ public class BankingAndBrsService {
         @Qualifier("businessJdbcTemplate") JdbcTemplate businessJdbcTemplate,
         @Qualifier("transactionManager") PlatformTransactionManager businessTransactionManager
     ) {
+        this(
+            authorityGuard, rbacGuard, sequenceHelper, tinkCryptoService, voucherService,
+            auditChainService, null, objectMapper, businessJdbcTemplate, businessTransactionManager
+        );
+    }
+
+    @Autowired
+    public BankingAndBrsService(
+        AuthorityGuard authorityGuard,
+        RbacAuthorizationService rbacGuard,
+        CompanyMasterSequenceHelper sequenceHelper,
+        TinkCryptoService tinkCryptoService,
+        VoucherService voucherService,
+        AuditChainService auditChainService,
+        OutboundConnectorRegistry outboundConnectorRegistry,
+        ObjectMapper objectMapper,
+        @Qualifier("businessJdbcTemplate") JdbcTemplate businessJdbcTemplate,
+        @Qualifier("transactionManager") PlatformTransactionManager businessTransactionManager
+    ) {
         this.authorityGuard = authorityGuard;
         this.rbacGuard = rbacGuard;
         this.sequenceHelper = sequenceHelper;
         this.tinkCryptoService = tinkCryptoService;
         this.voucherService = voucherService;
         this.auditChainService = auditChainService;
+        this.outboundConnectorRegistry = outboundConnectorRegistry;
         this.objectMapper = objectMapper;
         this.businessJdbcTemplate = businessJdbcTemplate;
         this.businessTxTemplate = new TransactionTemplate(businessTransactionManager);
@@ -188,6 +216,35 @@ public class BankingAndBrsService {
         return businessTxTemplate.execute(tx -> {
             sequenceHelper.allocateForCreate(companyId, false);
             String bankName = requireLedgerName(companyId, req.bankLedgerId());
+
+            List<String> overlaps = businessJdbcTemplate.query(
+                """
+                SELECT book_name
+                  FROM mc_cheque_book
+                 WHERE company_id = ?
+                   AND bank_ledger_id = ?
+                   AND prefix = ?
+                   AND active = true
+                   AND NOT (to_number < ? OR from_number > ?)
+                 LIMIT 1
+                """,
+                (rs, r) -> rs.getString("book_name"),
+                companyId,
+                req.bankLedgerId(),
+                prefix,
+                fromNo,
+                toNo
+            );
+            if (!overlaps.isEmpty()) {
+                throw new MoneyCraftException(
+                    HttpStatus.CONFLICT,
+                    "MC-BNK-CHEQUE-RANGE-OVERLAP",
+                    "Cheque Book Range Overlaps Existing Book",
+                    "Range " + formatChequeNo(prefix, fromNo) + "–" + formatChequeNo(prefix, toNo)
+                        + " overlaps existing cheque book '" + overlaps.getFirst() + "'."
+                );
+            }
+
             UUID bookId = UUID.randomUUID();
 
             businessJdbcTemplate.update(
@@ -256,7 +313,8 @@ public class BankingAndBrsService {
                 """
                 SELECT cl.id, cl.cheque_book_id, cl.bank_ledger_id, cl.cheque_number,
                        cl.leaf_seq, cl.status, cl.journal_id, j.voucher_number,
-                       cl.payee_name, cl.cheque_date, cl.amount, cl.remarks, cl.version_no
+                       cl.payee_name, cl.cheque_date, cl.amount, cl.remarks, cl.version_no,
+                       cl.printed_at, cl.printed_by, cl.cancel_reason, cl.cancelled_at, cl.cancelled_by
                   FROM mc_cheque_leaf cl
                   LEFT JOIN mc_journal j
                     ON j.company_id = cl.company_id
@@ -270,6 +328,8 @@ public class BankingAndBrsService {
                     UUID jid = rs.getObject("journal_id", UUID.class);
                     LocalDate chqDate = rs.getObject("cheque_date", LocalDate.class);
                     BigDecimal amt = rs.getBigDecimal("amount");
+                    Timestamp printedTs = rs.getTimestamp("printed_at");
+                    Timestamp cancelledTs = rs.getTimestamp("cancelled_at");
                     return new BankingDtos.ChequeLeafDto(
                         rs.getObject("id", UUID.class),
                         rs.getObject("cheque_book_id", UUID.class),
@@ -286,7 +346,12 @@ public class BankingAndBrsService {
                         chqDate,
                         amt != null ? ExactMoneyValidator.formatExactScale(amt, scale) : null,
                         rs.getString("remarks"),
-                        rs.getLong("version_no")
+                        rs.getLong("version_no"),
+                        printedTs != null ? printedTs.toInstant() : null,
+                        rs.getObject("printed_by", UUID.class),
+                        rs.getString("cancel_reason"),
+                        cancelledTs != null ? cancelledTs.toInstant() : null,
+                        rs.getObject("cancelled_by", UUID.class)
                     );
                 },
                 companyId,
@@ -313,9 +378,14 @@ public class BankingAndBrsService {
 
         String format = normalizeStmtFormat(firstNonBlank(req.sourceFormat(), req.format()));
         String rawText = firstNonBlank(req.rawContent(), req.content());
+        String base64Payload = req.base64Content() != null ? req.base64Content().trim() : "";
         String fileName = firstNonBlank(req.fileName(), "statement." + format.toLowerCase(Locale.ROOT));
 
-        ParsedStatement parsed = parseStatement(format, rawText, req);
+        byte[] canonicalSourceBytes = resolveCanonicalStatementBytes(format, rawText, base64Payload, fileName, req);
+        byte[] sha256 = sha256(canonicalSourceBytes);
+        String sha256Hex = HexFormat.of().formatHex(sha256);
+
+        ParsedStatement parsed = parseStatement(format, rawText, base64Payload, req);
         if (parsed.lines().isEmpty()) {
             throw new MoneyCraftException(
                 HttpStatus.UNPROCESSABLE_ENTITY,
@@ -325,16 +395,67 @@ public class BankingAndBrsService {
             );
         }
 
-        byte[] sha256 = sha256(
-            (rawText != null && !rawText.isEmpty() ? rawText : fileName + ":" + parsed.lines().size())
-                .getBytes(StandardCharsets.UTF_8)
-        );
+        int runningBalanceMismatchCount = computeRunningBalanceMismatchCount(parsed);
 
         return businessTxTemplate.execute(tx -> {
             sequenceHelper.allocateForCreate(companyId, false);
             ensurePrincipalProjected(actor);
             requireLedgerName(companyId, req.bankLedgerId());
             int scale = loadCompanyScale(companyId);
+
+            // W7-SRV-001: SHA-256 idempotent deduplication (zero duplicate mc_bank_statement_line rows!)
+            List<ExistingImportRow> existingImports = businessJdbcTemplate.query(
+                """
+                SELECT id, bank_ledger_id, file_name, source_format,
+                       statement_from_date, statement_to_date,
+                       opening_balance, closing_balance,
+                       total_lines, matched_lines, imported_at
+                  FROM mc_bank_statement_import
+                 WHERE company_id = ?
+                   AND bank_ledger_id = ?
+                   AND file_sha256 = ?
+                 ORDER BY imported_at ASC
+                 LIMIT 1
+                """,
+                (rs, r) -> new ExistingImportRow(
+                    rs.getObject("id", UUID.class),
+                    rs.getObject("bank_ledger_id", UUID.class),
+                    rs.getString("file_name"),
+                    rs.getString("source_format"),
+                    rs.getObject("statement_from_date", LocalDate.class),
+                    rs.getObject("statement_to_date", LocalDate.class),
+                    rs.getBigDecimal("opening_balance"),
+                    rs.getBigDecimal("closing_balance"),
+                    rs.getInt("total_lines"),
+                    rs.getInt("matched_lines"),
+                    rs.getTimestamp("imported_at").toInstant()
+                ),
+                companyId,
+                req.bankLedgerId(),
+                sha256
+            );
+            if (!existingImports.isEmpty()) {
+                ExistingImportRow ex = existingImports.getFirst();
+                return new BankingDtos.BankStatementImportResponse(
+                    ex.id(),
+                    ex.id(),
+                    ex.bankLedgerId(),
+                    ex.fileName(),
+                    ex.sourceFormat(),
+                    ex.fromDate(),
+                    ex.toDate(),
+                    ExactMoneyValidator.formatExactScale(ex.openingBalance(), scale),
+                    ExactMoneyValidator.formatExactScale(ex.closingBalance(), scale),
+                    ex.totalLines(),
+                    0,
+                    ex.matchedLines(),
+                    ex.importedAt(),
+                    true,
+                    ex.id(),
+                    0,
+                    sha256Hex
+                );
+            }
 
             UUID importId = UUID.randomUUID();
             Instant now = Instant.now();
@@ -396,7 +517,11 @@ public class BankingAndBrsService {
                 importId.toString(),
                 "SUCCESS",
                 null,
-                Map.of("format", format, "lines", parsed.lines().size())
+                Map.of(
+                    "format", format,
+                    "lines", parsed.lines().size(),
+                    "runningBalanceMismatchCount", runningBalanceMismatchCount
+                )
             );
 
             return new BankingDtos.BankStatementImportResponse(
@@ -412,8 +537,124 @@ public class BankingAndBrsService {
                 parsed.lines().size(),
                 parsed.lines().size(),
                 0,
-                now
+                now,
+                false,
+                null,
+                runningBalanceMismatchCount,
+                sha256Hex
             );
+        });
+    }
+
+    public List<BankingDtos.BankLedgerBrsOverviewDto> listAllBanksBrsSummary(
+        MoneyCraftPrincipal principal,
+        UUID companyId,
+        LocalDate rawAsOfDate
+    ) {
+        rbacGuard.requireCompanyAccess(principal, companyId);
+        return businessTxTemplate.execute(tx -> {
+            LocalDate asOfDate = rawAsOfDate != null ? rawAsOfDate : defaultAsOfDate(companyId);
+            int scale = loadCompanyScale(companyId);
+            List<BankOverviewSeed> banks = businessJdbcTemplate.query(
+                """
+                WITH RECURSIVE bank_groups AS (
+                    SELECT id, company_id, name
+                      FROM mc_account_group
+                     WHERE company_id = ?
+                       AND lower(name) IN ('bank accounts', 'bank od a/c', 'bank occ a/c')
+                    UNION ALL
+                    SELECT child.id, child.company_id, child.name
+                      FROM mc_account_group child
+                      JOIN bank_groups bg
+                        ON bg.company_id = child.company_id
+                       AND bg.id = child.parent_group_id
+                )
+                SELECT l.id, l.name, bg.name AS group_name,
+                       l.bank_ifsc_code, l.bank_name, l.bank_branch
+                  FROM mc_ledger l
+                  JOIN bank_groups bg
+                    ON bg.company_id = l.company_id
+                   AND bg.id = l.group_id
+                 WHERE l.company_id = ?
+                   AND l.active = true
+                 ORDER BY l.name ASC
+                """,
+                (rs, rowNum) -> new BankOverviewSeed(
+                    rs.getObject("id", UUID.class),
+                    rs.getString("name"),
+                    rs.getString("group_name"),
+                    rs.getString("bank_ifsc_code"),
+                    rs.getString("bank_name"),
+                    rs.getString("bank_branch")
+                ),
+                companyId,
+                companyId
+            );
+
+            List<BankingDtos.BankLedgerBrsOverviewDto> out = new ArrayList<>(banks.size());
+            for (BankOverviewSeed bank : banks) {
+                if (authorityGuard.currentSnapshot().writerLeaseHeld()) {
+                    ensureBankAllocationsForPostedLines(companyId, bank.id());
+                }
+                BankingDtos.BrsSummaryDto brs = computeBrsSummaryInTx(
+                    companyId, bank.id(), null, asOfDate, false, true, false, false
+                );
+                Integer suggestedCnt = businessJdbcTemplate.queryForObject(
+                    """
+                    SELECT COUNT(*)
+                      FROM mc_brs_match m
+                      JOIN mc_bank_allocation ba
+                        ON ba.company_id = m.company_id
+                       AND ba.id = m.bank_allocation_id
+                     WHERE m.company_id = ?
+                       AND ba.bank_ledger_id = ?
+                       AND m.match_state = 'SUGGESTED'
+                    """,
+                    Integer.class,
+                    companyId,
+                    bank.id()
+                );
+                Integer reconciledCnt = businessJdbcTemplate.queryForObject(
+                    """
+                    SELECT COUNT(*)
+                      FROM mc_bank_allocation ba
+                      JOIN mc_journal j
+                        ON j.company_id = ba.company_id
+                       AND j.id = ba.journal_id
+                     WHERE ba.company_id = ?
+                       AND ba.bank_ledger_id = ?
+                       AND j.status = 'POSTED'
+                       AND j.posting_nature = 'NORMAL'
+                       AND j.is_post_dated = false
+                       AND ba.bankers_date IS NOT NULL
+                       AND ba.bankers_date <= ?
+                    """,
+                    Integer.class,
+                    companyId,
+                    bank.id(),
+                    asOfDate
+                );
+                out.add(new BankingDtos.BankLedgerBrsOverviewDto(
+                    bank.id(),
+                    bank.name(),
+                    bank.groupName(),
+                    bank.ifsc(),
+                    bank.bankName(),
+                    bank.branch(),
+                    brs.asOfDate(),
+                    brs.balanceAsPerCompanyBooks(),
+                    brs.amountsNotReflectedInBankDr(),
+                    brs.amountsNotReflectedInBankCr(),
+                    brs.balanceAsPerBankComputed(),
+                    brs.statementClosingBalance(),
+                    brs.differenceAmount(),
+                    brs.unreconciledAllocations().size(),
+                    brs.unmatchedStatementLines().size(),
+                    suggestedCnt != null ? suggestedCnt : 0,
+                    reconciledCnt != null ? reconciledCnt : 0
+                ));
+            }
+            return List.copyOf(out);
         });
     }
 
@@ -423,13 +664,44 @@ public class BankingAndBrsService {
         UUID bankLedgerId,
         LocalDate rawAsOfDate
     ) {
+        return getBrsSummary(principal, companyId, bankLedgerId, rawAsOfDate, null, null, false, true, true, true);
+    }
+
+    public BankingDtos.BrsSummaryDto getBrsSummary(
+        MoneyCraftPrincipal principal,
+        UUID companyId,
+        UUID bankLedgerId,
+        LocalDate rawAsOfDate,
+        LocalDate fromDate,
+        LocalDate toDate,
+        Boolean includeReconciled,
+        Boolean includeUnreconciled,
+        Boolean showRemarks,
+        Boolean showFavouringName
+    ) {
         rbacGuard.requireCompanyAccess(principal, companyId);
+        if (bankLedgerId == null) {
+            throw new MoneyCraftException(
+                HttpStatus.UNPROCESSABLE_ENTITY,
+                "MC-BNK-LEDGER-REQUIRED",
+                "Bank Ledger Required",
+                "Query parameter 'bankLedgerId' is required."
+            );
+        }
+        boolean incRec = Boolean.TRUE.equals(includeReconciled);
+        boolean incUnrec = includeUnreconciled == null || includeUnreconciled;
+        boolean remarks = showRemarks == null || showRemarks;
+        boolean favouring = showFavouringName == null || showFavouringName;
         return businessTxTemplate.execute(tx -> {
-            LocalDate asOfDate = rawAsOfDate != null ? rawAsOfDate : defaultAsOfDate(companyId);
+            LocalDate asOfDate = rawAsOfDate != null
+                ? rawAsOfDate
+                : (toDate != null ? toDate : defaultAsOfDate(companyId));
             if (authorityGuard.currentSnapshot().writerLeaseHeld()) {
                 ensureBankAllocationsForPostedLines(companyId, bankLedgerId);
             }
-            return computeBrsSummaryInTx(companyId, bankLedgerId, asOfDate);
+            return computeBrsSummaryInTx(
+                companyId, bankLedgerId, fromDate, asOfDate, incRec, incUnrec, remarks, favouring
+            );
         });
     }
 
@@ -450,6 +722,7 @@ public class BankingAndBrsService {
         }
         Integer explicitWindow = req.dateWindowDays() != null ? req.dateWindowDays() : req.dateToleranceDays();
         int windowDays = explicitWindow != null ? Math.max(0, explicitWindow) : 5;
+        boolean stageProbable = Boolean.TRUE.equals(req.stageProbableAsSuggested());
 
         return businessTxTemplate.execute(tx -> {
             sequenceHelper.allocateForCreate(companyId, false);
@@ -460,11 +733,13 @@ public class BankingAndBrsService {
             List<CandidateStmtLine> unmatchedLines = loadUnmatchedStatementLines(
                 companyId, req.bankLedgerId(), req.statementImportId()
             );
+            Set<String> rejectedPairs = loadRejectedMatchPairKeys(companyId, req.bankLedgerId());
 
             Set<UUID> matchedAllocIds = new HashSet<>();
             Set<UUID> matchedLineIds = new HashSet<>();
             Set<UUID> touchedImportIds = new HashSet<>();
-            int matchedCount = 0;
+            int exactMatchedCount = 0;
+            int probableCount = 0;
 
             // Pass 1: AUTO_EXACT (exact amount + matching instrument_no / transfer_mode_ref / utr_reference)
             for (CandidateAlloc alloc : unrecAllocs) {
@@ -475,6 +750,9 @@ public class BankingAndBrsService {
                     if (!sameDirectionAndAmount(alloc, sLine)) {
                         continue;
                     }
+                    if (rejectedPairs.contains(pairKey(sLine.id(), alloc.id()))) {
+                        continue;
+                    }
                     if (referencesMatch(alloc, sLine)) {
                         persistMatch(
                             companyId,
@@ -482,24 +760,26 @@ public class BankingAndBrsService {
                             alloc,
                             sLine,
                             "AUTO_EXACT",
+                            "CONFIRMED",
                             new BigDecimal("100.00")
                         );
                         matchedAllocIds.add(alloc.id());
                         matchedLineIds.add(sLine.id());
                         touchedImportIds.add(sLine.statementImportId());
-                        matchedCount++;
+                        exactMatchedCount++;
                         break;
                     }
                 }
             }
 
-            // Pass 2: AUTO_INSTRUMENT_WINDOW (exact amount within +-dateWindowDays)
+            // Pass 2: Probable match (exact amount within +-windowDays, boosted by party/favouring name)
             for (CandidateAlloc alloc : unrecAllocs) {
                 if (matchedAllocIds.contains(alloc.id())) {
                     continue;
                 }
                 CandidateStmtLine bestLine = null;
                 long bestDayDiff = Long.MAX_VALUE;
+                boolean bestNameHit = false;
                 for (CandidateStmtLine sLine : unmatchedLines) {
                     if (matchedLineIds.contains(sLine.id())) {
                         continue;
@@ -507,26 +787,43 @@ public class BankingAndBrsService {
                     if (!sameDirectionAndAmount(alloc, sLine)) {
                         continue;
                     }
+                    if (rejectedPairs.contains(pairKey(sLine.id(), alloc.id()))) {
+                        continue;
+                    }
                     LocalDate allocDate = alloc.instrumentDate() != null ? alloc.instrumentDate() : alloc.voucherDate();
                     long diff = Math.abs(ChronoUnit.DAYS.between(allocDate, sLine.txnDate()));
-                    if (diff <= windowDays && diff < bestDayDiff) {
-                        bestDayDiff = diff;
-                        bestLine = sLine;
+                    if (diff <= windowDays) {
+                        boolean nameHit = partyTokenMatches(alloc.favouringName(), sLine.description());
+                        if (bestLine == null
+                            || (nameHit && !bestNameHit)
+                            || (nameHit == bestNameHit && diff < bestDayDiff)) {
+                            bestDayDiff = diff;
+                            bestNameHit = nameHit;
+                            bestLine = sLine;
+                        }
                     }
                 }
                 if (bestLine != null) {
+                    BigDecimal conf = bestNameHit
+                        ? new BigDecimal("95.00")
+                        : (bestDayDiff <= 2L
+                            ? new BigDecimal("90.00")
+                            : (bestDayDiff <= 5L ? new BigDecimal("85.00") : new BigDecimal("80.00")));
+                    String method = stageProbable ? "AUTO_PROBABLE" : "AUTO_INSTRUMENT_WINDOW";
+                    String state = stageProbable ? "SUGGESTED" : "CONFIRMED";
                     persistMatch(
                         companyId,
                         actor.principalId(),
                         alloc,
                         bestLine,
-                        "AUTO_INSTRUMENT_WINDOW",
-                        new BigDecimal("90.00")
+                        method,
+                        state,
+                        conf
                     );
                     matchedAllocIds.add(alloc.id());
                     matchedLineIds.add(bestLine.id());
                     touchedImportIds.add(bestLine.statementImportId());
-                    matchedCount++;
+                    probableCount++;
                 }
             }
 
@@ -535,7 +832,10 @@ public class BankingAndBrsService {
             }
 
             LocalDate asOfDate = defaultAsOfDate(companyId);
-            BankingDtos.BrsSummaryDto summary = computeBrsSummaryInTx(companyId, req.bankLedgerId(), asOfDate);
+            BankingDtos.BrsSummaryDto summary = computeBrsSummaryInTx(
+                companyId, req.bankLedgerId(), null, asOfDate, false, true, true, true
+            );
+            int totalMatched = stageProbable ? exactMatchedCount : (exactMatchedCount + probableCount);
 
             auditChainService.appendCompanyEvent(
                 companyId,
@@ -546,13 +846,20 @@ public class BankingAndBrsService {
                 req.bankLedgerId().toString(),
                 "SUCCESS",
                 null,
-                Map.of("matchedCount", matchedCount)
+                Map.of(
+                    "matchedCount", totalMatched,
+                    "exactMatchedCount", exactMatchedCount,
+                    "probableSuggestedCount", stageProbable ? probableCount : 0,
+                    "stageProbableAsSuggested", stageProbable
+                )
             );
 
             return new BankingDtos.AutoMatchBrsResponse(
-                matchedCount,
+                totalMatched,
                 summary.unreconciledAllocations().size(),
-                summary
+                summary,
+                exactMatchedCount,
+                stageProbable ? probableCount : 0
             );
         });
     }
@@ -564,12 +871,22 @@ public class BankingAndBrsService {
     ) {
         authorityGuard.assertActiveLease();
         CompanyMasterSequenceHelper.requireMasterWriteRole(rbacGuard, actor, companyId);
-        if (req == null || req.bankAllocationId() == null || req.bankersDate() == null) {
+        if (req == null || req.bankAllocationId() == null) {
             throw new MoneyCraftException(
                 HttpStatus.UNPROCESSABLE_ENTITY,
                 "MC-BNK-RECONCILE-ARGS-REQUIRED",
                 "Reconciliation Fields Required",
-                "Both 'bankAllocationId' and 'bankersDate' are required."
+                "Field 'bankAllocationId' is required."
+            );
+        }
+        boolean clearing = Boolean.TRUE.equals(req.clearBankDate())
+            || (req.clearBankDate() == null && req.bankersDate() == null);
+        if (!clearing && req.bankersDate() == null) {
+            throw new MoneyCraftException(
+                HttpStatus.UNPROCESSABLE_ENTITY,
+                "MC-BNK-RECONCILE-ARGS-REQUIRED",
+                "Reconciliation Fields Required",
+                "Provide 'bankersDate' or set 'clearBankDate' to true."
             );
         }
 
@@ -601,62 +918,990 @@ public class BankingAndBrsService {
             }
             AllocMeta meta = rows.getFirst();
 
+            if (clearing) {
+                businessJdbcTemplate.update(
+                    """
+                    UPDATE mc_bank_allocation
+                       SET bankers_date = NULL,
+                           reconciliation_status = 'UNRECONCILED',
+                           version_no = version_no + 1,
+                           updated_at = clock_timestamp()
+                     WHERE company_id = ? AND id = ?
+                    """,
+                    companyId,
+                    req.bankAllocationId()
+                );
+
+                List<UUID> linkedLineIds = businessJdbcTemplate.query(
+                    """
+                    SELECT statement_line_id
+                      FROM mc_brs_match
+                     WHERE company_id = ?
+                       AND bank_allocation_id = ?
+                       AND match_state IN ('CONFIRMED', 'SUGGESTED')
+                    """,
+                    (rs, r) -> rs.getObject("statement_line_id", UUID.class),
+                    companyId,
+                    req.bankAllocationId()
+                );
+                businessJdbcTemplate.update(
+                    """
+                    UPDATE mc_brs_match
+                       SET match_state = 'UNMATCHED',
+                           updated_at = clock_timestamp()
+                     WHERE company_id = ?
+                       AND bank_allocation_id = ?
+                       AND match_state IN ('CONFIRMED', 'SUGGESTED')
+                    """,
+                    companyId,
+                    req.bankAllocationId()
+                );
+                Set<UUID> touchedImports = new HashSet<>();
+                for (UUID lineId : linkedLineIds) {
+                    businessJdbcTemplate.update(
+                        """
+                        UPDATE mc_bank_statement_line
+                           SET match_status = 'UNMATCHED'
+                         WHERE company_id = ? AND id = ? AND match_status IN ('RECONCILED', 'SUGGESTED')
+                        """,
+                        companyId,
+                        lineId
+                    );
+                    touchedImports.addAll(businessJdbcTemplate.query(
+                        "SELECT statement_import_id FROM mc_bank_statement_line WHERE company_id = ? AND id = ?",
+                        (rs, r) -> rs.getObject("statement_import_id", UUID.class),
+                        companyId,
+                        lineId
+                    ));
+                }
+                for (UUID impId : touchedImports) {
+                    refreshImportMatchedCount(companyId, impId);
+                }
+
+                auditChainService.appendCompanyEvent(
+                    companyId,
+                    actor.principalId(),
+                    actor.kind(),
+                    "BRS_CLEAR_BANK_DATE",
+                    "BANK_RECONCILIATION",
+                    req.bankAllocationId().toString(),
+                    "SUCCESS",
+                    null,
+                    Map.of("bankLedgerId", meta.bankLedgerId().toString())
+                );
+            } else {
+                businessJdbcTemplate.update(
+                    """
+                    UPDATE mc_bank_allocation
+                       SET bankers_date = ?,
+                           reconciliation_status = 'MANUALLY_RECONCILED',
+                           version_no = version_no + 1,
+                           updated_at = clock_timestamp()
+                     WHERE company_id = ? AND id = ?
+                    """,
+                    req.bankersDate(),
+                    companyId,
+                    req.bankAllocationId()
+                );
+
+                if (req.statementLineId() != null) {
+                    businessJdbcTemplate.update(
+                        """
+                        INSERT INTO mc_brs_match (
+                            id, company_id, statement_line_id, bank_allocation_id,
+                            match_method, match_state, confidence_score, matched_amount,
+                            bankers_date, reconciled_by, updated_at
+                        ) VALUES (?, ?, ?, ?, 'MANUAL', 'CONFIRMED', 100, ?, ?, ?, clock_timestamp())
+                        ON CONFLICT (company_id, statement_line_id, bank_allocation_id) DO UPDATE
+                           SET match_method = 'MANUAL',
+                               match_state = 'CONFIRMED',
+                               confidence_score = 100,
+                               matched_amount = EXCLUDED.matched_amount,
+                               bankers_date = EXCLUDED.bankers_date,
+                               reconciled_by = EXCLUDED.reconciled_by,
+                               rejected_reason = NULL,
+                               updated_at = clock_timestamp()
+                        """,
+                        UUID.randomUUID(),
+                        companyId,
+                        req.statementLineId(),
+                        req.bankAllocationId(),
+                        meta.amount(),
+                        req.bankersDate(),
+                        actor.principalId()
+                    );
+                    businessJdbcTemplate.update(
+                        """
+                        UPDATE mc_bank_statement_line
+                           SET match_status = 'RECONCILED'
+                         WHERE company_id = ? AND id = ?
+                        """,
+                        companyId,
+                        req.statementLineId()
+                    );
+                    List<UUID> impIds = businessJdbcTemplate.query(
+                        "SELECT statement_import_id FROM mc_bank_statement_line WHERE company_id = ? AND id = ?",
+                        (rs, r) -> rs.getObject("statement_import_id", UUID.class),
+                        companyId,
+                        req.statementLineId()
+                    );
+                    for (UUID impId : impIds) {
+                        refreshImportMatchedCount(companyId, impId);
+                    }
+                }
+
+                auditChainService.appendCompanyEvent(
+                    companyId,
+                    actor.principalId(),
+                    actor.kind(),
+                    "BRS_MANUAL_RECONCILE",
+                    "BANK_RECONCILIATION",
+                    req.bankAllocationId().toString(),
+                    "SUCCESS",
+                    null,
+                    Map.of("bankersDate", req.bankersDate().toString())
+                );
+            }
+
+            LocalDate baseAsOf = req.asOfDate() != null ? req.asOfDate() : defaultAsOfDate(companyId);
+            LocalDate effectiveAsOf = (!clearing && req.bankersDate().isAfter(baseAsOf))
+                ? req.bankersDate()
+                : baseAsOf;
+            return computeBrsSummaryInTx(
+                companyId,
+                meta.bankLedgerId(),
+                null,
+                effectiveAsOf,
+                Boolean.TRUE.equals(req.includeReconciled()),
+                true,
+                true,
+                true
+            );
+        });
+    }
+
+    public BankingDtos.BrsPotentialMatchesSummaryDto getPotentialMatchesSummary(
+        MoneyCraftPrincipal principal,
+        UUID companyId,
+        UUID bankLedgerId,
+        LocalDate rawAsOfDate
+    ) {
+        rbacGuard.requireCompanyAccess(principal, companyId);
+        if (bankLedgerId == null) {
+            throw new MoneyCraftException(
+                HttpStatus.UNPROCESSABLE_ENTITY,
+                "MC-BNK-LEDGER-REQUIRED",
+                "Bank Ledger Required",
+                "Query parameter 'bankLedgerId' is required."
+            );
+        }
+        return businessTxTemplate.execute(tx -> {
+            LocalDate asOfDate = rawAsOfDate != null ? rawAsOfDate : defaultAsOfDate(companyId);
+            if (authorityGuard.currentSnapshot().writerLeaseHeld()) {
+                ensureBankAllocationsForPostedLines(companyId, bankLedgerId);
+            }
+            int scale = loadCompanyScale(companyId);
+            String bankName = requireLedgerName(companyId, bankLedgerId);
+            BankingDtos.BrsSummaryDto brs = computeBrsSummaryInTx(
+                companyId, bankLedgerId, null, asOfDate, false, true, true, true
+            );
+
+            List<BankingDtos.BrsPotentialMatchItemDto> allMatches = businessJdbcTemplate.query(
+                """
+                SELECT m.id, m.bank_allocation_id, m.statement_line_id,
+                       ba.journal_id, COALESCE(j.voucher_number, '1') AS vch_no,
+                       vt.name AS vch_type, j.effective_date,
+                       sl.txn_date AS stmt_txn_date, m.bankers_date,
+                       ba.instrument_no AS book_inst, sl.instrument_no AS stmt_inst,
+                       sl.utr_reference,
+                       COALESCE(NULLIF(ba.favouring_name, ''), NULLIF(j.narration, ''), vt.name) AS party_narr,
+                       sl.description AS stmt_desc,
+                       trim(ba.side) AS side, m.matched_amount, m.match_method,
+                       m.match_state, m.confidence_score, m.rejected_reason
+                  FROM mc_brs_match m
+                  JOIN mc_bank_allocation ba
+                    ON ba.company_id = m.company_id
+                   AND ba.id = m.bank_allocation_id
+                  JOIN mc_journal j
+                    ON j.company_id = ba.company_id
+                   AND j.id = ba.journal_id
+                  JOIN mc_voucher_type vt
+                    ON vt.company_id = j.company_id
+                   AND vt.id = j.voucher_type_id
+                  JOIN mc_bank_statement_line sl
+                    ON sl.company_id = m.company_id
+                   AND sl.id = m.statement_line_id
+                 WHERE m.company_id = ?
+                   AND ba.bank_ledger_id = ?
+                   AND m.match_state IN ('CONFIRMED', 'SUGGESTED')
+                 ORDER BY m.confidence_score DESC, m.reconciled_at DESC
+                """,
+                (rs, rowNum) -> {
+                    LocalDate vchDt = rs.getObject("effective_date", LocalDate.class);
+                    LocalDate stmtDt = rs.getObject("stmt_txn_date", LocalDate.class);
+                    int dayDelta = (vchDt != null && stmtDt != null)
+                        ? (int) Math.abs(ChronoUnit.DAYS.between(vchDt, stmtDt))
+                        : 0;
+                    return new BankingDtos.BrsPotentialMatchItemDto(
+                        rs.getObject("id", UUID.class),
+                        rs.getObject("bank_allocation_id", UUID.class),
+                        rs.getObject("statement_line_id", UUID.class),
+                        rs.getObject("journal_id", UUID.class),
+                        rs.getString("vch_no"),
+                        rs.getString("vch_type"),
+                        vchDt,
+                        stmtDt,
+                        rs.getObject("bankers_date", LocalDate.class),
+                        dayDelta,
+                        rs.getString("book_inst"),
+                        rs.getString("stmt_inst"),
+                        rs.getString("utr_reference"),
+                        rs.getString("party_narr"),
+                        rs.getString("stmt_desc"),
+                        rs.getString("side"),
+                        ExactMoneyValidator.formatExactScale(rs.getBigDecimal("matched_amount"), scale),
+                        rs.getString("match_method"),
+                        rs.getString("match_state"),
+                        ExactMoneyValidator.formatExactScale(rs.getBigDecimal("confidence_score"), 2),
+                        rs.getString("rejected_reason")
+                    );
+                },
+                companyId,
+                bankLedgerId
+            );
+
+            List<BankingDtos.BrsPotentialMatchItemDto> exactMatches = new ArrayList<>();
+            List<BankingDtos.BrsPotentialMatchItemDto> probableMatches = new ArrayList<>();
+            BigDecimal exactSum = BigDecimal.ZERO;
+            BigDecimal probableSum = BigDecimal.ZERO;
+            for (BankingDtos.BrsPotentialMatchItemDto item : allMatches) {
+                if ("CONFIRMED".equals(item.matchState())) {
+                    exactMatches.add(item);
+                    exactSum = exactSum.add(new BigDecimal(item.amount()));
+                } else if ("SUGGESTED".equals(item.matchState())) {
+                    probableMatches.add(item);
+                    probableSum = probableSum.add(new BigDecimal(item.amount()));
+                }
+            }
+
+            BigDecimal unmBankW = BigDecimal.ZERO;
+            BigDecimal unmBankD = BigDecimal.ZERO;
+            for (BankingDtos.BrsStatementLineDto sl : brs.unmatchedStatementLines()) {
+                unmBankW = unmBankW.add(new BigDecimal(sl.withdrawalAmount()));
+                unmBankD = unmBankD.add(new BigDecimal(sl.depositAmount()));
+            }
+            BigDecimal unmBookDr = BigDecimal.ZERO;
+            BigDecimal unmBookCr = BigDecimal.ZERO;
+            for (BankingDtos.BrsAllocationRowDto al : brs.unreconciledAllocations()) {
+                unmBookDr = unmBookDr.add(new BigDecimal(al.debitAmount()));
+                unmBookCr = unmBookCr.add(new BigDecimal(al.creditAmount()));
+            }
+
+            return new BankingDtos.BrsPotentialMatchesSummaryDto(
+                bankLedgerId,
+                bankName,
+                asOfDate,
+                exactMatches.size(),
+                ExactMoneyValidator.formatExactScale(exactSum, scale),
+                List.copyOf(exactMatches),
+                probableMatches.size(),
+                ExactMoneyValidator.formatExactScale(probableSum, scale),
+                List.copyOf(probableMatches),
+                brs.unmatchedStatementLines().size(),
+                ExactMoneyValidator.formatExactScale(unmBankW, scale),
+                ExactMoneyValidator.formatExactScale(unmBankD, scale),
+                brs.unmatchedStatementLines(),
+                brs.unreconciledAllocations().size(),
+                ExactMoneyValidator.formatExactScale(unmBookDr, scale),
+                ExactMoneyValidator.formatExactScale(unmBookCr, scale),
+                brs.unreconciledAllocations()
+            );
+        });
+    }
+
+    public BankingDtos.BrsSummaryDto acceptBrsMatch(
+        MoneyCraftPrincipal actor,
+        UUID companyId,
+        UUID matchId
+    ) {
+        authorityGuard.assertActiveLease();
+        CompanyMasterSequenceHelper.requireMasterWriteRole(rbacGuard, actor, companyId);
+
+        return businessTxTemplate.execute(tx -> {
+            sequenceHelper.allocateForCreate(companyId, false);
+            ensurePrincipalProjected(actor);
+
+            LockedBrsMatchRow match = lockBrsMatch(companyId, matchId);
+            if (!"SUGGESTED".equals(match.matchState())) {
+                throw new MoneyCraftException(
+                    HttpStatus.CONFLICT,
+                    "MC-BNK-MATCH-CONFLICT",
+                    "Match Not In Suggested State",
+                    "Only SUGGESTED matches can be accepted (current state=" + match.matchState() + ")."
+                );
+            }
+            if (match.allocBankersDate() != null || !"UNRECONCILED".equals(match.allocReconStatus())) {
+                throw new MoneyCraftException(
+                    HttpStatus.CONFLICT,
+                    "MC-BNK-MATCH-CONFLICT",
+                    "Book Allocation Already Reconciled",
+                    "Bank allocation " + match.bankAllocationId() + " is already reconciled."
+                );
+            }
+            if ("RECONCILED".equals(match.stmtMatchStatus()) || "VOUCHER_CREATED".equals(match.stmtMatchStatus())) {
+                throw new MoneyCraftException(
+                    HttpStatus.CONFLICT,
+                    "MC-BNK-MATCH-CONFLICT",
+                    "Statement Line Already Consumed",
+                    "Bank statement line " + match.statementLineId() + " is already reconciled."
+                );
+            }
+
+            businessJdbcTemplate.update(
+                """
+                UPDATE mc_brs_match
+                   SET match_state = 'CONFIRMED',
+                       reconciled_by = ?,
+                       reconciled_at = clock_timestamp(),
+                       updated_at = clock_timestamp()
+                 WHERE company_id = ? AND id = ?
+                """,
+                actor.principalId(),
+                companyId,
+                matchId
+            );
             businessJdbcTemplate.update(
                 """
                 UPDATE mc_bank_allocation
                    SET bankers_date = ?,
-                       reconciliation_status = 'MANUALLY_RECONCILED',
+                       reconciliation_status = 'AUTO_MATCHED',
                        version_no = version_no + 1,
                        updated_at = clock_timestamp()
                  WHERE company_id = ? AND id = ?
                 """,
-                req.bankersDate(),
+                match.bankersDate(),
                 companyId,
-                req.bankAllocationId()
+                match.bankAllocationId()
+            );
+            businessJdbcTemplate.update(
+                """
+                UPDATE mc_bank_statement_line
+                   SET match_status = 'RECONCILED'
+                 WHERE company_id = ? AND id = ?
+                """,
+                companyId,
+                match.statementLineId()
+            );
+            // Clear any competing SUGGESTED matches touching the same line or allocation
+            businessJdbcTemplate.update(
+                """
+                UPDATE mc_brs_match
+                   SET match_state = 'UNMATCHED',
+                       updated_at = clock_timestamp()
+                 WHERE company_id = ?
+                   AND id <> ?
+                   AND match_state = 'SUGGESTED'
+                   AND (statement_line_id = ? OR bank_allocation_id = ?)
+                """,
+                companyId,
+                matchId,
+                match.statementLineId(),
+                match.bankAllocationId()
             );
 
-            if (req.statementLineId() != null) {
+            refreshImportMatchedCount(companyId, match.statementImportId());
+
+            auditChainService.appendCompanyEvent(
+                companyId,
+                actor.principalId(),
+                actor.kind(),
+                "BRS_MATCH_ACCEPT",
+                "BANK_RECONCILIATION",
+                matchId.toString(),
+                "SUCCESS",
+                null,
+                Map.of("bankLedgerId", match.bankLedgerId().toString())
+            );
+
+            LocalDate asOf = defaultAsOfDate(companyId);
+            return computeBrsSummaryInTx(
+                companyId,
+                match.bankLedgerId(),
+                null,
+                match.bankersDate().isAfter(asOf) ? match.bankersDate() : asOf,
+                false,
+                true,
+                true,
+                true
+            );
+        });
+    }
+
+    public BankingDtos.BrsSummaryDto rejectBrsMatch(
+        MoneyCraftPrincipal actor,
+        UUID companyId,
+        UUID matchId,
+        BankingDtos.RejectBrsMatchRequest req
+    ) {
+        authorityGuard.assertActiveLease();
+        CompanyMasterSequenceHelper.requireMasterWriteRole(rbacGuard, actor, companyId);
+        String reason = (req != null && req.reason() != null && !req.reason().isBlank())
+            ? trimMax(req.reason(), 255)
+            : "Rejected by user during BRS review";
+
+        return businessTxTemplate.execute(tx -> {
+            sequenceHelper.allocateForCreate(companyId, false);
+            ensurePrincipalProjected(actor);
+
+            LockedBrsMatchRow match = lockBrsMatch(companyId, matchId);
+            if (!"SUGGESTED".equals(match.matchState())) {
+                throw new MoneyCraftException(
+                    HttpStatus.CONFLICT,
+                    "MC-BNK-MATCH-CONFLICT",
+                    "Match Not In Suggested State",
+                    "Only SUGGESTED matches can be rejected (current state=" + match.matchState() + ")."
+                );
+            }
+
+            businessJdbcTemplate.update(
+                """
+                UPDATE mc_brs_match
+                   SET match_state = 'REJECTED',
+                       rejected_reason = ?,
+                       updated_at = clock_timestamp()
+                 WHERE company_id = ? AND id = ?
+                """,
+                reason,
+                companyId,
+                matchId
+            );
+
+            Integer otherActive = businessJdbcTemplate.queryForObject(
+                """
+                SELECT COUNT(*)
+                  FROM mc_brs_match
+                 WHERE company_id = ?
+                   AND statement_line_id = ?
+                   AND match_state IN ('SUGGESTED', 'CONFIRMED')
+                """,
+                Integer.class,
+                companyId,
+                match.statementLineId()
+            );
+            if (otherActive == null || otherActive == 0) {
+                businessJdbcTemplate.update(
+                    """
+                    UPDATE mc_bank_statement_line
+                       SET match_status = 'UNMATCHED'
+                     WHERE company_id = ? AND id = ? AND match_status = 'SUGGESTED'
+                    """,
+                    companyId,
+                    match.statementLineId()
+                );
+            }
+
+            auditChainService.appendCompanyEvent(
+                companyId,
+                actor.principalId(),
+                actor.kind(),
+                "BRS_MATCH_REJECT",
+                "BANK_RECONCILIATION",
+                matchId.toString(),
+                "SUCCESS",
+                null,
+                Map.of("reason", reason)
+            );
+
+            return computeBrsSummaryInTx(
+                companyId, match.bankLedgerId(), null, defaultAsOfDate(companyId), false, true, true, true
+            );
+        });
+    }
+
+    public BankingDtos.BrsSummaryDto unmatchBrsMatch(
+        MoneyCraftPrincipal actor,
+        UUID companyId,
+        UUID matchId
+    ) {
+        authorityGuard.assertActiveLease();
+        CompanyMasterSequenceHelper.requireMasterWriteRole(rbacGuard, actor, companyId);
+
+        return businessTxTemplate.execute(tx -> {
+            sequenceHelper.allocateForCreate(companyId, false);
+            ensurePrincipalProjected(actor);
+
+            LockedBrsMatchRow match = lockBrsMatch(companyId, matchId);
+            if (!"CONFIRMED".equals(match.matchState())) {
+                throw new MoneyCraftException(
+                    HttpStatus.CONFLICT,
+                    "MC-BNK-MATCH-CONFLICT",
+                    "Match Is Not Confirmed",
+                    "Only CONFIRMED matches can be unmatched (current state=" + match.matchState() + ")."
+                );
+            }
+
+            businessJdbcTemplate.update(
+                """
+                UPDATE mc_bank_allocation
+                   SET bankers_date = NULL,
+                       reconciliation_status = 'UNRECONCILED',
+                       version_no = version_no + 1,
+                       updated_at = clock_timestamp()
+                 WHERE company_id = ? AND id = ?
+                """,
+                companyId,
+                match.bankAllocationId()
+            );
+            businessJdbcTemplate.update(
+                """
+                UPDATE mc_bank_statement_line
+                   SET match_status = 'UNMATCHED'
+                 WHERE company_id = ? AND id = ?
+                """,
+                companyId,
+                match.statementLineId()
+            );
+            businessJdbcTemplate.update(
+                """
+                UPDATE mc_brs_match
+                   SET match_state = 'UNMATCHED',
+                       updated_at = clock_timestamp()
+                 WHERE company_id = ? AND id = ?
+                """,
+                companyId,
+                matchId
+            );
+
+            refreshImportMatchedCount(companyId, match.statementImportId());
+
+            auditChainService.appendCompanyEvent(
+                companyId,
+                actor.principalId(),
+                actor.kind(),
+                "BRS_UNMATCH",
+                "BANK_RECONCILIATION",
+                matchId.toString(),
+                "SUCCESS",
+                null,
+                Map.of("bankLedgerId", match.bankLedgerId().toString())
+            );
+
+            return computeBrsSummaryInTx(
+                companyId, match.bankLedgerId(), null, defaultAsOfDate(companyId), false, true, true, true
+            );
+        });
+    }
+
+    public BankingDtos.CreateVoucherFromBankLinesResponse createVoucherFromBankLines(
+        MoneyCraftPrincipal actor,
+        UUID companyId,
+        BankingDtos.CreateVoucherFromBankLinesRequest req
+    ) {
+        authorityGuard.assertActiveLease();
+        CompanyMasterSequenceHelper.requireMasterWriteRole(rbacGuard, actor, companyId);
+        if (req == null) {
+            throw new MoneyCraftException(
+                HttpStatus.UNPROCESSABLE_ENTITY,
+                "MC-BNK-CREATE-VOUCHER-REQUIRED",
+                "Request Body Required",
+                "Provide statementLineIds and counterparty allocations."
+            );
+        }
+
+        LinkedHashSet<UUID> lineIdSet = new LinkedHashSet<>();
+        if (req.statementLineIds() != null) {
+            for (UUID id : req.statementLineIds()) {
+                if (id != null) {
+                    lineIdSet.add(id);
+                }
+            }
+        }
+        if (req.statementLineId() != null) {
+            lineIdSet.add(req.statementLineId());
+        }
+        if (lineIdSet.isEmpty()) {
+            throw new MoneyCraftException(
+                HttpStatus.UNPROCESSABLE_ENTITY,
+                "MC-BNK-STMT-LINES-REQUIRED",
+                "Statement Lines Required",
+                "Select at least one unreconciled bank statement line."
+            );
+        }
+        if (req.allocations() == null || req.allocations().isEmpty()) {
+            throw new MoneyCraftException(
+                HttpStatus.UNPROCESSABLE_ENTITY,
+                "MC-BNK-ALLOCATIONS-REQUIRED",
+                "Counterparty Allocations Required",
+                "Provide at least one counterparty/expense ledger allocation."
+            );
+        }
+
+        List<UUID> sortedLineIds = lineIdSet.stream()
+            .sorted(Comparator.comparing(UUID::toString))
+            .toList();
+
+        return businessTxTemplate.execute(tx -> {
+            ensurePrincipalProjected(actor);
+            int scale = loadCompanyScale(companyId);
+
+            // Lock selected statement lines in canonical UUID order
+            List<LockedStmtLineForVoucher> selectedLines = new ArrayList<>(sortedLineIds.size());
+            for (UUID lineId : sortedLineIds) {
+                List<LockedStmtLineForVoucher> rows = businessJdbcTemplate.query(
+                    """
+                    SELECT id, statement_import_id, bank_ledger_id, txn_date, value_date,
+                           instrument_no, utr_reference, description,
+                           withdrawal_amount, deposit_amount, match_status
+                      FROM mc_bank_statement_line
+                     WHERE company_id = ? AND id = ?
+                       FOR UPDATE
+                    """,
+                    (rs, r) -> new LockedStmtLineForVoucher(
+                        rs.getObject("id", UUID.class),
+                        rs.getObject("statement_import_id", UUID.class),
+                        rs.getObject("bank_ledger_id", UUID.class),
+                        rs.getObject("txn_date", LocalDate.class),
+                        rs.getObject("value_date", LocalDate.class),
+                        rs.getString("instrument_no"),
+                        rs.getString("utr_reference"),
+                        rs.getString("description"),
+                        rs.getBigDecimal("withdrawal_amount"),
+                        rs.getBigDecimal("deposit_amount"),
+                        rs.getString("match_status")
+                    ),
+                    companyId,
+                    lineId
+                );
+                if (rows.isEmpty()) {
+                    throw new MoneyCraftException(
+                        HttpStatus.NOT_FOUND,
+                        "MC-BNK-STMT-LINE-NOT-FOUND",
+                        "Bank Statement Line Not Found",
+                        "Statement line " + lineId + " does not exist."
+                    );
+                }
+                selectedLines.add(rows.getFirst());
+            }
+
+            UUID bankLedgerId = req.bankLedgerId() != null
+                ? req.bankLedgerId()
+                : selectedLines.getFirst().bankLedgerId();
+
+            boolean hasWithdrawal = false;
+            boolean hasDeposit = false;
+            BigDecimal consolidatedTotal = BigDecimal.ZERO;
+            LocalDate maxBankersDate = null;
+            List<String> narrParts = new ArrayList<>();
+
+            for (LockedStmtLineForVoucher line : selectedLines) {
+                if (!bankLedgerId.equals(line.bankLedgerId())) {
+                    throw new MoneyCraftException(
+                        HttpStatus.UNPROCESSABLE_ENTITY,
+                        "MC-BNK-MIXED-BANK-LEDGER",
+                        "Mixed Bank Ledgers",
+                        "All selected statement lines must belong to the same bank ledger."
+                    );
+                }
+                if ("RECONCILED".equals(line.matchStatus()) || "VOUCHER_CREATED".equals(line.matchStatus())) {
+                    throw new MoneyCraftException(
+                        HttpStatus.CONFLICT,
+                        "MC-BNK-STMT-LINE-ALREADY-RECONCILED",
+                        "Statement Line Already Reconciled",
+                        "Statement line " + line.id() + " is already in status " + line.matchStatus() + "."
+                    );
+                }
+                boolean isW = line.withdrawalAmount().signum() > 0;
+                boolean isD = line.depositAmount().signum() > 0;
+                if (isW && isD) {
+                    throw new MoneyCraftException(
+                        HttpStatus.UNPROCESSABLE_ENTITY,
+                        "MC-BNK-MIXED-DIRECTION",
+                        "Ambiguous Statement Line Direction",
+                        "Statement line " + line.id() + " has both withdrawal and deposit amounts."
+                    );
+                }
+                hasWithdrawal |= isW;
+                hasDeposit |= isD;
+                BigDecimal lineAmt = isW ? line.withdrawalAmount() : line.depositAmount();
+                consolidatedTotal = consolidatedTotal.add(lineAmt);
+                LocalDate lineEffDate = line.valueDate() != null ? line.valueDate() : line.txnDate();
+                if (maxBankersDate == null || lineEffDate.isAfter(maxBankersDate)) {
+                    maxBankersDate = lineEffDate;
+                }
+                String descToken = firstNonBlank(line.description(), line.utrReference(), line.instrumentNo());
+                if (!descToken.isBlank()) {
+                    narrParts.add(descToken);
+                }
+            }
+
+            if (hasWithdrawal && hasDeposit) {
+                throw new MoneyCraftException(
+                    HttpStatus.UNPROCESSABLE_ENTITY,
+                    "MC-BNK-MIXED-DIRECTION",
+                    "Mixed Withdrawal and Deposit Lines",
+                    "Selected bank statement lines must all be withdrawals or all be deposits."
+                );
+            }
+
+            String bankSide = hasWithdrawal ? "CR" : "DR";
+            String counterpartySide = hasWithdrawal ? "DR" : "CR";
+            String vchTypeName = (req.voucherTypeName() != null && !req.voucherTypeName().isBlank())
+                ? req.voucherTypeName().trim()
+                : (hasWithdrawal ? "Payment" : "Receipt");
+
+            // Validate counterparty allocations exact sum == consolidatedTotal
+            BigDecimal allocSum = BigDecimal.ZERO;
+            List<BigDecimal> parsedAllocAmounts = new ArrayList<>(req.allocations().size());
+            for (int i = 0; i < req.allocations().size(); i++) {
+                BankingDtos.BrsCounterpartyAllocationInput alloc = req.allocations().get(i);
+                if (alloc == null || alloc.ledgerId() == null) {
+                    throw new MoneyCraftException(
+                        HttpStatus.UNPROCESSABLE_ENTITY,
+                        "MC-BNK-ALLOCATION-LEDGER-REQUIRED",
+                        "Counterparty Ledger Required",
+                        "Allocation row " + (i + 1) + " requires a valid ledgerId."
+                    );
+                }
+                BigDecimal amt = ExactMoneyValidator.parseAndValidateExactScale(
+                    alloc.amount(), scale, "allocations[" + i + "].amount"
+                );
+                if (amt.signum() <= 0) {
+                    throw new MoneyCraftException(
+                        HttpStatus.UNPROCESSABLE_ENTITY,
+                        "MC-BNK-ALLOCATION-AMOUNT-POSITIVE",
+                        "Allocation Amount Must Be Positive",
+                        "Allocation row " + (i + 1) + " amount must be > 0."
+                    );
+                }
+                parsedAllocAmounts.add(amt);
+                allocSum = allocSum.add(amt);
+            }
+            if (allocSum.compareTo(consolidatedTotal) != 0) {
+                throw new MoneyCraftException(
+                    HttpStatus.UNPROCESSABLE_ENTITY,
+                    "MC-BNK-VOUCHER-UNBALANCED",
+                    "Counterparty Allocations Do Not Match Consolidated Bank Total",
+                    "Counterparty sum \u20B9 " + ExactMoneyValidator.formatExactScale(allocSum, scale)
+                        + " != selected bank statement total \u20B9 "
+                        + ExactMoneyValidator.formatExactScale(consolidatedTotal, scale) + "."
+                );
+            }
+
+            UUID primaryPartyId = req.allocations().getFirst().ledgerId();
+            String primaryPartyName = requireLedgerName(companyId, primaryPartyId);
+            LocalDate vchDate = req.voucherDate() != null ? req.voucherDate() : maxBankersDate;
+            String narration = (req.narration() != null && !req.narration().isBlank())
+                ? req.narration().trim()
+                : trimMax("Auto-BRS voucher: " + String.join(" | ", narrParts), 500);
+
+            // Build 1 BankAllocationDto per selected bank statement line so each maps 1:1 to mc_brs_match
+            List<VoucherDtos.BankAllocationDto> bankAllocDtos = new ArrayList<>(selectedLines.size());
+            for (LockedStmtLineForVoucher line : selectedLines) {
+                BigDecimal lineAmt = hasWithdrawal ? line.withdrawalAmount() : line.depositAmount();
+                LocalDate bDate = line.valueDate() != null ? line.valueDate() : line.txnDate();
+                String txnType = inferTransactionType(line.instrumentNo(), line.utrReference(), line.description());
+                bankAllocDtos.add(new VoucherDtos.BankAllocationDto(
+                    null,
+                    bankLedgerId,
+                    txnType,
+                    trimMax(line.instrumentNo(), 64),
+                    line.txnDate(),
+                    bDate,
+                    trimMax(primaryPartyName, 200),
+                    null,
+                    trimMax(firstNonBlank(line.utrReference(), line.instrumentNo()), 80),
+                    bankSide,
+                    ExactMoneyValidator.formatExactScale(lineAmt, scale),
+                    "AUTO_MATCHED"
+                ));
+            }
+
+            List<VoucherDtos.VoucherLineRequest> vchLines = new ArrayList<>(req.allocations().size() + 1);
+            int lineNo = 1;
+            vchLines.add(new VoucherDtos.VoucherLineRequest(
+                lineNo++,
+                "BANK",
+                bankLedgerId,
+                bankSide,
+                ExactMoneyValidator.formatExactScale(consolidatedTotal, scale),
+                null, null, null, null, null, null, null,
+                narration,
+                List.of(),
+                List.of(),
+                bankAllocDtos
+            ));
+
+            for (int i = 0; i < req.allocations().size(); i++) {
+                BankingDtos.BrsCounterpartyAllocationInput alloc = req.allocations().get(i);
+                String amtStr = ExactMoneyValidator.formatExactScale(parsedAllocAmounts.get(i), scale);
+                List<VoucherDtos.BillAllocationDto> normalizedBills = normalizeCounterpartyBills(
+                    alloc.billAllocations(), counterpartySide
+                );
+                List<VoucherDtos.CostAllocationDto> costs = alloc.costAllocations() != null
+                    ? alloc.costAllocations()
+                    : List.of();
+                vchLines.add(new VoucherDtos.VoucherLineRequest(
+                    lineNo++,
+                    i == 0 ? "PARTY" : "ACCOUNTING",
+                    alloc.ledgerId(),
+                    counterpartySide,
+                    amtStr,
+                    null, null, null, null, null, null, null,
+                    alloc.lineNarration(),
+                    normalizedBills,
+                    costs,
+                    List.of()
+                ));
+            }
+
+            VoucherDtos.UpsertVoucherRequest vchReq = new VoucherDtos.UpsertVoucherRequest(
+                null,
+                vchTypeName,
+                null,
+                null,
+                vchDate,
+                vchDate,
+                null,
+                "AS_VOUCHER",
+                "NORMAL",
+                "POST",
+                null,
+                null,
+                primaryPartyId,
+                bankLedgerId,
+                null,
+                null,
+                null,
+                primaryPartyName,
+                null,
+                false,
+                null,
+                null,
+                null,
+                narration,
+                null,
+                null,
+                vchLines,
+                List.of()
+            );
+
+            VoucherDtos.VoucherDetailDto created = voucherService.createImportedVoucher(
+                actor, companyId, vchReq, "BANK_STATEMENT_BRS", "CREATE"
+            );
+
+            // Retrieve persisted mc_bank_allocation rows for this voucher & stamp AUTO_MATCHED + mc_brs_match
+            List<UUID> createdBankAllocIds = businessJdbcTemplate.query(
+                """
+                SELECT id
+                  FROM mc_bank_allocation
+                 WHERE company_id = ? AND journal_id = ? AND bank_ledger_id = ?
+                 ORDER BY created_at ASC, id ASC
+                """,
+                (rs, r) -> rs.getObject("id", UUID.class),
+                companyId,
+                created.id(),
+                bankLedgerId
+            );
+
+            Set<UUID> touchedImports = new HashSet<>();
+            for (int i = 0; i < selectedLines.size(); i++) {
+                LockedStmtLineForVoucher line = selectedLines.get(i);
+                UUID bankAllocId = i < createdBankAllocIds.size()
+                    ? createdBankAllocIds.get(i)
+                    : createdBankAllocIds.getFirst();
+                LocalDate bDate = line.valueDate() != null ? line.valueDate() : line.txnDate();
+                BigDecimal lineAmt = hasWithdrawal ? line.withdrawalAmount() : line.depositAmount();
+
+                businessJdbcTemplate.update(
+                    """
+                    UPDATE mc_bank_allocation
+                       SET bankers_date = ?,
+                           reconciliation_status = 'AUTO_MATCHED',
+                           version_no = version_no + 1,
+                           updated_at = clock_timestamp()
+                     WHERE company_id = ? AND id = ?
+                    """,
+                    bDate,
+                    companyId,
+                    bankAllocId
+                );
+
                 businessJdbcTemplate.update(
                     """
                     INSERT INTO mc_brs_match (
                         id, company_id, statement_line_id, bank_allocation_id,
-                        match_method, confidence_score, matched_amount, bankers_date, reconciled_by
-                    ) VALUES (?, ?, ?, ?, 'MANUAL', 100, ?, ?, ?)
-                    ON CONFLICT (company_id, statement_line_id, bank_allocation_id) DO NOTHING
+                        match_method, match_state, confidence_score, matched_amount,
+                        bankers_date, reconciled_by, updated_at
+                    ) VALUES (?, ?, ?, ?, 'VOUCHER_CREATED', 'CONFIRMED', 100.00, ?, ?, ?, clock_timestamp())
+                    ON CONFLICT (company_id, statement_line_id, bank_allocation_id) DO UPDATE
+                       SET match_method = 'VOUCHER_CREATED',
+                           match_state = 'CONFIRMED',
+                           confidence_score = 100.00,
+                           matched_amount = EXCLUDED.matched_amount,
+                           bankers_date = EXCLUDED.bankers_date,
+                           reconciled_by = EXCLUDED.reconciled_by,
+                           updated_at = clock_timestamp()
                     """,
                     UUID.randomUUID(),
                     companyId,
-                    req.statementLineId(),
-                    req.bankAllocationId(),
-                    meta.amount(),
-                    req.bankersDate(),
+                    line.id(),
+                    bankAllocId,
+                    lineAmt,
+                    bDate,
                     actor.principalId()
                 );
+
                 businessJdbcTemplate.update(
                     """
                     UPDATE mc_bank_statement_line
-                       SET match_status = 'RECONCILED'
+                       SET match_status = 'VOUCHER_CREATED',
+                           created_journal_id = ?
                      WHERE company_id = ? AND id = ?
                     """,
+                    created.id(),
                     companyId,
-                    req.statementLineId()
+                    line.id()
                 );
-                List<UUID> impIds = businessJdbcTemplate.query(
-                    "SELECT statement_import_id FROM mc_bank_statement_line WHERE company_id = ? AND id = ?",
-                    (rs, r) -> rs.getObject("statement_import_id", UUID.class),
-                    companyId,
-                    req.statementLineId()
-                );
-                for (UUID impId : impIds) {
-                    refreshImportMatchedCount(companyId, impId);
-                }
+                touchedImports.add(line.statementImportId());
             }
 
-            LocalDate asOfDate = defaultAsOfDate(companyId);
-            return computeBrsSummaryInTx(
+            for (UUID impId : touchedImports) {
+                refreshImportMatchedCount(companyId, impId);
+            }
+
+            auditChainService.appendCompanyEvent(
                 companyId,
-                meta.bankLedgerId(),
-                req.bankersDate().isAfter(asOfDate) ? req.bankersDate() : asOfDate
+                actor.principalId(),
+                actor.kind(),
+                "BRS_VOUCHER_CREATED",
+                "BANK_RECONCILIATION",
+                created.id().toString(),
+                "SUCCESS",
+                null,
+                Map.of(
+                    "bankLedgerId", bankLedgerId.toString(),
+                    "voucherNumber", created.voucherNumber() == null ? "" : created.voucherNumber(),
+                    "reconciledLineCount", selectedLines.size(),
+                    "amount", ExactMoneyValidator.formatExactScale(consolidatedTotal, scale)
+                )
+            );
+
+            LocalDate baseAsOf = defaultAsOfDate(companyId);
+            LocalDate effAsOf = maxBankersDate.isAfter(baseAsOf) ? maxBankersDate : baseAsOf;
+            BankingDtos.BrsSummaryDto brsSummary = computeBrsSummaryInTx(
+                companyId, bankLedgerId, null, effAsOf, false, true, true, true
+            );
+
+            return new BankingDtos.CreateVoucherFromBankLinesResponse(
+                created.id(),
+                created.voucherNumber(),
+                created.voucherTypeName(),
+                created.voucherDate(),
+                maxBankersDate,
+                ExactMoneyValidator.formatExactScale(consolidatedTotal, scale),
+                selectedLines.size(),
+                created.status(),
+                brsSummary
             );
         });
     }
@@ -854,6 +2099,18 @@ public class BankingAndBrsService {
         });
     }
 
+    private static final String OCR_SELECT_COLUMNS = """
+        SELECT id, source_file_name, content_type, file_sha256, ocr_provider, target_voucher_category,
+               extracted_supplier_name, extracted_supplier_gstin, extracted_invoice_no,
+               extracted_invoice_date, extracted_total_amount, extracted_tax_amount,
+               extracted_cgst_amount, extracted_sgst_amount, extracted_igst_amount, extracted_cess_amount,
+               extracted_line_items_json::text AS line_items_json,
+               confidence_pct, review_status, mapped_party_ledger_id, promoted_journal_id,
+               duplicate_of_journal_id, duplicate_of_doc_id, rejection_reason, conversion_mode,
+               reviewed_by, reviewed_at, version_no
+          FROM mc_imported_doc_staging
+        """;
+
     public List<BankingDtos.OcrStagedDocumentDto> listOcrDocuments(
         MoneyCraftPrincipal principal,
         UUID companyId
@@ -862,16 +2119,7 @@ public class BankingAndBrsService {
         return businessTxTemplate.execute(tx -> {
             int scale = loadCompanyScale(companyId);
             return businessJdbcTemplate.query(
-                """
-                SELECT id, source_file_name, content_type, target_voucher_category,
-                       extracted_supplier_name, extracted_supplier_gstin, extracted_invoice_no,
-                       extracted_invoice_date, extracted_total_amount, extracted_tax_amount,
-                       review_status, mapped_party_ledger_id, promoted_journal_id,
-                       reviewed_by, reviewed_at, version_no
-                  FROM mc_imported_doc_staging
-                 WHERE company_id = ?
-                 ORDER BY created_at DESC
-                """,
+                OCR_SELECT_COLUMNS + " WHERE company_id = ? ORDER BY created_at DESC",
                 (rs, rowNum) -> mapOcrRow(rs, scale),
                 companyId
             );
@@ -894,25 +2142,85 @@ public class BankingAndBrsService {
             );
         }
 
+        // W7-SRV-010: Fail closed with 503 MC-CONNECTOR-DISABLED if external OCR requested while SPI disabled!
+        if (Boolean.TRUE.equals(req.useExternalOcrConnector())) {
+            if (outboundConnectorRegistry == null || !outboundConnectorRegistry.isConnectorSpiEnabled()) {
+                throw new MoneyCraftException(
+                    HttpStatus.SERVICE_UNAVAILABLE,
+                    "MC-CONNECTOR-DISABLED",
+                    "Outbound OCR Connector Disabled",
+                    "External OCR extraction requires enabling moneycraft.connector.enabled and allowlisting OCR_ENGINE."
+                );
+            }
+            outboundConnectorRegistry.requireEnabledConnector(
+                "OCR_ENGINE",
+                URI.create("https://ocr.moneycraft.local/v1/extract")
+            );
+        }
+
         String fileName = firstNonBlank(req.fileName(), "scanned-invoice.pdf");
         String contentType = firstNonBlank(req.contentType(), "application/pdf");
         String targetCat = resolveTargetCategory(req.targetVoucherCategory(), req.documentType());
+        String ocrProvider = Boolean.TRUE.equals(req.useExternalOcrConnector())
+            ? "OCR_ENGINE_SPI"
+            : firstNonBlank(
+                req.ocrProvider(),
+                (req.rawExtractedJson() != null && !req.rawExtractedJson().isBlank())
+                    ? "LOCAL_JSON_STRUCTURED"
+                    : "LOCAL_MANUAL"
+            );
 
         return businessTxTemplate.execute(tx -> {
             CompanyMasterSequenceHelper.AllocatedMasterSeq seq = sequenceHelper.allocateForCreate(companyId, false);
             ensurePrincipalProjected(actor);
             int scale = seq.currencyScale();
 
-            BigDecimal totalAmt = req.totalAmount() != null && !req.totalAmount().isBlank()
-                ? ExactMoneyValidator.parseAndValidateExactScale(req.totalAmount(), scale, "totalAmount")
-                : BigDecimal.ZERO;
-            BigDecimal taxAmt = req.taxAmount() != null && !req.taxAmount().isBlank()
-                ? ExactMoneyValidator.parseAndValidateExactScale(req.taxAmount(), scale, "taxAmount")
-                : BigDecimal.ZERO;
+            // Hydrate fallback fields from rawExtractedJson if caller submitted structured JSON
+            JsonNode extractedJsonNode = parseOptionalJsonObject(req.rawExtractedJson());
+            String supplierName = firstNonBlank(req.supplierName(), jsonText(extractedJsonNode, "supplierName"));
+            String supplierGstin = firstNonBlank(req.supplierGstin(), jsonText(extractedJsonNode, "supplierGstin"));
+            if (!supplierGstin.isEmpty()) {
+                supplierGstin = supplierGstin.toUpperCase(Locale.ROOT);
+            }
+            String invoiceNo = firstNonBlank(req.invoiceNumber(), jsonText(extractedJsonNode, "invoiceNumber"));
+            LocalDate invDate = req.invoiceDate() != null
+                ? req.invoiceDate()
+                : tryParseFlexDate(jsonText(extractedJsonNode, "invoiceDate"));
+            if (invDate == null) {
+                invDate = defaultAsOfDate(companyId);
+            }
+
+            OcrConfidenceAndGstHelper.ResolvedOcrAmounts amounts = OcrConfidenceAndGstHelper.validateAndResolveAmounts(
+                firstNonBlank(req.taxableAmount(), jsonText(extractedJsonNode, "taxableAmount")),
+                firstNonBlank(req.taxAmount(), jsonText(extractedJsonNode, "taxAmount")),
+                firstNonBlank(req.cgstAmount(), jsonText(extractedJsonNode, "cgstAmount")),
+                firstNonBlank(req.sgstAmount(), jsonText(extractedJsonNode, "sgstAmount")),
+                firstNonBlank(req.igstAmount(), jsonText(extractedJsonNode, "igstAmount")),
+                firstNonBlank(req.cessAmount(), jsonText(extractedJsonNode, "cessAmount")),
+                firstNonBlank(req.totalAmount(), jsonText(extractedJsonNode, "totalAmount")),
+                scale
+            );
+
+            List<BankingDtos.OcrLineItemDto> lineItems = OcrConfidenceAndGstHelper.sanitizeLineItems(
+                req.lineItems(), scale
+            );
+            String lineItemsJson = serializeJson(lineItems);
+
+            BigDecimal confidencePct = OcrConfidenceAndGstHelper.computeDeterministicConfidence(
+                supplierName,
+                supplierGstin,
+                invoiceNo,
+                invDate,
+                amounts.totalAmount(),
+                amounts.taxAmount(),
+                amounts.taxableAmount(),
+                lineItems,
+                req.confidencePct()
+            );
 
             byte[] rawBlob = req.base64Blob() != null && !req.base64Blob().isBlank()
-                ? Base64.getDecoder().decode(req.base64Blob().trim())
-                : (fileName + ":" + firstNonBlank(req.invoiceNumber(), "") + ":" + totalAmt)
+                ? decodeBase64Strict(req.base64Blob().trim(), "base64Blob")
+                : (fileName + ":" + invoiceNo + ":" + amounts.totalAmount())
                     .getBytes(StandardCharsets.UTF_8);
             byte[] fileSha256 = sha256(rawBlob);
 
@@ -920,15 +2228,23 @@ public class BankingAndBrsService {
             byte[] ad = ("mc_imported_doc_staging:" + companyId + ":" + docId).getBytes(StandardCharsets.UTF_8);
             byte[] encryptedBlob = tinkCryptoService.encryptGcm(ad, rawBlob);
 
+            DuplicateInvoiceMatch dup = detectDuplicateSupplierInvoice(
+                companyId,
+                docId,
+                invoiceNo,
+                supplierGstin,
+                req.mappedPartyLedgerId()
+            );
+
             String payloadJson = req.rawExtractedJson() != null && !req.rawExtractedJson().isBlank()
                 ? req.rawExtractedJson()
-                : objectMapper.writeValueAsString(Map.of(
-                    "invoiceNumber", firstNonBlank(req.invoiceNumber(), ""),
-                    "supplierName", firstNonBlank(req.supplierName(), ""),
-                    "totalAmount", ExactMoneyValidator.formatExactScale(totalAmt, scale)
+                : serializeJson(Map.of(
+                    "invoiceNumber", invoiceNo,
+                    "supplierName", supplierName,
+                    "supplierGstin", supplierGstin,
+                    "totalAmount", ExactMoneyValidator.formatExactScale(amounts.totalAmount(), scale),
+                    "confidencePct", ExactMoneyValidator.formatExactScale(confidencePct, 2)
                 ));
-
-            LocalDate invDate = req.invoiceDate() != null ? req.invoiceDate() : defaultAsOfDate(companyId);
 
             businessJdbcTemplate.update(
                 """
@@ -937,13 +2253,19 @@ public class BankingAndBrsService {
                     encrypted_blob_gcm, ocr_provider, review_status, target_voucher_category,
                     extracted_supplier_name, extracted_supplier_gstin, extracted_invoice_no,
                     extracted_invoice_date, extracted_total_amount, extracted_tax_amount,
+                    extracted_cgst_amount, extracted_sgst_amount, extracted_igst_amount, extracted_cess_amount,
+                    extracted_line_items_json, confidence_pct,
+                    duplicate_of_journal_id, duplicate_of_doc_id, conversion_mode,
                     extracted_text, extracted_payload_json, mapped_party_ledger_id,
                     version_no, created_by
                 ) VALUES (
                     ?, ?, ?, ?, ?,
-                    ?, 'LOCAL_MANUAL', 'EXTRACTED_PENDING_REVIEW', ?,
+                    ?, ?, 'EXTRACTED_PENDING_REVIEW', ?,
                     ?, ?, ?,
                     ?, ?, ?,
+                    ?, ?, ?, ?,
+                    CAST(? AS jsonb), ?,
+                    ?, ?, 'POSTED',
                     ?, CAST(? AS jsonb), ?,
                     1, ?
                 )
@@ -954,13 +2276,22 @@ public class BankingAndBrsService {
                 contentType,
                 fileSha256,
                 encryptedBlob,
+                trimMax(ocrProvider, 64),
                 targetCat,
-                trimMax(req.supplierName(), 200),
-                trimMax(req.supplierGstin(), 15),
-                trimMax(req.invoiceNumber(), 64),
+                trimMax(supplierName, 200),
+                trimMax(supplierGstin, 15),
+                trimMax(invoiceNo, 64),
                 invDate,
-                totalAmt,
-                taxAmt,
+                amounts.totalAmount(),
+                amounts.taxAmount(),
+                amounts.cgstAmount(),
+                amounts.sgstAmount(),
+                amounts.igstAmount(),
+                amounts.cessAmount(),
+                lineItemsJson,
+                confidencePct,
+                dup.duplicateOfJournalId(),
+                dup.duplicateOfDocId(),
                 firstNonBlank(req.extractedText(), fileName),
                 payloadJson,
                 req.mappedPartyLedgerId(),
@@ -976,19 +2307,300 @@ public class BankingAndBrsService {
                 docId.toString(),
                 "SUCCESS",
                 null,
-                Map.of("fileName", fileName, "targetCategory", targetCat)
+                Map.of(
+                    "fileName", fileName,
+                    "targetCategory", targetCat,
+                    "confidencePct", ExactMoneyValidator.formatExactScale(confidencePct, 2),
+                    "duplicateDetected", dup.isDuplicate()
+                )
             );
 
             return businessJdbcTemplate.query(
+                OCR_SELECT_COLUMNS + " WHERE company_id = ? AND id = ?",
+                (rs, rowNum) -> mapOcrRow(rs, scale),
+                companyId,
+                docId
+            ).getFirst();
+        });
+    }
+
+    public BankingDtos.OcrStagedDocumentDto updateOcrDocument(
+        MoneyCraftPrincipal actor,
+        UUID companyId,
+        UUID docId,
+        BankingDtos.UpdateOcrStagedDocRequest req
+    ) {
+        authorityGuard.assertActiveLease();
+        CompanyMasterSequenceHelper.requireInventoryWriteRole(rbacGuard, actor, companyId);
+        if (req == null) {
+            throw new MoneyCraftException(
+                HttpStatus.UNPROCESSABLE_ENTITY,
+                "MC-OCR-BODY-REQUIRED",
+                "OCR Update Payload Required",
+                "Request body is required."
+            );
+        }
+
+        return businessTxTemplate.execute(tx -> {
+            ensurePrincipalProjected(actor);
+            int scale = loadCompanyScale(companyId);
+
+            List<StagedDocRow> rows = loadStagedDocForUpdate(companyId, docId);
+            if (rows.isEmpty()) {
+                throw new MoneyCraftException(
+                    HttpStatus.NOT_FOUND,
+                    "MC-OCR-DOC-NOT-FOUND",
+                    "Staged OCR Document Not Found",
+                    "OCR document " + docId + " does not exist."
+                );
+            }
+            StagedDocRow existing = rows.getFirst();
+            if ("APPROVED_CONVERTED".equals(existing.reviewStatus())) {
+                throw new MoneyCraftException(
+                    HttpStatus.CONFLICT,
+                    "MC-OCR-ALREADY-CONVERTED",
+                    "OCR Document Already Converted",
+                    "Converted OCR document " + docId + " cannot be edited."
+                );
+            }
+            if (req.versionNo() != null && req.versionNo() != existing.versionNo()) {
+                throw new MoneyCraftException(
+                    HttpStatus.PRECONDITION_FAILED,
+                    "MC-CONCURRENCY-STALE-VERSION",
+                    "Stale OCR Document Version",
+                    "Expected version " + req.versionNo() + " but current version is " + existing.versionNo() + "."
+                );
+            }
+
+            String targetCat = (req.targetVoucherCategory() != null && !req.targetVoucherCategory().isBlank())
+                ? resolveTargetCategory(req.targetVoucherCategory(), null)
+                : existing.targetCategory();
+            String supplierName = req.supplierName() != null ? req.supplierName().trim() : existing.supplierName();
+            String supplierGstin = req.supplierGstin() != null
+                ? req.supplierGstin().trim().toUpperCase(Locale.ROOT)
+                : existing.supplierGstin();
+            String invoiceNo = req.invoiceNumber() != null ? req.invoiceNumber().trim() : existing.invoiceNo();
+            LocalDate invDate = req.invoiceDate() != null ? req.invoiceDate() : existing.invoiceDate();
+            UUID mappedParty = req.mappedPartyLedgerId() != null
+                ? req.mappedPartyLedgerId()
+                : existing.mappedPartyLedgerId();
+
+            String effTotal = req.totalAmount() != null
+                ? req.totalAmount()
+                : ExactMoneyValidator.formatExactScale(
+                    existing.extractedTotalAmount() != null ? existing.extractedTotalAmount() : BigDecimal.ZERO, scale
+                );
+            String effTax = req.taxAmount() != null
+                ? req.taxAmount()
+                : (req.cgstAmount() != null || req.sgstAmount() != null
+                    || req.igstAmount() != null || req.cessAmount() != null
+                    ? null
+                    : ExactMoneyValidator.formatExactScale(
+                        existing.extractedTaxAmount() != null ? existing.extractedTaxAmount() : BigDecimal.ZERO, scale
+                    ));
+            String effCgst = req.cgstAmount() != null
+                ? req.cgstAmount()
+                : ExactMoneyValidator.formatExactScale(existing.cgstAmount(), scale);
+            String effSgst = req.sgstAmount() != null
+                ? req.sgstAmount()
+                : ExactMoneyValidator.formatExactScale(existing.sgstAmount(), scale);
+            String effIgst = req.igstAmount() != null
+                ? req.igstAmount()
+                : ExactMoneyValidator.formatExactScale(existing.igstAmount(), scale);
+            String effCess = req.cessAmount() != null
+                ? req.cessAmount()
+                : ExactMoneyValidator.formatExactScale(existing.cessAmount(), scale);
+
+            OcrConfidenceAndGstHelper.ResolvedOcrAmounts amounts = OcrConfidenceAndGstHelper.validateAndResolveAmounts(
+                req.taxableAmount(),
+                effTax,
+                effCgst,
+                effSgst,
+                effIgst,
+                effCess,
+                effTotal,
+                scale
+            );
+
+            List<BankingDtos.OcrLineItemDto> lineItems = req.lineItems() != null
+                ? OcrConfidenceAndGstHelper.sanitizeLineItems(req.lineItems(), scale)
+                : deserializeOcrLineItems(existing.lineItemsJson());
+            String lineItemsJson = serializeJson(lineItems);
+
+            BigDecimal confidencePct = OcrConfidenceAndGstHelper.computeDeterministicConfidence(
+                supplierName,
+                supplierGstin,
+                invoiceNo,
+                invDate,
+                amounts.totalAmount(),
+                amounts.taxAmount(),
+                amounts.taxableAmount(),
+                lineItems,
+                req.confidencePct()
+            );
+
+            DuplicateInvoiceMatch dup = detectDuplicateSupplierInvoice(
+                companyId,
+                docId,
+                invoiceNo,
+                supplierGstin,
+                mappedParty
+            );
+
+            businessJdbcTemplate.update(
                 """
-                SELECT id, source_file_name, content_type, target_voucher_category,
-                       extracted_supplier_name, extracted_supplier_gstin, extracted_invoice_no,
-                       extracted_invoice_date, extracted_total_amount, extracted_tax_amount,
-                       review_status, mapped_party_ledger_id, promoted_journal_id,
-                       reviewed_by, reviewed_at, version_no
-                  FROM mc_imported_doc_staging
+                UPDATE mc_imported_doc_staging
+                   SET review_status = 'IN_REVIEW',
+                       target_voucher_category = ?,
+                       extracted_supplier_name = ?,
+                       extracted_supplier_gstin = ?,
+                       extracted_invoice_no = ?,
+                       extracted_invoice_date = ?,
+                       extracted_total_amount = ?,
+                       extracted_tax_amount = ?,
+                       extracted_cgst_amount = ?,
+                       extracted_sgst_amount = ?,
+                       extracted_igst_amount = ?,
+                       extracted_cess_amount = ?,
+                       extracted_line_items_json = CAST(? AS jsonb),
+                       confidence_pct = ?,
+                       duplicate_of_journal_id = ?,
+                       duplicate_of_doc_id = ?,
+                       mapped_party_ledger_id = ?,
+                       extracted_text = COALESCE(?, extracted_text),
+                       version_no = version_no + 1,
+                       updated_at = clock_timestamp()
                  WHERE company_id = ? AND id = ?
                 """,
+                targetCat,
+                trimMax(supplierName, 200),
+                trimMax(supplierGstin, 15),
+                trimMax(invoiceNo, 64),
+                invDate,
+                amounts.totalAmount(),
+                amounts.taxAmount(),
+                amounts.cgstAmount(),
+                amounts.sgstAmount(),
+                amounts.igstAmount(),
+                amounts.cessAmount(),
+                lineItemsJson,
+                confidencePct,
+                dup.duplicateOfJournalId(),
+                dup.duplicateOfDocId(),
+                mappedParty,
+                req.extractedText(),
+                companyId,
+                docId
+            );
+
+            auditChainService.appendCompanyEvent(
+                companyId,
+                actor.principalId(),
+                actor.kind(),
+                "OCR_DOCUMENT_UPDATE",
+                "OCR_STAGED_DOC",
+                docId.toString(),
+                "SUCCESS",
+                null,
+                Map.of(
+                    "confidencePct", ExactMoneyValidator.formatExactScale(confidencePct, 2),
+                    "duplicateDetected", dup.isDuplicate()
+                )
+            );
+
+            return businessJdbcTemplate.query(
+                OCR_SELECT_COLUMNS + " WHERE company_id = ? AND id = ?",
+                (rs, rowNum) -> mapOcrRow(rs, scale),
+                companyId,
+                docId
+            ).getFirst();
+        });
+    }
+
+    public BankingDtos.OcrStagedDocumentDto rejectOcrDocument(
+        MoneyCraftPrincipal actor,
+        UUID companyId,
+        UUID docId,
+        BankingDtos.RejectOcrDocumentRequest req
+    ) {
+        authorityGuard.assertActiveLease();
+        CompanyMasterSequenceHelper.requireMasterWriteRole(rbacGuard, actor, companyId);
+        if (req == null || req.reason() == null || req.reason().trim().length() < 5) {
+            throw new MoneyCraftException(
+                HttpStatus.UNPROCESSABLE_ENTITY,
+                "MC-OCR-REJECT-REASON-REQUIRED",
+                "Rejection Reason Required",
+                "Provide a rejection/archive reason of at least 5 characters."
+            );
+        }
+        String targetStatus = (req.targetStatus() == null || req.targetStatus().isBlank())
+            ? "REJECTED"
+            : req.targetStatus().trim().toUpperCase(Locale.ROOT);
+        if (!Set.of("REJECTED", "REJECTED_DUPLICATE", "ARCHIVED").contains(targetStatus)) {
+            throw new MoneyCraftException(
+                HttpStatus.UNPROCESSABLE_ENTITY,
+                "MC-OCR-INVALID-REJECT-STATUS",
+                "Invalid Reject Target Status",
+                "targetStatus must be REJECTED, REJECTED_DUPLICATE, or ARCHIVED."
+            );
+        }
+        String reason = trimMax(req.reason(), 512);
+
+        return businessTxTemplate.execute(tx -> {
+            ensurePrincipalProjected(actor);
+            int scale = loadCompanyScale(companyId);
+
+            List<StagedDocRow> rows = loadStagedDocForUpdate(companyId, docId);
+            if (rows.isEmpty()) {
+                throw new MoneyCraftException(
+                    HttpStatus.NOT_FOUND,
+                    "MC-OCR-DOC-NOT-FOUND",
+                    "Staged OCR Document Not Found",
+                    "OCR document " + docId + " does not exist."
+                );
+            }
+            StagedDocRow existing = rows.getFirst();
+            if ("APPROVED_CONVERTED".equals(existing.reviewStatus())) {
+                throw new MoneyCraftException(
+                    HttpStatus.CONFLICT,
+                    "MC-OCR-ALREADY-CONVERTED",
+                    "OCR Document Already Converted",
+                    "Converted OCR document " + docId + " cannot be rejected or archived."
+                );
+            }
+
+            businessJdbcTemplate.update(
+                """
+                UPDATE mc_imported_doc_staging
+                   SET review_status = ?,
+                       rejection_reason = ?,
+                       reviewed_by = ?,
+                       reviewed_at = clock_timestamp(),
+                       version_no = version_no + 1,
+                       updated_at = clock_timestamp()
+                 WHERE company_id = ? AND id = ?
+                """,
+                targetStatus,
+                reason,
+                actor.principalId(),
+                companyId,
+                docId
+            );
+
+            auditChainService.appendCompanyEvent(
+                companyId,
+                actor.principalId(),
+                actor.kind(),
+                "OCR_DOCUMENT_REJECT",
+                "OCR_STAGED_DOC",
+                docId.toString(),
+                "SUCCESS",
+                null,
+                Map.of("targetStatus", targetStatus, "reason", reason)
+            );
+
+            return businessJdbcTemplate.query(
+                OCR_SELECT_COLUMNS + " WHERE company_id = ? AND id = ?",
                 (rs, rowNum) -> mapOcrRow(rs, scale),
                 companyId,
                 docId
@@ -1005,34 +2617,23 @@ public class BankingAndBrsService {
         authorityGuard.assertActiveLease();
         CompanyMasterSequenceHelper.requireMasterWriteRole(rbacGuard, actor, companyId);
 
+        String conversionMode = (req != null && req.conversionMode() != null && !req.conversionMode().isBlank())
+            ? req.conversionMode().trim().toUpperCase(Locale.ROOT)
+            : "POSTED";
+        if (!"DRAFT".equals(conversionMode) && !"POSTED".equals(conversionMode)) {
+            throw new MoneyCraftException(
+                HttpStatus.UNPROCESSABLE_ENTITY,
+                "MC-OCR-INVALID-CONVERSION-MODE",
+                "Invalid Conversion Mode",
+                "conversionMode must be DRAFT or POSTED."
+            );
+        }
+
         return businessTxTemplate.execute(tx -> {
             ensurePrincipalProjected(actor);
             int scale = loadCompanyScale(companyId);
 
-            List<StagedDocRow> docs = businessJdbcTemplate.query(
-                """
-                SELECT id, review_status, target_voucher_category, extracted_supplier_name,
-                       extracted_supplier_gstin, extracted_invoice_no, extracted_invoice_date,
-                       extracted_total_amount, mapped_party_ledger_id, promoted_journal_id
-                  FROM mc_imported_doc_staging
-                 WHERE company_id = ? AND id = ?
-                   FOR UPDATE
-                """,
-                (rs, rowNum) -> new StagedDocRow(
-                    rs.getObject("id", UUID.class),
-                    rs.getString("review_status"),
-                    rs.getString("target_voucher_category"),
-                    rs.getString("extracted_supplier_name"),
-                    rs.getString("extracted_supplier_gstin"),
-                    rs.getString("extracted_invoice_no"),
-                    rs.getObject("extracted_invoice_date", LocalDate.class),
-                    rs.getBigDecimal("extracted_total_amount"),
-                    rs.getObject("mapped_party_ledger_id", UUID.class),
-                    rs.getObject("promoted_journal_id", UUID.class)
-                ),
-                companyId,
-                docId
-            );
+            List<StagedDocRow> docs = loadStagedDocForUpdate(companyId, docId);
             if (docs.isEmpty()) {
                 throw new MoneyCraftException(
                     HttpStatus.NOT_FOUND,
@@ -1044,7 +2645,43 @@ public class BankingAndBrsService {
             StagedDocRow doc = docs.getFirst();
             if ("APPROVED_CONVERTED".equals(doc.reviewStatus()) && doc.promotedJournalId() != null) {
                 return new BankingDtos.ApproveConvertOcrResponse(
-                    docId, doc.promotedJournalId(), "", "APPROVED_CONVERTED"
+                    docId,
+                    doc.promotedJournalId(),
+                    "",
+                    "APPROVED_CONVERTED",
+                    doc.conversionMode(),
+                    "DRAFT".equals(doc.conversionMode()) ? "DRAFT" : "POSTED",
+                    docId
+                );
+            }
+            if (Set.of("REJECTED", "REJECTED_DUPLICATE", "ARCHIVED", "FAILED").contains(doc.reviewStatus())) {
+                throw new MoneyCraftException(
+                    HttpStatus.CONFLICT,
+                    "MC-OCR-INVALID-STATE",
+                    "OCR Document Cannot Be Converted",
+                    "OCR document in status " + doc.reviewStatus() + " cannot be converted."
+                );
+            }
+
+            // Re-verify duplicate supplier invoice guard
+            UUID requestedParty = req != null ? req.partyLedgerId() : null;
+            DuplicateInvoiceMatch liveDup = detectDuplicateSupplierInvoice(
+                companyId,
+                docId,
+                doc.invoiceNo(),
+                doc.supplierGstin(),
+                requestedParty != null ? requestedParty : doc.mappedPartyLedgerId()
+            );
+            boolean hasDup = doc.duplicateOfJournalId() != null
+                || doc.duplicateOfDocId() != null
+                || liveDup.isDuplicate();
+            if (hasDup && (req == null || !Boolean.TRUE.equals(req.allowDuplicateOverride()))) {
+                throw new MoneyCraftException(
+                    HttpStatus.CONFLICT,
+                    "MC-OCR-DUPLICATE-INVOICE",
+                    "Duplicate Supplier Invoice Detected",
+                    "Invoice '" + firstNonBlank(doc.invoiceNo(), "") + "' appears to be a duplicate. "
+                        + "Set allowDuplicateOverride=true after human verification to proceed."
                 );
             }
 
@@ -1075,7 +2712,7 @@ public class BankingAndBrsService {
 
             UUID partyLedgerId = resolveOrCreatePartyLedger(
                 companyId,
-                req != null ? req.partyLedgerId() : null,
+                requestedParty,
                 doc.mappedPartyLedgerId(),
                 doc.supplierName(),
                 doc.supplierGstin(),
@@ -1103,12 +2740,96 @@ public class BankingAndBrsService {
             String counterSide = salesSide ? "CR" : "DR";
             String billRef = firstNonBlank(doc.invoiceNo(), "OCR-" + docId.toString().substring(0, 8));
 
-            List<VoucherDtos.BillAllocationDto> partyBills = partyBillWise
-                ? List.of(new VoucherDtos.BillAllocationDto(
+            List<VoucherDtos.BillAllocationDto> partyBills;
+            if (req != null && req.billAllocations() != null && !req.billAllocations().isEmpty()) {
+                partyBills = normalizeCounterpartyBills(req.billAllocations(), partySide);
+            } else if (partyBillWise) {
+                partyBills = List.of(new VoucherDtos.BillAllocationDto(
                     null, "NEW_REF", billRef, null, vchDate, partySide, amtStr, null, null, null, null, null
-                ))
-                : List.of();
+                ));
+            } else {
+                partyBills = List.of();
+            }
 
+            // Build multi-line voucher supporting per-head GST duty ledgers while preserving SUM(DR) == SUM(CR)
+            List<VoucherDtos.VoucherLineRequest> vchLines = new ArrayList<>();
+            int lineNo = 1;
+            vchLines.add(new VoucherDtos.VoucherLineRequest(
+                lineNo++, "PARTY", partyLedgerId, partySide, amtStr,
+                null, null, null, null, null, null, null, null,
+                partyBills, List.of(), List.of()
+            ));
+
+            BigDecimal allocatedDuty = BigDecimal.ZERO;
+            List<VoucherDtos.VoucherLineRequest> dutyLines = new ArrayList<>();
+            BigDecimal cgst = doc.cgstAmount() != null ? doc.cgstAmount() : BigDecimal.ZERO;
+            BigDecimal sgst = doc.sgstAmount() != null ? doc.sgstAmount() : BigDecimal.ZERO;
+            BigDecimal igst = doc.igstAmount() != null ? doc.igstAmount() : BigDecimal.ZERO;
+            BigDecimal cess = doc.cessAmount() != null ? doc.cessAmount() : BigDecimal.ZERO;
+
+            if (cgst.add(sgst).add(igst).add(cess).compareTo(verifiedAmt) < 0) {
+                if (cgst.signum() > 0) {
+                    UUID lid = resolveOptionalDutyLedger(companyId, req != null ? req.cgstLedgerId() : null, "CGST");
+                    if (lid != null) {
+                        allocatedDuty = allocatedDuty.add(cgst);
+                        dutyLines.add(new VoucherDtos.VoucherLineRequest(
+                            0, "TAX", lid, counterSide, ExactMoneyValidator.formatExactScale(cgst, scale),
+                            null, null, null, null, null, null, null, null,
+                            List.of(), List.of(), List.of()
+                        ));
+                    }
+                }
+                if (sgst.signum() > 0) {
+                    UUID lid = resolveOptionalDutyLedger(companyId, req != null ? req.sgstLedgerId() : null, "SGST");
+                    if (lid != null) {
+                        allocatedDuty = allocatedDuty.add(sgst);
+                        dutyLines.add(new VoucherDtos.VoucherLineRequest(
+                            0, "TAX", lid, counterSide, ExactMoneyValidator.formatExactScale(sgst, scale),
+                            null, null, null, null, null, null, null, null,
+                            List.of(), List.of(), List.of()
+                        ));
+                    }
+                }
+                if (igst.signum() > 0) {
+                    UUID lid = resolveOptionalDutyLedger(companyId, req != null ? req.igstLedgerId() : null, "IGST");
+                    if (lid != null) {
+                        allocatedDuty = allocatedDuty.add(igst);
+                        dutyLines.add(new VoucherDtos.VoucherLineRequest(
+                            0, "TAX", lid, counterSide, ExactMoneyValidator.formatExactScale(igst, scale),
+                            null, null, null, null, null, null, null, null,
+                            List.of(), List.of(), List.of()
+                        ));
+                    }
+                }
+                if (cess.signum() > 0) {
+                    UUID lid = resolveOptionalDutyLedger(companyId, req != null ? req.cessLedgerId() : null, "CESS");
+                    if (lid != null) {
+                        allocatedDuty = allocatedDuty.add(cess);
+                        dutyLines.add(new VoucherDtos.VoucherLineRequest(
+                            0, "TAX", lid, counterSide, ExactMoneyValidator.formatExactScale(cess, scale),
+                            null, null, null, null, null, null, null, null,
+                            List.of(), List.of(), List.of()
+                        ));
+                    }
+                }
+            }
+
+            BigDecimal baseCounterAmt = verifiedAmt.subtract(allocatedDuty);
+            vchLines.add(new VoucherDtos.VoucherLineRequest(
+                lineNo++, "ACCOUNTING", counterLedgerId, counterSide,
+                ExactMoneyValidator.formatExactScale(baseCounterAmt, scale),
+                null, null, null, null, null, null, null, null,
+                List.of(), List.of(), List.of()
+            ));
+            for (VoucherDtos.VoucherLineRequest dl : dutyLines) {
+                vchLines.add(new VoucherDtos.VoucherLineRequest(
+                    lineNo++, dl.lineRole(), dl.ledgerId(), dl.side(), dl.amount(),
+                    null, null, null, null, null, null, null, null,
+                    List.of(), List.of(), List.of()
+                ));
+            }
+
+            String voucherAction = "DRAFT".equals(conversionMode) ? "SAVE_DRAFT" : "POST";
             VoucherDtos.UpsertVoucherRequest vchReq = new VoucherDtos.UpsertVoucherRequest(
                 null,
                 vchTypeName,
@@ -1119,7 +2840,7 @@ public class BankingAndBrsService {
                 null,
                 "AS_VOUCHER",
                 "NORMAL",
-                "POST",
+                voucherAction,
                 doc.invoiceNo(),
                 doc.invoiceDate(),
                 partyLedgerId,
@@ -1139,18 +2860,7 @@ public class BankingAndBrsService {
                 ),
                 null,
                 null,
-                List.of(
-                    new VoucherDtos.VoucherLineRequest(
-                        1, "PARTY", partyLedgerId, partySide, amtStr,
-                        null, null, null, null, null, null, null, null,
-                        partyBills, List.of(), List.of()
-                    ),
-                    new VoucherDtos.VoucherLineRequest(
-                        2, "ACCOUNTING", counterLedgerId, counterSide, amtStr,
-                        null, null, null, null, null, null, null, null,
-                        List.of(), List.of(), List.of()
-                    )
-                ),
+                vchLines,
                 List.of()
             );
 
@@ -1158,10 +2868,23 @@ public class BankingAndBrsService {
                 actor, companyId, vchReq, "OCR_STAGED", "CREATE"
             );
 
+            // Bidirectional OCR provenance: mc_journal.ocr_document_id <-> mc_imported_doc_staging.promoted_journal_id
+            businessJdbcTemplate.update(
+                """
+                UPDATE mc_journal
+                   SET ocr_document_id = ?
+                 WHERE company_id = ? AND id = ?
+                """,
+                docId,
+                companyId,
+                created.id()
+            );
+
             businessJdbcTemplate.update(
                 """
                 UPDATE mc_imported_doc_staging
                    SET review_status = 'APPROVED_CONVERTED',
+                       conversion_mode = ?,
                        mapped_party_ledger_id = ?,
                        promoted_journal_id = ?,
                        reviewed_by = ?,
@@ -1170,6 +2893,7 @@ public class BankingAndBrsService {
                        updated_at = clock_timestamp()
                  WHERE company_id = ? AND id = ?
                 """,
+                conversionMode,
                 partyLedgerId,
                 created.id(),
                 actor.principalId(),
@@ -1186,14 +2910,21 @@ public class BankingAndBrsService {
                 docId.toString(),
                 "SUCCESS",
                 null,
-                Map.of("promotedJournalId", created.id().toString())
+                Map.of(
+                    "promotedJournalId", created.id().toString(),
+                    "conversionMode", conversionMode,
+                    "voucherStatus", created.status()
+                )
             );
 
             return new BankingDtos.ApproveConvertOcrResponse(
                 docId,
                 created.id(),
                 created.voucherNumber(),
-                "APPROVED_CONVERTED"
+                "APPROVED_CONVERTED",
+                conversionMode,
+                created.status(),
+                docId
             );
         });
     }
@@ -1201,7 +2932,12 @@ public class BankingAndBrsService {
     private BankingDtos.BrsSummaryDto computeBrsSummaryInTx(
         UUID companyId,
         UUID bankLedgerId,
-        LocalDate asOfDate
+        LocalDate fromDate,
+        LocalDate asOfDate,
+        boolean includeReconciled,
+        boolean includeUnreconciled,
+        boolean showRemarks,
+        boolean showFavouringName
     ) {
         int scale = loadCompanyScale(companyId);
         List<BankLedgerRow> ledgers = businessJdbcTemplate.query(
@@ -1256,16 +2992,21 @@ public class BankingAndBrsService {
         BigDecimal booksBalance = openSigned.add(glDelta != null ? glDelta : BigDecimal.ZERO);
 
         List<BankingDtos.BrsAllocationRowDto> unrec = new ArrayList<>();
+        List<BankingDtos.BrsAllocationRowDto> reconciled = new ArrayList<>();
+        List<BankingDtos.BrsAllocationRowDto> combined = new ArrayList<>();
         BigDecimal unrefDr = BigDecimal.ZERO;
         BigDecimal unrefCr = BigDecimal.ZERO;
 
+        // Always load all active allocations up to asOfDate so unrefDr/unrefCr balance math is exact
         List<RawBrsAlloc> allocRows = businessJdbcTemplate.query(
             """
             SELECT ba.id, ba.journal_id, COALESCE(j.voucher_number, '1') AS vch_no,
                    vt.name AS vch_type, j.effective_date, ba.transaction_type,
                    ba.instrument_no, ba.instrument_date,
                    COALESCE(NULLIF(ba.favouring_name, ''), NULLIF(j.narration, ''), vt.name) AS party_narr,
-                   trim(ba.side) AS side, ba.amount, ba.bankers_date, ba.reconciliation_status
+                   ba.favouring_name, ba.bank_name, j.narration AS vch_narration,
+                   ba.transfer_mode_ref, trim(ba.side) AS side, ba.amount,
+                   ba.bankers_date, ba.reconciliation_status
               FROM mc_bank_allocation ba
               JOIN mc_journal j
                 ON j.company_id = ba.company_id
@@ -1279,7 +3020,6 @@ public class BankingAndBrsService {
                AND j.posting_nature = 'NORMAL'
                AND j.is_post_dated = false
                AND j.effective_date <= ?
-               AND (ba.bankers_date IS NULL OR ba.bankers_date > ?)
              ORDER BY j.effective_date ASC, ba.created_at ASC
             """,
             (rs, rowNum) -> new RawBrsAlloc(
@@ -1292,6 +3032,10 @@ public class BankingAndBrsService {
                 rs.getString("instrument_no"),
                 rs.getObject("instrument_date", LocalDate.class),
                 rs.getString("party_narr"),
+                rs.getString("favouring_name"),
+                rs.getString("bank_name"),
+                rs.getString("vch_narration"),
+                rs.getString("transfer_mode_ref"),
                 rs.getString("side"),
                 rs.getBigDecimal("amount"),
                 rs.getObject("bankers_date", LocalDate.class),
@@ -1299,18 +3043,23 @@ public class BankingAndBrsService {
             ),
             companyId,
             bankLedgerId,
-            asOfDate,
             asOfDate
         );
 
         for (RawBrsAlloc r : allocRows) {
+            boolean isUnreconciledAsOf = r.bankersDate() == null || r.bankersDate().isAfter(asOfDate);
             boolean dr = "DR".equals(r.side());
-            if (dr) {
-                unrefDr = unrefDr.add(r.amount());
-            } else {
-                unrefCr = unrefCr.add(r.amount());
+            if (isUnreconciledAsOf) {
+                if (dr) {
+                    unrefDr = unrefDr.add(r.amount());
+                } else {
+                    unrefCr = unrefCr.add(r.amount());
+                }
             }
-            unrec.add(new BankingDtos.BrsAllocationRowDto(
+            if (fromDate != null && r.vchDate() != null && r.vchDate().isBefore(fromDate)) {
+                continue;
+            }
+            BankingDtos.BrsAllocationRowDto rowDto = new BankingDtos.BrsAllocationRowDto(
                 r.id(),
                 r.id(),
                 r.journalId(),
@@ -1326,8 +3075,22 @@ public class BankingAndBrsService {
                 ExactMoneyValidator.formatExactScale(dr ? r.amount() : BigDecimal.ZERO, scale),
                 ExactMoneyValidator.formatExactScale(dr ? BigDecimal.ZERO : r.amount(), scale),
                 r.bankersDate(),
-                r.reconStatus()
-            ));
+                r.reconStatus(),
+                showFavouringName ? r.favouringName() : null,
+                showFavouringName ? r.bankName() : null,
+                showRemarks ? r.vchNarration() : null,
+                r.transferModeRef(),
+                !isUnreconciledAsOf
+            );
+            if (isUnreconciledAsOf) {
+                if (includeUnreconciled) {
+                    unrec.add(rowDto);
+                    combined.add(rowDto);
+                }
+            } else if (includeReconciled) {
+                reconciled.add(rowDto);
+                combined.add(rowDto);
+            }
         }
 
         BigDecimal computedBankBal = booksBalance.subtract(unrefDr).add(unrefCr);
@@ -1345,11 +3108,13 @@ public class BankingAndBrsService {
             bankLedgerId
         );
         BigDecimal stmtClosing = latestClosings.isEmpty() ? computedBankBal : latestClosings.getFirst();
+        BigDecimal diffAmt = computedBankBal.subtract(stmtClosing).abs();
 
         List<BankingDtos.BrsStatementLineDto> unmatchedLines = businessJdbcTemplate.query(
             """
             SELECT id, line_no, txn_date, value_date, description, instrument_no, utr_reference,
-                   withdrawal_amount, deposit_amount, running_balance, match_status
+                   withdrawal_amount, deposit_amount, running_balance, match_status,
+                   created_journal_id, ignored_reason
               FROM mc_bank_statement_line
              WHERE company_id = ?
                AND bank_ledger_id = ?
@@ -1375,7 +3140,9 @@ public class BankingAndBrsService {
                     ws,
                     ds,
                     rb != null ? ExactMoneyValidator.formatExactScale(rb, scale) : null,
-                    rs.getString("match_status")
+                    rs.getString("match_status"),
+                    rs.getObject("created_journal_id", UUID.class),
+                    rs.getString("ignored_reason")
                 );
             },
             companyId,
@@ -1386,7 +3153,8 @@ public class BankingAndBrsService {
             """
             SELECT m.id, m.bank_allocation_id, m.statement_line_id,
                    COALESCE(j.voucher_number, '1') AS vch_no, ba.instrument_no,
-                   m.matched_amount, m.bankers_date, m.match_method
+                   m.matched_amount, m.bankers_date, m.match_method,
+                   m.match_state, m.confidence_score, m.rejected_reason
               FROM mc_brs_match m
               JOIN mc_bank_allocation ba
                 ON ba.company_id = m.company_id
@@ -1396,6 +3164,7 @@ public class BankingAndBrsService {
                AND j.id = ba.journal_id
              WHERE m.company_id = ?
                AND ba.bank_ledger_id = ?
+               AND m.match_state IN ('CONFIRMED', 'SUGGESTED')
              ORDER BY m.reconciled_at DESC
             """,
             (rs, rowNum) -> new BankingDtos.BrsMatchRowDto(
@@ -1407,7 +3176,10 @@ public class BankingAndBrsService {
                 ExactMoneyValidator.formatExactScale(rs.getBigDecimal("matched_amount"), scale),
                 rs.getObject("bankers_date", LocalDate.class),
                 rs.getString("match_method"),
-                rs.getString("match_method")
+                rs.getString("match_method"),
+                rs.getString("match_state"),
+                ExactMoneyValidator.formatExactScale(rs.getBigDecimal("confidence_score"), 2),
+                rs.getString("rejected_reason")
             ),
             companyId,
             bankLedgerId
@@ -1424,7 +3196,15 @@ public class BankingAndBrsService {
             ExactMoneyValidator.formatExactScale(stmtClosing, scale),
             unrec,
             unmatchedLines,
-            matches
+            matches,
+            fromDate,
+            asOfDate,
+            ExactMoneyValidator.formatExactScale(diffAmt, scale),
+            includeReconciled,
+            showRemarks,
+            showFavouringName,
+            reconciled,
+            combined
         );
     }
 
@@ -1464,7 +3244,7 @@ public class BankingAndBrsService {
         return businessJdbcTemplate.query(
             """
             SELECT ba.id, j.effective_date, ba.instrument_no, ba.instrument_date,
-                   ba.transfer_mode_ref, trim(ba.side) AS side, ba.amount
+                   ba.transfer_mode_ref, ba.favouring_name, trim(ba.side) AS side, ba.amount
               FROM mc_bank_allocation ba
               JOIN mc_journal j
                 ON j.company_id = ba.company_id
@@ -1485,12 +3265,77 @@ public class BankingAndBrsService {
                 rs.getString("instrument_no"),
                 rs.getObject("instrument_date", LocalDate.class),
                 rs.getString("transfer_mode_ref"),
+                rs.getString("favouring_name"),
                 rs.getString("side"),
                 rs.getBigDecimal("amount")
             ),
             companyId,
             bankLedgerId
         );
+    }
+
+    private Set<String> loadRejectedMatchPairKeys(UUID companyId, UUID bankLedgerId) {
+        List<String> keys = businessJdbcTemplate.query(
+            """
+            SELECT m.statement_line_id, m.bank_allocation_id
+              FROM mc_brs_match m
+              JOIN mc_bank_allocation ba
+                ON ba.company_id = m.company_id
+               AND ba.id = m.bank_allocation_id
+             WHERE m.company_id = ?
+               AND ba.bank_ledger_id = ?
+               AND m.match_state = 'REJECTED'
+            """,
+            (rs, r) -> pairKey(
+                rs.getObject("statement_line_id", UUID.class),
+                rs.getObject("bank_allocation_id", UUID.class)
+            ),
+            companyId,
+            bankLedgerId
+        );
+        return new HashSet<>(keys);
+    }
+
+    private LockedBrsMatchRow lockBrsMatch(UUID companyId, UUID matchId) {
+        List<LockedBrsMatchRow> rows = businessJdbcTemplate.query(
+            """
+            SELECT m.id, m.statement_line_id, m.bank_allocation_id, m.match_state, m.bankers_date,
+                   ba.bank_ledger_id, ba.bankers_date AS alloc_bankers_date, ba.reconciliation_status,
+                   sl.statement_import_id, sl.match_status AS stmt_match_status
+              FROM mc_brs_match m
+              JOIN mc_bank_allocation ba
+                ON ba.company_id = m.company_id
+               AND ba.id = m.bank_allocation_id
+              JOIN mc_bank_statement_line sl
+                ON sl.company_id = m.company_id
+               AND sl.id = m.statement_line_id
+             WHERE m.company_id = ? AND m.id = ?
+               FOR UPDATE OF m, ba, sl
+            """,
+            (rs, r) -> new LockedBrsMatchRow(
+                rs.getObject("id", UUID.class),
+                rs.getObject("statement_line_id", UUID.class),
+                rs.getObject("bank_allocation_id", UUID.class),
+                rs.getString("match_state"),
+                rs.getObject("bankers_date", LocalDate.class),
+                rs.getObject("bank_ledger_id", UUID.class),
+                rs.getObject("alloc_bankers_date", LocalDate.class),
+                rs.getString("reconciliation_status"),
+                rs.getObject("statement_import_id", UUID.class),
+                rs.getString("stmt_match_status")
+            ),
+            companyId,
+            matchId
+        );
+        if (rows.isEmpty()) {
+            throw new MoneyCraftException(
+                HttpStatus.NOT_FOUND,
+                "MC-BNK-MATCH-NOT-FOUND",
+                "BRS Match Not Found",
+                "BRS match " + matchId + " does not exist."
+            );
+        }
+        return rows.getFirst();
     }
 
     private List<CandidateStmtLine> loadUnmatchedStatementLines(
@@ -1534,6 +3379,7 @@ public class BankingAndBrsService {
         CandidateAlloc alloc,
         CandidateStmtLine sLine,
         String method,
+        String matchState,
         BigDecimal confidence
     ) {
         LocalDate bankersDate = sLine.valueDate() != null ? sLine.valueDate() : sLine.txnDate();
@@ -1541,41 +3387,64 @@ public class BankingAndBrsService {
             """
             INSERT INTO mc_brs_match (
                 id, company_id, statement_line_id, bank_allocation_id,
-                match_method, confidence_score, matched_amount, bankers_date, reconciled_by
-            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+                match_method, match_state, confidence_score, matched_amount,
+                bankers_date, reconciled_by, updated_at
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, clock_timestamp())
+            ON CONFLICT (company_id, statement_line_id, bank_allocation_id) DO UPDATE
+               SET match_method = EXCLUDED.match_method,
+                   match_state = EXCLUDED.match_state,
+                   confidence_score = EXCLUDED.confidence_score,
+                   matched_amount = EXCLUDED.matched_amount,
+                   bankers_date = EXCLUDED.bankers_date,
+                   reconciled_by = EXCLUDED.reconciled_by,
+                   rejected_reason = NULL,
+                   updated_at = clock_timestamp()
             """,
             UUID.randomUUID(),
             companyId,
             sLine.id(),
             alloc.id(),
             method,
+            matchState,
             confidence,
             alloc.amount(),
             bankersDate,
             actorId
         );
-        businessJdbcTemplate.update(
-            """
-            UPDATE mc_bank_allocation
-               SET bankers_date = ?,
-                   reconciliation_status = 'AUTO_MATCHED',
-                   version_no = version_no + 1,
-                   updated_at = clock_timestamp()
-             WHERE company_id = ? AND id = ?
-            """,
-            bankersDate,
-            companyId,
-            alloc.id()
-        );
-        businessJdbcTemplate.update(
-            """
-            UPDATE mc_bank_statement_line
-               SET match_status = 'RECONCILED'
-             WHERE company_id = ? AND id = ?
-            """,
-            companyId,
-            sLine.id()
-        );
+        if ("CONFIRMED".equals(matchState)) {
+            businessJdbcTemplate.update(
+                """
+                UPDATE mc_bank_allocation
+                   SET bankers_date = ?,
+                       reconciliation_status = 'AUTO_MATCHED',
+                       version_no = version_no + 1,
+                       updated_at = clock_timestamp()
+                 WHERE company_id = ? AND id = ?
+                """,
+                bankersDate,
+                companyId,
+                alloc.id()
+            );
+            businessJdbcTemplate.update(
+                """
+                UPDATE mc_bank_statement_line
+                   SET match_status = 'RECONCILED'
+                 WHERE company_id = ? AND id = ?
+                """,
+                companyId,
+                sLine.id()
+            );
+        } else {
+            businessJdbcTemplate.update(
+                """
+                UPDATE mc_bank_statement_line
+                   SET match_status = 'SUGGESTED'
+                 WHERE company_id = ? AND id = ?
+                """,
+                companyId,
+                sLine.id()
+            );
+        }
     }
 
     private void refreshImportMatchedCount(UUID companyId, UUID importId) {
@@ -1584,7 +3453,9 @@ public class BankingAndBrsService {
             UPDATE mc_bank_statement_import
                SET matched_lines = (
                    SELECT COUNT(*) FROM mc_bank_statement_line
-                    WHERE company_id = ? AND statement_import_id = ? AND match_status = 'RECONCILED'
+                    WHERE company_id = ?
+                      AND statement_import_id = ?
+                      AND match_status IN ('RECONCILED', 'VOUCHER_CREATED')
                )
              WHERE company_id = ? AND id = ?
             """,
@@ -1612,6 +3483,24 @@ public class BankingAndBrsService {
             || (!sDesc.isEmpty() && sDesc.contains(aRef));
     }
 
+    private static boolean partyTokenMatches(String favouringName, String stmtDesc) {
+        if (favouringName == null || favouringName.isBlank() || stmtDesc == null || stmtDesc.isBlank()) {
+            return false;
+        }
+        String lowerDesc = stmtDesc.toLowerCase(Locale.ROOT);
+        for (String tok : favouringName.trim().split("\\s+")) {
+            String clean = tok.replaceAll("[^A-Za-z0-9]", "").toLowerCase(Locale.ROOT);
+            if (clean.length() >= 4 && lowerDesc.contains(clean)) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    private static String pairKey(UUID stmtLineId, UUID allocId) {
+        return stmtLineId + "|" + allocId;
+    }
+
     private static String normalizeRefToken(String s) {
         if (s == null) {
             return "";
@@ -1620,27 +3509,121 @@ public class BankingAndBrsService {
         return stripped.replaceFirst("^0+(?!$)", "");
     }
 
+    private byte[] resolveCanonicalStatementBytes(
+        String format,
+        String rawText,
+        String base64Payload,
+        String fileName,
+        BankingDtos.ImportBankStatementRequest req
+    ) {
+        if (!base64Payload.isEmpty()) {
+            return decodeBase64Strict(base64Payload, "base64Content");
+        }
+        if ("EXCEL".equals(format) && rawText != null && !rawText.isBlank()) {
+            byte[] maybeDecoded = tryDecodeBase64(rawText.trim());
+            if (maybeDecoded != null && BankStatementExcelParser.isExcelWorkbookBytes(maybeDecoded)) {
+                return maybeDecoded;
+            }
+        }
+        if (rawText != null && !rawText.isEmpty()) {
+            return rawText.getBytes(StandardCharsets.UTF_8);
+        }
+        if (req.lines() != null && !req.lines().isEmpty()) {
+            return (fileName + "|" + format + "|" + serializeJson(req.lines())).getBytes(StandardCharsets.UTF_8);
+        }
+        return (fileName + "|" + format).getBytes(StandardCharsets.UTF_8);
+    }
+
     private ParsedStatement parseStatement(
         String format,
         String rawText,
+        String base64Payload,
         BankingDtos.ImportBankStatementRequest req
     ) {
         if (req.lines() != null && !req.lines().isEmpty()) {
             return parseStructuredLines(req);
         }
-        if (rawText == null || rawText.isBlank()) {
+        if ("EXCEL".equals(format)) {
+            byte[] excelBytes = !base64Payload.isEmpty()
+                ? decodeBase64Strict(base64Payload, "base64Content")
+                : (rawText != null && !rawText.isBlank() ? tryDecodeBase64(rawText.trim()) : null);
+            if (excelBytes != null && BankStatementExcelParser.isExcelWorkbookBytes(excelBytes)) {
+                List<BankStatementExcelParser.ParsedExcelRow> excelRows =
+                    BankStatementExcelParser.parseWorkbook(excelBytes);
+                List<ParsedStmtLine> converted = new ArrayList<>(excelRows.size());
+                for (BankStatementExcelParser.ParsedExcelRow er : excelRows) {
+                    converted.add(new ParsedStmtLine(
+                        er.txnDate(), er.valueDate(), er.instrumentNo(), er.utrReference(),
+                        er.description(), er.withdrawalAmount(), er.depositAmount(), er.runningBalance()
+                    ));
+                }
+                return finalizeParsedStatement(converted, req, null, null);
+            }
+            if (!base64Payload.isEmpty()) {
+                // Caller explicitly sent binary Excel payload that is NOT a valid .xlsx/.xls archive
+                BankStatementExcelParser.parseWorkbook(excelBytes);
+            }
+            if (rawText == null || rawText.isBlank()) {
+                throw new MoneyCraftException(
+                    HttpStatus.UNPROCESSABLE_ENTITY,
+                    "MC-BNK-STATEMENT-CONTENT-REQUIRED",
+                    "Bank Statement Content Required",
+                    "Provide 'base64Content' (.xlsx/.xls), 'rawContent'/'content', or structured 'lines'."
+                );
+            }
+            throw new MoneyCraftException(
+                HttpStatus.BAD_REQUEST,
+                "MC-BNK-STATEMENT-INVALID",
+                "Malformed Excel Bank Statement",
+                "EXCEL format requires valid base64-encoded .xlsx or .xls workbook bytes."
+            );
+        }
+        String effectiveText = rawText;
+        if ((effectiveText == null || effectiveText.isBlank()) && !base64Payload.isEmpty()) {
+            effectiveText = new String(decodeBase64Strict(base64Payload, "base64Content"), StandardCharsets.UTF_8);
+        }
+        if (effectiveText == null || effectiveText.isBlank()) {
             throw new MoneyCraftException(
                 HttpStatus.UNPROCESSABLE_ENTITY,
                 "MC-BNK-STATEMENT-CONTENT-REQUIRED",
                 "Bank Statement Content Required",
-                "Provide either 'rawContent'/'content' or structured 'lines'."
+                "Provide either 'rawContent'/'content', 'base64Content', or structured 'lines'."
             );
         }
         return switch (format) {
-            case "MT940" -> parseMt940(rawText, req);
-            case "CAMT_053" -> parseCamt053(rawText, req);
-            default -> parseCsv(rawText, req);
+            case "MT940" -> parseMt940(effectiveText, req);
+            case "CAMT_053" -> parseCamt053(effectiveText, req);
+            default -> parseCsv(effectiveText, req);
         };
+    }
+
+    private static int computeRunningBalanceMismatchCount(ParsedStatement parsed) {
+        if (parsed == null || parsed.lines().isEmpty()) {
+            return 0;
+        }
+        int mismatches = 0;
+        BigDecimal running = null;
+        for (ParsedStmtLine line : parsed.lines()) {
+            BigDecimal delta = line.depositAmount().subtract(line.withdrawalAmount());
+            if (running == null) {
+                if (parsed.openingBalance() != null && parsed.openingBalance().signum() != 0) {
+                    running = parsed.openingBalance().add(delta);
+                } else if (line.runningBalance() != null) {
+                    running = line.runningBalance();
+                    continue;
+                } else {
+                    running = delta;
+                    continue;
+                }
+            } else {
+                running = running.add(delta);
+            }
+            if (line.runningBalance() != null && running.compareTo(line.runningBalance()) != 0) {
+                mismatches++;
+                running = line.runningBalance();
+            }
+        }
+        return mismatches;
     }
 
     private ParsedStatement parseStructuredLines(BankingDtos.ImportBankStatementRequest req) {
@@ -2025,6 +4008,149 @@ public class BankingAndBrsService {
         return newId;
     }
 
+    private List<StagedDocRow> loadStagedDocForUpdate(UUID companyId, UUID docId) {
+        return businessJdbcTemplate.query(
+            """
+            SELECT id, review_status, target_voucher_category, extracted_supplier_name,
+                   extracted_supplier_gstin, extracted_invoice_no, extracted_invoice_date,
+                   extracted_total_amount, extracted_tax_amount,
+                   extracted_cgst_amount, extracted_sgst_amount, extracted_igst_amount, extracted_cess_amount,
+                   extracted_line_items_json::text AS line_items_json,
+                   mapped_party_ledger_id, promoted_journal_id,
+                   duplicate_of_journal_id, duplicate_of_doc_id,
+                   conversion_mode, version_no
+              FROM mc_imported_doc_staging
+             WHERE company_id = ? AND id = ?
+               FOR UPDATE
+            """,
+            (rs, rowNum) -> new StagedDocRow(
+                rs.getObject("id", UUID.class),
+                rs.getString("review_status"),
+                rs.getString("target_voucher_category"),
+                rs.getString("extracted_supplier_name"),
+                rs.getString("extracted_supplier_gstin"),
+                rs.getString("extracted_invoice_no"),
+                rs.getObject("extracted_invoice_date", LocalDate.class),
+                rs.getBigDecimal("extracted_total_amount"),
+                rs.getBigDecimal("extracted_tax_amount"),
+                rs.getBigDecimal("extracted_cgst_amount"),
+                rs.getBigDecimal("extracted_sgst_amount"),
+                rs.getBigDecimal("extracted_igst_amount"),
+                rs.getBigDecimal("extracted_cess_amount"),
+                rs.getString("line_items_json"),
+                rs.getObject("mapped_party_ledger_id", UUID.class),
+                rs.getObject("promoted_journal_id", UUID.class),
+                rs.getObject("duplicate_of_journal_id", UUID.class),
+                rs.getObject("duplicate_of_doc_id", UUID.class),
+                rs.getString("conversion_mode"),
+                rs.getLong("version_no")
+            ),
+            companyId,
+            docId
+        );
+    }
+
+    private DuplicateInvoiceMatch detectDuplicateSupplierInvoice(
+        UUID companyId,
+        UUID excludeDocId,
+        String invoiceNo,
+        String supplierGstin,
+        UUID partyLedgerId
+    ) {
+        if (invoiceNo == null || invoiceNo.isBlank()) {
+            return new DuplicateInvoiceMatch(null, null);
+        }
+        String cleanInv = invoiceNo.trim().toLowerCase(Locale.ROOT);
+        String cleanGstin = (supplierGstin != null && !supplierGstin.isBlank())
+            ? supplierGstin.trim().toUpperCase(Locale.ROOT)
+            : null;
+
+        List<UUID> dupJournals = businessJdbcTemplate.query(
+            """
+            SELECT id
+              FROM mc_journal
+             WHERE company_id = ?
+               AND status <> 'CANCELLED'
+               AND lower(trim(supplier_invoice_no)) = ?
+               AND (
+                   (?::text IS NOT NULL AND upper(trim(party_gstin)) = ?::text)
+                   OR (?::uuid IS NOT NULL AND party_ledger_id = ?::uuid)
+                   OR (?::text IS NULL AND ?::uuid IS NULL)
+               )
+             ORDER BY created_at DESC
+             LIMIT 1
+            """,
+            (rs, r) -> rs.getObject("id", UUID.class),
+            companyId,
+            cleanInv,
+            cleanGstin,
+            cleanGstin,
+            partyLedgerId,
+            partyLedgerId,
+            cleanGstin,
+            partyLedgerId
+        );
+        UUID dupJournalId = dupJournals.isEmpty() ? null : dupJournals.getFirst();
+
+        List<UUID> dupDocs = businessJdbcTemplate.query(
+            """
+            SELECT id
+              FROM mc_imported_doc_staging
+             WHERE company_id = ?
+               AND id <> ?
+               AND review_status NOT IN ('REJECTED', 'REJECTED_DUPLICATE', 'ARCHIVED', 'FAILED')
+               AND lower(trim(extracted_invoice_no)) = ?
+               AND (
+                   (?::text IS NOT NULL AND upper(trim(extracted_supplier_gstin)) = ?::text)
+                   OR (?::uuid IS NOT NULL AND mapped_party_ledger_id = ?::uuid)
+                   OR (?::text IS NULL AND ?::uuid IS NULL)
+               )
+             ORDER BY created_at DESC
+             LIMIT 1
+            """,
+            (rs, r) -> rs.getObject("id", UUID.class),
+            companyId,
+            excludeDocId,
+            cleanInv,
+            cleanGstin,
+            cleanGstin,
+            partyLedgerId,
+            partyLedgerId,
+            cleanGstin,
+            partyLedgerId
+        );
+        UUID dupDocId = dupDocs.isEmpty() ? null : dupDocs.getFirst();
+        return new DuplicateInvoiceMatch(dupJournalId, dupDocId);
+    }
+
+    private UUID resolveOptionalDutyLedger(UUID companyId, UUID explicitLedgerId, String dutyToken) {
+        if (explicitLedgerId != null) {
+            return explicitLedgerId;
+        }
+        String normalizedToken = dutyToken == null ? "" : dutyToken.trim().toUpperCase(Locale.ROOT);
+        String dutyHeadCode = "SGST".equals(normalizedToken) ? "SGST_UTGST" : normalizedToken;
+        List<UUID> found = businessJdbcTemplate.query(
+            """
+            SELECT l.id
+              FROM mc_ledger l
+              JOIN mc_account_group g
+                ON g.company_id = l.company_id
+               AND g.id = l.group_id
+             WHERE l.company_id = ?
+               AND l.active = true
+               AND lower(g.name) = 'duties & taxes'
+               AND (upper(COALESCE(l.duty_head, '')) = ? OR upper(l.name) LIKE ?)
+             ORDER BY l.created_at ASC
+             LIMIT 1
+            """,
+            (rs, r) -> rs.getObject("id", UUID.class),
+            companyId,
+            dutyHeadCode,
+            "%" + normalizedToken + "%"
+        );
+        return found.isEmpty() ? null : found.getFirst();
+    }
+
     private BankingDtos.OcrStagedDocumentDto mapOcrRow(java.sql.ResultSet rs, int scale)
         throws java.sql.SQLException {
         String cat = rs.getString("target_voucher_category");
@@ -2035,11 +4161,22 @@ public class BankingAndBrsService {
         };
         BigDecimal total = rs.getBigDecimal("extracted_total_amount");
         BigDecimal tax = rs.getBigDecimal("extracted_tax_amount");
+        BigDecimal cgst = rs.getBigDecimal("extracted_cgst_amount");
+        BigDecimal sgst = rs.getBigDecimal("extracted_sgst_amount");
+        BigDecimal igst = rs.getBigDecimal("extracted_igst_amount");
+        BigDecimal cess = rs.getBigDecimal("extracted_cess_amount");
+        BigDecimal conf = rs.getBigDecimal("confidence_pct");
         BigDecimal totSafe = total != null ? total : BigDecimal.ZERO;
         BigDecimal taxSafe = tax != null ? tax : BigDecimal.ZERO;
         BigDecimal taxable = totSafe.subtract(taxSafe).max(BigDecimal.ZERO);
         UUID promotedId = rs.getObject("promoted_journal_id", UUID.class);
+        UUID dupJournalId = rs.getObject("duplicate_of_journal_id", UUID.class);
+        UUID dupDocId = rs.getObject("duplicate_of_doc_id", UUID.class);
         Timestamp revTs = rs.getTimestamp("reviewed_at");
+        String supplierGstin = rs.getString("extracted_supplier_gstin");
+        byte[] shaBytes = rs.getBytes("file_sha256");
+        String shaHex = shaBytes != null ? HexFormat.of().formatHex(shaBytes) : null;
+        boolean spiEnabled = outboundConnectorRegistry != null && outboundConnectorRegistry.isConnectorSpiEnabled();
 
         return new BankingDtos.OcrStagedDocumentDto(
             rs.getObject("id", UUID.class),
@@ -2048,21 +4185,167 @@ public class BankingAndBrsService {
             docType,
             cat,
             firstNonBlank(rs.getString("extracted_supplier_name"), ""),
-            rs.getString("extracted_supplier_gstin"),
+            supplierGstin,
             firstNonBlank(rs.getString("extracted_invoice_no"), ""),
             rs.getObject("extracted_invoice_date", LocalDate.class),
             ExactMoneyValidator.formatExactScale(taxable, scale),
             ExactMoneyValidator.formatExactScale(taxSafe, scale),
             ExactMoneyValidator.formatExactScale(totSafe, scale),
-            "98.50",
+            ExactMoneyValidator.formatExactScale(conf != null ? conf : new BigDecimal("85.00"), 2),
             rs.getString("review_status"),
             rs.getObject("mapped_party_ledger_id", UUID.class),
             promotedId,
             promotedId,
             rs.getObject("reviewed_by", UUID.class),
             revTs != null ? revTs.toInstant() : null,
-            rs.getLong("version_no")
+            rs.getLong("version_no"),
+            firstNonBlank(rs.getString("ocr_provider"), "LOCAL_MANUAL"),
+            ExactMoneyValidator.formatExactScale(cgst != null ? cgst : BigDecimal.ZERO, scale),
+            ExactMoneyValidator.formatExactScale(sgst != null ? sgst : BigDecimal.ZERO, scale),
+            ExactMoneyValidator.formatExactScale(igst != null ? igst : BigDecimal.ZERO, scale),
+            ExactMoneyValidator.formatExactScale(cess != null ? cess : BigDecimal.ZERO, scale),
+            deserializeOcrLineItems(rs.getString("line_items_json")),
+            OcrConfidenceAndGstHelper.isGstinChecksumValid(supplierGstin),
+            dupJournalId != null || dupDocId != null,
+            dupJournalId,
+            dupDocId,
+            rs.getString("rejection_reason"),
+            firstNonBlank(rs.getString("conversion_mode"), "POSTED"),
+            shaHex,
+            spiEnabled
         );
+    }
+
+    private List<BankingDtos.OcrLineItemDto> deserializeOcrLineItems(String rawJson) {
+        if (rawJson == null || rawJson.isBlank() || "[]".equals(rawJson.trim())) {
+            return List.of();
+        }
+        try {
+            JsonNode arr = objectMapper.readTree(rawJson);
+            if (arr == null || !arr.isArray()) {
+                return List.of();
+            }
+            List<BankingDtos.OcrLineItemDto> out = new ArrayList<>();
+            for (JsonNode n : arr) {
+                out.add(new BankingDtos.OcrLineItemDto(
+                    n.path("description").asString(""),
+                    jsonText(n, "hsnSacCode"),
+                    jsonText(n, "quantity"),
+                    jsonText(n, "rate"),
+                    jsonText(n, "taxableValue"),
+                    jsonText(n, "gstRatePct"),
+                    jsonText(n, "taxAmount")
+                ));
+            }
+            return List.copyOf(out);
+        } catch (JacksonException ignored) {
+            return List.of();
+        }
+    }
+
+    private JsonNode parseOptionalJsonObject(String rawJson) {
+        if (rawJson == null || rawJson.isBlank()) {
+            return null;
+        }
+        try {
+            JsonNode node = objectMapper.readTree(rawJson);
+            return node != null && node.isObject() ? node : null;
+        } catch (JacksonException ignored) {
+            return null;
+        }
+    }
+
+    private static String jsonText(JsonNode node, String field) {
+        if (node == null || !node.hasNonNull(field)) {
+            return null;
+        }
+        String val = node.get(field).asString("").trim();
+        return val.isEmpty() ? null : val;
+    }
+
+    private String serializeJson(Object value) {
+        try {
+            return objectMapper.writeValueAsString(value);
+        } catch (JacksonException ex) {
+            throw new IllegalStateException("Failed serializing JSON payload", ex);
+        }
+    }
+
+    private static byte[] decodeBase64Strict(String raw, String field) {
+        try {
+            return Base64.getDecoder().decode(raw.replaceAll("\\s+", ""));
+        } catch (IllegalArgumentException ex) {
+            throw new MoneyCraftException(
+                HttpStatus.BAD_REQUEST,
+                "MC-BNK-BASE64-INVALID",
+                "Invalid Base64 Payload",
+                "Field '" + field + "' is not valid Base64."
+            );
+        }
+    }
+
+    private static byte[] tryDecodeBase64(String raw) {
+        try {
+            return Base64.getDecoder().decode(raw.replaceAll("\\s+", ""));
+        } catch (IllegalArgumentException ex) {
+            return null;
+        }
+    }
+
+    private static String inferTransactionType(String instNo, String utrRef, String desc) {
+        String combined = (firstNonBlank(instNo, "") + " " + firstNonBlank(utrRef, "")
+            + " " + firstNonBlank(desc, "")).toUpperCase(Locale.ROOT);
+        if (combined.contains("RTGS")) {
+            return "RTGS";
+        }
+        if (combined.contains("NEFT")) {
+            return "NEFT";
+        }
+        if (combined.contains("IMPS")) {
+            return "IMPS";
+        }
+        if (combined.contains("UPI")) {
+            return "UPI";
+        }
+        if (combined.contains("CHQ") || combined.contains("CHEQUE")
+            || (instNo != null && instNo.trim().matches("^[0-9]{6}$"))) {
+            return "CHEQUE";
+        }
+        if (combined.contains("CHARG")) {
+            return "BANK_CHARGES";
+        }
+        return "E_FUND_TRANSFER";
+    }
+
+    private static List<VoucherDtos.BillAllocationDto> normalizeCounterpartyBills(
+        List<VoucherDtos.BillAllocationDto> rawBills,
+        String defaultSide
+    ) {
+        if (rawBills == null || rawBills.isEmpty()) {
+            return List.of();
+        }
+        List<VoucherDtos.BillAllocationDto> out = new ArrayList<>(rawBills.size());
+        for (VoucherDtos.BillAllocationDto b : rawBills) {
+            if (b == null) {
+                continue;
+            }
+            String side = (b.side() != null && !b.side().isBlank()) ? b.side() : defaultSide;
+            out.add(new VoucherDtos.BillAllocationDto(
+                b.id(),
+                b.allocationType(),
+                b.billName(),
+                b.creditPeriodDays(),
+                b.dueDate(),
+                side,
+                b.amount(),
+                b.forexCurrencyCode(),
+                b.forexAmount(),
+                b.forexRate(),
+                b.unadjustedForexDelta(),
+                b.allowOverSettlement()
+            ));
+        }
+        return List.copyOf(out);
     }
 
     private void ensurePrincipalProjected(MoneyCraftPrincipal actor) {
@@ -2326,6 +4609,31 @@ public class BankingAndBrsService {
     private record BankLedgerRow(String name, BigDecimal openingBalance, String openingSide) {
     }
 
+    private record ExistingImportRow(
+        UUID id,
+        UUID bankLedgerId,
+        String fileName,
+        String sourceFormat,
+        LocalDate fromDate,
+        LocalDate toDate,
+        BigDecimal openingBalance,
+        BigDecimal closingBalance,
+        int totalLines,
+        int matchedLines,
+        Instant importedAt
+    ) {
+    }
+
+    private record BankOverviewSeed(
+        UUID id,
+        String name,
+        String groupName,
+        String ifsc,
+        String bankName,
+        String branch
+    ) {
+    }
+
     private record RawBrsAlloc(
         UUID id,
         UUID journalId,
@@ -2336,6 +4644,10 @@ public class BankingAndBrsService {
         String instrumentNo,
         LocalDate instrumentDate,
         String partyNarr,
+        String favouringName,
+        String bankName,
+        String vchNarration,
+        String transferModeRef,
         String side,
         BigDecimal amount,
         LocalDate bankersDate,
@@ -2349,6 +4661,7 @@ public class BankingAndBrsService {
         String instrumentNo,
         LocalDate instrumentDate,
         String transferModeRef,
+        String favouringName,
         String side,
         BigDecimal amount
     ) {
@@ -2367,7 +4680,42 @@ public class BankingAndBrsService {
     ) {
     }
 
+    private record LockedBrsMatchRow(
+        UUID id,
+        UUID statementLineId,
+        UUID bankAllocationId,
+        String matchState,
+        LocalDate bankersDate,
+        UUID bankLedgerId,
+        LocalDate allocBankersDate,
+        String allocReconStatus,
+        UUID statementImportId,
+        String stmtMatchStatus
+    ) {
+    }
+
+    private record LockedStmtLineForVoucher(
+        UUID id,
+        UUID statementImportId,
+        UUID bankLedgerId,
+        LocalDate txnDate,
+        LocalDate valueDate,
+        String instrumentNo,
+        String utrReference,
+        String description,
+        BigDecimal withdrawalAmount,
+        BigDecimal depositAmount,
+        String matchStatus
+    ) {
+    }
+
     private record AllocMeta(UUID bankLedgerId, BigDecimal amount) {
+    }
+
+    private record DuplicateInvoiceMatch(UUID duplicateOfJournalId, UUID duplicateOfDocId) {
+        boolean isDuplicate() {
+            return duplicateOfJournalId != null || duplicateOfDocId != null;
+        }
     }
 
     private record StagedDocRow(
@@ -2379,8 +4727,18 @@ public class BankingAndBrsService {
         String invoiceNo,
         LocalDate invoiceDate,
         BigDecimal extractedTotalAmount,
+        BigDecimal extractedTaxAmount,
+        BigDecimal cgstAmount,
+        BigDecimal sgstAmount,
+        BigDecimal igstAmount,
+        BigDecimal cessAmount,
+        String lineItemsJson,
         UUID mappedPartyLedgerId,
-        UUID promotedJournalId
+        UUID promotedJournalId,
+        UUID duplicateOfJournalId,
+        UUID duplicateOfDocId,
+        String conversionMode,
+        long versionNo
     ) {
     }
 }

@@ -3557,7 +3557,7 @@ public class VoucherService {
                 .multiply(allocMoney.forexAmount())
                 .divide(openSnap.originForexSum(), currencyScale, RoundingMode.HALF_UP);
 
-            return allocMoney.baseAmount().subtract(historicalProportionalBase);
+            return computeSettlementForexDelta(settleSide, allocMoney.baseAmount(), historicalProportionalBase);
         }
 
         BigDecimal priorInFlightBase = inFlightBillAdjustments.getOrDefault(billKey, BigDecimal.ZERO);
@@ -3577,6 +3577,30 @@ public class VoucherService {
         }
         inFlightBillAdjustments.put(billKey, priorInFlightBase.add(allocMoney.baseAmount()));
         return BigDecimal.ZERO.setScale(currencyScale, RoundingMode.UNNECESSARY);
+    }
+
+    /**
+     * Computes exact directional settlement forex delta using uniform Tally sign convention:
+     * positive (+) = Unadjusted Forex Gain (Credit / Liabilities side),
+     * negative (-) = Unadjusted Forex Loss (Debit / Assets side).
+     *
+     * <ul>
+     *   <li>Receivable settlement ({@code CR} party receipt against {@code DR} bill):
+     *       receiving MORE base currency than booked is a Gain ({@code settled - historical}).</li>
+     *   <li>Payable settlement ({@code DR} party payment against {@code CR} bill):
+     *       paying LESS base currency than booked is a Gain, paying MORE is a Loss
+     *       ({@code historical - settled}).</li>
+     * </ul>
+     */
+    public static BigDecimal computeSettlementForexDelta(
+        String settleSide,
+        BigDecimal settledBaseAmount,
+        BigDecimal historicalProportionalBase
+    ) {
+        if ("CR".equalsIgnoreCase(settleSide)) {
+            return settledBaseAmount.subtract(historicalProportionalBase);
+        }
+        return historicalProportionalBase.subtract(settledBaseAmount);
     }
 
     private OpenBillForexSnapshot queryOpenBillForexSnapshot(

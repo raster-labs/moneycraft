@@ -182,11 +182,26 @@ const REPORTS_CHILD_ROUTES: Routes = [
       ),
   },
   {
+    path: 'funds-flow',
+    data: { viewMode: 'FUNDS_FLOW' },
+    loadComponent: () =>
+      import('./features/reports/cash-flow-and-ratios.component').then(
+        (m) => m.CashFlowAndRatiosComponent,
+      ),
+  },
+  {
     path: 'ratios',
     data: { viewMode: 'RATIOS' },
     loadComponent: () =>
       import('./features/reports/cash-flow-and-ratios.component').then(
         (m) => m.CashFlowAndRatiosComponent,
+      ),
+  },
+  {
+    path: 'cost-centres',
+    loadComponent: () =>
+      import('./features/reports/cost-centres-report.component').then(
+        (m) => m.CostCentresReportComponent,
       ),
   },
   {

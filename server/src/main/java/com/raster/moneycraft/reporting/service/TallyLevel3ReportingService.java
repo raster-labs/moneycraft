@@ -130,14 +130,21 @@ public class TallyLevel3ReportingService {
                            WHERE j.status = 'CANCELLED'
                        ) AS cancelled_cnt,
                        COUNT(j.id) FILTER (
-                           WHERE j.status IN ('DRAFT', 'APPROVED') AND j.posting_nature <> 'OPTIONAL'
-                       ) AS draft_cnt
+                           WHERE j.status IN ('DRAFT', 'APPROVED')
+                             AND j.posting_nature <> 'OPTIONAL'
+                             AND j.is_post_dated = false
+                       ) AS draft_cnt,
+                       COUNT(j.id) FILTER (
+                           WHERE j.status <> 'CANCELLED'
+                             AND j.posting_nature <> 'OPTIONAL'
+                             AND j.is_post_dated = true
+                       ) AS post_dated_cnt
                   FROM mc_voucher_type vt
                   LEFT JOIN mc_journal j
                     ON j.company_id = vt.company_id
                    AND j.voucher_type_id = vt.id
-                   AND j.voucher_date >= ?
-                   AND j.voucher_date <= ?
+                   AND COALESCE(j.effective_date, j.voucher_date) >= ?
+                   AND COALESCE(j.effective_date, j.voucher_date) <= ?
                  WHERE vt.company_id = ?
                  GROUP BY vt.id, vt.name, vt.abbreviation, vt.base_category, vt.shortcut_key
                  ORDER BY lower(vt.name) ASC, vt.id ASC
@@ -147,7 +154,8 @@ public class TallyLevel3ReportingService {
                     long optional = rs.getLong("optional_cnt");
                     long cancelled = rs.getLong("cancelled_cnt");
                     long draft = rs.getLong("draft_cnt");
-                    long active = posted + optional;
+                    long postDated = rs.getLong("post_dated_cnt");
+                    long active = posted + optional + postDated;
                     long total = active + cancelled + draft;
                     return new ReportingDtos.StatisticsVoucherTypeRowDto(
                         rs.getObject("id", UUID.class),
@@ -159,6 +167,7 @@ public class TallyLevel3ReportingService {
                         optional,
                         cancelled,
                         draft,
+                        postDated,
                         active,
                         total
                     );
@@ -172,11 +181,13 @@ public class TallyLevel3ReportingService {
             long totalOptional = 0L;
             long totalCancelled = 0L;
             long totalDraft = 0L;
+            long totalPostDated = 0L;
             for (ReportingDtos.StatisticsVoucherTypeRowDto r : vchRows) {
                 totalPosted += r.postedCount();
                 totalOptional += r.optionalCount();
                 totalCancelled += r.cancelledCount();
                 totalDraft += r.draftCount();
+                totalPostDated += r.postDatedCount();
             }
 
             long groupCnt = countTable(companyId, "mc_account_group");
@@ -199,7 +210,7 @@ public class TallyLevel3ReportingService {
                     "STOCK_GROUPS", "Stock Groups", stockGroupCnt, "/app/inventory/stock-groups"
                 ),
                 new ReportingDtos.StatisticsMasterCountRowDto(
-                    "STOCK_CATEGORIES", "Stock Categories", stockCategoryCnt, "/app/inventory/stock-categories"
+                    "STOCK_CATEGORIES", "Stock Categories", stockCategoryCnt, "/app/inventory/stock-groups?tab=categories"
                 ),
                 new ReportingDtos.StatisticsMasterCountRowDto(
                     "STOCK_ITEMS", "Stock Items", stockItemCnt, "/app/inventory/stock-items"
@@ -207,7 +218,7 @@ public class TallyLevel3ReportingService {
                 new ReportingDtos.StatisticsMasterCountRowDto("UNITS", "Units", uomCnt, "/app/inventory/uoms"),
                 new ReportingDtos.StatisticsMasterCountRowDto("GODOWNS", "Godowns", godownCnt, "/app/inventory/godowns"),
                 new ReportingDtos.StatisticsMasterCountRowDto(
-                    "COST_CATEGORIES", "Cost Categories", costCategoryCnt, "/app/masters/cost-categories"
+                    "COST_CATEGORIES", "Cost Categories", costCategoryCnt, "/app/masters/cost-centres?tab=categories"
                 ),
                 new ReportingDtos.StatisticsMasterCountRowDto(
                     "COST_CENTRES", "Cost Centres", costCentreCnt, "/app/masters/cost-centres"
@@ -220,7 +231,7 @@ public class TallyLevel3ReportingService {
                 )
             );
 
-            long totalActive = totalPosted + totalOptional;
+            long totalActive = totalPosted + totalOptional + totalPostDated;
             long totalAll = totalActive + totalCancelled + totalDraft;
 
             return new ReportingDtos.StatisticsReportDto(
@@ -232,6 +243,7 @@ public class TallyLevel3ReportingService {
                 totalOptional,
                 totalCancelled,
                 totalDraft,
+                totalPostDated,
                 totalActive,
                 totalAll,
                 masterRows.size()
@@ -618,6 +630,25 @@ public class TallyLevel3ReportingService {
         LocalDate rawFromDate,
         LocalDate rawToDate
     ) {
+        return getAccountBooks(
+            principal, companyId, rawBookType, groupId, ledgerId, rawFromDate, rawToDate,
+            false, false, false, "UNITS"
+        );
+    }
+
+    public ReportingDtos.AccountBookReportDto getAccountBooks(
+        MoneyCraftPrincipal principal,
+        UUID companyId,
+        String rawBookType,
+        UUID groupId,
+        UUID ledgerId,
+        LocalDate rawFromDate,
+        LocalDate rawToDate,
+        boolean columnar,
+        boolean includeOptional,
+        boolean includePostDated,
+        String rawRoundingScale
+    ) {
         rbacGuard.requireCompanyAccess(principal, companyId);
         String bookType = rawBookType == null || rawBookType.isBlank()
             ? "CASH_BANK_SUMMARY"
@@ -631,6 +662,8 @@ public class TallyLevel3ReportingService {
                 "Unsupported bookType: " + rawBookType
             );
         }
+
+        String roundingScale = FinancialStatementService.normalizeRoundingScale(rawRoundingScale, "UNITS");
 
         return businessTxTemplate.execute(tx -> {
             CompanyInfo company = loadCompanyInfo(companyId);
@@ -649,6 +682,10 @@ public class TallyLevel3ReportingService {
                     ledgerId,
                     fromDate,
                     toDate,
+                    columnar,
+                    includeOptional,
+                    includePostDated,
+                    roundingScale,
                     scale
                 );
             }
@@ -660,6 +697,10 @@ public class TallyLevel3ReportingService {
                 ledgerId,
                 fromDate,
                 toDate,
+                columnar,
+                includeOptional,
+                includePostDated,
+                roundingScale,
                 scale
             );
         });
@@ -673,18 +714,28 @@ public class TallyLevel3ReportingService {
         UUID optionalLedgerId,
         LocalDate fromDate,
         LocalDate toDate,
+        boolean columnar,
+        boolean includeOptional,
+        boolean includePostDated,
+        String roundingScale,
         int scale
     ) {
+        BigDecimal divisor = FinancialStatementService.roundingDivisor(roundingScale);
+        int outScale = FinancialStatementService.outputScale(roundingScale, scale);
+
         StringBuilder sql = new StringBuilder(
             """
             SELECT j.id,
-                   j.voucher_date,
+                   COALESCE(j.effective_date, j.voucher_date) AS eff_date,
                    j.voucher_number,
                    j.supplier_invoice_no,
+                   j.party_ledger_id,
                    j.party_gstin,
                    j.total_debit,
                    j.total_credit,
                    j.status,
+                   j.posting_nature,
+                   j.is_post_dated,
                    j.narration,
                    vt.name AS vt_name,
                    vt.base_category,
@@ -705,16 +756,20 @@ public class TallyLevel3ReportingService {
                 ON pl.company_id = j.company_id AND pl.id = j.party_ledger_id
              WHERE j.company_id = ?
                AND vt.base_category = ?
-               AND j.status = 'POSTED'
-               AND j.posting_nature = 'NORMAL'
-               AND j.is_post_dated = false
-               AND j.voucher_date >= ?
-               AND j.voucher_date <= ?
+               AND (
+                   (j.status = 'POSTED' AND j.posting_nature = 'NORMAL' AND j.is_post_dated = false)
+                   OR (? AND j.posting_nature = 'OPTIONAL' AND j.is_post_dated = false AND j.status IN ('POSTED', 'DRAFT'))
+                   OR (? AND j.is_post_dated = true AND j.posting_nature = 'NORMAL' AND j.status IN ('POSTED', 'DRAFT', 'APPROVED'))
+               )
+               AND COALESCE(j.effective_date, j.voucher_date) >= ?
+               AND COALESCE(j.effective_date, j.voucher_date) <= ?
             """
         );
         List<Object> params = new ArrayList<>();
         params.add(companyId);
         params.add(baseCategory);
+        params.add(includeOptional);
+        params.add(includePostDated);
         params.add(fromDate);
         params.add(toDate);
 
@@ -725,62 +780,108 @@ public class TallyLevel3ReportingService {
                      j.party_ledger_id = ?
                      OR EXISTS (
                          SELECT 1
-                           FROM mc_journal_line jl
-                          WHERE jl.company_id = j.company_id
-                            AND jl.journal_id = j.id
-                            AND jl.ledger_id = ?
+                           FROM mc_entry e
+                          WHERE e.company_id = j.company_id
+                            AND e.journal_id = j.id
+                            AND e.posting_batch_no = j.current_posting_batch_no
+                            AND e.is_reversal = false
+                            AND e.ledger_id = ?
+                     )
+                     OR (
+                         (j.posting_nature = 'OPTIONAL' OR j.is_post_dated = true)
+                         AND EXISTS (
+                             SELECT 1
+                               FROM mc_journal_line jl
+                              WHERE jl.company_id = j.company_id
+                                AND jl.journal_id = j.id
+                                AND jl.ledger_id = ?
+                         )
                      )
                  )
                 """
             );
             params.add(optionalLedgerId);
             params.add(optionalLedgerId);
+            params.add(optionalLedgerId);
         }
-        sql.append(" ORDER BY j.voucher_date ASC, j.master_seq_id ASC, j.id ASC");
+        sql.append(" ORDER BY eff_date ASC, j.master_seq_id ASC, j.id ASC");
 
-        Map<YearMonth, MonthBucket> monthBuckets = initMonthBuckets(fromDate, toDate);
-        List<ReportingDtos.AccountBookVoucherRowDto> voucherRows = new ArrayList<>();
-        BigDecimal[] grand = new BigDecimal[] {BigDecimal.ZERO, BigDecimal.ZERO, BigDecimal.ZERO};
+        List<RegisterVoucherHeader> headers = businessJdbcTemplate.query(
+            sql.toString(),
+            (rs, rowNum) -> new RegisterVoucherHeader(
+                rs.getObject("id", UUID.class),
+                rs.getObject("eff_date", LocalDate.class),
+                rs.getString("vt_name"),
+                rs.getString("base_category"),
+                rs.getString("voucher_number"),
+                rs.getString("particulars"),
+                rs.getObject("party_ledger_id", UUID.class),
+                rs.getString("party_name"),
+                rs.getString("party_gstin"),
+                rs.getString("supplier_invoice_no"),
+                rs.getBigDecimal("total_debit"),
+                rs.getBigDecimal("total_credit"),
+                rs.getString("status"),
+                rs.getString("narration")
+            ),
+            params.toArray()
+        );
+
         boolean naturalCreditRegister = "SALES".equals(baseCategory)
             || "CREDIT_NOTE".equals(baseCategory)
             || "RECEIPT".equals(baseCategory);
 
-        businessJdbcTemplate.query(
-            sql.toString(),
-            rs -> {
-                LocalDate vDate = rs.getObject("voucher_date", LocalDate.class);
-                BigDecimal vDr = rs.getBigDecimal("total_debit");
-                BigDecimal vCr = rs.getBigDecimal("total_credit");
-                grand[0] = grand[0].add(vDr);
-                grand[1] = grand[1].add(vCr);
-                grand[2] = grand[2].add(naturalCreditRegister ? vCr : vDr);
+        Map<UUID, List<ColumnarEntryLine>> linesByJournal = columnar && !headers.isEmpty()
+            ? loadActiveEntryLinesForJournals(
+                companyId,
+                headers.stream().map(RegisterVoucherHeader::voucherId).toList(),
+                includeOptional,
+                includePostDated
+            )
+            : Map.of();
 
-                YearMonth ym = YearMonth.from(vDate);
-                MonthBucket mb = monthBuckets.computeIfAbsent(ym, k -> new MonthBucket(k, fromDate, toDate));
-                mb.count++;
-                mb.dr = mb.dr.add(vDr);
-                mb.cr = mb.cr.add(vCr);
+        ColumnarProjection colProj = columnar
+            ? buildColumnarProjection(headers, linesByJournal, naturalCreditRegister, divisor, outScale)
+            : ColumnarProjection.empty();
 
-                voucherRows.add(new ReportingDtos.AccountBookVoucherRowDto(
-                    rs.getObject("id", UUID.class),
-                    vDate,
-                    rs.getString("vt_name"),
-                    rs.getString("base_category"),
-                    rs.getString("voucher_number"),
-                    rs.getString("particulars"),
-                    rs.getString("party_name"),
-                    rs.getString("party_gstin"),
-                    rs.getString("supplier_invoice_no"),
-                    fmt(vDr, scale),
-                    fmt(vCr, scale),
-                    fmt(grand[2], scale),
-                    naturalCreditRegister ? "CR" : "DR",
-                    rs.getString("status"),
-                    rs.getString("narration")
-                ));
-            },
-            params.toArray()
-        );
+        Map<YearMonth, MonthBucket> monthBuckets = initMonthBuckets(fromDate, toDate);
+        List<ReportingDtos.AccountBookVoucherRowDto> voucherRows = new ArrayList<>();
+        BigDecimal grandDr = BigDecimal.ZERO;
+        BigDecimal grandCr = BigDecimal.ZERO;
+        BigDecimal runningPrimary = BigDecimal.ZERO;
+
+        for (RegisterVoucherHeader h : headers) {
+            BigDecimal vDr = h.totalDebit();
+            BigDecimal vCr = h.totalCredit();
+            grandDr = grandDr.add(vDr);
+            grandCr = grandCr.add(vCr);
+            runningPrimary = runningPrimary.add(naturalCreditRegister ? vCr : vDr);
+
+            YearMonth ym = YearMonth.from(h.effectiveDate());
+            MonthBucket mb = monthBuckets.computeIfAbsent(ym, k -> new MonthBucket(k, fromDate, toDate));
+            mb.count++;
+            mb.dr = mb.dr.add(vDr);
+            mb.cr = mb.cr.add(vCr);
+
+            voucherRows.add(new ReportingDtos.AccountBookVoucherRowDto(
+                h.voucherId(),
+                h.effectiveDate(),
+                h.voucherTypeName(),
+                h.baseCategory(),
+                h.voucherNumber(),
+                h.particulars(),
+                h.partyName(),
+                h.partyGstin(),
+                h.supplierInvoiceNo(),
+                fmtScaled(vDr, divisor, outScale),
+                fmtScaled(vCr, divisor, outScale),
+                fmtScaled(runningPrimary, divisor, outScale),
+                naturalCreditRegister ? "CR" : "DR",
+                h.status(),
+                h.narration(),
+                colProj.perVoucherAmounts().getOrDefault(h.voucherId(), Map.of())
+            ));
+        }
 
         List<ReportingDtos.AccountBookMonthRowDto> monthly = new ArrayList<>();
         BigDecimal runningMonth = BigDecimal.ZERO;
@@ -793,10 +894,10 @@ public class TallyLevel3ReportingService {
                 mb.sliceFrom,
                 mb.sliceTo,
                 mb.count,
-                fmt(mb.dr, scale),
-                fmt(mb.cr, scale),
-                fmt(mPrimary, scale),
-                fmt(runningMonth, scale),
+                fmtScaled(mb.dr, divisor, outScale),
+                fmtScaled(mb.cr, divisor, outScale),
+                fmtScaled(mPrimary, divisor, outScale),
+                fmtScaled(runningMonth, divisor, outScale),
                 naturalCreditRegister ? "CR" : "DR"
             ));
         }
@@ -810,17 +911,195 @@ public class TallyLevel3ReportingService {
             optionalLedgerId != null ? findLedgerNameOrNull(companyId, optionalLedgerId) : null,
             fromDate,
             toDate,
+            columnar,
+            includeOptional,
+            includePostDated,
+            roundingScale,
             voucherRows.size(),
-            fmt(BigDecimal.ZERO, scale),
-            fmt(BigDecimal.ZERO, scale),
-            fmt(grand[0], scale),
-            fmt(grand[1], scale),
-            naturalCreditRegister ? fmt(BigDecimal.ZERO, scale) : fmt(grand[0], scale),
-            naturalCreditRegister ? fmt(grand[1], scale) : fmt(BigDecimal.ZERO, scale),
+            fmtScaled(BigDecimal.ZERO, divisor, outScale),
+            fmtScaled(BigDecimal.ZERO, divisor, outScale),
+            fmtScaled(grandDr, divisor, outScale),
+            fmtScaled(grandCr, divisor, outScale),
+            naturalCreditRegister ? fmtScaled(BigDecimal.ZERO, divisor, outScale) : fmtScaled(grandDr, divisor, outScale),
+            naturalCreditRegister ? fmtScaled(grandCr, divisor, outScale) : fmtScaled(BigDecimal.ZERO, divisor, outScale),
+            colProj.columnHeaders(),
+            colProj.columnTotals(),
             List.of(),
             monthly,
             voucherRows
         );
+    }
+
+    static ColumnarProjection buildColumnarProjection(
+        List<RegisterVoucherHeader> headers,
+        Map<UUID, List<ColumnarEntryLine>> linesByJournal,
+        boolean naturalCreditRegister,
+        BigDecimal divisor,
+        int outScale
+    ) {
+        Map<String, Integer> headerSortWeight = new LinkedHashMap<>();
+        Map<UUID, Map<String, BigDecimal>> rawByVoucher = new LinkedHashMap<>();
+
+        for (RegisterVoucherHeader h : headers) {
+            List<ColumnarEntryLine> lines = linesByJournal.getOrDefault(h.voucherId(), List.of());
+            Map<String, BigDecimal> voucherCols = new LinkedHashMap<>();
+            for (ColumnarEntryLine ln : lines) {
+                if (h.partyLedgerId() != null && h.partyLedgerId().equals(ln.ledgerId())) {
+                    continue;
+                }
+                String colName = ln.ledgerName() != null && !ln.ledgerName().isBlank() ? ln.ledgerName() : "Other";
+                BigDecimal signedAmt;
+                if (naturalCreditRegister) {
+                    signedAmt = "CR".equals(ln.side()) ? ln.amount() : ln.amount().negate();
+                } else {
+                    signedAmt = "DR".equals(ln.side()) ? ln.amount() : ln.amount().negate();
+                }
+                voucherCols.merge(colName, signedAmt, BigDecimal::add);
+                headerSortWeight.putIfAbsent(colName, columnarSortRank(ln.groupName(), ln.taxType(), colName));
+            }
+            rawByVoucher.put(h.voucherId(), voucherCols);
+        }
+
+        List<String> columnHeaders = headerSortWeight.entrySet().stream()
+            .sorted(Comparator.<Map.Entry<String, Integer>>comparingInt(Map.Entry::getValue)
+                .thenComparing(Map.Entry::getKey, String.CASE_INSENSITIVE_ORDER))
+            .map(Map.Entry::getKey)
+            .toList();
+
+        Map<String, BigDecimal> rawTotals = new LinkedHashMap<>();
+        for (String col : columnHeaders) {
+            rawTotals.put(col, BigDecimal.ZERO);
+        }
+
+        Map<UUID, Map<String, String>> formattedByVoucher = new LinkedHashMap<>();
+        for (RegisterVoucherHeader h : headers) {
+            Map<String, BigDecimal> vRaw = rawByVoucher.getOrDefault(h.voucherId(), Map.of());
+            Map<String, String> vFmt = new LinkedHashMap<>();
+            for (String col : columnHeaders) {
+                BigDecimal amt = vRaw.getOrDefault(col, BigDecimal.ZERO);
+                rawTotals.merge(col, amt, BigDecimal::add);
+                vFmt.put(col, fmtScaled(amt, divisor, outScale));
+            }
+            formattedByVoucher.put(h.voucherId(), vFmt);
+        }
+
+        Map<String, String> formattedTotals = new LinkedHashMap<>();
+        for (String col : columnHeaders) {
+            formattedTotals.put(col, fmtScaled(rawTotals.getOrDefault(col, BigDecimal.ZERO), divisor, outScale));
+        }
+
+        return new ColumnarProjection(columnHeaders, formattedTotals, formattedByVoucher);
+    }
+
+    private static int columnarSortRank(String groupName, String taxType, String ledgerName) {
+        String grp = groupName == null ? "" : groupName.toLowerCase(Locale.ROOT);
+        String name = ledgerName == null ? "" : ledgerName.toLowerCase(Locale.ROOT);
+        if (grp.contains("sales") || grp.contains("purchase")) {
+            return 1;
+        }
+        if (grp.contains("direct") && !grp.contains("indirect")) {
+            return 2;
+        }
+        if ((taxType != null && !"NONE".equalsIgnoreCase(taxType)) || grp.contains("duties")
+            || name.contains("cgst") || name.contains("sgst") || name.contains("igst") || name.contains("cess")) {
+            return 3;
+        }
+        if (name.contains("round")) {
+            return 5;
+        }
+        return 4;
+    }
+
+    private Map<UUID, List<ColumnarEntryLine>> loadActiveEntryLinesForJournals(
+        UUID companyId,
+        List<UUID> journalIds,
+        boolean includeOptional,
+        boolean includePostDated
+    ) {
+        if (journalIds.isEmpty()) {
+            return Map.of();
+        }
+        Set<UUID> idSet = new HashSet<>(journalIds);
+        Map<UUID, List<ColumnarEntryLine>> map = new LinkedHashMap<>();
+
+        businessJdbcTemplate.query(
+            """
+            SELECT e.journal_id, e.ledger_id, l.name AS ledger_name,
+                   COALESCE(g.name, 'Primary') AS group_name,
+                   COALESCE(l.tax_type, 'NONE') AS tax_type,
+                   e.side, e.amount
+              FROM mc_entry e
+              JOIN mc_journal j
+                ON j.company_id = e.company_id AND j.id = e.journal_id
+              JOIN mc_ledger l
+                ON l.company_id = e.company_id AND l.id = e.ledger_id
+              LEFT JOIN mc_account_group g
+                ON g.company_id = l.company_id AND g.id = l.group_id
+             WHERE e.company_id = ?
+               AND j.status = 'POSTED'
+               AND j.posting_nature = 'NORMAL'
+               AND j.is_post_dated = false
+               AND e.posting_batch_no = j.current_posting_batch_no
+               AND e.is_reversal = false
+             ORDER BY e.journal_id ASC, e.id ASC
+            """,
+            rs -> {
+                UUID jId = rs.getObject("journal_id", UUID.class);
+                if (idSet.contains(jId)) {
+                    map.computeIfAbsent(jId, k -> new ArrayList<>()).add(new ColumnarEntryLine(
+                        rs.getObject("ledger_id", UUID.class),
+                        rs.getString("ledger_name"),
+                        rs.getString("group_name"),
+                        rs.getString("tax_type"),
+                        rs.getString("side"),
+                        rs.getBigDecimal("amount")
+                    ));
+                }
+            },
+            companyId
+        );
+
+        if (includeOptional || includePostDated) {
+            businessJdbcTemplate.query(
+                """
+                SELECT jl.journal_id, jl.ledger_id, l.name AS ledger_name,
+                       COALESCE(g.name, 'Primary') AS group_name,
+                       COALESCE(l.tax_type, 'NONE') AS tax_type,
+                       jl.side, jl.amount
+                  FROM mc_journal_line jl
+                  JOIN mc_journal j
+                    ON j.company_id = jl.company_id AND j.id = jl.journal_id
+                  JOIN mc_ledger l
+                    ON l.company_id = jl.company_id AND l.id = jl.ledger_id
+                  LEFT JOIN mc_account_group g
+                    ON g.company_id = l.company_id AND g.id = l.group_id
+                 WHERE jl.company_id = ?
+                   AND (
+                       (? AND j.posting_nature = 'OPTIONAL' AND j.is_post_dated = false AND j.status IN ('POSTED', 'DRAFT'))
+                       OR (? AND j.is_post_dated = true AND j.posting_nature = 'NORMAL' AND j.status IN ('POSTED', 'DRAFT', 'APPROVED'))
+                   )
+                 ORDER BY jl.journal_id ASC, jl.line_no ASC
+                """,
+                rs -> {
+                    UUID jId = rs.getObject("journal_id", UUID.class);
+                    if (idSet.contains(jId)) {
+                        map.computeIfAbsent(jId, k -> new ArrayList<>()).add(new ColumnarEntryLine(
+                            rs.getObject("ledger_id", UUID.class),
+                            rs.getString("ledger_name"),
+                            rs.getString("group_name"),
+                            rs.getString("tax_type"),
+                            rs.getString("side"),
+                            rs.getBigDecimal("amount")
+                        ));
+                    }
+                },
+                companyId,
+                includeOptional,
+                includePostDated
+            );
+        }
+
+        return map;
     }
 
     private ReportingDtos.AccountBookReportDto buildGroupOrLedgerAccountBook(
@@ -831,8 +1110,15 @@ public class TallyLevel3ReportingService {
         UUID ledgerId,
         LocalDate fromDate,
         LocalDate toDate,
+        boolean columnar,
+        boolean includeOptional,
+        boolean includePostDated,
+        String roundingScale,
         int scale
     ) {
+        BigDecimal divisor = FinancialStatementService.roundingDivisor(roundingScale);
+        int outScale = FinancialStatementService.outputScale(roundingScale, scale);
+
         Map<UUID, GroupNode> groups = loadAccountGroups(companyId);
         Map<UUID, List<UUID>> childGroupsByParent = new HashMap<>();
         for (GroupNode g : groups.values()) {
@@ -841,8 +1127,9 @@ public class TallyLevel3ReportingService {
             }
         }
 
-        ReportingDtos.TrialBalanceReportDto tb =
-            financialStatementService.getTrialBalance(principal, companyId, fromDate, toDate, false);
+        ReportingDtos.TrialBalanceReportDto tb = financialStatementService.getTrialBalance(
+            principal, companyId, fromDate, toDate, includeOptional, includePostDated, "UNITS"
+        );
         Map<UUID, ReportingDtos.TrialBalanceRowDto> tbLedgersById = new HashMap<>();
         for (ReportingDtos.TrialBalanceRowDto lr : tb.ledgerRows()) {
             if (lr.ledgerId() != null) {
@@ -911,11 +1198,14 @@ public class TallyLevel3ReportingService {
             targetGroupIds,
             targetLedgerIds,
             tbLedgersById,
-            scale
+            divisor,
+            outScale
         );
 
-        // Compute aggregate opening signed balance (+ = DR, - = CR) across targetLedgerIds
-        BigDecimal openingSigned = computeSignedOpeningAsOf(companyId, targetLedgerIds, allLedgers, fromDate);
+        // Compute aggregate opening signed balance (+ = DR, - = CR) across targetLedgerIds using active mc_entry + effective_date
+        BigDecimal openingSigned = computeSignedOpeningAsOf(
+            companyId, targetLedgerIds, allLedgers, fromDate, includeOptional, includePostDated
+        );
         BigDecimal openDr = openingSigned.signum() > 0 ? openingSigned : BigDecimal.ZERO;
         BigDecimal openCr = openingSigned.signum() < 0 ? openingSigned.negate() : BigDecimal.ZERO;
 
@@ -923,7 +1213,9 @@ public class TallyLevel3ReportingService {
             companyId,
             targetLedgerIds,
             fromDate,
-            toDate
+            toDate,
+            includeOptional,
+            includePostDated
         );
 
         Map<YearMonth, MonthBucket> monthBuckets = initMonthBuckets(fromDate, toDate);
@@ -953,12 +1245,13 @@ public class TallyLevel3ReportingService {
                 mv.partyName(),
                 mv.partyGstin(),
                 mv.supplierInvoiceNo(),
-                fmt(mv.drAmount(), scale),
-                fmt(mv.crAmount(), scale),
-                fmt(runningSigned.abs(), scale),
+                fmtScaled(mv.drAmount(), divisor, outScale),
+                fmtScaled(mv.crAmount(), divisor, outScale),
+                fmtScaled(runningSigned.abs(), divisor, outScale),
                 runningSigned.signum() >= 0 ? "DR" : "CR",
                 mv.status(),
-                mv.narration()
+                mv.narration(),
+                Map.of()
             ));
         }
 
@@ -973,10 +1266,10 @@ public class TallyLevel3ReportingService {
                 mb.sliceFrom,
                 mb.sliceTo,
                 mb.count,
-                fmt(mb.dr, scale),
-                fmt(mb.cr, scale),
-                fmt(net.abs(), scale),
-                fmt(runningMonthSigned.abs(), scale),
+                fmtScaled(mb.dr, divisor, outScale),
+                fmtScaled(mb.cr, divisor, outScale),
+                fmtScaled(net.abs(), divisor, outScale),
+                fmtScaled(runningMonthSigned.abs(), divisor, outScale),
                 runningMonthSigned.signum() >= 0 ? "DR" : "CR"
             ));
         }
@@ -997,20 +1290,26 @@ public class TallyLevel3ReportingService {
             resolvedLedgerName,
             fromDate,
             toDate,
+            columnar,
+            includeOptional,
+            includePostDated,
+            roundingScale,
             voucherRows.size(),
-            fmt(openDr, scale),
-            fmt(openCr, scale),
-            fmt(periodDr, scale),
-            fmt(periodCr, scale),
-            fmt(closeDr, scale),
-            fmt(closeCr, scale),
+            fmtScaled(openDr, divisor, outScale),
+            fmtScaled(openCr, divisor, outScale),
+            fmtScaled(periodDr, divisor, outScale),
+            fmtScaled(periodCr, divisor, outScale),
+            fmtScaled(closeDr, divisor, outScale),
+            fmtScaled(closeCr, divisor, outScale),
+            List.of(),
+            Map.of(),
             summaryRows,
             monthly,
             voucherRows
         );
     }
 
-    private List<ReportingDtos.AccountBookSummaryRowDto> buildGroupAndLedgerSummaryRows(
+    static List<ReportingDtos.AccountBookSummaryRowDto> buildGroupAndLedgerSummaryRows(
         String bookType,
         UUID rootGroupId,
         Map<UUID, GroupNode> groups,
@@ -1019,7 +1318,8 @@ public class TallyLevel3ReportingService {
         Set<UUID> targetGroupIds,
         Set<UUID> targetLedgerIds,
         Map<UUID, ReportingDtos.TrialBalanceRowDto> tbLedgersById,
-        int scale
+        BigDecimal divisor,
+        int outScale
     ) {
         if ("LEDGER_VOUCHERS".equals(bookType)) {
             return List.of();
@@ -1051,23 +1351,49 @@ public class TallyLevel3ReportingService {
 
         for (GroupNode sg : summaryGroups) {
             Set<UUID> subGroupIds = new HashSet<>();
-            collectSubtreeGroupIds(sg.id(), childGroupsByParent, subGroupIds);
+            collectSubtreeGroupIdsStatic(sg.id(), childGroupsByParent, subGroupIds);
             BigDecimal oDr = BigDecimal.ZERO;
             BigDecimal oCr = BigDecimal.ZERO;
             BigDecimal pDr = BigDecimal.ZERO;
             BigDecimal pCr = BigDecimal.ZERO;
             BigDecimal cDr = BigDecimal.ZERO;
             BigDecimal cCr = BigDecimal.ZERO;
+            List<ReportingDtos.AccountBookSummaryRowDto> childLedgerRows = new ArrayList<>();
+
             for (LedgerMeta l : allLedgers) {
                 if (l.groupId() != null && subGroupIds.contains(l.groupId())) {
                     ReportingDtos.TrialBalanceRowDto tbr = tbLedgersById.get(l.id());
-                    if (tbr != null) {
-                        oDr = oDr.add(new BigDecimal(tbr.openingDebit()));
-                        oCr = oCr.add(new BigDecimal(tbr.openingCredit()));
-                        pDr = pDr.add(new BigDecimal(tbr.periodDebit()));
-                        pCr = pCr.add(new BigDecimal(tbr.periodCredit()));
-                        cDr = cDr.add(new BigDecimal(tbr.closingDebit()));
-                        cCr = cCr.add(new BigDecimal(tbr.closingCredit()));
+                    BigDecimal loDr = tbr != null ? new BigDecimal(tbr.openingDebit())
+                        : ("DR".equals(l.openingSide()) ? l.openingBalance() : BigDecimal.ZERO);
+                    BigDecimal loCr = tbr != null ? new BigDecimal(tbr.openingCredit())
+                        : ("CR".equals(l.openingSide()) ? l.openingBalance() : BigDecimal.ZERO);
+                    BigDecimal lpDr = tbr != null ? new BigDecimal(tbr.periodDebit()) : BigDecimal.ZERO;
+                    BigDecimal lpCr = tbr != null ? new BigDecimal(tbr.periodCredit()) : BigDecimal.ZERO;
+                    BigDecimal lcDr = tbr != null ? new BigDecimal(tbr.closingDebit()) : loDr;
+                    BigDecimal lcCr = tbr != null ? new BigDecimal(tbr.closingCredit()) : loCr;
+
+                    oDr = oDr.add(loDr);
+                    oCr = oCr.add(loCr);
+                    pDr = pDr.add(lpDr);
+                    pCr = pCr.add(lpCr);
+                    cDr = cDr.add(lcDr);
+                    cCr = cCr.add(lcCr);
+
+                    if ("CASH_BANK_SUMMARY".equals(bookType)) {
+                        childLedgerRows.add(new ReportingDtos.AccountBookSummaryRowDto(
+                            l.id(),
+                            "LEDGER",
+                            l.name(),
+                            sg.name(),
+                            sg.id(),
+                            fmtScaled(loDr, divisor, outScale),
+                            fmtScaled(loCr, divisor, outScale),
+                            fmtScaled(lpDr, divisor, outScale),
+                            fmtScaled(lpCr, divisor, outScale),
+                            fmtScaled(lcDr, divisor, outScale),
+                            fmtScaled(lcCr, divisor, outScale),
+                            List.of()
+                        ));
                     }
                 }
             }
@@ -1077,47 +1403,453 @@ public class TallyLevel3ReportingService {
                 "GROUP",
                 sg.name(),
                 parent != null ? parent.name() : "Primary",
-                fmt(oDr, scale),
-                fmt(oCr, scale),
-                fmt(pDr, scale),
-                fmt(pCr, scale),
-                fmt(cDr, scale),
-                fmt(cCr, scale)
+                sg.parentGroupId(),
+                fmtScaled(oDr, divisor, outScale),
+                fmtScaled(oCr, divisor, outScale),
+                fmtScaled(pDr, divisor, outScale),
+                fmtScaled(pCr, divisor, outScale),
+                fmtScaled(cDr, divisor, outScale),
+                fmtScaled(cCr, divisor, outScale),
+                childLedgerRows
             ));
         }
 
-        for (LedgerMeta l : allLedgers) {
-            boolean includeDirect = "CASH_BANK_SUMMARY".equals(bookType)
-                ? targetLedgerIds.contains(l.id())
-                : (rootGroupId != null ? rootGroupId.equals(l.groupId()) : l.groupId() == null);
-            if (!includeDirect) {
+        // For CASH_BANK_SUMMARY, child ledgers are nested inside their parent group's children[] to prevent double-counting!
+        if (!"CASH_BANK_SUMMARY".equals(bookType)) {
+            for (LedgerMeta l : allLedgers) {
+                boolean includeDirect = rootGroupId != null ? rootGroupId.equals(l.groupId()) : l.groupId() == null;
+                if (!includeDirect) {
+                    continue;
+                }
+                ReportingDtos.TrialBalanceRowDto tbr = tbLedgersById.get(l.id());
+                BigDecimal oDr = tbr != null ? new BigDecimal(tbr.openingDebit())
+                    : ("DR".equals(l.openingSide()) ? l.openingBalance() : BigDecimal.ZERO);
+                BigDecimal oCr = tbr != null ? new BigDecimal(tbr.openingCredit())
+                    : ("CR".equals(l.openingSide()) ? l.openingBalance() : BigDecimal.ZERO);
+                BigDecimal pDr = tbr != null ? new BigDecimal(tbr.periodDebit()) : BigDecimal.ZERO;
+                BigDecimal pCr = tbr != null ? new BigDecimal(tbr.periodCredit()) : BigDecimal.ZERO;
+                BigDecimal cDr = tbr != null ? new BigDecimal(tbr.closingDebit()) : oDr;
+                BigDecimal cCr = tbr != null ? new BigDecimal(tbr.closingCredit()) : oCr;
+
+                GroupNode grp = l.groupId() != null ? groups.get(l.groupId()) : null;
+                out.add(new ReportingDtos.AccountBookSummaryRowDto(
+                    l.id(),
+                    "LEDGER",
+                    l.name(),
+                    grp != null ? grp.name() : "Primary",
+                    l.groupId(),
+                    fmtScaled(oDr, divisor, outScale),
+                    fmtScaled(oCr, divisor, outScale),
+                    fmtScaled(pDr, divisor, outScale),
+                    fmtScaled(pCr, divisor, outScale),
+                    fmtScaled(cDr, divisor, outScale),
+                    fmtScaled(cCr, divisor, outScale),
+                    List.of()
+                ));
+            }
+        }
+
+        return out;
+    }
+
+    // =========================================================================
+    // 3B. Statements of Accounts -> Cost Centres Reports (D -> S -> C)
+    // =========================================================================
+
+    public ReportingDtos.CostCentreReportDto getCostCentres(
+        MoneyCraftPrincipal principal,
+        UUID companyId,
+        String rawView,
+        UUID categoryId,
+        UUID costCentreId,
+        UUID ledgerId,
+        UUID groupId,
+        LocalDate rawFromDate,
+        LocalDate rawToDate,
+        boolean includeOptional,
+        boolean includePostDated,
+        String rawRoundingScale
+    ) {
+        rbacGuard.requireCompanyAccess(principal, companyId);
+        String view = rawView == null || rawView.isBlank()
+            ? "CATEGORY_SUMMARY"
+            : rawView.trim().toUpperCase(Locale.ROOT);
+        if (!Set.of("CATEGORY_SUMMARY", "COST_CENTRE_BREAKUP", "LEDGER_BREAKUP", "GROUP_BREAKUP").contains(view)) {
+            throw new MoneyCraftException(
+                HttpStatus.UNPROCESSABLE_ENTITY,
+                "MC-REP-INVALID-COST-VIEW",
+                "Unsupported Cost Centre Report View",
+                "view must be one of CATEGORY_SUMMARY, COST_CENTRE_BREAKUP, LEDGER_BREAKUP, GROUP_BREAKUP."
+            );
+        }
+
+        String roundingScale = FinancialStatementService.normalizeRoundingScale(rawRoundingScale, "UNITS");
+
+        return businessTxTemplate.execute(tx -> {
+            CompanyInfo company = loadCompanyInfo(companyId);
+            int scale = company.currencyScale();
+            BigDecimal divisor = FinancialStatementService.roundingDivisor(roundingScale);
+            int outScale = FinancialStatementService.outputScale(roundingScale, scale);
+            LocalDate fromDate = rawFromDate != null ? rawFromDate : company.financialYearFrom();
+            LocalDate toDate = rawToDate != null ? rawToDate : defaultFyEnd(company.financialYearFrom());
+            validateDateRange(fromDate, toDate);
+
+            Set<UUID> allowedGroupIds = new HashSet<>();
+            if (groupId != null) {
+                Map<UUID, GroupNode> groups = loadAccountGroups(companyId);
+                Map<UUID, List<UUID>> childMap = new HashMap<>();
+                for (GroupNode g : groups.values()) {
+                    if (g.parentGroupId() != null) {
+                        childMap.computeIfAbsent(g.parentGroupId(), k -> new ArrayList<>()).add(g.id());
+                    }
+                }
+                collectSubtreeGroupIds(groupId, childMap, allowedGroupIds);
+            }
+
+            List<RawCostAllocRow> allocRows = businessJdbcTemplate.query(
+                """
+                SELECT ca.journal_id,
+                       COALESCE(j.effective_date, j.voucher_date) AS eff_date,
+                       vt.name AS vt_name,
+                       j.voucher_number,
+                       j.narration,
+                       ca.ledger_id,
+                       l.name AS ledger_name,
+                       l.group_id,
+                       COALESCE(g.name, 'Primary') AS group_name,
+                       ca.cost_category_id,
+                       cat.name AS category_name,
+                       ca.cost_centre_id,
+                       cc.name AS cost_centre_name,
+                       cc.parent_cost_centre_id,
+                       ca.side,
+                       ca.amount
+                  FROM mc_cost_allocation ca
+                  JOIN mc_journal j
+                    ON j.company_id = ca.company_id AND j.id = ca.journal_id
+                  JOIN mc_voucher_type vt
+                    ON vt.company_id = j.company_id AND vt.id = j.voucher_type_id
+                  JOIN mc_cost_category cat
+                    ON cat.company_id = ca.company_id AND cat.id = ca.cost_category_id
+                  JOIN mc_cost_centre cc
+                    ON cc.company_id = ca.company_id AND cc.id = ca.cost_centre_id
+                  JOIN mc_ledger l
+                    ON l.company_id = ca.company_id AND l.id = ca.ledger_id
+                  LEFT JOIN mc_account_group g
+                    ON g.company_id = l.company_id AND g.id = l.group_id
+                 WHERE ca.company_id = ?
+                   AND (
+                       (
+                           j.status = 'POSTED' AND j.posting_nature = 'NORMAL' AND j.is_post_dated = false
+                           AND EXISTS (
+                               SELECT 1
+                                 FROM mc_entry e
+                                WHERE e.company_id = j.company_id
+                                  AND e.journal_id = j.id
+                                  AND e.posting_batch_no = j.current_posting_batch_no
+                                  AND e.is_reversal = false
+                           )
+                       )
+                       OR (? AND j.posting_nature = 'OPTIONAL' AND j.is_post_dated = false AND j.status IN ('POSTED', 'DRAFT'))
+                       OR (? AND j.is_post_dated = true AND j.posting_nature = 'NORMAL' AND j.status IN ('POSTED', 'DRAFT', 'APPROVED'))
+                   )
+                   AND COALESCE(j.effective_date, j.voucher_date) >= ?
+                   AND COALESCE(j.effective_date, j.voucher_date) <= ?
+                 ORDER BY eff_date ASC, j.master_seq_id ASC, ca.id ASC
+                """,
+                (rs, rowNum) -> new RawCostAllocRow(
+                    rs.getObject("journal_id", UUID.class),
+                    rs.getObject("eff_date", LocalDate.class),
+                    rs.getString("vt_name"),
+                    rs.getString("voucher_number"),
+                    rs.getString("narration"),
+                    rs.getObject("ledger_id", UUID.class),
+                    rs.getString("ledger_name"),
+                    rs.getObject("group_id", UUID.class),
+                    rs.getString("group_name"),
+                    rs.getObject("cost_category_id", UUID.class),
+                    rs.getString("category_name"),
+                    rs.getObject("cost_centre_id", UUID.class),
+                    rs.getString("cost_centre_name"),
+                    rs.getObject("parent_cost_centre_id", UUID.class),
+                    rs.getString("side"),
+                    rs.getBigDecimal("amount")
+                ),
+                companyId,
+                includeOptional,
+                includePostDated,
+                fromDate,
+                toDate
+            );
+
+            return assembleCostCentreReport(
+                view,
+                categoryId,
+                costCentreId,
+                ledgerId,
+                groupId,
+                allowedGroupIds,
+                fromDate,
+                toDate,
+                includeOptional,
+                includePostDated,
+                roundingScale,
+                allocRows,
+                divisor,
+                outScale
+            );
+        });
+    }
+
+    static ReportingDtos.CostCentreReportDto assembleCostCentreReport(
+        String view,
+        UUID filterCategoryId,
+        UUID filterCostCentreId,
+        UUID filterLedgerId,
+        UUID filterGroupId,
+        Set<UUID> allowedGroupIds,
+        LocalDate fromDate,
+        LocalDate toDate,
+        boolean includeOptional,
+        boolean includePostDated,
+        String roundingScale,
+        List<RawCostAllocRow> rawRows,
+        BigDecimal divisor,
+        int outScale
+    ) {
+        List<RawCostAllocRow> filtered = new ArrayList<>();
+        for (RawCostAllocRow r : rawRows) {
+            if (filterCategoryId != null && !filterCategoryId.equals(r.costCategoryId())) {
                 continue;
             }
-            ReportingDtos.TrialBalanceRowDto tbr = tbLedgersById.get(l.id());
-            BigDecimal oDr = tbr != null ? new BigDecimal(tbr.openingDebit())
-                : ("DR".equals(l.openingSide()) ? l.openingBalance() : BigDecimal.ZERO);
-            BigDecimal oCr = tbr != null ? new BigDecimal(tbr.openingCredit())
-                : ("CR".equals(l.openingSide()) ? l.openingBalance() : BigDecimal.ZERO);
-            BigDecimal pDr = tbr != null ? new BigDecimal(tbr.periodDebit()) : BigDecimal.ZERO;
-            BigDecimal pCr = tbr != null ? new BigDecimal(tbr.periodCredit()) : BigDecimal.ZERO;
-            BigDecimal cDr = tbr != null ? new BigDecimal(tbr.closingDebit()) : oDr;
-            BigDecimal cCr = tbr != null ? new BigDecimal(tbr.closingCredit()) : oCr;
+            if (filterCostCentreId != null && !filterCostCentreId.equals(r.costCentreId())) {
+                continue;
+            }
+            if (filterLedgerId != null && !filterLedgerId.equals(r.ledgerId())) {
+                continue;
+            }
+            if (filterGroupId != null && (r.groupId() == null || !allowedGroupIds.contains(r.groupId()))) {
+                continue;
+            }
+            filtered.add(r);
+        }
 
-            GroupNode grp = l.groupId() != null ? groups.get(l.groupId()) : null;
-            out.add(new ReportingDtos.AccountBookSummaryRowDto(
-                l.id(),
-                "LEDGER",
-                l.name(),
-                grp != null ? grp.name() : "Primary",
-                fmt(oDr, scale),
-                fmt(oCr, scale),
-                fmt(pDr, scale),
-                fmt(pCr, scale),
-                fmt(cDr, scale),
-                fmt(cCr, scale)
+        BigDecimal totalDr = BigDecimal.ZERO;
+        BigDecimal totalCr = BigDecimal.ZERO;
+        List<ReportingDtos.CostCentreVoucherRowDto> voucherRows = new ArrayList<>();
+        for (RawCostAllocRow r : filtered) {
+            if ("DR".equals(r.side())) {
+                totalDr = totalDr.add(r.amount());
+            } else {
+                totalCr = totalCr.add(r.amount());
+            }
+            voucherRows.add(new ReportingDtos.CostCentreVoucherRowDto(
+                r.journalId(),
+                r.effectiveDate(),
+                r.voucherTypeName(),
+                r.voucherNumber(),
+                r.ledgerId(),
+                r.ledgerName(),
+                r.costCategoryId(),
+                r.categoryName(),
+                r.costCentreId(),
+                r.costCentreName(),
+                r.side(),
+                fmtScaled(r.amount(), divisor, outScale),
+                r.narration()
             ));
         }
 
+        List<ReportingDtos.CostCentreReportRowDto> rows;
+        String title;
+        if ("COST_CENTRE_BREAKUP".equals(view)) {
+            title = "Cost Centre Break-up (By Account Group & Ledger)";
+            rows = buildCostCentreLedgerBreakupRows(filtered, divisor, outScale);
+        } else if ("LEDGER_BREAKUP".equals(view)) {
+            title = "Ledger Break-up of Cost Centres";
+            rows = buildCategoryCostCentreTree(filtered, divisor, outScale);
+        } else if ("GROUP_BREAKUP".equals(view)) {
+            title = "Group Break-up of Cost Centres";
+            rows = buildCategoryCostCentreTree(filtered, divisor, outScale);
+        } else {
+            title = "Cost Category Summary";
+            rows = buildCategoryCostCentreTree(filtered, divisor, outScale);
+        }
+
+        BigDecimal netSigned = totalDr.subtract(totalCr);
+        return new ReportingDtos.CostCentreReportDto(
+            view,
+            title,
+            fromDate,
+            toDate,
+            includeOptional,
+            includePostDated,
+            roundingScale,
+            filterCategoryId,
+            filterCostCentreId,
+            filterLedgerId,
+            filterGroupId,
+            fmtScaled(totalDr, divisor, outScale),
+            fmtScaled(totalCr, divisor, outScale),
+            fmtScaled(netSigned.abs(), divisor, outScale),
+            netSigned.signum() >= 0 ? "DR" : "CR",
+            rows,
+            voucherRows
+        );
+    }
+
+    private static List<ReportingDtos.CostCentreReportRowDto> buildCategoryCostCentreTree(
+        List<RawCostAllocRow> rows,
+        BigDecimal divisor,
+        int outScale
+    ) {
+        Map<UUID, CostAggBucket> catBuckets = new LinkedHashMap<>();
+        Map<UUID, Map<UUID, CostAggBucket>> centresByCat = new LinkedHashMap<>();
+
+        for (RawCostAllocRow r : rows) {
+            CostAggBucket catB = catBuckets.computeIfAbsent(
+                r.costCategoryId(),
+                k -> new CostAggBucket(r.costCategoryId(), r.categoryName(), r.costCategoryId(), r.categoryName(), null, null, null, null)
+            );
+            catB.add(r.journalId(), r.side(), r.amount());
+
+            Map<UUID, CostAggBucket> cMap = centresByCat.computeIfAbsent(r.costCategoryId(), k -> new LinkedHashMap<>());
+            CostAggBucket ccB = cMap.computeIfAbsent(
+                r.costCentreId(),
+                k -> new CostAggBucket(
+                    r.costCentreId(), r.costCentreName(), r.costCategoryId(), r.categoryName(),
+                    r.costCentreId(), r.costCentreName(), r.parentCostCentreId(), null
+                )
+            );
+            ccB.add(r.journalId(), r.side(), r.amount());
+        }
+
+        List<ReportingDtos.CostCentreReportRowDto> out = new ArrayList<>();
+        for (CostAggBucket catB : catBuckets.values()) {
+            List<ReportingDtos.CostCentreReportRowDto> children = new ArrayList<>();
+            for (CostAggBucket ccB : centresByCat.getOrDefault(catB.id, Map.of()).values()) {
+                BigDecimal ccNet = ccB.dr.subtract(ccB.cr);
+                children.add(new ReportingDtos.CostCentreReportRowDto(
+                    ccB.id,
+                    "COST_CENTRE",
+                    ccB.name,
+                    catB.id,
+                    catB.name,
+                    ccB.id,
+                    ccB.name,
+                    ccB.parentId != null ? ccB.parentId : catB.id,
+                    null,
+                    null,
+                    1,
+                    ccB.vouchers.size(),
+                    fmtScaled(ccB.dr, divisor, outScale),
+                    fmtScaled(ccB.cr, divisor, outScale),
+                    fmtScaled(ccNet.abs(), divisor, outScale),
+                    ccNet.signum() >= 0 ? "DR" : "CR",
+                    List.of()
+                ));
+            }
+            children.sort(Comparator.comparing(ReportingDtos.CostCentreReportRowDto::name, String.CASE_INSENSITIVE_ORDER));
+            BigDecimal catNet = catB.dr.subtract(catB.cr);
+            out.add(new ReportingDtos.CostCentreReportRowDto(
+                catB.id,
+                "CATEGORY",
+                catB.name,
+                catB.id,
+                catB.name,
+                null,
+                null,
+                null,
+                null,
+                null,
+                0,
+                catB.vouchers.size(),
+                fmtScaled(catB.dr, divisor, outScale),
+                fmtScaled(catB.cr, divisor, outScale),
+                fmtScaled(catNet.abs(), divisor, outScale),
+                catNet.signum() >= 0 ? "DR" : "CR",
+                children
+            ));
+        }
+        out.sort(Comparator.comparing(ReportingDtos.CostCentreReportRowDto::name, String.CASE_INSENSITIVE_ORDER));
+        return out;
+    }
+
+    private static List<ReportingDtos.CostCentreReportRowDto> buildCostCentreLedgerBreakupRows(
+        List<RawCostAllocRow> rows,
+        BigDecimal divisor,
+        int outScale
+    ) {
+        Map<String, CostAggBucket> groupBuckets = new LinkedHashMap<>();
+        Map<String, Map<UUID, CostAggBucket>> ledgersByGroup = new LinkedHashMap<>();
+
+        for (RawCostAllocRow r : rows) {
+            String gKey = r.groupId() != null ? r.groupId().toString() : "PRIMARY";
+            CostAggBucket gB = groupBuckets.computeIfAbsent(
+                gKey,
+                k -> new CostAggBucket(r.groupId(), r.groupName(), r.costCategoryId(), r.categoryName(),
+                    r.costCentreId(), r.costCentreName(), null, r.groupId())
+            );
+            gB.add(r.journalId(), r.side(), r.amount());
+
+            Map<UUID, CostAggBucket> lMap = ledgersByGroup.computeIfAbsent(gKey, k -> new LinkedHashMap<>());
+            CostAggBucket lB = lMap.computeIfAbsent(
+                r.ledgerId(),
+                k -> new CostAggBucket(r.ledgerId(), r.ledgerName(), r.costCategoryId(), r.categoryName(),
+                    r.costCentreId(), r.costCentreName(), r.groupId(), r.groupId())
+            );
+            lB.add(r.journalId(), r.side(), r.amount());
+        }
+
+        List<ReportingDtos.CostCentreReportRowDto> out = new ArrayList<>();
+        for (Map.Entry<String, CostAggBucket> entry : groupBuckets.entrySet()) {
+            CostAggBucket gB = entry.getValue();
+            List<ReportingDtos.CostCentreReportRowDto> children = new ArrayList<>();
+            for (CostAggBucket lB : ledgersByGroup.getOrDefault(entry.getKey(), Map.of()).values()) {
+                BigDecimal lNet = lB.dr.subtract(lB.cr);
+                children.add(new ReportingDtos.CostCentreReportRowDto(
+                    lB.id,
+                    "LEDGER",
+                    lB.name,
+                    lB.categoryId,
+                    lB.categoryName,
+                    lB.costCentreId,
+                    lB.costCentreName,
+                    lB.groupId,
+                    lB.id,
+                    lB.groupId,
+                    1,
+                    lB.vouchers.size(),
+                    fmtScaled(lB.dr, divisor, outScale),
+                    fmtScaled(lB.cr, divisor, outScale),
+                    fmtScaled(lNet.abs(), divisor, outScale),
+                    lNet.signum() >= 0 ? "DR" : "CR",
+                    List.of()
+                ));
+            }
+            children.sort(Comparator.comparing(ReportingDtos.CostCentreReportRowDto::name, String.CASE_INSENSITIVE_ORDER));
+            BigDecimal gNet = gB.dr.subtract(gB.cr);
+            out.add(new ReportingDtos.CostCentreReportRowDto(
+                gB.id,
+                "GROUP",
+                gB.name,
+                gB.categoryId,
+                gB.categoryName,
+                gB.costCentreId,
+                gB.costCentreName,
+                null,
+                null,
+                gB.groupId,
+                0,
+                gB.vouchers.size(),
+                fmtScaled(gB.dr, divisor, outScale),
+                fmtScaled(gB.cr, divisor, outScale),
+                fmtScaled(gNet.abs(), divisor, outScale),
+                gNet.signum() >= 0 ? "DR" : "CR",
+                children
+            ));
+        }
+        out.sort(Comparator.comparing(ReportingDtos.CostCentreReportRowDto::name, String.CASE_INSENSITIVE_ORDER));
         return out;
     }
 
@@ -1668,7 +2400,9 @@ public class TallyLevel3ReportingService {
         UUID companyId,
         Set<UUID> targetLedgerIds,
         List<LedgerMeta> allLedgers,
-        LocalDate fromDate
+        LocalDate fromDate,
+        boolean includeOptional,
+        boolean includePostDated
     ) {
         if (targetLedgerIds.isEmpty()) {
             return BigDecimal.ZERO;
@@ -1681,20 +2415,22 @@ public class TallyLevel3ReportingService {
             }
         }
 
-        List<PrePeriodLineRow> priorLines = businessJdbcTemplate.query(
+        List<PrePeriodLineRow> priorLines = new ArrayList<>(businessJdbcTemplate.query(
             """
-            SELECT jl.ledger_id,
-                   jl.side,
-                   COALESCE(SUM(jl.amount), 0) AS sum_amt
-              FROM mc_journal_line jl
+            SELECT e.ledger_id,
+                   e.side,
+                   COALESCE(SUM(e.amount), 0) AS sum_amt
+              FROM mc_entry e
               JOIN mc_journal j
-                ON j.company_id = jl.company_id AND j.id = jl.journal_id
-             WHERE jl.company_id = ?
+                ON j.company_id = e.company_id AND j.id = e.journal_id
+             WHERE e.company_id = ?
                AND j.status = 'POSTED'
                AND j.posting_nature = 'NORMAL'
                AND j.is_post_dated = false
-               AND j.voucher_date < ?
-             GROUP BY jl.ledger_id, jl.side
+               AND e.posting_batch_no = j.current_posting_batch_no
+               AND e.is_reversal = false
+               AND COALESCE(j.effective_date, j.voucher_date) < ?
+             GROUP BY e.ledger_id, e.side
             """,
             (rs, rowNum) -> new PrePeriodLineRow(
                 rs.getObject("ledger_id", UUID.class),
@@ -1703,7 +2439,59 @@ public class TallyLevel3ReportingService {
             ),
             companyId,
             fromDate
-        );
+        ));
+
+        if (includeOptional) {
+            priorLines.addAll(businessJdbcTemplate.query(
+                """
+                SELECT jl.ledger_id,
+                       jl.side,
+                       COALESCE(SUM(jl.amount), 0) AS sum_amt
+                  FROM mc_journal_line jl
+                  JOIN mc_journal j
+                    ON j.company_id = jl.company_id AND j.id = jl.journal_id
+                 WHERE jl.company_id = ?
+                   AND j.posting_nature = 'OPTIONAL'
+                   AND j.is_post_dated = false
+                   AND j.status IN ('POSTED', 'DRAFT')
+                   AND COALESCE(j.effective_date, j.voucher_date) < ?
+                 GROUP BY jl.ledger_id, jl.side
+                """,
+                (rs, rowNum) -> new PrePeriodLineRow(
+                    rs.getObject("ledger_id", UUID.class),
+                    rs.getString("side"),
+                    rs.getBigDecimal("sum_amt")
+                ),
+                companyId,
+                fromDate
+            ));
+        }
+
+        if (includePostDated) {
+            priorLines.addAll(businessJdbcTemplate.query(
+                """
+                SELECT jl.ledger_id,
+                       jl.side,
+                       COALESCE(SUM(jl.amount), 0) AS sum_amt
+                  FROM mc_journal_line jl
+                  JOIN mc_journal j
+                    ON j.company_id = jl.company_id AND j.id = jl.journal_id
+                 WHERE jl.company_id = ?
+                   AND j.is_post_dated = true
+                   AND j.posting_nature = 'NORMAL'
+                   AND j.status IN ('POSTED', 'DRAFT', 'APPROVED')
+                   AND COALESCE(j.effective_date, j.voucher_date) < ?
+                 GROUP BY jl.ledger_id, jl.side
+                """,
+                (rs, rowNum) -> new PrePeriodLineRow(
+                    rs.getObject("ledger_id", UUID.class),
+                    rs.getString("side"),
+                    rs.getBigDecimal("sum_amt")
+                ),
+                companyId,
+                fromDate
+            ));
+        }
 
         for (PrePeriodLineRow r : priorLines) {
             if (r.ledgerId() != null && targetLedgerIds.contains(r.ledgerId())) {
@@ -1717,15 +2505,17 @@ public class TallyLevel3ReportingService {
         UUID companyId,
         Set<UUID> targetLedgerIds,
         LocalDate fromDate,
-        LocalDate toDate
+        LocalDate toDate,
+        boolean includeOptional,
+        boolean includePostDated
     ) {
         if (targetLedgerIds.isEmpty()) {
             return List.of();
         }
-        List<RawJournalLineRow> lines = businessJdbcTemplate.query(
+        List<RawJournalLineRow> lines = new ArrayList<>(businessJdbcTemplate.query(
             """
             SELECT j.id AS journal_id,
-                   j.voucher_date,
+                   COALESCE(j.effective_date, j.voucher_date) AS eff_date,
                    j.master_seq_id,
                    j.voucher_number,
                    j.supplier_invoice_no,
@@ -1735,30 +2525,33 @@ public class TallyLevel3ReportingService {
                    vt.name AS vt_name,
                    vt.base_category,
                    pl.name AS party_name,
-                   jl.ledger_id,
+                   e.ledger_id,
                    l.name AS ledger_name,
-                   jl.side,
-                   jl.amount
+                   e.side,
+                   e.amount
               FROM mc_journal j
               JOIN mc_voucher_type vt
                 ON vt.company_id = j.company_id AND vt.id = j.voucher_type_id
-              JOIN mc_journal_line jl
-                ON jl.company_id = j.company_id AND jl.journal_id = j.id
+              JOIN mc_entry e
+                ON e.company_id = j.company_id
+               AND e.journal_id = j.id
+               AND e.posting_batch_no = j.current_posting_batch_no
+               AND e.is_reversal = false
               LEFT JOIN mc_ledger l
-                ON l.company_id = jl.company_id AND l.id = jl.ledger_id
+                ON l.company_id = e.company_id AND l.id = e.ledger_id
               LEFT JOIN mc_ledger pl
                 ON pl.company_id = j.company_id AND pl.id = j.party_ledger_id
              WHERE j.company_id = ?
                AND j.status = 'POSTED'
                AND j.posting_nature = 'NORMAL'
                AND j.is_post_dated = false
-               AND j.voucher_date >= ?
-               AND j.voucher_date <= ?
-             ORDER BY j.voucher_date ASC, j.master_seq_id ASC, j.id ASC, jl.line_no ASC
+               AND COALESCE(j.effective_date, j.voucher_date) >= ?
+               AND COALESCE(j.effective_date, j.voucher_date) <= ?
+             ORDER BY eff_date ASC, j.master_seq_id ASC, j.id ASC, e.id ASC
             """,
             (rs, rowNum) -> new RawJournalLineRow(
                 rs.getObject("journal_id", UUID.class),
-                rs.getObject("voucher_date", LocalDate.class),
+                rs.getObject("eff_date", LocalDate.class),
                 rs.getString("voucher_number"),
                 rs.getString("supplier_invoice_no"),
                 rs.getString("party_gstin"),
@@ -1775,7 +2568,67 @@ public class TallyLevel3ReportingService {
             companyId,
             fromDate,
             toDate
-        );
+        ));
+
+        if (includeOptional || includePostDated) {
+            lines.addAll(businessJdbcTemplate.query(
+                """
+                SELECT j.id AS journal_id,
+                       COALESCE(j.effective_date, j.voucher_date) AS eff_date,
+                       j.master_seq_id,
+                       j.voucher_number,
+                       j.supplier_invoice_no,
+                       j.party_gstin,
+                       j.status,
+                       j.narration,
+                       vt.name AS vt_name,
+                       vt.base_category,
+                       pl.name AS party_name,
+                       jl.ledger_id,
+                       l.name AS ledger_name,
+                       jl.side,
+                       jl.amount
+                  FROM mc_journal j
+                  JOIN mc_voucher_type vt
+                    ON vt.company_id = j.company_id AND vt.id = j.voucher_type_id
+                  JOIN mc_journal_line jl
+                    ON jl.company_id = j.company_id AND jl.journal_id = j.id
+                  LEFT JOIN mc_ledger l
+                    ON l.company_id = jl.company_id AND l.id = jl.ledger_id
+                  LEFT JOIN mc_ledger pl
+                    ON pl.company_id = j.company_id AND pl.id = j.party_ledger_id
+                 WHERE j.company_id = ?
+                   AND (
+                       (? AND j.posting_nature = 'OPTIONAL' AND j.is_post_dated = false AND j.status IN ('POSTED', 'DRAFT'))
+                       OR (? AND j.is_post_dated = true AND j.posting_nature = 'NORMAL' AND j.status IN ('POSTED', 'DRAFT', 'APPROVED'))
+                   )
+                   AND COALESCE(j.effective_date, j.voucher_date) >= ?
+                   AND COALESCE(j.effective_date, j.voucher_date) <= ?
+                 ORDER BY eff_date ASC, j.master_seq_id ASC, j.id ASC, jl.line_no ASC
+                """,
+                (rs, rowNum) -> new RawJournalLineRow(
+                    rs.getObject("journal_id", UUID.class),
+                    rs.getObject("eff_date", LocalDate.class),
+                    rs.getString("voucher_number"),
+                    rs.getString("supplier_invoice_no"),
+                    rs.getString("party_gstin"),
+                    rs.getString("status"),
+                    rs.getString("narration"),
+                    rs.getString("vt_name"),
+                    rs.getString("base_category"),
+                    rs.getString("party_name"),
+                    rs.getObject("ledger_id", UUID.class),
+                    rs.getString("ledger_name"),
+                    rs.getString("side"),
+                    rs.getBigDecimal("amount")
+                ),
+                companyId,
+                includeOptional,
+                includePostDated,
+                fromDate,
+                toDate
+            ));
+        }
 
         Map<UUID, MutableVoucherMove> byVoucher = new LinkedHashMap<>();
         for (RawJournalLineRow r : lines) {
@@ -1820,6 +2673,8 @@ public class TallyLevel3ReportingService {
                 mv.first.narration()
             ));
         }
+        result.sort(Comparator.comparing(VoucherTargetMovement::voucherDate)
+            .thenComparing(v -> v.voucherNumber() != null ? v.voucherNumber() : ""));
         return result;
     }
 
@@ -1828,11 +2683,19 @@ public class TallyLevel3ReportingService {
         Map<UUID, List<UUID>> childrenMap,
         Set<UUID> visited
     ) {
+        collectSubtreeGroupIdsStatic(rootId, childrenMap, visited);
+    }
+
+    private static void collectSubtreeGroupIdsStatic(
+        UUID rootId,
+        Map<UUID, List<UUID>> childrenMap,
+        Set<UUID> visited
+    ) {
         if (rootId == null || !visited.add(rootId)) {
             return;
         }
         for (UUID childId : childrenMap.getOrDefault(rootId, List.of())) {
-            collectSubtreeGroupIds(childId, childrenMap, visited);
+            collectSubtreeGroupIdsStatic(childId, childrenMap, visited);
         }
     }
 
@@ -1998,6 +2861,10 @@ public class TallyLevel3ReportingService {
         return ExactMoneyValidator.formatExactScale(val == null ? BigDecimal.ZERO : val, scale);
     }
 
+    private static String fmtScaled(BigDecimal val, BigDecimal divisor, int outScale) {
+        return fmt(FinancialStatementService.scaleDiv(val == null ? BigDecimal.ZERO : val, divisor, outScale), outScale);
+    }
+
     private record CompanyInfo(
         String baseCurrencyCode,
         int currencyScale,
@@ -2006,7 +2873,7 @@ public class TallyLevel3ReportingService {
     ) {
     }
 
-    private record GroupNode(
+    record GroupNode(
         UUID id,
         String name,
         UUID parentGroupId,
@@ -2014,13 +2881,116 @@ public class TallyLevel3ReportingService {
     ) {
     }
 
-    private record LedgerMeta(
+    record LedgerMeta(
         UUID id,
         String name,
         UUID groupId,
         BigDecimal openingBalance,
         String openingSide
     ) {
+    }
+
+    record RegisterVoucherHeader(
+        UUID voucherId,
+        LocalDate effectiveDate,
+        String voucherTypeName,
+        String baseCategory,
+        String voucherNumber,
+        String particulars,
+        UUID partyLedgerId,
+        String partyName,
+        String partyGstin,
+        String supplierInvoiceNo,
+        BigDecimal totalDebit,
+        BigDecimal totalCredit,
+        String status,
+        String narration
+    ) {
+    }
+
+    record ColumnarEntryLine(
+        UUID ledgerId,
+        String ledgerName,
+        String groupName,
+        String taxType,
+        String side,
+        BigDecimal amount
+    ) {
+    }
+
+    record ColumnarProjection(
+        List<String> columnHeaders,
+        Map<String, String> columnTotals,
+        Map<UUID, Map<String, String>> perVoucherAmounts
+    ) {
+        static ColumnarProjection empty() {
+            return new ColumnarProjection(List.of(), Map.of(), Map.of());
+        }
+    }
+
+    record RawCostAllocRow(
+        UUID journalId,
+        LocalDate effectiveDate,
+        String voucherTypeName,
+        String voucherNumber,
+        String narration,
+        UUID ledgerId,
+        String ledgerName,
+        UUID groupId,
+        String groupName,
+        UUID costCategoryId,
+        String categoryName,
+        UUID costCentreId,
+        String costCentreName,
+        UUID parentCostCentreId,
+        String side,
+        BigDecimal amount
+    ) {
+    }
+
+    private static final class CostAggBucket {
+        private final UUID id;
+        private final String name;
+        private final UUID categoryId;
+        private final String categoryName;
+        private final UUID costCentreId;
+        private final String costCentreName;
+        private final UUID parentId;
+        private final UUID groupId;
+        private BigDecimal dr = BigDecimal.ZERO;
+        private BigDecimal cr = BigDecimal.ZERO;
+        private final Set<UUID> vouchers = new HashSet<>();
+
+        CostAggBucket(
+            UUID id,
+            String name,
+            UUID categoryId,
+            String categoryName,
+            UUID costCentreId,
+            String costCentreName,
+            UUID parentId,
+            UUID groupId
+        ) {
+            this.id = id;
+            this.name = name;
+            this.categoryId = categoryId;
+            this.categoryName = categoryName;
+            this.costCentreId = costCentreId;
+            this.costCentreName = costCentreName;
+            this.parentId = parentId;
+            this.groupId = groupId;
+        }
+
+        void add(UUID voucherId, String side, BigDecimal amount) {
+            if (voucherId != null) {
+                vouchers.add(voucherId);
+            }
+            if ("DR".equals(side)) {
+                dr = dr.add(amount);
+            } else {
+                cr = cr.add(amount);
+            }
+        }
     }
 
     private record PrePeriodLineRow(

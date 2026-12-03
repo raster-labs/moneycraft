@@ -38,6 +38,10 @@ public final class ReportBasisOfValuesDialog extends JPanel {
 
     public static final String[] GROUP_BY_OPTIONS = new String[]{"GROUP", "ITEM", "CATEGORY"};
     public static final String[] ORDER_STATUS_OPTIONS = new String[]{"OPEN", "ALL", "OVERDUE", "PRECLOSED", "FULFILLED"};
+    public static final String[] ROUNDING_SCALE_OPTIONS = new String[]{
+        "UNITS", "ACTUAL", "HUNDREDS", "THOUSANDS", "LAKHS", "CRORES"
+    };
+    public static final String[] STATEMENT_FORMAT_OPTIONS = new String[]{"HORIZONTAL", "VERTICAL"};
 
     public record BasisConfig(
         String valuationMethodOverride,
@@ -46,19 +50,105 @@ public final class ReportBasisOfValuesDialog extends JPanel {
         boolean showProfit,
         String groupBy,
         String orderStatusFilter,
-        int expiryThresholdDays
+        int expiryThresholdDays,
+        boolean includePostDated,
+        String roundingScale,
+        String statementFormat,
+        boolean showOpeningBalances,
+        boolean showTransactions,
+        boolean showPercentages
     ) {
+        public BasisConfig {
+            roundingScale = roundingScale == null || roundingScale.isBlank() ? "UNITS" : roundingScale;
+            statementFormat = statementFormat == null || statementFormat.isBlank() ? "HORIZONTAL" : statementFormat;
+        }
+
+        public BasisConfig(
+            String valuationMethodOverride,
+            boolean includeOptional,
+            boolean includeZero,
+            boolean showProfit,
+            String groupBy,
+            String orderStatusFilter,
+            int expiryThresholdDays
+        ) {
+            this(
+                valuationMethodOverride,
+                includeOptional,
+                includeZero,
+                showProfit,
+                groupBy,
+                orderStatusFilter,
+                expiryThresholdDays,
+                false,
+                "UNITS",
+                "HORIZONTAL",
+                true,
+                true,
+                false
+            );
+        }
+
         public static BasisConfig defaults() {
-            return new BasisConfig(null, false, true, false, "GROUP", "OPEN", 30);
+            return new BasisConfig(
+                null, false, true, false, "GROUP", "OPEN", 30,
+                false, "UNITS", "HORIZONTAL", true, true, false
+            );
+        }
+
+        public BasisConfig withStatementFormat(String nextFormat) {
+            return new BasisConfig(
+                valuationMethodOverride, includeOptional, includeZero, showProfit, groupBy,
+                orderStatusFilter, expiryThresholdDays, includePostDated, roundingScale,
+                nextFormat, showOpeningBalances, showTransactions, showPercentages
+            );
+        }
+
+        public BasisConfig withShowPercentages(boolean nextShowPercentages) {
+            return new BasisConfig(
+                valuationMethodOverride, includeOptional, includeZero, showProfit, groupBy,
+                orderStatusFilter, expiryThresholdDays, includePostDated, roundingScale,
+                statementFormat, showOpeningBalances, showTransactions, nextShowPercentages
+            );
+        }
+
+        public BasisConfig withShowProfit(boolean nextShowProfit) {
+            return new BasisConfig(
+                valuationMethodOverride, includeOptional, includeZero, nextShowProfit, groupBy,
+                orderStatusFilter, expiryThresholdDays, includePostDated, roundingScale,
+                statementFormat, showOpeningBalances, showTransactions, showPercentages
+            );
+        }
+
+        public BasisConfig withGroupBy(String nextGroupBy) {
+            return new BasisConfig(
+                valuationMethodOverride, includeOptional, includeZero, showProfit, nextGroupBy,
+                orderStatusFilter, expiryThresholdDays, includePostDated, roundingScale,
+                statementFormat, showOpeningBalances, showTransactions, showPercentages
+            );
+        }
+
+        public BasisConfig withOrderStatusFilter(String nextStatus) {
+            return new BasisConfig(
+                valuationMethodOverride, includeOptional, includeZero, showProfit, groupBy,
+                nextStatus, expiryThresholdDays, includePostDated, roundingScale,
+                statementFormat, showOpeningBalances, showTransactions, showPercentages
+            );
         }
     }
 
     private final JComboBox<String> valuationMethodCombo;
     private final JComboBox<String> groupByCombo;
     private final JComboBox<String> orderStatusCombo;
+    private final JComboBox<String> roundingScaleCombo;
+    private final JComboBox<String> statementFormatCombo;
     private final JCheckBox includeOptionalCheckBox;
+    private final JCheckBox includePostDatedCheckBox;
     private final JCheckBox includeZeroCheckBox;
     private final JCheckBox showProfitCheckBox;
+    private final JCheckBox showOpeningBalancesCheckBox;
+    private final JCheckBox showTransactionsCheckBox;
+    private final JCheckBox showPercentagesCheckBox;
     private final JTextField expiryThresholdField;
     private final JLabel errorLabel;
 
@@ -69,7 +159,7 @@ public final class ReportBasisOfValuesDialog extends JPanel {
 
         setBackground(BrandSwingTheme.WHITE);
         setBorder(BorderFactory.createEmptyBorder(10, 12, 10, 12));
-        setPreferredSize(new Dimension(540, 310));
+        setPreferredSize(new Dimension(580, 440));
 
         this.valuationMethodCombo = new JComboBox<>(VALUATION_METHODS);
         this.valuationMethodCombo.setFont(theme.bodyFont(13));
@@ -87,8 +177,19 @@ public final class ReportBasisOfValuesDialog extends JPanel {
         this.orderStatusCombo.setFont(theme.bodyFont(13));
         this.orderStatusCombo.setSelectedItem(cfg.orderStatusFilter() == null ? "OPEN" : cfg.orderStatusFilter());
 
+        this.roundingScaleCombo = new JComboBox<>(ROUNDING_SCALE_OPTIONS);
+        this.roundingScaleCombo.setFont(theme.bodyFont(13));
+        this.roundingScaleCombo.setSelectedItem(cfg.roundingScale() == null ? "UNITS" : cfg.roundingScale());
+
+        this.statementFormatCombo = new JComboBox<>(STATEMENT_FORMAT_OPTIONS);
+        this.statementFormatCombo.setFont(theme.bodyFont(13));
+        this.statementFormatCombo.setSelectedItem(cfg.statementFormat() == null ? "HORIZONTAL" : cfg.statementFormat());
+
         this.includeOptionalCheckBox = new JCheckBox("Include Optional Vouchers", cfg.includeOptional());
         this.includeOptionalCheckBox.setBackground(BrandSwingTheme.WHITE);
+
+        this.includePostDatedCheckBox = new JCheckBox("Include Post-Dated Vouchers", cfg.includePostDated());
+        this.includePostDatedCheckBox.setBackground(BrandSwingTheme.WHITE);
 
         this.includeZeroCheckBox = new JCheckBox("Include Zero-Balance Items", cfg.includeZero());
         this.includeZeroCheckBox.setBackground(BrandSwingTheme.WHITE);
@@ -96,11 +197,34 @@ public final class ReportBasisOfValuesDialog extends JPanel {
         this.showProfitCheckBox = new JCheckBox("Show Gross Profit (COGS / GP %)", cfg.showProfit());
         this.showProfitCheckBox.setBackground(BrandSwingTheme.WHITE);
 
+        this.showOpeningBalancesCheckBox = new JCheckBox("Show Opening Balances (Dr / Cr)", cfg.showOpeningBalances());
+        this.showOpeningBalancesCheckBox.setBackground(BrandSwingTheme.WHITE);
+
+        this.showTransactionsCheckBox = new JCheckBox("Show Period Transactions (Dr / Cr)", cfg.showTransactions());
+        this.showTransactionsCheckBox.setBackground(BrandSwingTheme.WHITE);
+
+        this.showPercentagesCheckBox = new JCheckBox("Show % of Net Sales [F7]", cfg.showPercentages());
+        this.showPercentagesCheckBox.setBackground(BrandSwingTheme.WHITE);
+
         this.expiryThresholdField = new JTextField(String.valueOf(Math.max(1, cfg.expiryThresholdDays())), 8);
         this.expiryThresholdField.setFont(theme.amountFont(13));
 
-        JPanel grid = new JPanel(new GridLayout(7, 2, 8, 6));
+        JPanel grid = new JPanel(new GridLayout(13, 2, 8, 5));
         grid.setBackground(BrandSwingTheme.WHITE);
+        grid.add(new JLabel("Rounding Scale Factor:"));
+        grid.add(roundingScaleCombo);
+        grid.add(new JLabel("Statement Layout Format [Ctrl+H]:"));
+        grid.add(statementFormatCombo);
+        grid.add(new JLabel("Optional Vouchers:"));
+        grid.add(includeOptionalCheckBox);
+        grid.add(new JLabel("Post-Dated Vouchers:"));
+        grid.add(includePostDatedCheckBox);
+        grid.add(new JLabel("Trial Balance Opening Columns:"));
+        grid.add(showOpeningBalancesCheckBox);
+        grid.add(new JLabel("Trial Balance Transactions Columns:"));
+        grid.add(showTransactionsCheckBox);
+        grid.add(new JLabel("P&L Percentages [F7]:"));
+        grid.add(showPercentagesCheckBox);
         grid.add(new JLabel("Stock Valuation Method Override:"));
         grid.add(valuationMethodCombo);
         grid.add(new JLabel("Stock Summary Group By:"));
@@ -109,11 +233,9 @@ public final class ReportBasisOfValuesDialog extends JPanel {
         grid.add(orderStatusCombo);
         grid.add(new JLabel("Batch Expiring Soon Threshold (Days):"));
         grid.add(expiryThresholdField);
-        grid.add(new JLabel("Optional Vouchers:"));
-        grid.add(includeOptionalCheckBox);
         grid.add(new JLabel("Zero Balances:"));
         grid.add(includeZeroCheckBox);
-        grid.add(new JLabel("Profitability Columns [F7]:"));
+        grid.add(new JLabel("Inventory Profitability Columns [F7]:"));
         grid.add(showProfitCheckBox);
         add(grid, BorderLayout.CENTER);
 
@@ -127,9 +249,15 @@ public final class ReportBasisOfValuesDialog extends JPanel {
         valuationMethodCombo.setSelectedItem("DEFAULT");
         groupByCombo.setSelectedItem("GROUP");
         orderStatusCombo.setSelectedItem("OPEN");
+        roundingScaleCombo.setSelectedItem("UNITS");
+        statementFormatCombo.setSelectedItem("HORIZONTAL");
         includeOptionalCheckBox.setSelected(false);
+        includePostDatedCheckBox.setSelected(false);
         includeZeroCheckBox.setSelected(true);
         showProfitCheckBox.setSelected(false);
+        showOpeningBalancesCheckBox.setSelected(true);
+        showTransactionsCheckBox.setSelected(true);
+        showPercentagesCheckBox.setSelected(false);
         expiryThresholdField.setText("30");
         errorLabel.setText(" ");
     }
@@ -156,7 +284,13 @@ public final class ReportBasisOfValuesDialog extends JPanel {
             showProfitCheckBox.isSelected(),
             String.valueOf(groupByCombo.getSelectedItem()),
             String.valueOf(orderStatusCombo.getSelectedItem()),
-            threshold
+            threshold,
+            includePostDatedCheckBox.isSelected(),
+            String.valueOf(roundingScaleCombo.getSelectedItem()),
+            String.valueOf(statementFormatCombo.getSelectedItem()),
+            showOpeningBalancesCheckBox.isSelected(),
+            showTransactionsCheckBox.isSelected(),
+            showPercentagesCheckBox.isSelected()
         );
     }
 
@@ -172,8 +306,20 @@ public final class ReportBasisOfValuesDialog extends JPanel {
         return orderStatusCombo;
     }
 
+    public JComboBox<String> roundingScaleCombo() {
+        return roundingScaleCombo;
+    }
+
+    public JComboBox<String> statementFormatCombo() {
+        return statementFormatCombo;
+    }
+
     public JCheckBox includeOptionalCheckBox() {
         return includeOptionalCheckBox;
+    }
+
+    public JCheckBox includePostDatedCheckBox() {
+        return includePostDatedCheckBox;
     }
 
     public JCheckBox includeZeroCheckBox() {
@@ -182,6 +328,18 @@ public final class ReportBasisOfValuesDialog extends JPanel {
 
     public JCheckBox showProfitCheckBox() {
         return showProfitCheckBox;
+    }
+
+    public JCheckBox showOpeningBalancesCheckBox() {
+        return showOpeningBalancesCheckBox;
+    }
+
+    public JCheckBox showTransactionsCheckBox() {
+        return showTransactionsCheckBox;
+    }
+
+    public JCheckBox showPercentagesCheckBox() {
+        return showPercentagesCheckBox;
     }
 
     public JTextField expiryThresholdField() {

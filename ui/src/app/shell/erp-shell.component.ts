@@ -52,12 +52,28 @@ import {
   SecondaryMasterModalService,
 } from '../features/masters/secondary-master-modal.service';
 import { VoucherTypeWorkbenchComponent } from '../features/masters/voucher-type-workbench.component';
-import { AccountBooksAndExceptionsComponent } from '../features/reports/account-books-and-exceptions.component';
+import {
+  AccountBookViewMode,
+  AccountBooksAndExceptionsComponent,
+} from '../features/reports/account-books-and-exceptions.component';
 import { BalanceSheetComponent } from '../features/reports/balance-sheet.component';
-import { BillsAgeingComponent } from '../features/reports/bills-ageing.component';
+import {
+  BillsAgeingComponent,
+  BillsOutstandingsView,
+} from '../features/reports/bills-ageing.component';
 import { CashFlowAndRatiosComponent } from '../features/reports/cash-flow-and-ratios.component';
+import { CostCentresReportComponent } from '../features/reports/cost-centres-report.component';
 import { ProfitAndLossComponent } from '../features/reports/profit-and-loss.component';
-import { AccountBookType, ExceptionReportType } from '../features/reports/reports.models';
+import {
+  AccountBookType,
+  DEFAULT_PRINT_CONFIG_REQUEST,
+  ExceptionReportType,
+  PrintConfigDto,
+  PrintOrientation,
+  PrintPaperSize,
+  UpdatePrintConfigRequest,
+} from '../features/reports/reports.models';
+import { PrintConfigHttpError, ReportsService } from '../features/reports/reports.service';
 import { ScheduleIiiComponent } from '../features/reports/schedule-iii.component';
 import {
   TB_GROUP_DRILL_ROUTE_TOKEN,
@@ -253,6 +269,7 @@ const COMMANDS_MENU_ROWS: readonly CommandsMenuRowView[] = INITIAL_BROWSER_MODAL
     ScheduleIiiComponent,
     BillsAgeingComponent,
     CashFlowAndRatiosComponent,
+    CostCentresReportComponent,
     AccountBooksAndExceptionsComponent,
     BankingBrsWorkbenchComponent,
     MigrationAndExchangeComponent,
@@ -788,28 +805,70 @@ const COMMANDS_MENU_ROWS: readonly CommandsMenuRowView[] = INITIAL_BROWSER_MODAL
                     />
                   }
                   @case ('/app/reports/trial-balance') {
-                    <mc-trial-balance [embeddedOverlay]="true" />
+                    <mc-trial-balance
+                      [embeddedOverlay]="true"
+                      [overlayFrameId]="frame.id"
+                      [initialGroupId]="frame.params['groupId'] ?? null"
+                      [initialGroupName]="frame.params['groupName'] ?? null"
+                      [initialFromDate]="frame.params['fromDate'] ?? null"
+                      [initialToDate]="frame.params['toDate'] ?? null"
+                    />
                   }
                   @case ('/reports/trial-balance') {
-                    <mc-trial-balance [embeddedOverlay]="true" />
+                    <mc-trial-balance
+                      [embeddedOverlay]="true"
+                      [overlayFrameId]="frame.id"
+                      [initialGroupId]="frame.params['groupId'] ?? null"
+                      [initialGroupName]="frame.params['groupName'] ?? null"
+                      [initialFromDate]="frame.params['fromDate'] ?? null"
+                      [initialToDate]="frame.params['toDate'] ?? null"
+                    />
                   }
                   @case ('/app/reports/pnl') {
-                    <mc-profit-and-loss [embeddedOverlay]="true" />
+                    <mc-profit-and-loss
+                      [embeddedOverlay]="true"
+                      [overlayFrameId]="frame.id"
+                      [initialFromDate]="frame.params['fromDate'] ?? null"
+                      [initialToDate]="frame.params['toDate'] ?? null"
+                    />
                   }
                   @case ('/reports/pnl') {
-                    <mc-profit-and-loss [embeddedOverlay]="true" />
+                    <mc-profit-and-loss
+                      [embeddedOverlay]="true"
+                      [overlayFrameId]="frame.id"
+                      [initialFromDate]="frame.params['fromDate'] ?? null"
+                      [initialToDate]="frame.params['toDate'] ?? null"
+                    />
                   }
                   @case ('/app/reports/profit-and-loss') {
-                    <mc-profit-and-loss [embeddedOverlay]="true" />
+                    <mc-profit-and-loss
+                      [embeddedOverlay]="true"
+                      [overlayFrameId]="frame.id"
+                      [initialFromDate]="frame.params['fromDate'] ?? null"
+                      [initialToDate]="frame.params['toDate'] ?? null"
+                    />
                   }
                   @case ('/reports/profit-and-loss') {
-                    <mc-profit-and-loss [embeddedOverlay]="true" />
+                    <mc-profit-and-loss
+                      [embeddedOverlay]="true"
+                      [overlayFrameId]="frame.id"
+                      [initialFromDate]="frame.params['fromDate'] ?? null"
+                      [initialToDate]="frame.params['toDate'] ?? null"
+                    />
                   }
                   @case ('/app/reports/balance-sheet') {
-                    <mc-balance-sheet [embeddedOverlay]="true" />
+                    <mc-balance-sheet
+                      [embeddedOverlay]="true"
+                      [overlayFrameId]="frame.id"
+                      [initialAsOfDate]="frame.params['asOfDate'] || frame.params['toDate'] || null"
+                    />
                   }
                   @case ('/reports/balance-sheet') {
-                    <mc-balance-sheet [embeddedOverlay]="true" />
+                    <mc-balance-sheet
+                      [embeddedOverlay]="true"
+                      [overlayFrameId]="frame.id"
+                      [initialAsOfDate]="frame.params['asOfDate'] || frame.params['toDate'] || null"
+                    />
                   }
                   @case ('/app/reports/schedule-iii') {
                     <mc-schedule-iii [embeddedOverlay]="true" />
@@ -818,87 +877,233 @@ const COMMANDS_MENU_ROWS: readonly CommandsMenuRowView[] = INITIAL_BROWSER_MODAL
                     <mc-schedule-iii [embeddedOverlay]="true" />
                   }
                   @case ('/app/reports/ageing') {
-                    <mc-bills-ageing [embeddedOverlay]="true" initialType="RECEIVABLES" />
+                    <mc-bills-ageing
+                      [embeddedOverlay]="true"
+                      [overlayFrameId]="frame.id"
+                      initialType="RECEIVABLES"
+                      [initialView]="resolveOverlayAgeingView(frame.params['view']) ?? 'AGEING'"
+                      [initialLedgerId]="frame.params['ledgerId'] ?? null"
+                      [initialGroupId]="frame.params['groupId'] ?? null"
+                      [initialAsOfDate]="frame.params['asOfDate'] ?? null"
+                    />
                   }
                   @case ('/reports/ageing') {
-                    <mc-bills-ageing [embeddedOverlay]="true" initialType="RECEIVABLES" />
+                    <mc-bills-ageing
+                      [embeddedOverlay]="true"
+                      [overlayFrameId]="frame.id"
+                      initialType="RECEIVABLES"
+                      [initialView]="resolveOverlayAgeingView(frame.params['view']) ?? 'AGEING'"
+                      [initialLedgerId]="frame.params['ledgerId'] ?? null"
+                      [initialGroupId]="frame.params['groupId'] ?? null"
+                      [initialAsOfDate]="frame.params['asOfDate'] ?? null"
+                    />
                   }
                   @case ('/app/reports/bills-receivable') {
-                    <mc-bills-ageing [embeddedOverlay]="true" initialType="RECEIVABLES" />
+                    <mc-bills-ageing
+                      [embeddedOverlay]="true"
+                      [overlayFrameId]="frame.id"
+                      initialType="RECEIVABLES"
+                      [initialView]="resolveOverlayAgeingView(frame.params['view'])"
+                      [initialLedgerId]="frame.params['ledgerId'] ?? null"
+                      [initialGroupId]="frame.params['groupId'] ?? null"
+                      [initialAsOfDate]="frame.params['asOfDate'] ?? null"
+                    />
                   }
                   @case ('/reports/bills-receivable') {
-                    <mc-bills-ageing [embeddedOverlay]="true" initialType="RECEIVABLES" />
+                    <mc-bills-ageing
+                      [embeddedOverlay]="true"
+                      [overlayFrameId]="frame.id"
+                      initialType="RECEIVABLES"
+                      [initialView]="resolveOverlayAgeingView(frame.params['view'])"
+                      [initialLedgerId]="frame.params['ledgerId'] ?? null"
+                      [initialGroupId]="frame.params['groupId'] ?? null"
+                      [initialAsOfDate]="frame.params['asOfDate'] ?? null"
+                    />
                   }
                   @case ('/app/reports/bills-payable') {
-                    <mc-bills-ageing [embeddedOverlay]="true" initialType="PAYABLES" />
+                    <mc-bills-ageing
+                      [embeddedOverlay]="true"
+                      [overlayFrameId]="frame.id"
+                      initialType="PAYABLES"
+                      [initialView]="resolveOverlayAgeingView(frame.params['view'])"
+                      [initialLedgerId]="frame.params['ledgerId'] ?? null"
+                      [initialGroupId]="frame.params['groupId'] ?? null"
+                      [initialAsOfDate]="frame.params['asOfDate'] ?? null"
+                    />
                   }
                   @case ('/reports/bills-payable') {
-                    <mc-bills-ageing [embeddedOverlay]="true" initialType="PAYABLES" />
+                    <mc-bills-ageing
+                      [embeddedOverlay]="true"
+                      [overlayFrameId]="frame.id"
+                      initialType="PAYABLES"
+                      [initialView]="resolveOverlayAgeingView(frame.params['view'])"
+                      [initialLedgerId]="frame.params['ledgerId'] ?? null"
+                      [initialGroupId]="frame.params['groupId'] ?? null"
+                      [initialAsOfDate]="frame.params['asOfDate'] ?? null"
+                    />
                   }
                   @case ('/app/reports/cash-flow') {
-                    <mc-cash-flow-and-ratios [embeddedOverlay]="true" initialTab="CASH_FLOW" />
+                    <mc-cash-flow-and-ratios
+                      [embeddedOverlay]="true"
+                      [overlayFrameId]="frame.id"
+                      initialTab="CASH_FLOW"
+                      [initialFromDate]="frame.params['fromDate'] ?? null"
+                      [initialToDate]="frame.params['toDate'] ?? null"
+                    />
                   }
                   @case ('/reports/cash-flow') {
-                    <mc-cash-flow-and-ratios [embeddedOverlay]="true" initialTab="CASH_FLOW" />
+                    <mc-cash-flow-and-ratios
+                      [embeddedOverlay]="true"
+                      [overlayFrameId]="frame.id"
+                      initialTab="CASH_FLOW"
+                      [initialFromDate]="frame.params['fromDate'] ?? null"
+                      [initialToDate]="frame.params['toDate'] ?? null"
+                    />
+                  }
+                  @case ('/app/reports/funds-flow') {
+                    <mc-cash-flow-and-ratios
+                      [embeddedOverlay]="true"
+                      [overlayFrameId]="frame.id"
+                      initialTab="FUNDS_FLOW"
+                      [initialFromDate]="frame.params['fromDate'] ?? null"
+                      [initialToDate]="frame.params['toDate'] ?? null"
+                    />
+                  }
+                  @case ('/reports/funds-flow') {
+                    <mc-cash-flow-and-ratios
+                      [embeddedOverlay]="true"
+                      [overlayFrameId]="frame.id"
+                      initialTab="FUNDS_FLOW"
+                      [initialFromDate]="frame.params['fromDate'] ?? null"
+                      [initialToDate]="frame.params['toDate'] ?? null"
+                    />
                   }
                   @case ('/app/reports/ratios') {
-                    <mc-cash-flow-and-ratios [embeddedOverlay]="true" initialTab="RATIOS" />
+                    <mc-cash-flow-and-ratios
+                      [embeddedOverlay]="true"
+                      [overlayFrameId]="frame.id"
+                      initialTab="RATIOS"
+                      [initialFromDate]="frame.params['fromDate'] ?? null"
+                      [initialToDate]="frame.params['toDate'] ?? null"
+                    />
                   }
                   @case ('/reports/ratios') {
-                    <mc-cash-flow-and-ratios [embeddedOverlay]="true" initialTab="RATIOS" />
+                    <mc-cash-flow-and-ratios
+                      [embeddedOverlay]="true"
+                      [overlayFrameId]="frame.id"
+                      initialTab="RATIOS"
+                      [initialFromDate]="frame.params['fromDate'] ?? null"
+                      [initialToDate]="frame.params['toDate'] ?? null"
+                    />
+                  }
+                  @case ('/app/reports/cost-centres') {
+                    <mc-cost-centres-report
+                      [embeddedOverlay]="true"
+                      [overlayFrameId]="frame.id"
+                      [initialCategoryId]="frame.params['categoryId'] ?? null"
+                      [initialCostCentreId]="frame.params['costCentreId'] ?? null"
+                      [initialLedgerId]="frame.params['ledgerId'] ?? null"
+                      [initialGroupId]="frame.params['groupId'] ?? null"
+                      [initialFromDate]="frame.params['fromDate'] ?? null"
+                      [initialToDate]="frame.params['toDate'] ?? null"
+                    />
+                  }
+                  @case ('/reports/cost-centres') {
+                    <mc-cost-centres-report
+                      [embeddedOverlay]="true"
+                      [overlayFrameId]="frame.id"
+                      [initialCategoryId]="frame.params['categoryId'] ?? null"
+                      [initialCostCentreId]="frame.params['costCentreId'] ?? null"
+                      [initialLedgerId]="frame.params['ledgerId'] ?? null"
+                      [initialGroupId]="frame.params['groupId'] ?? null"
+                      [initialFromDate]="frame.params['fromDate'] ?? null"
+                      [initialToDate]="frame.params['toDate'] ?? null"
+                    />
                   }
                   @case ('/app/reports/account-books') {
                     <mc-account-books-and-exceptions
                       [embeddedOverlay]="true"
+                      [overlayFrameId]="frame.id"
                       initialMode="ACCOUNT_BOOKS"
                       [initialBookType]="resolveOverlayBookType(frame.params['bookType'])"
+                      [initialGroupId]="frame.params['groupId'] ?? null"
+                      [initialLedgerId]="frame.params['ledgerId'] ?? null"
+                      [initialLedgerName]="frame.params['ledgerName'] ?? null"
+                      [initialView]="resolveOverlayAccountBookView(frame.params['view'])"
+                      [initialFromDate]="frame.params['fromDate'] ?? null"
+                      [initialToDate]="frame.params['toDate'] ?? null"
                     />
                   }
                   @case ('/reports/account-books') {
                     <mc-account-books-and-exceptions
                       [embeddedOverlay]="true"
+                      [overlayFrameId]="frame.id"
                       initialMode="ACCOUNT_BOOKS"
                       [initialBookType]="resolveOverlayBookType(frame.params['bookType'])"
+                      [initialGroupId]="frame.params['groupId'] ?? null"
+                      [initialLedgerId]="frame.params['ledgerId'] ?? null"
+                      [initialLedgerName]="frame.params['ledgerName'] ?? null"
+                      [initialView]="resolveOverlayAccountBookView(frame.params['view'])"
+                      [initialFromDate]="frame.params['fromDate'] ?? null"
+                      [initialToDate]="frame.params['toDate'] ?? null"
                     />
                   }
                   @case ('/app/reports/exceptions') {
                     <mc-account-books-and-exceptions
                       [embeddedOverlay]="true"
+                      [overlayFrameId]="frame.id"
                       initialMode="EXCEPTIONS"
                       [initialExceptionType]="resolveOverlayExceptionType(frame.params['type'])"
+                      [initialFromDate]="frame.params['fromDate'] ?? null"
+                      [initialToDate]="frame.params['toDate'] ?? null"
                     />
                   }
                   @case ('/reports/exceptions') {
                     <mc-account-books-and-exceptions
                       [embeddedOverlay]="true"
+                      [overlayFrameId]="frame.id"
                       initialMode="EXCEPTIONS"
                       [initialExceptionType]="resolveOverlayExceptionType(frame.params['type'])"
+                      [initialFromDate]="frame.params['fromDate'] ?? null"
+                      [initialToDate]="frame.params['toDate'] ?? null"
                     />
                   }
                   @case ('/app/reports/statistics') {
                     <mc-account-books-and-exceptions
                       [embeddedOverlay]="true"
+                      [overlayFrameId]="frame.id"
                       initialMode="STATISTICS"
+                      [initialFromDate]="frame.params['fromDate'] ?? null"
+                      [initialToDate]="frame.params['toDate'] ?? null"
                     />
                   }
                   @case ('/reports/statistics') {
                     <mc-account-books-and-exceptions
                       [embeddedOverlay]="true"
+                      [overlayFrameId]="frame.id"
                       initialMode="STATISTICS"
+                      [initialFromDate]="frame.params['fromDate'] ?? null"
+                      [initialToDate]="frame.params['toDate'] ?? null"
                     />
                   }
                   @case ('/app/reports/stock-query') {
                     <mc-account-books-and-exceptions
                       [embeddedOverlay]="true"
+                      [overlayFrameId]="frame.id"
                       initialMode="STOCK_QUERY"
                       [initialStockItemId]="frame.params['stockItemId'] ?? null"
+                      [initialFromDate]="frame.params['fromDate'] ?? null"
+                      [initialToDate]="frame.params['toDate'] ?? null"
                     />
                   }
                   @case ('/reports/stock-query') {
                     <mc-account-books-and-exceptions
                       [embeddedOverlay]="true"
+                      [overlayFrameId]="frame.id"
                       initialMode="STOCK_QUERY"
                       [initialStockItemId]="frame.params['stockItemId'] ?? null"
+                      [initialFromDate]="frame.params['fromDate'] ?? null"
+                      [initialToDate]="frame.params['toDate'] ?? null"
                     />
                   }
                   @case ('/app/banking/brs') {
@@ -2449,9 +2654,14 @@ const COMMANDS_MENU_ROWS: readonly CommandsMenuRowView[] = INITIAL_BROWSER_MODAL
           data-testid="print-config-modal"
           (keydown.escape)="closePrintConfigModal()"
         >
-          <form class="mc-modal-dialog mc-compact-modal" (ngSubmit)="applyPrintConfigModal()">
+          <form class="mc-modal-dialog mc-f12-modal-dialog" (ngSubmit)="applyPrintConfigModal()">
             <div class="mc-modal-header">
-              <span>Print Configuration (Alt+P &rarr; Configure)</span>
+              <span>
+                Print Configuration (Alt+P &rarr; Configure)
+                <span class="mc-code" data-testid="print-config-version-badge">
+                  v{{ printConfigVersionNo() }}
+                </span>
+              </span>
               <button
                 type="button"
                 class="mc-btn mc-btn-secondary"
@@ -2465,6 +2675,27 @@ const COMMANDS_MENU_ROWS: readonly CommandsMenuRowView[] = INITIAL_BROWSER_MODAL
               </button>
             </div>
             <div class="mc-modal-body mc-period-fields">
+              @if (printConfigLoading()) {
+                <div class="mc-status-banner" role="status">
+                  Loading company print configuration from PostgreSQL 18...
+                </div>
+              }
+              @if (printConfigError(); as pErr) {
+                <div class="mc-status-banner mc-status-error" role="alert" data-testid="print-config-error">
+                  <span>{{ pErr }}</span>
+                  @if (printConfigStaleConflict()) {
+                    <button
+                      type="button"
+                      class="mc-btn mc-btn-secondary"
+                      data-testid="print-config-reload-btn"
+                      (click)="loadPrintConfigFromServer()"
+                    >
+                      Reload Latest
+                    </button>
+                  }
+                </div>
+              }
+
               <div class="mc-f11-inline-pair">
                 <div>
                   <label class="mc-field-label" for="mc-print-paper">Paper Size</label>
@@ -2478,6 +2709,9 @@ const COMMANDS_MENU_ROWS: readonly CommandsMenuRowView[] = INITIAL_BROWSER_MODAL
                     <option value="A4">A4 (210 × 297 mm)</option>
                     <option value="A5">A5 (148 × 210 mm)</option>
                     <option value="LETTER">US Letter</option>
+                    <option value="LEGAL">US Legal</option>
+                    <option value="THERMAL_80MM">Thermal Roll 80mm</option>
+                    <option value="THERMAL_58MM">Thermal Roll 58mm</option>
                   </select>
                 </div>
                 <div>
@@ -2494,14 +2728,15 @@ const COMMANDS_MENU_ROWS: readonly CommandsMenuRowView[] = INITIAL_BROWSER_MODAL
                   </select>
                 </div>
               </div>
+
               <div class="mc-f11-inline-pair">
                 <div>
-                  <label class="mc-field-label" for="mc-print-copies">Number of Copies</label>
+                  <label class="mc-field-label" for="mc-print-copies">Default Copies (1–20)</label>
                   <input
                     id="mc-print-copies"
                     type="number"
                     min="1"
-                    max="5"
+                    max="20"
                     name="printCopies"
                     class="mc-input mc-code"
                     data-testid="print-copies-input"
@@ -2509,27 +2744,246 @@ const COMMANDS_MENU_ROWS: readonly CommandsMenuRowView[] = INITIAL_BROWSER_MODAL
                   />
                 </div>
                 <div>
-                  <label class="mc-field-label" for="mc-print-header">Document Title</label>
+                  <label class="mc-field-label" for="mc-print-accent">Brand Accent Hex</label>
+                  <input
+                    id="mc-print-accent"
+                    type="text"
+                    name="printAccentColorHex"
+                    class="mc-input mc-code"
+                    data-testid="print-accent-color-input"
+                    [(ngModel)]="printConfigDraft.accentColorHex"
+                    placeholder="#008D87"
+                  />
+                </div>
+              </div>
+
+              <div class="mc-f11-inline-pair">
+                <div>
+                  <label class="mc-field-label" for="mc-print-header">Tax Invoice Title</label>
                   <input
                     id="mc-print-header"
                     type="text"
                     name="printHeaderTitle"
                     class="mc-input"
+                    data-testid="print-invoice-title-input"
                     [(ngModel)]="printHeaderTitle"
-                    placeholder="Tax Invoice / Statement"
+                    placeholder="Tax Invoice"
+                  />
+                </div>
+                <div>
+                  <label class="mc-field-label" for="mc-print-po-title">Purchase Order Title</label>
+                  <input
+                    id="mc-print-po-title"
+                    type="text"
+                    name="printPurchaseOrderTitle"
+                    class="mc-input"
+                    data-testid="print-po-title-input"
+                    [(ngModel)]="printConfigDraft.purchaseOrderTitle"
+                    placeholder="Purchase Order"
                   />
                 </div>
               </div>
-              <label class="mc-toggle-line">
-                <input type="checkbox" name="printShowGstinQr" [(ngModel)]="printShowGstinQr" />
-                <span>Include GSTIN, HSN Summary &amp; e-Invoice IRN QR Code</span>
-              </label>
-              <label class="mc-toggle-line">
-                <input type="checkbox" name="printShowBankDetails" [(ngModel)]="printShowBankDetails" />
-                <span>Include Company Bank Account &amp; Authorised Signatory Block</span>
-              </label>
+
+              <div class="mc-f11-inline-pair">
+                <div>
+                  <label class="mc-field-label" for="mc-print-watermark">Watermark Text</label>
+                  <input
+                    id="mc-print-watermark"
+                    type="text"
+                    name="printWatermarkText"
+                    class="mc-input"
+                    data-testid="print-watermark-input"
+                    [(ngModel)]="printWatermarkInput"
+                    placeholder="Optional (e.g. DUPLICATE / CONFIDENTIAL)"
+                  />
+                </div>
+                <div>
+                  <label class="mc-field-label" for="mc-print-signatory">Authorised Signatory Label</label>
+                  <input
+                    id="mc-print-signatory"
+                    type="text"
+                    name="printAuthorizedSignatoryLabel"
+                    class="mc-input"
+                    data-testid="print-signatory-input"
+                    [(ngModel)]="printConfigDraft.authorizedSignatoryLabel"
+                    placeholder="Authorised Signatory"
+                  />
+                </div>
+              </div>
+
+              <div>
+                <label class="mc-field-label" for="mc-print-logo-file">
+                  Company Logo (Local PNG / SVG Upload &le; 512 KB or Data URI)
+                </label>
+                <div class="mc-f11-inline-pair">
+                  <input
+                    id="mc-print-logo-file"
+                    type="file"
+                    accept="image/png,image/svg+xml"
+                    class="mc-input"
+                    data-testid="print-logo-file-input"
+                    (change)="onPrintLogoFileSelected($event)"
+                  />
+                  <input
+                    type="text"
+                    name="printLogoDataUri"
+                    class="mc-input mc-code"
+                    data-testid="print-logo-uri-input"
+                    [(ngModel)]="printLogoUriInput"
+                    placeholder="data:image/png;base64,..."
+                  />
+                </div>
+                @if (printLogoUriInput) {
+                  <div class="mc-print-logo-preview">
+                    <img [src]="printLogoUriInput" alt="Company Logo Preview" class="mc-print-logo-thumb" />
+                    <button
+                      type="button"
+                      class="mc-btn mc-btn-secondary"
+                      data-testid="print-logo-clear-btn"
+                      (click)="clearPrintLogo()"
+                    >
+                      Clear Logo
+                    </button>
+                  </div>
+                }
+              </div>
+
+              <div class="mc-f12-options-grid">
+                <label class="mc-toggle-line">
+                  <input
+                    type="checkbox"
+                    name="printShowCompanyLogo"
+                    data-testid="print-show-logo-cb"
+                    [(ngModel)]="printConfigDraft.showCompanyLogo"
+                  />
+                  <span>Show Company Logo in Document Header</span>
+                </label>
+                <label class="mc-toggle-line">
+                  <input
+                    type="checkbox"
+                    name="printShowGstinQr"
+                    data-testid="print-show-qr-cb"
+                    [(ngModel)]="printShowGstinQr"
+                  />
+                  <span>Include e-Invoice Signed IRN QR Code</span>
+                </label>
+                <label class="mc-toggle-line">
+                  <input
+                    type="checkbox"
+                    name="printShowGstinPan"
+                    data-testid="print-show-gstin-cb"
+                    [(ngModel)]="printConfigDraft.showGstinPan"
+                  />
+                  <span>Show Company &amp; Party GSTIN / PAN Block</span>
+                </label>
+                <label class="mc-toggle-line">
+                  <input
+                    type="checkbox"
+                    name="printShowHsnSummary"
+                    data-testid="print-show-hsn-cb"
+                    [(ngModel)]="printConfigDraft.showHsnSummary"
+                  />
+                  <span>Show HSN / SAC Tax Summary Table</span>
+                </label>
+                <label class="mc-toggle-line">
+                  <input
+                    type="checkbox"
+                    name="printShowAmountInWords"
+                    data-testid="print-show-words-cb"
+                    [(ngModel)]="printConfigDraft.showAmountInWords"
+                  />
+                  <span>Show Amount Chargeable in Words (INR)</span>
+                </label>
+                <label class="mc-toggle-line">
+                  <input
+                    type="checkbox"
+                    name="printShowBankDetails"
+                    data-testid="print-show-bank-cb"
+                    [(ngModel)]="printShowBankDetails"
+                  />
+                  <span>Include Company Bank Account &amp; Authorised Signatory Block</span>
+                </label>
+                <label class="mc-toggle-line">
+                  <input
+                    type="checkbox"
+                    name="printShowNarration"
+                    data-testid="print-show-narration-cb"
+                    [(ngModel)]="printConfigDraft.showNarration"
+                  />
+                  <span>Print Voucher Narration on Statements &amp; Vouchers</span>
+                </label>
+              </div>
+
+              <div>
+                <label class="mc-field-label" for="mc-print-bank-override">Bank Details Override</label>
+                <textarea
+                  id="mc-print-bank-override"
+                  name="printBankOverride"
+                  rows="2"
+                  class="mc-input"
+                  data-testid="print-bank-override-input"
+                  [(ngModel)]="printBankOverrideInput"
+                  placeholder="Bank Name, A/c No., IFSC, Branch"
+                ></textarea>
+              </div>
+              <div>
+                <label class="mc-field-label" for="mc-print-terms">Terms &amp; Conditions / PO Terms</label>
+                <textarea
+                  id="mc-print-terms"
+                  name="printTerms"
+                  rows="2"
+                  class="mc-input"
+                  data-testid="print-terms-input"
+                  [(ngModel)]="printTermsInput"
+                  placeholder="Delivery / payment terms & jurisdiction"
+                ></textarea>
+              </div>
+              <div>
+                <label class="mc-field-label" for="mc-print-declaration">Statutory Declaration</label>
+                <textarea
+                  id="mc-print-declaration"
+                  name="printDeclaration"
+                  rows="2"
+                  class="mc-input"
+                  data-testid="print-declaration-input"
+                  [(ngModel)]="printDeclarationInput"
+                ></textarea>
+              </div>
+              <div>
+                <label class="mc-field-label" for="mc-print-footer">Footer Note</label>
+                <input
+                  id="mc-print-footer"
+                  type="text"
+                  name="printFooterNote"
+                  class="mc-input"
+                  data-testid="print-footer-note-input"
+                  [(ngModel)]="printFooterNoteInput"
+                />
+              </div>
             </div>
             <div class="mc-modal-footer mc-modal-footer-end">
+              <button
+                type="button"
+                class="mc-btn mc-btn-secondary"
+                data-testid="print-config-reset-btn"
+                (click)="resetPrintConfigDefaults()"
+              >
+                <span>Reset</span>
+                @if (modalHint('print.configure', 'report.clearFilters', 'R/r'); as hint) {
+                  <span class="mc-action-key-badge" aria-hidden="true">[{{ hint }}]</span>
+                }
+              </button>
+              <button
+                type="button"
+                class="mc-btn mc-btn-secondary"
+                data-testid="print-config-preview-btn"
+                (click)="previewPrintConfigSample()"
+              >
+                <span>Preview Sample</span>
+                @if (modalHint('print.configure', 'report.print', 'V/v'); as hint) {
+                  <span class="mc-action-key-badge" aria-hidden="true">[{{ hint }}]</span>
+                }
+              </button>
               <button
                 type="button"
                 class="mc-btn mc-btn-secondary"
@@ -2541,8 +2995,9 @@ const COMMANDS_MENU_ROWS: readonly CommandsMenuRowView[] = INITIAL_BROWSER_MODAL
                 type="submit"
                 class="mc-btn mc-btn-primary"
                 data-testid="print-config-apply-btn"
+                [disabled]="printConfigSaving()"
               >
-                <span>Apply</span>
+                <span>{{ printConfigSaving() ? 'Saving...' : 'Save Configuration' }}</span>
                 @if (modalHint('print.configure', 'screen.accept', 'A/a'); as hint) {
                   <span class="mc-action-key-badge" aria-hidden="true">[{{ hint }}]</span>
                 }
@@ -3176,6 +3631,23 @@ const COMMANDS_MENU_ROWS: readonly CommandsMenuRowView[] = INITIAL_BROWSER_MODAL
       opacity: 0.55;
       cursor: not-allowed;
     }
+
+    .mc-print-logo-preview {
+      margin-top: 0.45rem;
+      display: flex;
+      align-items: center;
+      gap: 0.75rem;
+    }
+
+    .mc-print-logo-thumb {
+      max-height: 44px;
+      max-width: 160px;
+      object-fit: contain;
+      border: 1px solid #cbd5e1;
+      border-radius: 4px;
+      padding: 2px;
+      background: #ffffff;
+    }
   `,
 })
 export class ErpShellComponent implements OnInit {
@@ -3188,6 +3660,7 @@ export class ErpShellComponent implements OnInit {
   readonly contextualHelp = inject(ContextualHelpService);
 
   private readonly http = inject(HttpClient);
+  private readonly reportsService = inject(ReportsService);
   private readonly coaStore = inject(ChartOfAccountsStore);
   private readonly inventoryStore = inject(InventoryStore);
   private readonly draftCoordinator = inject(EditorDraftCoordinatorService);
@@ -3276,14 +3749,65 @@ export class ErpShellComponent implements OnInit {
     ...DEFAULT_COMPANY_F12_CONFIG,
   };
 
-  // Dedicated Print Configuration Modal State (GAP-W1-WEB-010)
+  // Persistent V015 Company Print Configuration Modal State (GAP-W5-WEB-002)
   readonly printConfigModalOpen = signal<boolean>(false);
-  printPaperSize: 'A4' | 'A5' | 'LETTER' = 'A4';
-  printOrientation: 'PORTRAIT' | 'LANDSCAPE' = 'PORTRAIT';
-  printCopies = 1;
-  printHeaderTitle = 'Tax Invoice';
-  printShowGstinQr = true;
-  printShowBankDetails = true;
+  readonly printConfigLoading = signal<boolean>(false);
+  readonly printConfigSaving = signal<boolean>(false);
+  readonly printConfigError = signal<string | null>(null);
+  readonly printConfigStaleConflict = signal<boolean>(false);
+  readonly printConfigEtag = signal<string>('"v1"');
+  readonly printConfigVersionNo = signal<number>(1);
+  readonly loadedPrintConfig = signal<PrintConfigDto | null>(null);
+  printConfigDraft: { -readonly [K in keyof UpdatePrintConfigRequest]: UpdatePrintConfigRequest[K] } =
+    { ...DEFAULT_PRINT_CONFIG_REQUEST };
+  printWatermarkInput = '';
+  printLogoUriInput = '';
+  printBankOverrideInput = '';
+  printTermsInput = '';
+  printDeclarationInput = DEFAULT_PRINT_CONFIG_REQUEST.declarationText ?? '';
+  printFooterNoteInput = DEFAULT_PRINT_CONFIG_REQUEST.footerNote ?? '';
+
+  get printPaperSize(): PrintPaperSize {
+    return this.printConfigDraft.paperSize;
+  }
+  set printPaperSize(value: PrintPaperSize) {
+    this.printConfigDraft.paperSize = value;
+  }
+
+  get printOrientation(): PrintOrientation {
+    return this.printConfigDraft.orientation;
+  }
+  set printOrientation(value: PrintOrientation) {
+    this.printConfigDraft.orientation = value;
+  }
+
+  get printCopies(): number {
+    return this.printConfigDraft.defaultCopies;
+  }
+  set printCopies(value: number) {
+    this.printConfigDraft.defaultCopies = value;
+  }
+
+  get printHeaderTitle(): string {
+    return this.printConfigDraft.invoiceTitle;
+  }
+  set printHeaderTitle(value: string) {
+    this.printConfigDraft.invoiceTitle = value;
+  }
+
+  get printShowGstinQr(): boolean {
+    return this.printConfigDraft.showSignedQr;
+  }
+  set printShowGstinQr(value: boolean) {
+    this.printConfigDraft.showSignedQr = value;
+  }
+
+  get printShowBankDetails(): boolean {
+    return this.printConfigDraft.showBankDetails;
+  }
+  set printShowBankDetails(value: boolean) {
+    this.printConfigDraft.showBankDetails = value;
+  }
 
   readonly shellCalculatorOpen = signal<boolean>(false);
   readonly shellCalcExpr = signal<string>('');
@@ -3660,6 +4184,9 @@ export class ErpShellComponent implements OnInit {
         () => this.triggerPrintFromTopBar(),
         () => !this.isDispatchingPrintFromMenu,
       ),
+      this.shortcutRegistry.bindHandler('print.configure', 'GLOBAL', () =>
+        this.openPrintConfigModal(),
+      ),
       this.shortcutRegistry.bindHandler('help.contextual', 'GLOBAL', () =>
         this.openContextualHelp(),
       ),
@@ -3674,7 +4201,7 @@ export class ErpShellComponent implements OnInit {
         'MODAL',
         () => {
           if (this.printConfigModalOpen()) {
-            this.applyPrintConfigModal();
+            void this.applyPrintConfigModal();
             return true;
           }
           if (this.f11ModalOpen()) {
@@ -4960,7 +5487,59 @@ export class ErpShellComponent implements OnInit {
     }
   }
 
+  private hydratePrintConfigForm(cfg: PrintConfigDto, etag: string): void {
+    this.loadedPrintConfig.set(cfg);
+    this.printConfigEtag.set(etag);
+    this.printConfigVersionNo.set(cfg.versionNo);
+    this.printConfigDraft = {
+      paperSize: cfg.paperSize,
+      orientation: cfg.orientation,
+      defaultCopies: cfg.defaultCopies,
+      invoiceTitle: cfg.invoiceTitle,
+      purchaseOrderTitle: cfg.purchaseOrderTitle,
+      accentColorHex: cfg.accentColorHex,
+      watermarkText: cfg.watermarkText,
+      companyLogoDataUri: cfg.companyLogoDataUri,
+      showCompanyLogo: cfg.showCompanyLogo,
+      showBankDetails: cfg.showBankDetails,
+      showHsnSummary: cfg.showHsnSummary,
+      showAmountInWords: cfg.showAmountInWords,
+      showSignedQr: cfg.showSignedQr,
+      showGstinPan: cfg.showGstinPan,
+      showNarration: cfg.showNarration,
+      bankDetailsOverride: cfg.bankDetailsOverride,
+      termsAndConditions: cfg.termsAndConditions,
+      declarationText: cfg.declarationText,
+      authorizedSignatoryLabel: cfg.authorizedSignatoryLabel,
+      footerNote: cfg.footerNote,
+    };
+    this.printWatermarkInput = cfg.watermarkText ?? '';
+    this.printLogoUriInput = cfg.companyLogoDataUri ?? '';
+    this.printBankOverrideInput = cfg.bankDetailsOverride ?? '';
+    this.printTermsInput = cfg.termsAndConditions ?? '';
+    this.printDeclarationInput = cfg.declarationText ?? '';
+    this.printFooterNoteInput = cfg.footerNote ?? '';
+  }
+
+  async loadPrintConfigFromServer(): Promise<void> {
+    const cid = this.companyContext.activeCompany()?.id;
+    if (!cid) return;
+    this.printConfigLoading.set(true);
+    this.printConfigError.set(null);
+    this.printConfigStaleConflict.set(false);
+    try {
+      const { config, etag } = await this.reportsService.getPrintConfig(cid);
+      this.hydratePrintConfigForm(config, etag);
+    } catch {
+      // Preserve current local draft when offline/unmocked
+    } finally {
+      this.printConfigLoading.set(false);
+    }
+  }
+
   openPrintConfigModal(): void {
+    this.printConfigError.set(null);
+    this.printConfigStaleConflict.set(false);
     this.printConfigModalOpen.set(true);
     this.printConfigContextHandle?.close();
     this.printConfigContextHandle = this.shortcutRegistry.openModalContext([
@@ -4968,13 +5547,41 @@ export class ErpShellComponent implements OnInit {
         contextId: 'print.configure',
         locale: 'en-GB',
         commandId: 'screen.accept',
-        label: 'Apply',
+        label: 'Save Configuration',
         letterPair: asciiPair('A/a'),
         permissionRef: 'authenticated',
-        effect: 'Apply Print Configuration settings.',
-        normalActivation: () => this.applyPrintConfigModal(),
+        effect: 'Persist company print configuration to server.',
+        normalActivation: () => {
+          void this.applyPrintConfigModal();
+        },
         iconSemanticId: 'mc.icon.save-document',
         stateTokenRole: 'action.primary',
+      },
+      {
+        contextId: 'print.configure',
+        locale: 'en-GB',
+        commandId: 'report.clearFilters',
+        label: 'Reset',
+        letterPair: asciiPair('R/r'),
+        permissionRef: 'authenticated',
+        effect: 'Reset print configuration draft to Brand v0.2.0 defaults.',
+        normalActivation: () => this.resetPrintConfigDefaults(),
+        iconSemanticId: 'mc.icon.clear-filter',
+        stateTokenRole: 'action.secondary',
+      },
+      {
+        contextId: 'print.configure',
+        locale: 'en-GB',
+        commandId: 'report.print',
+        label: 'Preview Sample',
+        letterPair: asciiPair('V/v'),
+        permissionRef: 'report.read',
+        effect: 'Open live PDF print preview sample.',
+        normalActivation: () => {
+          void this.previewPrintConfigSample();
+        },
+        iconSemanticId: 'mc.icon.print',
+        stateTokenRole: 'action.secondary',
       },
       {
         contextId: 'print.configure',
@@ -4989,21 +5596,146 @@ export class ErpShellComponent implements OnInit {
         stateTokenRole: 'action.secondary',
       },
     ]);
+    void this.loadPrintConfigFromServer();
   }
 
   closePrintConfigModal(): void {
     this.printConfigContextHandle?.close();
     this.printConfigContextHandle = null;
+    this.printConfigError.set(null);
+    this.printConfigStaleConflict.set(false);
     this.printConfigModalOpen.set(false);
   }
 
-  applyPrintConfigModal(): void {
-    const copies = Math.min(5, Math.max(1, Number(this.printCopies) || 1));
-    this.printCopies = copies;
-    this.closePrintConfigModal();
-    this.showTopMenuToast(
-      `Saved Print Configuration (${this.printPaperSize} ${this.printOrientation}, ${copies} cop${copies === 1 ? 'y' : 'ies'}).`,
+  resetPrintConfigDefaults(): void {
+    this.printConfigDraft = { ...DEFAULT_PRINT_CONFIG_REQUEST };
+    this.printWatermarkInput = '';
+    this.printLogoUriInput = '';
+    this.printBankOverrideInput = '';
+    this.printTermsInput = '';
+    this.printDeclarationInput = DEFAULT_PRINT_CONFIG_REQUEST.declarationText ?? '';
+    this.printFooterNoteInput = DEFAULT_PRINT_CONFIG_REQUEST.footerNote ?? '';
+    this.printConfigError.set(null);
+  }
+
+  onPrintLogoFileSelected(event: Event): void {
+    const input = event.target as HTMLInputElement | null;
+    const file = input?.files?.[0];
+    if (!file) return;
+    if (file.size > 512 * 1024) {
+      this.printConfigError.set('Company logo must be a PNG or SVG smaller than 512 KB.');
+      return;
+    }
+    if (file.type !== 'image/png' && file.type !== 'image/svg+xml') {
+      this.printConfigError.set('Only PNG and SVG company logo files are permitted.');
+      return;
+    }
+    const reader = new FileReader();
+    reader.onload = () => {
+      if (typeof reader.result === 'string') {
+        this.printLogoUriInput = reader.result;
+        this.printConfigDraft.companyLogoDataUri = reader.result;
+        this.printConfigError.set(null);
+      }
+    };
+    reader.readAsDataURL(file);
+  }
+
+  clearPrintLogo(): void {
+    this.printLogoUriInput = '';
+    this.printConfigDraft.companyLogoDataUri = '';
+  }
+
+  async previewPrintConfigSample(): Promise<void> {
+    const cid = this.companyContext.activeCompany()?.id;
+    if (!cid) return;
+    try {
+      await this.reportsService.printReportPdf(
+        cid,
+        'trial-balance',
+        {
+          fromDate: this.companyContext.periodFrom(),
+          toDate: this.companyContext.periodTo(),
+        },
+        `PrintConfigSample_${cid}.pdf`,
+      );
+      this.showTopMenuToast('Opened live PDF print preview sample.');
+    } catch {
+      this.printConfigError.set('Unable to generate live PDF preview sample.');
+    }
+  }
+
+  async applyPrintConfigModal(): Promise<boolean> {
+    const copies = Math.min(
+      20,
+      Math.max(1, Math.trunc(Number(this.printConfigDraft.defaultCopies) || 1)),
     );
+    // Transmit explicit "" when optional nullable fields are cleared so server persists NULL (DEFECT-W5-002).
+    const payload: UpdatePrintConfigRequest = {
+      ...this.printConfigDraft,
+      defaultCopies: copies,
+      invoiceTitle:
+        this.printConfigDraft.invoiceTitle.trim() || DEFAULT_PRINT_CONFIG_REQUEST.invoiceTitle,
+      purchaseOrderTitle:
+        this.printConfigDraft.purchaseOrderTitle.trim() ||
+        DEFAULT_PRINT_CONFIG_REQUEST.purchaseOrderTitle,
+      accentColorHex:
+        this.printConfigDraft.accentColorHex.trim() || DEFAULT_PRINT_CONFIG_REQUEST.accentColorHex,
+      watermarkText: this.printWatermarkInput.trim(),
+      companyLogoDataUri: this.printLogoUriInput.trim(),
+      bankDetailsOverride: this.printBankOverrideInput.trim(),
+      termsAndConditions: this.printTermsInput.trim(),
+      declarationText: this.printDeclarationInput.trim(),
+      authorizedSignatoryLabel:
+        this.printConfigDraft.authorizedSignatoryLabel.trim() ||
+        DEFAULT_PRINT_CONFIG_REQUEST.authorizedSignatoryLabel,
+      footerNote: this.printFooterNoteInput.trim(),
+    };
+
+    const cid = this.companyContext.activeCompany()?.id;
+    if (!cid) {
+      this.printConfigDraft = { ...payload };
+      this.closePrintConfigModal();
+      this.showTopMenuToast(
+        `Saved Print Configuration (${payload.paperSize} ${payload.orientation}, ${copies} cop${copies === 1 ? 'y' : 'ies'}).`,
+      );
+      return true;
+    }
+
+    this.printConfigSaving.set(true);
+    this.printConfigError.set(null);
+    this.printConfigStaleConflict.set(false);
+    try {
+      const { config, etag } = await this.reportsService.updatePrintConfig(
+        cid,
+        payload,
+        this.printConfigEtag(),
+      );
+      this.hydratePrintConfigForm(config, etag);
+      this.closePrintConfigModal();
+      this.showTopMenuToast(
+        `Saved Print Configuration (${config.paperSize} ${config.orientation}, ${config.defaultCopies} cop${config.defaultCopies === 1 ? 'y' : 'ies'}, v${config.versionNo}).`,
+      );
+      return true;
+    } catch (err: unknown) {
+      if (err instanceof PrintConfigHttpError) {
+        if (err.status === 412) {
+          this.printConfigStaleConflict.set(true);
+          this.printConfigError.set(
+            `Stale print configuration version (${this.printConfigEtag()}). Click Reload Latest before saving.`,
+          );
+        } else {
+          this.printConfigError.set(err.message);
+        }
+      } else {
+        this.printConfigError.set(
+          err instanceof Error ? err.message : 'Unable to save Print Configuration.',
+        );
+      }
+      return false;
+    } finally {
+      this.printConfigSaving.set(false);
+    }
   }
 
   openApiServerModal(): void {
@@ -5176,6 +5908,19 @@ export class ErpShellComponent implements OnInit {
 
   resolveOverlayBookType(raw?: string): AccountBookType | null {
     return (raw as AccountBookType | undefined) ?? null;
+  }
+
+  resolveOverlayAccountBookView(raw?: string): AccountBookViewMode | null {
+    const up = raw?.toUpperCase();
+    return up === 'MONTHLY' || up === 'VOUCHERS' ? up : null;
+  }
+
+  resolveOverlayAgeingView(raw?: string): BillsOutstandingsView | null {
+    const up = raw?.toUpperCase();
+    if (up === 'BILLS' || up === 'LEDGER' || up === 'GROUP' || up === 'AGEING') {
+      return up;
+    }
+    return null;
   }
 
   resolveOverlayExceptionType(raw?: string): ExceptionReportType | null {

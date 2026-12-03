@@ -19,22 +19,25 @@ import com.raster.moneycraft.desktop.client.dto.CompanyDto;
 import com.raster.moneycraft.desktop.client.dto.CompanyF12ConfigDto;
 import com.raster.moneycraft.desktop.client.dto.CostAllocationDto;
 import com.raster.moneycraft.desktop.client.dto.CreateCompanyCommand;
+import com.raster.moneycraft.desktop.client.dto.FinancialReportDtos;
 import com.raster.moneycraft.desktop.client.dto.GstComputePreviewDto;
 import com.raster.moneycraft.desktop.client.dto.LedgerDto;
 import com.raster.moneycraft.desktop.client.dto.MasterDtos;
 import com.raster.moneycraft.desktop.client.dto.ProfitAndLossReportDto;
 import com.raster.moneycraft.desktop.client.dto.SupplyChainDtos;
+import com.raster.moneycraft.desktop.client.dto.TrialBalanceReportDto;
 import com.raster.moneycraft.desktop.client.dto.TrialBalanceRowDto;
 import com.raster.moneycraft.desktop.client.dto.UnusedVoucherNumberDto;
 import com.raster.moneycraft.desktop.client.dto.UpsertVoucherCommand;
 import com.raster.moneycraft.desktop.client.dto.VoucherDto;
 import com.raster.moneycraft.desktop.client.dto.VoucherSummaryDto;
-import com.raster.moneycraft.desktop.device.CompletionEvidenceSource;
 import com.raster.moneycraft.desktop.device.DeviceAuthorityContext;
 import com.raster.moneycraft.desktop.device.DeviceProfile;
 import com.raster.moneycraft.desktop.device.PrintAttemptLedger;
 import com.raster.moneycraft.desktop.device.PrintAttemptRecord;
 import com.raster.moneycraft.desktop.device.PrintAttemptState;
+import com.raster.moneycraft.desktop.device.PrintableDocumentModel;
+import com.raster.moneycraft.desktop.device.PrintableLineItem;
 import com.raster.moneycraft.desktop.device.ScaleAndBarcodeCaptureManager;
 import com.raster.moneycraft.desktop.device.ScaleReadingResult;
 import com.raster.moneycraft.desktop.device.WeighingScaleProfile;
@@ -66,9 +69,11 @@ import java.awt.event.KeyEvent;
 import java.awt.event.WindowAdapter;
 import java.awt.event.WindowEvent;
 import java.awt.image.BufferedImage;
+import java.io.IOException;
 import java.math.BigDecimal;
 import java.math.RoundingMode;
 import java.net.URI;
+import java.nio.charset.StandardCharsets;
 import java.nio.file.Path;
 import java.time.Duration;
 import java.time.Instant;
@@ -174,6 +179,7 @@ public final class MoneyCraftDesktopFrame {
     private final BrandSwingTheme theme;
     private final DesktopCommandRegistry commandRegistry;
     private final PrintAttemptLedger printAttemptLedger;
+    private final DesktopPrintCoordinator printCoordinator;
     private final ScaleAndBarcodeCaptureManager captureManager;
     private final DesktopPreferencesManager preferencesManager;
     private final ContextualHelpCatalog helpCatalog;
@@ -319,6 +325,51 @@ public final class MoneyCraftDesktopFrame {
     private int printCopies = 1;
     private boolean printIncludeGstQr = true;
     private boolean printIncludeBankDetails = true;
+    private FinancialReportDtos.PrintConfigDto cachedPrintConfig = FinancialReportDtos.PrintConfigDto.defaults(null);
+    private String cachedPrintConfigEtag = "\"v1\"";
+    private JComboBox<String> printConfigPaperBox;
+    private JComboBox<String> printConfigOrientBox;
+    private JTextField printConfigCopiesField;
+    private JTextField printConfigInvoiceTitleField;
+    private JTextField printConfigPoTitleField;
+    private JTextField printConfigAccentField;
+    private JTextField printConfigWatermarkField;
+    private JTextField printConfigLogoField;
+    private JTextField printConfigBankOverrideField;
+    private JTextField printConfigTermsField;
+    private JTextField printConfigDeclarationField;
+    private JTextField printConfigSignatoryField;
+    private JTextField printConfigFooterField;
+    private JCheckBox printConfigLogoBox;
+    private JCheckBox printConfigBankBox;
+    private JCheckBox printConfigHsnBox;
+    private JCheckBox printConfigWordsBox;
+    private JCheckBox printConfigQrBox;
+    private JCheckBox printConfigGstinPanBox;
+    private JCheckBox printConfigNarrationBox;
+
+    private JComboBox<DesktopPrintCoordinator.OutputProfileKind> deviceProfileComboBox;
+    private JComboBox<String> devicePrinterComboBox;
+    private JTable devicePrintLedgerTable;
+
+    private JTable trialBalanceTable;
+    private final JLabel trialBalanceSummaryLabel;
+    private final JLabel trialBalanceDrillLabel;
+    private TrialBalanceReportDto lastTrialBalanceReport;
+    private final List<FinancialReportRenderer.FinancialRow> fullTrialBalanceRows = new ArrayList<>();
+    private final List<FinancialReportRenderer.FinancialRow> visibleTrialBalanceRows = new ArrayList<>();
+    private final Set<String> tbSelectedRowKeys = new LinkedHashSet<>();
+    private final Deque<Set<String>> tbHiddenRowBatches = new ArrayDeque<>();
+    private final Set<String> tbExplodedRowKeys = new LinkedHashSet<>();
+    private final Deque<FinancialReportRenderer.FinancialDrillFrame> tbDrillStack = new ArrayDeque<>();
+    private UUID tbScopedGroupId;
+    private final List<ComparativeColumnDialog.ColumnSpec> trialBalanceComparativeColumns = new ArrayList<>();
+    private final Map<Integer, TrialBalanceReportDto> trialBalanceComparativeData = new LinkedHashMap<>();
+    private ReportBasisOfValuesDialog.BasisConfig trialBalanceBasisConfig = ReportBasisOfValuesDialog.BasisConfig.defaults();
+    private String[] trialBalanceRenderedHeaders = new String[]{
+        "Account", "Opening Dr", "Opening Cr", "Closing Dr", "Closing Cr"
+    };
+    private boolean trialBalanceHasGrandTotalFooter;
 
     private final JLabel activeVoucherTypeLabel;
     private final JLabel activeVoucherModeLabel;
@@ -363,6 +414,8 @@ public final class MoneyCraftDesktopFrame {
     private OrderPrecloseDialog activeOrderPrecloseDialog;
     private ReportBasisOfValuesDialog activeBasisOfValuesDialog;
     private ComparativeColumnDialog activeComparativeColumnDialog;
+    private AgeingBucketsDialog activeAgeingBucketsDialog;
+    private ReportSwitchTargetDialog activeSwitchTargetDialog;
     private GstComputePreviewDto lastGstPreviewDto;
     private JButton lastInitialFocusedModalButton;
     private JTextField activeReasonInputField;
@@ -379,7 +432,6 @@ public final class MoneyCraftDesktopFrame {
     private boolean voucherDraftDirty;
     private boolean reportDetailedMode;
     private boolean trialBalanceLedgerWiseMode;
-    private int comparativeColumnCount = 1;
     private String lastOpenedTopMenu;
     private String lastCommittedNarration = "";
     private String lastCalculatorResult = "0.00";
@@ -429,6 +481,7 @@ public final class MoneyCraftDesktopFrame {
         this.theme = Objects.requireNonNull(theme, "theme must not be null");
         this.commandRegistry = Objects.requireNonNull(commandRegistry, "commandRegistry must not be null");
         this.printAttemptLedger = Objects.requireNonNull(printAttemptLedger, "printAttemptLedger must not be null");
+        this.printCoordinator = new DesktopPrintCoordinator(this.printAttemptLedger);
         this.captureManager = Objects.requireNonNull(captureManager, "captureManager must not be null");
         this.preferencesManager = Objects.requireNonNull(preferencesManager, "preferencesManager must not be null");
         this.helpCatalog = Objects.requireNonNull(helpCatalog, "helpCatalog must not be null");
@@ -565,6 +618,12 @@ public final class MoneyCraftDesktopFrame {
         this.trialBalanceEmptyStateLabel.setIcon(null);
         this.trialBalanceEmptyStateLabel.setFont(theme.bodyFont(14));
         this.trialBalanceEmptyStateLabel.setForeground(BrandSwingTheme.INK);
+        this.trialBalanceSummaryLabel = new JLabel("Trial Balance | Opening / Transactions / Closing | Exact BigDecimal");
+        this.trialBalanceSummaryLabel.setFont(theme.bodyFont(12));
+        this.trialBalanceSummaryLabel.setForeground(BrandSwingTheme.FOLD);
+        this.trialBalanceDrillLabel = new JLabel("Path: Trial Balance (Root)");
+        this.trialBalanceDrillLabel.setFont(theme.bodyFont(12));
+        this.trialBalanceDrillLabel.setForeground(BrandSwingTheme.INK);
         this.reportDetailModeBadge = new JLabel("Condensed");
         this.activeReportRouteLabel = new JLabel("Report: Trial Balance");
         this.activeMasterRouteLabel = new JLabel("Master: MASTER:LEDGER");
@@ -855,12 +914,131 @@ public final class MoneyCraftDesktopFrame {
     }
 
     public int comparativeColumnCount() {
+        if (VIEW_TRIAL_BALANCE.equals(activeViewName)) {
+            return 1 + trialBalanceComparativeColumns.size();
+        }
         if (VIEW_REPORTS_EXPLORER.equals(activeViewName)
             && reportsExplorerPanel != null
-            && reportsExplorerPanel.isInventoryRouteActive()) {
+            && reportsExplorerPanel.isAnalyticalReportRouteActive()) {
             return 1 + reportsExplorerPanel.comparativeColumns().size();
         }
-        return comparativeColumnCount;
+        return 1;
+    }
+
+    public DesktopPrintCoordinator printCoordinator() {
+        return printCoordinator;
+    }
+
+    public JTable trialBalanceTable() {
+        return trialBalanceTable;
+    }
+
+    public JLabel trialBalanceSummaryLabel() {
+        return trialBalanceSummaryLabel;
+    }
+
+    public JLabel trialBalanceDrillLabel() {
+        return trialBalanceDrillLabel;
+    }
+
+    public ReportBasisOfValuesDialog.BasisConfig trialBalanceBasisConfig() {
+        return trialBalanceBasisConfig;
+    }
+
+    public List<ComparativeColumnDialog.ColumnSpec> trialBalanceComparativeColumns() {
+        return List.copyOf(trialBalanceComparativeColumns);
+    }
+
+    public Set<String> trialBalanceExplodedRowKeys() {
+        return Set.copyOf(tbExplodedRowKeys);
+    }
+
+    public Set<String> trialBalanceSelectedRowKeys() {
+        return Set.copyOf(tbSelectedRowKeys);
+    }
+
+    public int trialBalanceHiddenRowCount() {
+        int count = 0;
+        for (Set<String> batch : tbHiddenRowBatches) {
+            count += batch.size();
+        }
+        return count;
+    }
+
+    public int trialBalanceDrillStackDepth() {
+        return tbDrillStack.size();
+    }
+
+    public AgeingBucketsDialog activeAgeingBucketsDialog() {
+        return activeAgeingBucketsDialog;
+    }
+
+    public ReportSwitchTargetDialog activeSwitchTargetDialog() {
+        return activeSwitchTargetDialog;
+    }
+
+    public FinancialReportDtos.PrintConfigDto cachedPrintConfig() {
+        return cachedPrintConfig;
+    }
+
+    public String cachedPrintConfigEtag() {
+        return cachedPrintConfigEtag;
+    }
+
+    public JComboBox<String> printConfigPaperBox() {
+        return printConfigPaperBox;
+    }
+
+    public JComboBox<String> printConfigOrientBox() {
+        return printConfigOrientBox;
+    }
+
+    public JTextField printConfigCopiesField() {
+        return printConfigCopiesField;
+    }
+
+    public JTextField printConfigInvoiceTitleField() {
+        return printConfigInvoiceTitleField;
+    }
+
+    public JTextField printConfigPoTitleField() {
+        return printConfigPoTitleField;
+    }
+
+    public JTextField printConfigAccentField() {
+        return printConfigAccentField;
+    }
+
+    public JTextField printConfigWatermarkField() {
+        return printConfigWatermarkField;
+    }
+
+    public JTextField printConfigLogoField() {
+        return printConfigLogoField;
+    }
+
+    public JTextField printConfigBankOverrideField() {
+        return printConfigBankOverrideField;
+    }
+
+    public JTextField printConfigTermsField() {
+        return printConfigTermsField;
+    }
+
+    public JTextField printConfigFooterField() {
+        return printConfigFooterField;
+    }
+
+    public JComboBox<DesktopPrintCoordinator.OutputProfileKind> deviceProfileComboBox() {
+        return deviceProfileComboBox;
+    }
+
+    public JComboBox<String> devicePrinterComboBox() {
+        return devicePrinterComboBox;
+    }
+
+    public JTable devicePrintLedgerTable() {
+        return devicePrintLedgerTable;
     }
 
     public OpenOrderPickerDialog activeOpenOrderPickerDialog() {
@@ -2322,19 +2500,27 @@ public final class MoneyCraftDesktopFrame {
                 reportsExplorerPanel.activateRoute("REPORT:CASH_FLOW", this::loadTrialBalanceFromServerIfConnected);
                 showView(VIEW_REPORTS_EXPLORER);
             }),
-            new GoToDestination("schedule-iii", "Report", "Funds Flow / Schedule III", "mca statutory balance", () -> {
+            new GoToDestination("funds-flow", "Report", "Funds Flow", "working capital sources applications", () -> {
+                reportsExplorerPanel.activateRoute("REPORT:FUNDS_FLOW", this::loadTrialBalanceFromServerIfConnected);
+                showView(VIEW_REPORTS_EXPLORER);
+            }),
+            new GoToDestination("schedule-iii", "Report", "MCA Schedule III (Div I / NCE)", "mca statutory balance sheet notes", () -> {
                 reportsExplorerPanel.activateRoute("REPORT:SCHEDULE_III", this::loadTrialBalanceFromServerIfConnected);
+                showView(VIEW_REPORTS_EXPLORER);
+            }),
+            new GoToDestination("group-summary", "Account Book", "Group Summary", "group balances account book", () -> {
+                reportsExplorerPanel.activateRoute("BOOK:GROUP_SUMMARY", this::loadTrialBalanceFromServerIfConnected);
                 showView(VIEW_REPORTS_EXPLORER);
             }),
             new GoToDestination("ledger-vouchers", "Account Book", "Ledger Vouchers", "ledger statement account book", () -> {
                 reportsExplorerPanel.activateRoute("BOOK:LEDGER_VOUCHERS", this::loadTrialBalanceFromServerIfConnected);
                 showView(VIEW_REPORTS_EXPLORER);
             }),
-            new GoToDestination("sales-register", "Account Book", "Sales Register", "sales monthly", () -> {
+            new GoToDestination("sales-register", "Account Book", "Sales Register", "sales monthly columnar", () -> {
                 reportsExplorerPanel.activateRoute("BOOK:SALES_REGISTER", this::loadTrialBalanceFromServerIfConnected);
                 showView(VIEW_REPORTS_EXPLORER);
             }),
-            new GoToDestination("purchase-register", "Account Book", "Purchase Register", "purchase monthly", () -> {
+            new GoToDestination("purchase-register", "Account Book", "Purchase Register", "purchase monthly columnar", () -> {
                 reportsExplorerPanel.activateRoute("BOOK:PURCHASE_REGISTER", this::loadTrialBalanceFromServerIfConnected);
                 showView(VIEW_REPORTS_EXPLORER);
             }),
@@ -2350,7 +2536,23 @@ public final class MoneyCraftDesktopFrame {
                 reportsExplorerPanel.activateRoute("STATEMENT:BILLS_PAYABLE", this::loadTrialBalanceFromServerIfConnected);
                 showView(VIEW_REPORTS_EXPLORER);
             }),
-            new GoToDestination("statistics", "Statement", "Statistics", "voucher counts masters", () -> {
+            new GoToDestination("ledger-outstandings", "Outstandings", "Ledger Outstandings", "party bills pending", () -> {
+                reportsExplorerPanel.activateRoute("STATEMENT:LEDGER_OUTSTANDINGS", this::loadTrialBalanceFromServerIfConnected);
+                showView(VIEW_REPORTS_EXPLORER);
+            }),
+            new GoToDestination("group-outstandings", "Outstandings", "Group Outstandings", "group bills pending", () -> {
+                reportsExplorerPanel.activateRoute("STATEMENT:GROUP_OUTSTANDINGS", this::loadTrialBalanceFromServerIfConnected);
+                showView(VIEW_REPORTS_EXPLORER);
+            }),
+            new GoToDestination("ageing-analysis", "Outstandings", "Ageing Analysis", "overdue buckets bills", () -> {
+                reportsExplorerPanel.activateRoute("STATEMENT:AGEING", this::loadTrialBalanceFromServerIfConnected);
+                showView(VIEW_REPORTS_EXPLORER);
+            }),
+            new GoToDestination("cost-centres-report", "Statement", "Cost Centres Summary", "category breakup ledger group cost", () -> {
+                reportsExplorerPanel.activateRoute("STATEMENT:COST_CENTRES", this::loadTrialBalanceFromServerIfConnected);
+                showView(VIEW_REPORTS_EXPLORER);
+            }),
+            new GoToDestination("statistics", "Statement", "Statistics", "voucher counts masters post-dated", () -> {
                 reportsExplorerPanel.activateRoute("STATEMENT:STATISTICS", this::loadTrialBalanceFromServerIfConnected);
                 showView(VIEW_REPORTS_EXPLORER);
             }),
@@ -2434,6 +2636,10 @@ public final class MoneyCraftDesktopFrame {
                 reportsExplorerPanel.activateRoute("EXCEPTION:NEGATIVE_STOCK", this::loadTrialBalanceFromServerIfConnected);
                 showView(VIEW_REPORTS_EXPLORER);
             }),
+            new GoToDestination("post-dated-vouchers", "Exception", "Post-Dated Vouchers Register", "post dated future exceptions", () -> {
+                reportsExplorerPanel.activateRoute("EXCEPTION:POST_DATED_VOUCHERS", this::loadTrialBalanceFromServerIfConnected);
+                showView(VIEW_REPORTS_EXPLORER);
+            }),
             new GoToDestination("edit-log", "Audit", "MCA Edit Log Explorer", "audit redline versions", () -> {
                 reportsExplorerPanel.activateRoute("AUDIT:EDIT_LOG", this::loadTrialBalanceFromServerIfConnected);
                 showView(VIEW_REPORTS_EXPLORER);
@@ -2473,6 +2679,14 @@ public final class MoneyCraftDesktopFrame {
     }
 
     private void pushCurrentFrameOntoGoToStack(Component focusOwnerOrNull) {
+        pushCurrentFrameOntoGoToStack(focusOwnerOrNull, false, -1);
+    }
+
+    private void pushCurrentFrameOntoGoToStack(
+        Component focusOwnerOrNull,
+        boolean preserveReportState,
+        int restoredReportRow
+    ) {
         goToStack.push(new SavedGoToFrameState(
             activeViewName,
             activeMasterRoute,
@@ -2483,7 +2697,9 @@ public final class MoneyCraftDesktopFrame {
             voucherNarrationField.getText(),
             voucherDraftDirty,
             activeVoucherType,
-            focusOwnerOrNull
+            focusOwnerOrNull,
+            preserveReportState,
+            restoredReportRow
         ));
     }
 
@@ -2926,6 +3142,9 @@ public final class MoneyCraftDesktopFrame {
         }
 
         // Layer 4: Report drill-down unwind (Level 4 -> 3 -> 2 -> 1) OR Alt+G Go To stack
+        if (VIEW_TRIAL_BALANCE.equals(activeViewName) && stepUpTrialBalanceDrillDown()) {
+            return;
+        }
         if (VIEW_REPORTS_EXPLORER.equals(activeViewName) && reportsExplorerPanel.stepUpDrillDown()) {
             return;
         }
@@ -2935,10 +3154,20 @@ public final class MoneyCraftDesktopFrame {
             this.activeVoucherType = restored.voucherType();
             this.activeVoucherTypeLabel.setText(restored.voucherType());
             if (VIEW_REPORTS_EXPLORER.equals(restored.viewName())
+                && !restored.preserveReportState()
                 && restored.reportRoute() != null && !restored.reportRoute().isBlank()) {
                 reportsExplorerPanel.activateRoute(restored.reportRoute(), this::loadTrialBalanceFromServerIfConnected);
             }
             showView(restored.viewName());
+            if (VIEW_REPORTS_EXPLORER.equals(restored.viewName())
+                && restored.preserveReportState()
+                && restored.restoredReportRow() >= 0
+                && restored.restoredReportRow() < reportsExplorerPanel.reportTable().getRowCount()) {
+                reportsExplorerPanel.reportTable().setRowSelectionInterval(
+                    restored.restoredReportRow(),
+                    restored.restoredReportRow()
+                );
+            }
             this.voucherLedgerField.setText(restored.ledgerText());
             this.voucherDebitField.setText(restored.debitText());
             this.voucherCreditField.setText(restored.creditText());
@@ -3118,17 +3347,503 @@ public final class MoneyCraftDesktopFrame {
     }
 
     public void populateTrialBalanceRows(List<TrialBalanceRowDto> rows) {
+        this.trialBalanceRenderedHeaders = new String[]{"Account", "Opening Dr", "Opening Cr", "Closing Dr", "Closing Cr"};
+        trialBalanceTableModel.setColumnIdentifiers(trialBalanceRenderedHeaders);
         trialBalanceTableModel.setRowCount(0);
+        fullTrialBalanceRows.clear();
+        visibleTrialBalanceRows.clear();
+        trialBalanceHasGrandTotalFooter = false;
+        int idx = 0;
         for (TrialBalanceRowDto row : rows) {
-            trialBalanceTableModel.addRow(new Object[]{
-                row.name(),
+            Object[] cells = new Object[]{
+                row.displayName(),
                 safeAmountText(row.openingDebit()),
                 safeAmountText(row.openingCredit()),
                 safeAmountText(row.closingDebit()),
                 safeAmountText(row.closingCredit())
-            });
+            };
+            trialBalanceTableModel.addRow(cells);
+            UUID grpId = row.effectiveGroupId();
+            UUID ldgId = row.effectiveLedgerId();
+            String key = (ldgId != null ? "LDG:" + ldgId : (grpId != null ? "GRP:" + grpId : "ROW:" + idx));
+            FinancialReportRenderer.FinancialRow finRow = new FinancialReportRenderer.FinancialRow(
+                key,
+                ldgId != null ? FinancialReportRenderer.RowKind.LEDGER : FinancialReportRenderer.RowKind.GROUP,
+                row.depthLevel(),
+                null,
+                cells,
+                grpId,
+                ldgId,
+                null,
+                null,
+                null,
+                null,
+                null,
+                null,
+                null,
+                ldgId != null ? "LEDGER" : "GROUP",
+                row.code(),
+                null,
+                null,
+                false,
+                FinancialReportRenderer.safe(row.openingDebit()),
+                FinancialReportRenderer.safe(row.openingCredit()),
+                FinancialReportRenderer.safe(row.periodDebit()),
+                FinancialReportRenderer.safe(row.periodCredit()),
+                FinancialReportRenderer.safe(row.closingDebit()),
+                FinancialReportRenderer.safe(row.closingCredit()),
+                List.of()
+            );
+            fullTrialBalanceRows.add(finRow);
+            visibleTrialBalanceRows.add(finRow);
+            idx++;
         }
         trialBalanceEmptyStateLabel.setVisible(rows.isEmpty());
+    }
+
+    /**
+     * Renders a full Wave 5 {@link TrialBalanceReportDto} with hierarchical groups, Opening /
+     * Transactions Dr &amp; Cr / Closing columns, Unadjusted Forex Gain/Loss, Difference in Opening
+     * Balances, comparative columns, and exact {@link BigDecimal} Grand Totals ({@code GAP-W5-SWG-003}).
+     */
+    public void populateTrialBalanceReport(TrialBalanceReportDto tb) {
+        this.lastTrialBalanceReport = tb;
+        if (tb == null) {
+            trialBalanceTableModel.setRowCount(0);
+            fullTrialBalanceRows.clear();
+            visibleTrialBalanceRows.clear();
+            trialBalanceEmptyStateLabel.setVisible(true);
+            return;
+        }
+        FinancialReportRenderer.FinancialTable rendered = FinancialReportRenderer.renderTrialBalance(
+            tb,
+            reportDetailedMode,
+            trialBalanceLedgerWiseMode,
+            trialBalanceBasisConfig.showOpeningBalances(),
+            trialBalanceBasisConfig.showTransactions(),
+            tbScopedGroupId,
+            tbExplodedRowKeys,
+            trialBalanceComparativeColumns,
+            trialBalanceComparativeData
+        );
+        this.trialBalanceRenderedHeaders = rendered.headers();
+        trialBalanceTableModel.setColumnIdentifiers(rendered.headers());
+        fullTrialBalanceRows.clear();
+        fullTrialBalanceRows.addAll(rendered.rows());
+        trialBalanceHasGrandTotalFooter = rendered.hasGrandTotalFooter();
+        trialBalanceSummaryLabel.setText(rendered.summaryText());
+        updateTrialBalanceDrillBreadcrumb();
+        rebuildVisibleTrialBalanceRows();
+    }
+
+    private void rebuildVisibleTrialBalanceRows() {
+        Set<String> hidden = new LinkedHashSet<>();
+        for (Set<String> batch : tbHiddenRowBatches) {
+            hidden.addAll(batch);
+        }
+        visibleTrialBalanceRows.clear();
+        trialBalanceTableModel.setRowCount(0);
+        for (FinancialReportRenderer.FinancialRow row : fullTrialBalanceRows) {
+            if (row.kind() == FinancialReportRenderer.RowKind.TOTAL) {
+                continue;
+            }
+            if (!hidden.contains(row.rowKey())) {
+                visibleTrialBalanceRows.add(row);
+                Object[] cells = row.cells().clone();
+                if (cells.length > 0 && tbSelectedRowKeys.contains(row.rowKey())) {
+                    cells[0] = "[*] " + cells[0];
+                }
+                trialBalanceTableModel.addRow(cells);
+            }
+        }
+        if (trialBalanceHasGrandTotalFooter && !visibleTrialBalanceRows.isEmpty()) {
+            Object[] grandTotal = FinancialReportRenderer.buildGrandTotalRowForVisible(
+                trialBalanceRenderedHeaders,
+                visibleTrialBalanceRows,
+                "TRIAL_BALANCE"
+            );
+            if (hidden.isEmpty()) {
+                grandTotal[0] = "Grand Total";
+            }
+            trialBalanceTableModel.addRow(grandTotal);
+        }
+        trialBalanceEmptyStateLabel.setVisible(visibleTrialBalanceRows.isEmpty());
+        if (trialBalanceTable != null && trialBalanceTableModel.getRowCount() > 0 && trialBalanceTable.getSelectedRow() < 0) {
+            trialBalanceTable.setRowSelectionInterval(0, 0);
+        }
+        if (!tbSelectedRowKeys.isEmpty()) {
+            BigDecimal selTotal = FinancialReportRenderer.computeSelectedRowsTotal(visibleTrialBalanceRows, tbSelectedRowKeys);
+            statusBannerLabel.setText(
+                "Selected " + tbSelectedRowKeys.size() + " TB row(s) | Total: \u20B9 "
+                    + FinancialReportRenderer.fmt(selTotal)
+            );
+        }
+    }
+
+    private void updateTrialBalanceDrillBreadcrumb() {
+        if (tbDrillStack.isEmpty()) {
+            trialBalanceDrillLabel.setText(
+                "Path: Trial Balance (" + (trialBalanceLedgerWiseMode ? "Ledger-wise" : "Group-wise") + ")"
+            );
+            return;
+        }
+        StringBuilder sb = new StringBuilder("Path: Trial Balance");
+        List<FinancialReportRenderer.FinancialDrillFrame> list = new ArrayList<>(tbDrillStack);
+        Collections.reverse(list);
+        for (FinancialReportRenderer.FinancialDrillFrame f : list) {
+            sb.append(" \u2192 ").append(f.selectedRowKey() != null ? f.selectedRowKey() : f.route());
+        }
+        trialBalanceDrillLabel.setText(sb.toString());
+    }
+
+    public Optional<FinancialReportRenderer.FinancialRow> highlightedTrialBalanceRow() {
+        if (trialBalanceTable == null || visibleTrialBalanceRows.isEmpty()) {
+            return Optional.empty();
+        }
+        int row = trialBalanceTable.getSelectedRow();
+        if (row < 0) {
+            row = 0;
+        }
+        if (row >= visibleTrialBalanceRows.size()) {
+            return Optional.empty();
+        }
+        return Optional.of(visibleTrialBalanceRows.get(row));
+    }
+
+    private static String rowDisplayLabel(FinancialReportRenderer.FinancialRow row) {
+        if (row == null || row.cells() == null || row.cells().length == 0 || row.cells()[0] == null) {
+            return "";
+        }
+        return String.valueOf(row.cells()[0]).replace("[*] ", "").replace("[+] ", "").replace("[-] ", "").trim();
+    }
+
+    /**
+     * Progressive {@code Enter} drill-down from Trial Balance ({@code GAP-W5-SWG-003}):
+     * <ul>
+     *   <li>Group with child sub-groups in TB -&gt; scopes TB in-place (Level 1 -&gt; Level 2)</li>
+     *   <li>Leaf Group -&gt; opens {@code BOOK:GROUP_SUMMARY} in {@link ReportsWorkbenchPanel} with return callback to TB</li>
+     *   <li>Ledger -&gt; opens {@code BOOK:LEDGER_VOUCHERS} in Monthly Summary mode with return callback to TB</li>
+     * </ul>
+     */
+    public boolean drillIntoTrialBalanceHighlightedRow() {
+        Optional<FinancialReportRenderer.FinancialRow> selOpt = highlightedTrialBalanceRow();
+        if (selOpt.isEmpty()) {
+            return false;
+        }
+        FinancialReportRenderer.FinancialRow row = selOpt.get();
+        String rowLabel = rowDisplayLabel(row);
+        int selectedIdx = trialBalanceTable != null ? Math.max(0, trialBalanceTable.getSelectedRow()) : 0;
+        if ("LEDGER".equals(row.drillEntityType()) && row.ledgerId() != null) {
+            final int returnRowIdx = selectedIdx;
+            reportsExplorerPanel.openScopedFinancialDrillFromExternal(
+                "BOOK:LEDGER_VOUCHERS",
+                null,
+                row.ledgerId(),
+                true,
+                () -> {
+                    showView(VIEW_TRIAL_BALANCE);
+                    if (trialBalanceTable != null && returnRowIdx < trialBalanceTableModel.getRowCount()) {
+                        trialBalanceTable.setRowSelectionInterval(returnRowIdx, returnRowIdx);
+                    }
+                    statusBannerLabel.setText("Returned to Trial Balance [Esc]");
+                }
+            );
+            showView(VIEW_REPORTS_EXPLORER);
+            return true;
+        }
+        if ("GROUP".equals(row.drillEntityType()) && row.groupId() != null) {
+            UUID targetGroupId = row.groupId();
+            boolean hasNestedChildGroups = false;
+            if (lastTrialBalanceReport != null && lastTrialBalanceReport.groupRows() != null) {
+                TrialBalanceRowDto matchedNode = FinancialReportRenderer.findTrialBalanceNodeRecursive(
+                    lastTrialBalanceReport.groupRows(),
+                    targetGroupId
+                );
+                if (matchedNode != null && !matchedNode.children().isEmpty()) {
+                    hasNestedChildGroups = true;
+                } else {
+                    for (TrialBalanceRowDto g : lastTrialBalanceReport.groupRows()) {
+                        if (targetGroupId.equals(g.parentGroupId())) {
+                            hasNestedChildGroups = true;
+                            break;
+                        }
+                    }
+                }
+            }
+            if (hasNestedChildGroups && !targetGroupId.equals(tbScopedGroupId)) {
+                tbDrillStack.push(new FinancialReportRenderer.FinancialDrillFrame(
+                    VIEW_TRIAL_BALANCE,
+                    VIEW_TRIAL_BALANCE,
+                    tbScopedGroupId,
+                    null,
+                    null,
+                    null,
+                    null,
+                    activeReportFromDate,
+                    activeReportToDate,
+                    false,
+                    false,
+                    trialBalanceLedgerWiseMode,
+                    selectedIdx,
+                    rowLabel
+                ));
+                tbScopedGroupId = targetGroupId;
+                populateTrialBalanceReport(lastTrialBalanceReport);
+                if (trialBalanceTable != null && trialBalanceTableModel.getRowCount() > 0) {
+                    trialBalanceTable.setRowSelectionInterval(0, 0);
+                }
+                statusBannerLabel.setText("Drilled into Trial Balance Group: " + rowLabel + " [Enter]");
+                return true;
+            }
+            final int returnRowIdx = selectedIdx;
+            reportsExplorerPanel.openScopedFinancialDrillFromExternal(
+                "BOOK:GROUP_SUMMARY",
+                targetGroupId,
+                null,
+                false,
+                () -> {
+                    showView(VIEW_TRIAL_BALANCE);
+                    if (trialBalanceTable != null && returnRowIdx < trialBalanceTableModel.getRowCount()) {
+                        trialBalanceTable.setRowSelectionInterval(returnRowIdx, returnRowIdx);
+                    }
+                    statusBannerLabel.setText("Returned to Trial Balance [Esc]");
+                }
+            );
+            showView(VIEW_REPORTS_EXPLORER);
+            return true;
+        }
+        return false;
+    }
+
+    public boolean stepUpTrialBalanceDrillDown() {
+        if (tbDrillStack.isEmpty()) {
+            return false;
+        }
+        FinancialReportRenderer.FinancialDrillFrame prev = tbDrillStack.pop();
+        tbScopedGroupId = prev.groupId();
+        if (lastTrialBalanceReport != null) {
+            populateTrialBalanceReport(lastTrialBalanceReport);
+        }
+        if (trialBalanceTable != null && prev.selectedRowIndex() >= 0
+            && prev.selectedRowIndex() < trialBalanceTableModel.getRowCount()) {
+            trialBalanceTable.setRowSelectionInterval(prev.selectedRowIndex(), prev.selectedRowIndex());
+        }
+        statusBannerLabel.setText("Stepped up Trial Balance drill-down [Esc]");
+        return true;
+    }
+
+    public boolean toggleTrialBalanceExplodeHighlightedRow() {
+        Optional<FinancialReportRenderer.FinancialRow> selOpt = highlightedTrialBalanceRow();
+        if (selOpt.isEmpty()) {
+            return false;
+        }
+        String key = selOpt.get().rowKey();
+        boolean expanded;
+        if (tbExplodedRowKeys.contains(key)) {
+            tbExplodedRowKeys.remove(key);
+            expanded = false;
+        } else {
+            tbExplodedRowKeys.add(key);
+            expanded = true;
+        }
+        if (lastTrialBalanceReport != null) {
+            populateTrialBalanceReport(lastTrialBalanceReport);
+        }
+        statusBannerLabel.setText(
+            (expanded ? "Exploded TB row: " : "Collapsed TB row: ") + rowDisplayLabel(selOpt.get()) + " [Shift+Enter]"
+        );
+        return expanded;
+    }
+
+    public boolean toggleTrialBalanceSelectHighlightedRow() {
+        Optional<FinancialReportRenderer.FinancialRow> selOpt = highlightedTrialBalanceRow();
+        if (selOpt.isEmpty()) {
+            return false;
+        }
+        String key = selOpt.get().rowKey();
+        boolean nowSelected;
+        if (tbSelectedRowKeys.contains(key)) {
+            tbSelectedRowKeys.remove(key);
+            nowSelected = false;
+        } else {
+            tbSelectedRowKeys.add(key);
+            nowSelected = true;
+        }
+        int cur = trialBalanceTable != null ? trialBalanceTable.getSelectedRow() : 0;
+        rebuildVisibleTrialBalanceRows();
+        if (trialBalanceTable != null && cur + 1 < visibleTrialBalanceRows.size()) {
+            trialBalanceTable.setRowSelectionInterval(cur + 1, cur + 1);
+        } else if (trialBalanceTable != null && cur >= 0 && cur < trialBalanceTableModel.getRowCount()) {
+            trialBalanceTable.setRowSelectionInterval(cur, cur);
+        }
+        return nowSelected;
+    }
+
+    public int toggleTrialBalanceSelectAllRows() {
+        if (tbSelectedRowKeys.size() >= visibleTrialBalanceRows.size() && !visibleTrialBalanceRows.isEmpty()) {
+            tbSelectedRowKeys.clear();
+            rebuildVisibleTrialBalanceRows();
+            statusBannerLabel.setText("Cleared Trial Balance row selection [Ctrl+Space]");
+            return 0;
+        }
+        tbSelectedRowKeys.clear();
+        for (FinancialReportRenderer.FinancialRow row : visibleTrialBalanceRows) {
+            tbSelectedRowKeys.add(row.rowKey());
+        }
+        rebuildVisibleTrialBalanceRows();
+        return tbSelectedRowKeys.size();
+    }
+
+    public int hideTrialBalanceSelectedOrFocusedRows() {
+        Set<String> batch = new LinkedHashSet<>();
+        if (!tbSelectedRowKeys.isEmpty()) {
+            batch.addAll(tbSelectedRowKeys);
+            tbSelectedRowKeys.clear();
+        } else {
+            highlightedTrialBalanceRow().ifPresent(r -> batch.add(r.rowKey()));
+        }
+        if (batch.isEmpty()) {
+            return 0;
+        }
+        tbHiddenRowBatches.push(batch);
+        rebuildVisibleTrialBalanceRows();
+        statusBannerLabel.setText("Removed " + batch.size() + " Trial Balance line(s) [Alt+R] — Grand Total recalculated");
+        return batch.size();
+    }
+
+    public int restoreTrialBalanceLastHiddenBatch() {
+        if (tbHiddenRowBatches.isEmpty()) {
+            statusBannerLabel.setText("No removed Trial Balance lines to restore [Alt+U]");
+            return 0;
+        }
+        Set<String> restored = tbHiddenRowBatches.pop();
+        rebuildVisibleTrialBalanceRows();
+        statusBannerLabel.setText("Restored " + restored.size() + " Trial Balance line(s) [Alt+U]");
+        return restored.size();
+    }
+
+    public int restoreTrialBalanceAllHiddenRows() {
+        int total = trialBalanceHiddenRowCount();
+        tbHiddenRowBatches.clear();
+        rebuildVisibleTrialBalanceRows();
+        statusBannerLabel.setText("Restored all " + total + " removed Trial Balance line(s) [Ctrl+U]");
+        return total;
+    }
+
+    public void applyTrialBalanceBasisOfValues(ReportBasisOfValuesDialog.BasisConfig cfg) {
+        if (cfg == null) {
+            return;
+        }
+        this.trialBalanceBasisConfig = cfg;
+        statusBannerLabel.setText(
+            "TB Basis applied: Scale=" + cfg.roundingScale()
+                + ", Opt=" + cfg.includeOptional()
+                + ", PostDated=" + cfg.includePostDated()
+        );
+        if (sessionCoordinator != null && epochGuard.activeCompanyId() != null) {
+            loadTrialBalanceFromServerIfConnected();
+        } else if (lastTrialBalanceReport != null) {
+            populateTrialBalanceReport(lastTrialBalanceReport);
+        }
+    }
+
+    public void addTrialBalanceComparativeColumn(ComparativeColumnDialog.ColumnSpec spec) {
+        if (spec == null) {
+            return;
+        }
+        int idx = trialBalanceComparativeColumns.size();
+        trialBalanceComparativeColumns.add(spec);
+        statusBannerLabel.setText(
+            "Added TB Comparative Column '" + spec.label() + "' (total " + comparativeColumnCount() + ")"
+        );
+        loadTrialBalanceComparativeColumnAsync(idx, spec);
+        if (lastTrialBalanceReport != null) {
+            populateTrialBalanceReport(lastTrialBalanceReport);
+        }
+    }
+
+    public void alterTrialBalanceLastComparativeColumn(ComparativeColumnDialog.ColumnSpec spec) {
+        if (spec == null) {
+            return;
+        }
+        if (trialBalanceComparativeColumns.isEmpty()) {
+            addTrialBalanceComparativeColumn(spec);
+            return;
+        }
+        int lastIdx = trialBalanceComparativeColumns.size() - 1;
+        trialBalanceComparativeColumns.set(lastIdx, spec);
+        statusBannerLabel.setText("Altered TB Comparative Column '" + spec.label() + "' [Alt+A]");
+        loadTrialBalanceComparativeColumnAsync(lastIdx, spec);
+        if (lastTrialBalanceReport != null) {
+            populateTrialBalanceReport(lastTrialBalanceReport);
+        }
+    }
+
+    public boolean deleteTrialBalanceLastComparativeColumn() {
+        if (trialBalanceComparativeColumns.isEmpty()) {
+            statusBannerLabel.setText("No comparative columns to delete [Alt+D]");
+            return false;
+        }
+        int lastIdx = trialBalanceComparativeColumns.size() - 1;
+        ComparativeColumnDialog.ColumnSpec removed = trialBalanceComparativeColumns.remove(lastIdx);
+        trialBalanceComparativeData.remove(lastIdx);
+        if (lastTrialBalanceReport != null) {
+            populateTrialBalanceReport(lastTrialBalanceReport);
+        }
+        statusBannerLabel.setText("Deleted TB Comparative Column '" + removed.label() + "' [Alt+D]");
+        return true;
+    }
+
+    public void generateTrialBalanceAutoColumns(String periodicity) {
+        LocalDate fyStart = sessionCoordinator != null ? sessionCoordinator.activePeriodFrom() : activeReportFromDate;
+        LocalDate fyEnd = sessionCoordinator != null ? sessionCoordinator.activePeriodTo() : activeReportToDate;
+        List<ComparativeColumnDialog.ColumnSpec> specs = ReportsWorkbenchPanel.buildAutoColumnSpecs(
+            periodicity,
+            fyStart,
+            fyEnd,
+            trialBalanceBasisConfig.includeOptional(),
+            trialBalanceBasisConfig.includePostDated(),
+            trialBalanceBasisConfig.roundingScale()
+        );
+        for (ComparativeColumnDialog.ColumnSpec spec : specs) {
+            int idx = trialBalanceComparativeColumns.size();
+            trialBalanceComparativeColumns.add(spec);
+            loadTrialBalanceComparativeColumnAsync(idx, spec);
+        }
+        if (lastTrialBalanceReport != null) {
+            populateTrialBalanceReport(lastTrialBalanceReport);
+        }
+        statusBannerLabel.setText(
+            "Auto-Column " + periodicity + " (" + specs.size() + " columns; total " + comparativeColumnCount() + ") [Alt+N]"
+        );
+    }
+
+    private void loadTrialBalanceComparativeColumnAsync(int colIdx, ComparativeColumnDialog.ColumnSpec spec) {
+        if (sessionCoordinator == null || epochGuard.activeCompanyId() == null) {
+            return;
+        }
+        UUID cid = epochGuard.activeCompanyId();
+        ContextEpochGuard.EpochSnapshot snap = epochGuard.captureSnapshot();
+        DesktopApiClient.deliverOnEdtIfCurrent(
+            epochGuard,
+            snap,
+            sessionCoordinator.apiClient().getTrialBalance(
+                cid,
+                spec.fromDate(),
+                spec.toDate(),
+                spec.includeOptional(),
+                spec.includePostDated(),
+                spec.roundingScale()
+            ),
+            tb -> {
+                trialBalanceComparativeData.put(colIdx, tb);
+                if (lastTrialBalanceReport != null) {
+                    populateTrialBalanceReport(lastTrialBalanceReport);
+                }
+            },
+            err -> statusBannerLabel.setText("TB comparative column error: " + err.getMessage()),
+            null
+        );
     }
 
     public void refreshPrintAttempts(UUID companyId) {
@@ -3635,41 +4350,207 @@ public final class MoneyCraftDesktopFrame {
     }
 
     public long openPrintConfigurationModal() {
-        JComboBox<String> paperBox = new JComboBox<>(new String[]{"A4", "A5", "THERMAL_80MM", "LETTER"});
-        paperBox.setSelectedItem(printPaperSize);
-        JComboBox<String> orientBox = new JComboBox<>(new String[]{"PORTRAIT", "LANDSCAPE"});
-        orientBox.setSelectedItem(printOrientation);
-        JTextField copiesField = new JTextField(String.valueOf(printCopies), 6);
-        JCheckBox qrBox = new JCheckBox("Include e-Invoice / UPI GST QR Code", printIncludeGstQr);
-        JCheckBox bankBox = new JCheckBox("Include Company Bank Details", printIncludeBankDetails);
-        qrBox.setBackground(BrandSwingTheme.WHITE);
-        bankBox.setBackground(BrandSwingTheme.WHITE);
+        FinancialReportDtos.PrintConfigDto cfg = cachedPrintConfig != null
+            ? cachedPrintConfig
+            : FinancialReportDtos.PrintConfigDto.defaults(epochGuard.activeCompanyId());
 
-        JPanel body = new JPanel(new GridLayout(5, 2, 8, 6));
-        body.setBackground(BrandSwingTheme.WHITE);
-        body.setBorder(BorderFactory.createEmptyBorder(8, 12, 8, 12));
-        body.add(new JLabel("Paper Size:"));
-        body.add(paperBox);
-        body.add(new JLabel("Orientation:"));
-        body.add(orientBox);
-        body.add(new JLabel("Copies:"));
-        body.add(copiesField);
-        body.add(qrBox);
-        body.add(bankBox);
-        body.add(new JLabel("Print Ledger Policy:"));
-        body.add(new JLabel("Spool submission audited via PrintAttemptLedger"));
+        this.printConfigPaperBox = new JComboBox<>(
+            new String[]{"A4", "A5", "LETTER", "LEGAL", "THERMAL_80MM", "THERMAL_58MM"}
+        );
+        this.printConfigPaperBox.setSelectedItem(cfg.paperSize() != null ? cfg.paperSize() : printPaperSize);
+        this.printConfigOrientBox = new JComboBox<>(new String[]{"PORTRAIT", "LANDSCAPE"});
+        this.printConfigOrientBox.setSelectedItem(cfg.orientation() != null ? cfg.orientation() : printOrientation);
+        this.printConfigCopiesField = new JTextField(String.valueOf(Math.max(1, cfg.defaultCopies())), 6);
+        this.printConfigInvoiceTitleField = new JTextField(
+            cfg.invoiceTitle() != null ? cfg.invoiceTitle() : "TAX INVOICE", 20
+        );
+        this.printConfigPoTitleField = new JTextField(
+            cfg.purchaseOrderTitle() != null ? cfg.purchaseOrderTitle() : "PURCHASE ORDER", 20
+        );
+        this.printConfigAccentField = new JTextField(
+            cfg.accentColorHex() != null ? cfg.accentColorHex() : "#006D68", 10
+        );
+        this.printConfigAccentField.setFont(theme.identifierMonoFont(12));
+        this.printConfigWatermarkField = new JTextField(
+            cfg.watermarkText() != null ? cfg.watermarkText() : "", 20
+        );
+        this.printConfigLogoField = new JTextField(
+            cfg.companyLogoDataUri() != null ? cfg.companyLogoDataUri() : "", 20
+        );
+        this.printConfigBankOverrideField = new JTextField(
+            cfg.bankDetailsOverride() != null ? cfg.bankDetailsOverride() : "", 24
+        );
+        this.printConfigTermsField = new JTextField(
+            cfg.termsAndConditions() != null ? cfg.termsAndConditions() : "", 24
+        );
+        this.printConfigDeclarationField = new JTextField(
+            cfg.declarationText() != null ? cfg.declarationText() : "", 24
+        );
+        this.printConfigSignatoryField = new JTextField(
+            cfg.authorizedSignatoryLabel() != null ? cfg.authorizedSignatoryLabel() : "Authorized Signatory", 20
+        );
+        this.printConfigFooterField = new JTextField(
+            cfg.footerNote() != null ? cfg.footerNote() : "", 24
+        );
+
+        this.printConfigLogoBox = new JCheckBox("Show Company Logo", cfg.showCompanyLogo());
+        this.printConfigBankBox = new JCheckBox("Show Bank Details", cfg.showBankDetails());
+        this.printConfigHsnBox = new JCheckBox("Show HSN Summary", cfg.showHsnSummary());
+        this.printConfigWordsBox = new JCheckBox("Show Amount in Words", cfg.showAmountInWords());
+        this.printConfigQrBox = new JCheckBox("Show Signed e-Invoice / UPI QR", cfg.showSignedQr());
+        this.printConfigGstinPanBox = new JCheckBox("Show GSTIN & PAN", cfg.showGstinPan());
+        this.printConfigNarrationBox = new JCheckBox("Show Voucher Narration", cfg.showNarration());
+        for (JCheckBox cb : List.of(
+            printConfigLogoBox, printConfigBankBox, printConfigHsnBox, printConfigWordsBox,
+            printConfigQrBox, printConfigGstinPanBox, printConfigNarrationBox
+        )) {
+            cb.setBackground(BrandSwingTheme.WHITE);
+        }
+
+        JPanel fieldsGrid = new JPanel(new GridLayout(0, 2, 8, 5));
+        fieldsGrid.setBackground(BrandSwingTheme.WHITE);
+        fieldsGrid.setBorder(BorderFactory.createEmptyBorder(8, 10, 8, 10));
+        fieldsGrid.add(new JLabel("Paper Size:"));
+        fieldsGrid.add(printConfigPaperBox);
+        fieldsGrid.add(new JLabel("Orientation:"));
+        fieldsGrid.add(printConfigOrientBox);
+        fieldsGrid.add(new JLabel("Default Copies (1-20):"));
+        fieldsGrid.add(printConfigCopiesField);
+        fieldsGrid.add(new JLabel("Invoice Title:"));
+        fieldsGrid.add(printConfigInvoiceTitleField);
+        fieldsGrid.add(new JLabel("Purchase Order Title:"));
+        fieldsGrid.add(printConfigPoTitleField);
+        fieldsGrid.add(new JLabel("Accent Colour (#RGB / #RRGGBB):"));
+        fieldsGrid.add(printConfigAccentField);
+        fieldsGrid.add(new JLabel("Watermark Text:"));
+        fieldsGrid.add(printConfigWatermarkField);
+        fieldsGrid.add(new JLabel("Company Logo Data URI:"));
+        fieldsGrid.add(printConfigLogoField);
+        fieldsGrid.add(new JLabel("Bank Details Override:"));
+        fieldsGrid.add(printConfigBankOverrideField);
+        fieldsGrid.add(new JLabel("Terms & Conditions:"));
+        fieldsGrid.add(printConfigTermsField);
+        fieldsGrid.add(new JLabel("Declaration Text:"));
+        fieldsGrid.add(printConfigDeclarationField);
+        fieldsGrid.add(new JLabel("Authorized Signatory:"));
+        fieldsGrid.add(printConfigSignatoryField);
+        fieldsGrid.add(new JLabel("Footer Note:"));
+        fieldsGrid.add(printConfigFooterField);
+        fieldsGrid.add(printConfigLogoBox);
+        fieldsGrid.add(printConfigBankBox);
+        fieldsGrid.add(printConfigHsnBox);
+        fieldsGrid.add(printConfigWordsBox);
+        fieldsGrid.add(printConfigQrBox);
+        fieldsGrid.add(printConfigGstinPanBox);
+        fieldsGrid.add(printConfigNarrationBox);
+        fieldsGrid.add(new JLabel("Audited via PrintAttemptLedger"));
+
+        JScrollPane bodyScroll = new JScrollPane(fieldsGrid);
+        bodyScroll.setPreferredSize(new Dimension(560, 420));
+
+        // Live GET /api/v1/companies/{cid}/print-config hydration when connected
+        if (sessionCoordinator != null && epochGuard.activeCompanyId() != null) {
+            UUID cid = epochGuard.activeCompanyId();
+            ContextEpochGuard.EpochSnapshot snap = epochGuard.captureSnapshot();
+            DesktopApiClient.deliverOnEdtIfCurrent(
+                epochGuard,
+                snap,
+                sessionCoordinator.apiClient().getPrintConfig(cid),
+                resp -> hydratePrintConfigModalFromResponse(resp),
+                err -> { },
+                null
+            );
+        }
+
+        Runnable resetPrint = () -> hydratePrintConfigWidgets(
+            FinancialReportDtos.PrintConfigDto.defaults(epochGuard.activeCompanyId())
+        );
 
         Runnable applyPrint = () -> {
-            this.printPaperSize = String.valueOf(paperBox.getSelectedItem());
-            this.printOrientation = String.valueOf(orientBox.getSelectedItem());
+            String paper = String.valueOf(printConfigPaperBox.getSelectedItem());
+            String orient = String.valueOf(printConfigOrientBox.getSelectedItem());
+            int copies = 1;
             try {
-                int parsed = Integer.parseInt(copiesField.getText().trim());
-                this.printCopies = Math.max(1, Math.min(20, parsed));
+                copies = Math.max(1, Math.min(20, Integer.parseInt(printConfigCopiesField.getText().trim())));
             } catch (NumberFormatException ignored) {
-                this.printCopies = 1;
+                copies = 1;
             }
-            this.printIncludeGstQr = qrBox.isSelected();
-            this.printIncludeBankDetails = bankBox.isSelected();
+            this.printPaperSize = paper;
+            this.printOrientation = orient;
+            this.printCopies = copies;
+            this.printIncludeGstQr = printConfigQrBox.isSelected();
+            this.printIncludeBankDetails = printConfigBankBox.isSelected();
+
+            String accent = printConfigAccentField.getText().trim();
+            if (!accent.matches("^#([0-9A-Fa-f]{3}|[0-9A-Fa-f]{6})$")) {
+                accent = "#006D68";
+            }
+            long currentVersion = cachedPrintConfig != null ? Math.max(1L, cachedPrintConfig.versionNo()) : 1L;
+            FinancialReportDtos.UpdatePrintConfigRequest req = new FinancialReportDtos.UpdatePrintConfigRequest(
+                paper,
+                orient,
+                copies,
+                nonBlankOr(printConfigInvoiceTitleField.getText(), "TAX INVOICE"),
+                nonBlankOr(printConfigPoTitleField.getText(), "PURCHASE ORDER"),
+                accent,
+                trimmedOrEmpty(printConfigWatermarkField.getText()),
+                trimmedOrEmpty(printConfigLogoField.getText()),
+                printConfigLogoBox.isSelected(),
+                printConfigBankBox.isSelected(),
+                printConfigHsnBox.isSelected(),
+                printConfigWordsBox.isSelected(),
+                printConfigQrBox.isSelected(),
+                printConfigGstinPanBox.isSelected(),
+                printConfigNarrationBox.isSelected(),
+                trimmedOrEmpty(printConfigBankOverrideField.getText()),
+                trimmedOrEmpty(printConfigTermsField.getText()),
+                trimmedOrEmpty(printConfigDeclarationField.getText()),
+                nonBlankOr(printConfigSignatoryField.getText(), "Authorized Signatory"),
+                trimmedOrEmpty(printConfigFooterField.getText()),
+                currentVersion
+            );
+
+            this.cachedPrintConfig = new FinancialReportDtos.PrintConfigDto(
+                epochGuard.activeCompanyId(),
+                req.paperSize(), req.orientation(), req.defaultCopies(),
+                req.invoiceTitle(), req.purchaseOrderTitle(), req.accentColorHex(),
+                emptyToNull(req.watermarkText()), emptyToNull(req.companyLogoDataUri()),
+                req.showCompanyLogo(), req.showBankDetails(), req.showHsnSummary(),
+                req.showAmountInWords(), req.showSignedQr(), req.showGstinPan(), req.showNarration(),
+                emptyToNull(req.bankDetailsOverride()), emptyToNull(req.termsAndConditions()),
+                emptyToNull(req.declarationText()),
+                req.authorizedSignatoryLabel(), emptyToNull(req.footerNote()),
+                currentVersion,
+                cachedPrintConfig != null ? cachedPrintConfig.updatedBy() : null,
+                cachedPrintConfig != null ? cachedPrintConfig.updatedAt() : null
+            );
+
+            if (sessionCoordinator != null && epochGuard.activeCompanyId() != null) {
+                UUID cid = epochGuard.activeCompanyId();
+                String etag = cachedPrintConfigEtag != null && !cachedPrintConfigEtag.isBlank()
+                    ? cachedPrintConfigEtag
+                    : "\"v" + Math.max(1L, cachedPrintConfig.versionNo()) + "\"";
+                ContextEpochGuard.EpochSnapshot snap = epochGuard.captureSnapshot();
+                DesktopApiClient.deliverOnEdtIfCurrent(
+                    epochGuard,
+                    snap,
+                    sessionCoordinator.apiClient().updatePrintConfig(cid, req, etag, UUID.randomUUID()),
+                    resp -> {
+                        if (resp.body() != null) {
+                            this.cachedPrintConfig = resp.body();
+                        }
+                        if (resp.etag() != null && !resp.etag().isBlank()) {
+                            this.cachedPrintConfigEtag = resp.etag();
+                        }
+                        statusBannerLabel.setText(
+                            "Print Configuration saved (ETag " + cachedPrintConfigEtag + "): "
+                                + printPaperSize + " " + printOrientation + " x" + printCopies
+                        );
+                    },
+                    err -> statusBannerLabel.setText("Print Configuration save error: " + extractErrorMessage(err)),
+                    null
+                );
+            }
             statusBannerLabel.setText(
                 "Print Configuration saved: " + printPaperSize + " " + printOrientation + " x" + printCopies
             );
@@ -3684,6 +4565,21 @@ public final class MoneyCraftDesktopFrame {
                 applyPrint
             ),
             new ModalActionSpec(
+                "print.configure", "en-GB", "report.clearFilters", "Reset", 'r', 'R',
+                KeyStroke.getKeyStroke("ctrl shift R"), StateTokenRole.ACTION_SECONDARY,
+                "mc.icon.clear-filter", "export", () -> true,
+                resetPrint
+            ),
+            new ModalActionSpec(
+                "print.configure", "en-GB", "report.print", "Preview", 'v', 'V',
+                KeyStroke.getKeyStroke("ctrl shift V"), StateTokenRole.ACTION_SECONDARY,
+                "mc.icon.print", "export", () -> true,
+                () -> {
+                    closeModal("print.configure");
+                    executeDefaultPrintDispatch();
+                }
+            ),
+            new ModalActionSpec(
                 "print.configure", "en-GB", "editor.close", "Close", 'c', 'C',
                 KeyStroke.getKeyStroke("ctrl shift C"), StateTokenRole.ACTION_SECONDARY,
                 "mc.icon.close", "authenticated", () -> true,
@@ -3691,7 +4587,63 @@ public final class MoneyCraftDesktopFrame {
             )
         );
         this.activeModalAcceptHandler = applyPrint;
-        return openModal("print.configure", "Print Configuration (Alt+P -> Configuration)", body, specs);
+        return openModal("print.configure", "Print Configuration (Alt+P -> Configuration)", bodyScroll, specs);
+    }
+
+    private void hydratePrintConfigModalFromResponse(VersionedResponse<FinancialReportDtos.PrintConfigDto> resp) {
+        if (resp == null || resp.body() == null) {
+            return;
+        }
+        this.cachedPrintConfig = resp.body();
+        if (resp.etag() != null && !resp.etag().isBlank()) {
+            this.cachedPrintConfigEtag = resp.etag();
+        } else {
+            this.cachedPrintConfigEtag = "\"v" + Math.max(1L, resp.body().versionNo()) + "\"";
+        }
+        this.printPaperSize = resp.body().paperSize() != null ? resp.body().paperSize() : "A4";
+        this.printOrientation = resp.body().orientation() != null ? resp.body().orientation() : "PORTRAIT";
+        this.printCopies = Math.max(1, resp.body().defaultCopies());
+        this.printIncludeGstQr = resp.body().showSignedQr();
+        this.printIncludeBankDetails = resp.body().showBankDetails();
+        hydratePrintConfigWidgets(resp.body());
+    }
+
+    private void hydratePrintConfigWidgets(FinancialReportDtos.PrintConfigDto cfg) {
+        if (cfg == null || printConfigPaperBox == null) {
+            return;
+        }
+        printConfigPaperBox.setSelectedItem(cfg.paperSize() != null ? cfg.paperSize() : "A4");
+        printConfigOrientBox.setSelectedItem(cfg.orientation() != null ? cfg.orientation() : "PORTRAIT");
+        printConfigCopiesField.setText(String.valueOf(Math.max(1, cfg.defaultCopies())));
+        printConfigInvoiceTitleField.setText(cfg.invoiceTitle() != null ? cfg.invoiceTitle() : "TAX INVOICE");
+        printConfigPoTitleField.setText(cfg.purchaseOrderTitle() != null ? cfg.purchaseOrderTitle() : "PURCHASE ORDER");
+        printConfigAccentField.setText(cfg.accentColorHex() != null ? cfg.accentColorHex() : "#006D68");
+        printConfigWatermarkField.setText(cfg.watermarkText() != null ? cfg.watermarkText() : "");
+        printConfigLogoField.setText(cfg.companyLogoDataUri() != null ? cfg.companyLogoDataUri() : "");
+        printConfigBankOverrideField.setText(cfg.bankDetailsOverride() != null ? cfg.bankDetailsOverride() : "");
+        printConfigTermsField.setText(cfg.termsAndConditions() != null ? cfg.termsAndConditions() : "");
+        printConfigDeclarationField.setText(cfg.declarationText() != null ? cfg.declarationText() : "");
+        printConfigSignatoryField.setText(cfg.authorizedSignatoryLabel() != null ? cfg.authorizedSignatoryLabel() : "Authorized Signatory");
+        printConfigFooterField.setText(cfg.footerNote() != null ? cfg.footerNote() : "");
+        printConfigLogoBox.setSelected(cfg.showCompanyLogo());
+        printConfigBankBox.setSelected(cfg.showBankDetails());
+        printConfigHsnBox.setSelected(cfg.showHsnSummary());
+        printConfigWordsBox.setSelected(cfg.showAmountInWords());
+        printConfigQrBox.setSelected(cfg.showSignedQr());
+        printConfigGstinPanBox.setSelected(cfg.showGstinPan());
+        printConfigNarrationBox.setSelected(cfg.showNarration());
+    }
+
+    private static String nonBlankOr(String raw, String fallback) {
+        return raw == null || raw.isBlank() ? fallback : raw.trim();
+    }
+
+    private static String emptyToNull(String raw) {
+        return raw == null || raw.isBlank() ? null : raw.trim();
+    }
+
+    private static String trimmedOrEmpty(String raw) {
+        return raw == null ? "" : raw.trim();
     }
 
     private JMenuBar buildTopMenuBar() {
@@ -3794,6 +4746,7 @@ public final class MoneyCraftDesktopFrame {
                 this::executeDefaultPrintDispatch,
                 this::executeDefaultPdfExportDispatch
             )),
+            menuItem("Export Schedule III Excel (.xlsx)", this::executeScheduleIiiExcelExport),
             menuItem("Export Masters (JSON / XML)", () -> {
                 reportsExplorerPanel.activateRoute("EXCHANGE:XML_JSONEX", this::loadTrialBalanceFromServerIfConnected);
                 showView(VIEW_REPORTS_EXPLORER);
@@ -4337,19 +5290,70 @@ public final class MoneyCraftDesktopFrame {
         panel.setBackground(BrandSwingTheme.WHITE);
         panel.setBorder(BorderFactory.createEmptyBorder(12, 12, 12, 12));
 
-        JPanel top = new JPanel(new BorderLayout());
+        JPanel top = new JPanel(new BorderLayout(6, 4));
         top.setBackground(BrandSwingTheme.WHITE);
-        top.add(trialBalanceEmptyStateLabel, BorderLayout.WEST);
-        top.add(reportDetailModeBadge, BorderLayout.EAST);
+        JPanel headerRow = new JPanel(new BorderLayout(8, 0));
+        headerRow.setBackground(BrandSwingTheme.WHITE);
+        headerRow.add(trialBalanceEmptyStateLabel, BorderLayout.WEST);
+        headerRow.add(trialBalanceSummaryLabel, BorderLayout.CENTER);
+        headerRow.add(reportDetailModeBadge, BorderLayout.EAST);
+        top.add(headerRow, BorderLayout.NORTH);
+
+        JPanel tbToolbar = new JPanel(new FlowLayout(FlowLayout.LEFT, 6, 2));
+        tbToolbar.setBackground(BrandSwingTheme.PAPER);
+        tbToolbar.add(trialBalanceDrillLabel);
+        JButton detailedBtn = theme.createStyledActionButton("Detailed [Alt+F1]", StateTokenRole.ACTION_SECONDARY);
+        detailedBtn.addActionListener(e -> {
+            reportDetailedMode = !reportDetailedMode;
+            reportDetailModeBadge.setText(reportDetailedMode ? "Detailed" : "Condensed");
+            if (lastTrialBalanceReport != null) {
+                populateTrialBalanceReport(lastTrialBalanceReport);
+            }
+        });
+        JButton ledgerWiseBtn = theme.createStyledActionButton("Ledger-wise [F5]", StateTokenRole.ACTION_SECONDARY);
+        ledgerWiseBtn.addActionListener(e -> {
+            toggleTrialBalanceLedgerWiseView();
+            if (lastTrialBalanceReport != null) {
+                populateTrialBalanceReport(lastTrialBalanceReport);
+            }
+            loadTrialBalanceFromServerIfConnected();
+        });
+        JButton basisBtn = theme.createStyledActionButton("Basis [Ctrl+B]", StateTokenRole.ACTION_SECONDARY);
+        basisBtn.addActionListener(e -> openInventoryBasisOfValuesModal());
+        JButton addColBtn = theme.createStyledActionButton("+Col [Alt+C]", StateTokenRole.ACTION_SECONDARY);
+        addColBtn.addActionListener(e -> openComparativeColumnModal(false));
+        JButton autoColBtn = theme.createStyledActionButton("Auto Col [Alt+N]", StateTokenRole.ACTION_SECONDARY);
+        autoColBtn.addActionListener(e -> openAutoColumnModal());
+        tbToolbar.add(detailedBtn);
+        tbToolbar.add(ledgerWiseBtn);
+        tbToolbar.add(basisBtn);
+        tbToolbar.add(addColBtn);
+        tbToolbar.add(autoColBtn);
+        top.add(tbToolbar, BorderLayout.SOUTH);
         panel.add(top, BorderLayout.NORTH);
 
-        JTable table = new JTable(trialBalanceTableModel);
-        table.setFont(theme.amountFont(13));
-        panel.add(new JScrollPane(table), BorderLayout.CENTER);
+        this.trialBalanceTable = new JTable(trialBalanceTableModel);
+        this.trialBalanceTable.setFont(theme.amountFont(13));
+        this.trialBalanceTable.setSelectionMode(ListSelectionModel.SINGLE_SELECTION);
+        this.trialBalanceTable.addKeyListener(new KeyAdapter() {
+            @Override
+            public void keyPressed(KeyEvent e) {
+                if (e.getKeyCode() == KeyEvent.VK_ENTER && !e.isShiftDown() && !e.isControlDown() && !e.isAltDown()) {
+                    if (drillIntoTrialBalanceHighlightedRow()) {
+                        e.consume();
+                    }
+                } else if (e.getKeyCode() == KeyEvent.VK_BACK_SPACE && !e.isControlDown() && !e.isAltDown()) {
+                    if (stepUpTrialBalanceDrillDown()) {
+                        e.consume();
+                    }
+                }
+            }
+        });
+        panel.add(new JScrollPane(trialBalanceTable), BorderLayout.CENTER);
 
         JPanel actions = new JPanel(new FlowLayout(FlowLayout.RIGHT, 8, 0));
         actions.setBackground(BrandSwingTheme.WHITE);
-        JButton outputBtn = theme.createStyledActionButton("Print / Export [U/u]", StateTokenRole.ACTION_PRIMARY);
+        JButton outputBtn = theme.createStyledActionButton("Print / Export [Ctrl+P]", StateTokenRole.ACTION_PRIMARY);
         outputBtn.addActionListener(e -> openReportOutputModal(
             this::executeDefaultPrintDispatch,
             this::executeDefaultPdfExportDispatch
@@ -4377,7 +5381,13 @@ public final class MoneyCraftDesktopFrame {
                 this::executeDefaultPdfExportDispatch
             )
         );
-        panel.setOnOpenVoucherForAlter(voucherId -> openVoucherByIdForAlter(voucherId, false));
+        panel.setOnOpenVoucherForAlter(voucherId -> {
+            if (VIEW_REPORTS_EXPLORER.equals(activeViewName) && goToStack.size() < MAX_GOTO_STACK_DEPTH) {
+                int selRow = Math.max(0, panel.reportTable().getSelectedRow());
+                pushCurrentFrameOntoGoToStack(panel.reportTable(), true, selRow);
+            }
+            openVoucherByIdForAlter(voucherId, false);
+        });
         panel.setOnOpenVoucherEditLog((voucherId, ref) -> openEditLogRedlineModal("VOUCHER", voucherId, ref));
         panel.setOnRequestApprovalModal(this::openApprovalQueueApproveModal);
         panel.setOnRequestRejectModal(this::openApprovalQueueRejectModal);
@@ -4385,6 +5395,20 @@ public final class MoneyCraftDesktopFrame {
         panel.setOnRequestBasisOfValuesModal(this::openInventoryBasisOfValuesModal);
         panel.setOnRequestAddColumnModal(() -> openComparativeColumnModal(false));
         panel.setOnRequestStockQueryJump(this::openStockQueryOverlayForItem);
+        panel.setOnOpenMasterRoute(route -> {
+            this.activeMasterRoute = route;
+            this.mastersPanel.activateRoute(route);
+            showView(VIEW_MASTERS);
+            statusBannerLabel.setText("Drilled to Master: " + route);
+        });
+        panel.setOnOpenDayBook(() -> {
+            showView(VIEW_DAY_BOOK);
+            loadDayBookFromServerIfConnected();
+        });
+        panel.setOnRequestAgeingBucketsModal(this::openAgeingBucketsModal);
+        panel.setOnRequestSwitchTargetModal(this::openReportSwitchTargetModal);
+        panel.setOnRequestScheduleIiiExcelExport(this::executeScheduleIiiExcelExport);
+        panel.setOnRequestAutoColumnModal(this::openAutoColumnModal);
         return panel;
     }
 
@@ -4581,73 +5605,91 @@ public final class MoneyCraftDesktopFrame {
         panel.setBackground(BrandSwingTheme.WHITE);
         panel.setBorder(BorderFactory.createEmptyBorder(12, 12, 12, 12));
 
+        JPanel top = new JPanel(new BorderLayout(6, 6));
+        top.setBackground(BrandSwingTheme.WHITE);
+
         JLabel warningNote = new JLabel(
             "Spooler transfer does not guarantee physical paper completion; reconcile OUTCOME_UNKNOWN before reprint."
         );
         warningNote.setFont(theme.bodyFont(13));
         warningNote.setForeground(BrandSwingTheme.WARNING);
-        panel.add(warningNote, BorderLayout.NORTH);
+        top.add(warningNote, BorderLayout.NORTH);
 
-        JTable table = new JTable(printLedgerTableModel);
-        table.setFont(theme.identifierMonoFont(12));
-        panel.add(new JScrollPane(table), BorderLayout.CENTER);
+        JPanel devicePickerBar = new JPanel(new FlowLayout(FlowLayout.LEFT, 8, 4));
+        devicePickerBar.setBackground(BrandSwingTheme.PAPER);
+
+        this.deviceProfileComboBox = new JComboBox<>(DesktopPrintCoordinator.OutputProfileKind.values());
+        this.deviceProfileComboBox.setFont(theme.bodyFont(12));
+        this.deviceProfileComboBox.setSelectedItem(printCoordinator.selectedProfileKind());
+        this.deviceProfileComboBox.addActionListener(e -> {
+            DesktopPrintCoordinator.OutputProfileKind chosen =
+                (DesktopPrintCoordinator.OutputProfileKind) deviceProfileComboBox.getSelectedItem();
+            if (chosen != null) {
+                printCoordinator.setSelectedProfileKind(chosen);
+                statusBannerLabel.setText("Print output profile selected: " + chosen.name());
+            }
+        });
+
+        this.devicePrinterComboBox = new JComboBox<>();
+        this.devicePrinterComboBox.setFont(theme.identifierMonoFont(12));
+        refreshDiscoveredOsPrintersIntoCombo();
+        this.devicePrinterComboBox.addActionListener(e -> {
+            Object sel = devicePrinterComboBox.getSelectedItem();
+            if (sel != null && !sel.toString().isBlank()) {
+                printCoordinator.setSelectedPrinterDestination(sel.toString());
+            }
+        });
+
+        JButton refreshPrintersBtn = theme.createStyledActionButton("Refresh OS Printers", StateTokenRole.ACTION_SECONDARY);
+        refreshPrintersBtn.addActionListener(e -> {
+            int count = refreshDiscoveredOsPrintersIntoCombo();
+            statusBannerLabel.setText("Discovered " + count + " OS print service(s) via PrintServiceLookup");
+        });
+        JButton testPrintBtn = theme.createStyledActionButton("Test Print", StateTokenRole.ACTION_SECONDARY);
+        testPrintBtn.addActionListener(e -> executeDefaultPrintDispatch());
+
+        devicePickerBar.add(new JLabel("Output Profile:"));
+        devicePickerBar.add(deviceProfileComboBox);
+        devicePickerBar.add(new JLabel("OS Printer:"));
+        devicePickerBar.add(devicePrinterComboBox);
+        devicePickerBar.add(refreshPrintersBtn);
+        devicePickerBar.add(testPrintBtn);
+        top.add(devicePickerBar, BorderLayout.SOUTH);
+        panel.add(top, BorderLayout.NORTH);
+
+        this.devicePrintLedgerTable = new JTable(printLedgerTableModel);
+        this.devicePrintLedgerTable.setFont(theme.identifierMonoFont(12));
+        this.devicePrintLedgerTable.setSelectionMode(ListSelectionModel.SINGLE_SELECTION);
+        panel.add(new JScrollPane(devicePrintLedgerTable), BorderLayout.CENTER);
 
         JPanel actions = new JPanel(new FlowLayout(FlowLayout.RIGHT, 8, 0));
         actions.setBackground(BrandSwingTheme.WHITE);
+        JButton printConfigBtn = theme.createStyledActionButton("Print Config [Alt+P]", StateTokenRole.ACTION_SECONDARY);
+        printConfigBtn.addActionListener(e -> openPrintConfigurationModal());
         JButton reconcileBtn = theme.createStyledActionButton("Reconcile Unknown", StateTokenRole.ACTION_SECONDARY);
-        reconcileBtn.addActionListener(e -> {
-            UUID cid = epochGuard.activeCompanyId();
-            if (cid != null) {
-                DeviceAuthorityContext auth = new DeviceAuthorityContext(
-                    DeviceAuthorityContext.ActorKind.INTERACTIVE_PERSON,
-                    UUID.nameUUIDFromBytes("operator".getBytes(java.nio.charset.StandardCharsets.UTF_8)),
-                    cid,
-                    true,
-                    Set.of("company.read", "export", "privateField.read")
-                );
-                for (PrintAttemptRecord rec : printAttemptLedger.listAttemptsForCompany(cid)) {
-                    if (rec.state() == PrintAttemptState.OUTCOME_UNKNOWN && !rec.unknownReconciled()) {
-                        printAttemptLedger.reconcileUnknownAttempt(
-                            rec.attemptId(),
-                            auth,
-                            true,
-                            "Operator confirmed paper output from Device Console"
-                        );
-                    }
-                }
-                refreshPrintAttempts(cid);
-            }
-            statusBannerLabel.setText("Reconciled unknown print attempts");
-        });
+        reconcileBtn.addActionListener(e -> executeReconcileUnknownPrintAttempts("Operator confirmed paper output from Device Console"));
         JButton reprintBtn = theme.createStyledActionButton("Audited Reprint", StateTokenRole.ACTION_PRIMARY);
-        reprintBtn.addActionListener(e -> {
-            UUID cid = epochGuard.activeCompanyId();
-            if (cid != null) {
-                DeviceAuthorityContext auth = new DeviceAuthorityContext(
-                    DeviceAuthorityContext.ActorKind.INTERACTIVE_PERSON,
-                    UUID.nameUUIDFromBytes("operator".getBytes(java.nio.charset.StandardCharsets.UTF_8)),
-                    cid,
-                    true,
-                    Set.of("company.read", "export", "privateField.read")
-                );
-                List<PrintAttemptRecord> attempts = printAttemptLedger.listAttemptsForCompany(cid);
-                if (!attempts.isEmpty()) {
-                    PrintAttemptRecord last = attempts.get(attempts.size() - 1);
-                    printAttemptLedger.createAuditedReprint(
-                        last.attemptId(),
-                        auth,
-                        "Operator requested audited duplicate reprint",
-                        "%PDF-1.4 DUPLICATE / REPRINT".getBytes(java.nio.charset.StandardCharsets.UTF_8)
-                    );
-                    refreshPrintAttempts(cid);
-                }
-            }
-            statusBannerLabel.setText("Created audited duplicate reprint");
-        });
+        reprintBtn.addActionListener(e -> executeAuditedReprint("Operator requested audited duplicate reprint"));
+        actions.add(printConfigBtn);
         actions.add(reconcileBtn);
         actions.add(reprintBtn);
         panel.add(actions, BorderLayout.SOUTH);
         return panel;
+    }
+
+    public int refreshDiscoveredOsPrintersIntoCombo() {
+        List<String> discovered = printCoordinator.discoverOsPrintServices();
+        devicePrinterComboBox.removeAllItems();
+        if (discovered.isEmpty()) {
+            devicePrinterComboBox.addItem(printCoordinator.selectedPrinterDestination());
+        } else {
+            for (String svc : discovered) {
+                devicePrinterComboBox.addItem(svc);
+            }
+            printCoordinator.setSelectedPrinterDestination(discovered.get(0));
+            devicePrinterComboBox.setSelectedIndex(0);
+        }
+        return discovered.size();
     }
 
     private JPanel buildHelpOverlayPanel() {
@@ -5751,7 +6793,11 @@ public final class MoneyCraftDesktopFrame {
     }
 
     public long openInventoryBasisOfValuesModal() {
-        ReportBasisOfValuesDialog dialog = new ReportBasisOfValuesDialog(theme, reportsExplorerPanel.basisConfig());
+        boolean onTrialBalance = VIEW_TRIAL_BALANCE.equals(activeViewName);
+        ReportBasisOfValuesDialog.BasisConfig currentCfg = onTrialBalance
+            ? trialBalanceBasisConfig
+            : reportsExplorerPanel.basisConfig();
+        ReportBasisOfValuesDialog dialog = new ReportBasisOfValuesDialog(theme, currentCfg);
         this.activeBasisOfValuesDialog = dialog;
 
         Runnable apply = () -> {
@@ -5759,7 +6805,11 @@ public final class MoneyCraftDesktopFrame {
             if (cfg != null) {
                 activeBasisOfValuesDialog = null;
                 closeModal("report.basisOfValues");
-                reportsExplorerPanel.applyBasisOfValues(cfg);
+                if (onTrialBalance) {
+                    applyTrialBalanceBasisOfValues(cfg);
+                } else {
+                    reportsExplorerPanel.applyBasisOfValues(cfg);
+                }
             }
         };
         this.activeModalAcceptHandler = apply;
@@ -5790,12 +6840,23 @@ public final class MoneyCraftDesktopFrame {
     }
 
     public long openComparativeColumnModal(boolean alterExisting) {
-        List<ComparativeColumnDialog.ColumnSpec> existing = reportsExplorerPanel.comparativeColumns();
+        boolean onTrialBalance = VIEW_TRIAL_BALANCE.equals(activeViewName);
+        List<ComparativeColumnDialog.ColumnSpec> existing = onTrialBalance
+            ? trialBalanceComparativeColumns
+            : reportsExplorerPanel.comparativeColumns();
+        boolean isInventory = !onTrialBalance && reportsExplorerPanel.isInventoryRouteActive();
+        LocalDate fyFrom = sessionCoordinator != null ? sessionCoordinator.activePeriodFrom() : activeReportFromDate;
+        LocalDate fyTo = sessionCoordinator != null ? sessionCoordinator.activePeriodTo() : activeReportToDate;
         ComparativeColumnDialog.ColumnSpec seed = alterExisting && !existing.isEmpty()
             ? existing.get(existing.size() - 1)
-            : new ComparativeColumnDialog.ColumnSpec(
-                "FIFO Comparison", activeReportFromDate, activeReportToDate, "FIFO", false
-            );
+            : (isInventory
+                ? new ComparativeColumnDialog.ColumnSpec(
+                    "FIFO Comparison", fyFrom, fyTo, "FIFO", false, false, "UNITS"
+                )
+                : new ComparativeColumnDialog.ColumnSpec(
+                    "Prior Period", fyFrom.minusYears(1), fyTo.minusYears(1), "DEFAULT", false, false,
+                    onTrialBalance ? trialBalanceBasisConfig.roundingScale() : reportsExplorerPanel.basisConfig().roundingScale()
+                ));
         ComparativeColumnDialog dialog = new ComparativeColumnDialog(theme, seed);
         this.activeComparativeColumnDialog = dialog;
 
@@ -5804,7 +6865,13 @@ public final class MoneyCraftDesktopFrame {
             if (spec != null) {
                 activeComparativeColumnDialog = null;
                 closeModal("report.addColumn");
-                if (alterExisting) {
+                if (onTrialBalance) {
+                    if (alterExisting) {
+                        alterTrialBalanceLastComparativeColumn(spec);
+                    } else {
+                        addTrialBalanceComparativeColumn(spec);
+                    }
+                } else if (alterExisting) {
                     reportsExplorerPanel.alterLastComparativeColumn(spec);
                 } else {
                     reportsExplorerPanel.addComparativeColumn(spec);
@@ -5836,6 +6903,198 @@ public final class MoneyCraftDesktopFrame {
             specs
         );
         dialog.labelField().requestFocusInWindow();
+        return gen;
+    }
+
+    public long openAgeingBucketsModal() {
+        AgeingBucketsDialog dialog = new AgeingBucketsDialog(theme, reportsExplorerPanel.ageingConfig());
+        this.activeAgeingBucketsDialog = dialog;
+
+        Runnable apply = () -> {
+            AgeingBucketsDialog.AgeingConfig cfg = dialog.validateAndBuild();
+            if (cfg != null) {
+                activeAgeingBucketsDialog = null;
+                closeModal("ageing.buckets");
+                reportsExplorerPanel.applyAgeingBuckets(cfg);
+            }
+        };
+        this.activeModalAcceptHandler = apply;
+        List<ModalActionSpec> specs = List.of(
+            new ModalActionSpec(
+                "ageing.buckets", "en-GB", "report.ageingBuckets", "Apply", 'a', 'A',
+                KeyStroke.getKeyStroke("ctrl shift A"), StateTokenRole.ACTION_PRIMARY,
+                "mc.icon.filter", "report.read", () -> true, apply
+            ),
+            new ModalActionSpec(
+                "ageing.buckets", "en-GB", "report.clearFilters", "Reset", 'r', 'R',
+                KeyStroke.getKeyStroke("ctrl shift R"), StateTokenRole.ACTION_SECONDARY,
+                "mc.icon.clear-filter", "report.read", () -> true, dialog::resetToDefaults
+            ),
+            new ModalActionSpec(
+                "ageing.buckets", "en-GB", "editor.close", "Close", 'c', 'C',
+                KeyStroke.getKeyStroke("ctrl shift C"), StateTokenRole.ACTION_SECONDARY,
+                "mc.icon.close", "authenticated", () -> true,
+                () -> {
+                    activeAgeingBucketsDialog = null;
+                    closeModal("ageing.buckets");
+                }
+            )
+        );
+        long gen = openModal("ageing.buckets", "Ageing Methods & Custom Buckets [F6]", dialog, specs);
+        dialog.bucketsField().requestFocusInWindow();
+        return gen;
+    }
+
+    public long openReportSwitchTargetModal() {
+        String route = reportsExplorerPanel.currentRoute();
+        boolean groupMode = "BOOK:GROUP_SUMMARY".equals(route) || "STATEMENT:GROUP_OUTSTANDINGS".equals(route);
+        boolean costCentreMode = "STATEMENT:COST_CENTRES".equals(route);
+        String prompt = costCentreMode
+            ? "Switch Cost Centre View / Scope [F4]:"
+            : (groupMode ? "Switch Account Group [F4]:" : "Switch Ledger / Account Target [F4]:");
+
+        List<ReportSwitchTargetDialog.TargetOption> options = buildSwitchTargetOptions(groupMode, costCentreMode);
+        ReportSwitchTargetDialog dialog = new ReportSwitchTargetDialog(theme, prompt, options);
+        this.activeSwitchTargetDialog = dialog;
+
+        Runnable apply = () -> {
+            ReportSwitchTargetDialog.TargetOption chosen = dialog.selectedOption();
+            activeSwitchTargetDialog = null;
+            closeModal("report.switchTarget");
+            if (chosen != null) {
+                if (costCentreMode) {
+                    reportsExplorerPanel.costCentreViewCombo().setSelectedItem(chosen.name());
+                } else {
+                    reportsExplorerPanel.applySwitchedTarget(chosen.id(), chosen.name(), groupMode);
+                }
+            }
+        };
+        dialog.setOnEnterConfirm(apply);
+        this.activeModalAcceptHandler = apply;
+        List<ModalActionSpec> specs = List.of(
+            new ModalActionSpec(
+                "report.switchTarget", "en-GB", "report.switchLedgerOrGroup", "Select", 's', 'S',
+                KeyStroke.getKeyStroke("ctrl shift S"), StateTokenRole.ACTION_PRIMARY,
+                "mc.icon.filter", "report.read", () -> true, apply
+            ),
+            new ModalActionSpec(
+                "report.switchTarget", "en-GB", "editor.close", "Close", 'c', 'C',
+                KeyStroke.getKeyStroke("ctrl shift C"), StateTokenRole.ACTION_SECONDARY,
+                "mc.icon.close", "authenticated", () -> true,
+                () -> {
+                    activeSwitchTargetDialog = null;
+                    closeModal("report.switchTarget");
+                }
+            )
+        );
+        long gen = openModal("report.switchTarget", "Switch Report Target [F4]", dialog, specs);
+        dialog.searchField().requestFocusInWindow();
+        return gen;
+    }
+
+    private List<ReportSwitchTargetDialog.TargetOption> buildSwitchTargetOptions(boolean groupMode, boolean costCentreMode) {
+        List<ReportSwitchTargetDialog.TargetOption> opts = new ArrayList<>();
+        if (costCentreMode) {
+            opts.add(new ReportSwitchTargetDialog.TargetOption(null, "CATEGORY_SUMMARY", "Cost Category Summary"));
+            opts.add(new ReportSwitchTargetDialog.TargetOption(null, "COST_CENTRE_BREAKUP", "Cost Centre Breakup"));
+            opts.add(new ReportSwitchTargetDialog.TargetOption(null, "LEDGER_BREAKUP", "Ledger Breakup"));
+            opts.add(new ReportSwitchTargetDialog.TargetOption(null, "GROUP_BREAKUP", "Group Breakup"));
+            return opts;
+        }
+        Set<UUID> seenIds = new LinkedHashSet<>();
+        for (FinancialReportRenderer.FinancialRow row : reportsExplorerPanel.visibleFinancialRows()) {
+            UUID id = groupMode ? row.groupId() : row.ledgerId();
+            if (id != null && seenIds.add(id)) {
+                opts.add(new ReportSwitchTargetDialog.TargetOption(id, rowDisplayLabel(row), row.drillEntityType()));
+            }
+        }
+        if (lastTrialBalanceReport != null) {
+            if (groupMode) {
+                collectTbGroupOptionsRecursive(lastTrialBalanceReport.groupRows(), seenIds, opts);
+            } else if (lastTrialBalanceReport.ledgerRows() != null) {
+                for (TrialBalanceRowDto r : lastTrialBalanceReport.ledgerRows()) {
+                    UUID id = r.effectiveLedgerId();
+                    if (id != null && seenIds.add(id)) {
+                        opts.add(new ReportSwitchTargetDialog.TargetOption(id, r.displayName(), "Ledger Account"));
+                    }
+                }
+            }
+        }
+        if (!groupMode) {
+            for (StrictMasterComboBox.MasterOption opt : voucherLedgerCombo.options()) {
+                if (opt.id() != null && seenIds.add(opt.id())) {
+                    opts.add(new ReportSwitchTargetDialog.TargetOption(opt.id(), opt.name(), opt.badge()));
+                }
+            }
+        }
+        if (opts.isEmpty()) {
+            opts.add(new ReportSwitchTargetDialog.TargetOption(
+                null,
+                groupMode ? "All Primary Groups" : "All Ledgers (Unscoped)",
+                "Default"
+            ));
+        }
+        return opts;
+    }
+
+    private static void collectTbGroupOptionsRecursive(
+        List<TrialBalanceRowDto> rows,
+        Set<UUID> seenIds,
+        List<ReportSwitchTargetDialog.TargetOption> out
+    ) {
+        if (rows == null) {
+            return;
+        }
+        for (TrialBalanceRowDto r : rows) {
+            UUID id = r.effectiveGroupId();
+            if (id != null && seenIds.add(id)) {
+                out.add(new ReportSwitchTargetDialog.TargetOption(id, r.displayName(), "Account Group"));
+            }
+            if (r.children() != null && !r.children().isEmpty()) {
+                collectTbGroupOptionsRecursive(r.children(), seenIds, out);
+            }
+        }
+    }
+
+    public long openAutoColumnModal() {
+        boolean onTrialBalance = VIEW_TRIAL_BALANCE.equals(activeViewName);
+        JComboBox<String> periodicityBox = new JComboBox<>(
+            new String[]{"QUARTERLY", "MONTHLY", "HALF_YEARLY", "YEARLY", "PREVIOUS_FY"}
+        );
+        periodicityBox.setFont(theme.bodyFont(13));
+        JPanel body = new JPanel(new GridLayout(2, 2, 8, 6));
+        body.setBackground(BrandSwingTheme.WHITE);
+        body.setBorder(BorderFactory.createEmptyBorder(10, 12, 10, 12));
+        body.add(new JLabel("Auto-Column Periodicity:"));
+        body.add(periodicityBox);
+        body.add(new JLabel("Scope:"));
+        body.add(new JLabel(onTrialBalance ? "Trial Balance" : reportsExplorerPanel.currentRoute()));
+
+        Runnable apply = () -> {
+            String periodicity = String.valueOf(periodicityBox.getSelectedItem());
+            closeModal("report.autoColumn");
+            if (onTrialBalance) {
+                generateTrialBalanceAutoColumns(periodicity);
+            } else {
+                reportsExplorerPanel.generateAutoColumnsByPeriodicity(periodicity);
+            }
+        };
+        this.activeModalAcceptHandler = apply;
+        List<ModalActionSpec> specs = List.of(
+            new ModalActionSpec(
+                "report.autoColumn", "en-GB", "report.autoColumn", "Apply", 'a', 'A',
+                KeyStroke.getKeyStroke("ctrl shift A"), StateTokenRole.ACTION_PRIMARY,
+                "mc.icon.filter", "report.read", () -> true, apply
+            ),
+            new ModalActionSpec(
+                "report.autoColumn", "en-GB", "editor.close", "Close", 'c', 'C',
+                KeyStroke.getKeyStroke("ctrl shift C"), StateTokenRole.ACTION_SECONDARY,
+                "mc.icon.close", "authenticated", () -> true,
+                () -> closeModal("report.autoColumn")
+            )
+        );
+        long gen = openModal("report.autoColumn", "Auto-Repeat Columns [Alt+N]", body, specs);
+        periodicityBox.requestFocusInWindow();
         return gen;
     }
 
@@ -6598,33 +7857,53 @@ public final class MoneyCraftDesktopFrame {
     public long openReportOutputModal(Runnable onPrint, Runnable onExportPdf) {
         Objects.requireNonNull(onPrint, "onPrint must not be null");
         Objects.requireNonNull(onExportPdf, "onExportPdf must not be null");
-        List<ModalActionSpec> specs = List.of(
-            new ModalActionSpec(
-                "report.output", "en-GB", "report.print", "Print", 'p', 'P',
-                KeyStroke.getKeyStroke("ctrl shift P"), StateTokenRole.ACTION_SECONDARY,
-                "mc.icon.print", "export", () -> true,
-                () -> {
-                    onPrint.run();
-                    closeModal("report.output");
-                }
-            ),
-            new ModalActionSpec(
-                "report.output", "en-GB", "report.export", "Export PDF", 'e', 'E',
-                KeyStroke.getKeyStroke("ctrl shift E"), StateTokenRole.ACTION_SECONDARY,
+        List<ModalActionSpec> specs = new ArrayList<>();
+        specs.add(new ModalActionSpec(
+            "report.output", "en-GB", "report.print", "Print", 'p', 'P',
+            KeyStroke.getKeyStroke("ctrl shift P"), StateTokenRole.ACTION_PRIMARY,
+            "mc.icon.print", "export", () -> true,
+            () -> {
+                onPrint.run();
+                closeModal("report.output");
+            }
+        ));
+        specs.add(new ModalActionSpec(
+            "report.output", "en-GB", "report.export", "Export PDF", 'e', 'E',
+            KeyStroke.getKeyStroke("ctrl shift E"), StateTokenRole.ACTION_SECONDARY,
+            "mc.icon.export", "export", () -> true,
+            () -> {
+                onExportPdf.run();
+                closeModal("report.output");
+            }
+        ));
+        if (VIEW_REPORTS_EXPLORER.equals(activeViewName)
+            && "REPORT:SCHEDULE_III".equals(reportsExplorerPanel.currentRoute())) {
+            specs.add(new ModalActionSpec(
+                "report.output", "en-GB", "print.exportExcel", "Export Excel (.xlsx)", 'x', 'X',
+                KeyStroke.getKeyStroke("ctrl shift X"), StateTokenRole.ACTION_SECONDARY,
                 "mc.icon.export", "export", () -> true,
                 () -> {
-                    onExportPdf.run();
+                    executeScheduleIiiExcelExport();
                     closeModal("report.output");
                 }
-            ),
-            new ModalActionSpec(
-                "report.output", "en-GB", "editor.close", "Close", 'c', 'C',
-                KeyStroke.getKeyStroke("ctrl shift C"), StateTokenRole.ACTION_SECONDARY,
-                "mc.icon.close", "authenticated", () -> true,
-                () -> closeModal("report.output")
-            )
-        );
-        return openModal("report.output", "Statement Print & PDF Output", specs);
+            ));
+        }
+        specs.add(new ModalActionSpec(
+            "report.output", "en-GB", "print.configure", "Configure", 'g', 'G',
+            KeyStroke.getKeyStroke("ctrl shift G"), StateTokenRole.ACTION_SECONDARY,
+            "mc.icon.configure", "export", () -> true,
+            () -> {
+                closeModal("report.output");
+                openPrintConfigurationModal();
+            }
+        ));
+        specs.add(new ModalActionSpec(
+            "report.output", "en-GB", "editor.close", "Close", 'c', 'C',
+            KeyStroke.getKeyStroke("ctrl shift C"), StateTokenRole.ACTION_SECONDARY,
+            "mc.icon.close", "authenticated", () -> true,
+            () -> closeModal("report.output")
+        ));
+        return openModal("report.output", "Statement Print & PDF Output", List.copyOf(specs));
     }
 
     public long openRequestUncertainModal(
@@ -7267,7 +8546,15 @@ public final class MoneyCraftDesktopFrame {
                 mastersPanel.toggleCoaDetailedExpanded();
             } else if (VIEW_DAY_BOOK.equals(activeViewName)) {
                 dayBookPanel.setDetailedMode(reportDetailedMode);
-            } else if (VIEW_REPORTS_EXPLORER.equals(activeViewName) && reportsExplorerPanel.isInventoryRouteActive()) {
+            } else if (VIEW_TRIAL_BALANCE.equals(activeViewName)) {
+                if (lastTrialBalanceReport != null) {
+                    populateTrialBalanceReport(lastTrialBalanceReport);
+                }
+                statusBannerLabel.setText(
+                    reportDetailedMode ? "Trial Balance: Detailed [Alt+F1]" : "Trial Balance: Condensed [Alt+F1]"
+                );
+            } else if (VIEW_REPORTS_EXPLORER.equals(activeViewName)
+                && reportsExplorerPanel.isAnalyticalReportRouteActive()) {
                 reportsExplorerPanel.toggleDetailedMode();
             }
         });
@@ -7311,11 +8598,15 @@ public final class MoneyCraftDesktopFrame {
         });
 
         // All voucher type & entry shortcuts (F4..F10, Alt+F5..F9, Ctrl+F5..F9, Ctrl+H/L/T/I/R/A/D, PageUp/Down)
+        // Report-first context guard (GAP-W5-SWG-004): F4..F8 pivot active Financial/Inventory reports instead of hijacking to Voucher Entry!
         h.put("voucher.contra", () -> {
             if (VIEW_DAY_BOOK.equals(activeViewName)) {
                 openDayBookVoucherTypeFilterModal();
-            } else if (VIEW_REPORTS_EXPLORER.equals(activeViewName) && reportsExplorerPanel.isInventoryRouteActive()) {
+            } else if (VIEW_REPORTS_EXPLORER.equals(activeViewName)
+                && reportsExplorerPanel.isAnalyticalReportRouteActive()) {
                 reportsExplorerPanel.cycleSwitchGroupOrItem();
+            } else if (VIEW_TRIAL_BALANCE.equals(activeViewName)) {
+                statusBannerLabel.setText("Trial Balance Group/Ledger scope [F4] — press Enter to drill down");
             } else {
                 selectVoucherType("Contra");
             }
@@ -7323,15 +8614,21 @@ public final class MoneyCraftDesktopFrame {
         h.put("voucher.payment", this::handleF5ShortcutOrPayment);
         h.put("report.refresh", this::handleF5ShortcutOrPayment);
         h.put("voucher.receipt", () -> {
-            if (VIEW_REPORTS_EXPLORER.equals(activeViewName) && reportsExplorerPanel.isInventoryRouteActive()) {
+            if (VIEW_REPORTS_EXPLORER.equals(activeViewName)
+                && reportsExplorerPanel.isAnalyticalReportRouteActive()) {
                 reportsExplorerPanel.triggerF6MonthlyOrAgeing();
+            } else if (VIEW_TRIAL_BALANCE.equals(activeViewName)) {
+                statusBannerLabel.setText("Trial Balance Monthly Summary [F6] — select a ledger and press Enter");
             } else {
                 selectVoucherType("Receipt");
             }
         });
         h.put("voucher.journal", () -> {
-            if (VIEW_REPORTS_EXPLORER.equals(activeViewName) && reportsExplorerPanel.isInventoryRouteActive()) {
+            if (VIEW_REPORTS_EXPLORER.equals(activeViewName)
+                && reportsExplorerPanel.isAnalyticalReportRouteActive()) {
                 reportsExplorerPanel.toggleShowProfit();
+            } else if (VIEW_TRIAL_BALANCE.equals(activeViewName)) {
+                statusBannerLabel.setText("Trial Balance Profit / Percentage pivot [F7]");
             } else {
                 selectVoucherType("Journal");
             }
@@ -7341,6 +8638,11 @@ public final class MoneyCraftDesktopFrame {
                 && ("INV_BOOK:SALES_ORDERS".equals(reportsExplorerPanel.currentRoute())
                     || "INV_BOOK:PURCHASE_ORDERS".equals(reportsExplorerPanel.currentRoute()))) {
                 reportsExplorerPanel.toggleAllOrdersMode();
+            } else if (VIEW_REPORTS_EXPLORER.equals(activeViewName)
+                && reportsExplorerPanel.isFinancialReportRouteActive()) {
+                reportsExplorerPanel.triggerFinancialF8Columnar();
+            } else if (VIEW_TRIAL_BALANCE.equals(activeViewName)) {
+                statusBannerLabel.setText("Trial Balance Columnar view [F8]");
             } else {
                 selectVoucherType("Sales");
             }
@@ -7364,6 +8666,34 @@ public final class MoneyCraftDesktopFrame {
         h.put("voucher.salesOrder", () -> selectVoucherType("Sales Order"));
         h.put("voucher.purchaseOrder", () -> selectVoucherType("Purchase Order"));
         h.put("voucher.changeMode", () -> {
+            if (VIEW_REPORTS_EXPLORER.equals(activeViewName)
+                && reportsExplorerPanel.isFinancialReportRouteActive()) {
+                reportsExplorerPanel.toggleHorizontalVerticalFormat();
+                return;
+            }
+            if (VIEW_TRIAL_BALANCE.equals(activeViewName)) {
+                boolean nextTx = !trialBalanceBasisConfig.showTransactions();
+                applyTrialBalanceBasisOfValues(new ReportBasisOfValuesDialog.BasisConfig(
+                    trialBalanceBasisConfig.valuationMethodOverride(),
+                    trialBalanceBasisConfig.includeOptional(),
+                    trialBalanceBasisConfig.includeZero(),
+                    trialBalanceBasisConfig.showProfit(),
+                    trialBalanceBasisConfig.groupBy(),
+                    trialBalanceBasisConfig.orderStatusFilter(),
+                    trialBalanceBasisConfig.expiryThresholdDays(),
+                    trialBalanceBasisConfig.includePostDated(),
+                    trialBalanceBasisConfig.roundingScale(),
+                    trialBalanceBasisConfig.statementFormat(),
+                    trialBalanceBasisConfig.showOpeningBalances(),
+                    nextTx,
+                    trialBalanceBasisConfig.showPercentages()
+                ));
+                statusBannerLabel.setText(
+                    nextTx ? "Trial Balance Change View [Ctrl+H]: Transactions Dr/Cr shown"
+                        : "Trial Balance Change View [Ctrl+H]: Closing Balances only"
+                );
+                return;
+            }
             String nextMode = voucherEntryPanel.cycleEntryMode();
             statusBannerLabel.setText("Entry mode changed: " + nextMode);
         });
@@ -7402,11 +8732,27 @@ public final class MoneyCraftDesktopFrame {
                     seed,
                     saved -> voucherLedgerCombo.addOrUpdateAndSelect(saved.toOption())
                 );
-            } else if (VIEW_REPORTS_EXPLORER.equals(activeViewName) && reportsExplorerPanel.isInventoryRouteActive()) {
+            } else if (VIEW_REPORTS_EXPLORER.equals(activeViewName)
+                && reportsExplorerPanel.isAnalyticalReportRouteActive()) {
                 openComparativeColumnModal(false);
+            } else if (VIEW_TRIAL_BALANCE.equals(activeViewName)) {
+                if (sessionCoordinator != null && epochGuard.activeCompanyId() != null) {
+                    openComparativeColumnModal(false);
+                } else {
+                    LocalDate from = activeReportFromDate.minusYears(1);
+                    LocalDate to = activeReportToDate.minusYears(1);
+                    addTrialBalanceComparativeColumn(new ComparativeColumnDialog.ColumnSpec(
+                        "Prior Period #" + (trialBalanceComparativeColumns.size() + 1),
+                        from,
+                        to,
+                        "DEFAULT",
+                        trialBalanceBasisConfig.includeOptional(),
+                        trialBalanceBasisConfig.includePostDated(),
+                        trialBalanceBasisConfig.roundingScale()
+                    ));
+                }
             } else {
-                comparativeColumnCount++;
-                statusBannerLabel.setText("Comparative columns: " + comparativeColumnCount);
+                statusBannerLabel.setText("Comparative columns require an active report view");
             }
         });
         h.put("voucher.stockQuery", this::triggerStockQueryForActiveContext);
@@ -7490,59 +8836,19 @@ public final class MoneyCraftDesktopFrame {
         h.put("report.export", this::executeDefaultPdfExportDispatch);
         h.put("keyboard.open", this::openKeyboardSettingsModal);
         h.put("device.reconcilePrint", () -> {
-            UUID cid = epochGuard.activeCompanyId();
-            if (cid != null) {
-                DeviceAuthorityContext auth = new DeviceAuthorityContext(
-                    DeviceAuthorityContext.ActorKind.INTERACTIVE_PERSON,
-                    UUID.nameUUIDFromBytes("operator".getBytes(java.nio.charset.StandardCharsets.UTF_8)),
-                    cid,
-                    true,
-                    Set.of("company.read", "export", "privateField.read")
-                );
-                for (PrintAttemptRecord rec : printAttemptLedger.listAttemptsForCompany(cid)) {
-                    if (rec.state() == PrintAttemptState.OUTCOME_UNKNOWN && !rec.unknownReconciled()) {
-                        printAttemptLedger.reconcileUnknownAttempt(
-                            rec.attemptId(),
-                            auth,
-                            true,
-                            "Operator confirmed paper output via Ctrl+Shift+Q"
-                        );
-                    }
-                }
-                refreshPrintAttempts(cid);
-            }
+            executeReconcileUnknownPrintAttempts("Operator confirmed paper output via Ctrl+Shift+Q");
             commandRegistry.markMutationCompleted("device.reconcilePrint");
-            statusBannerLabel.setText("Reconciled unknown print attempts");
         });
         h.put("device.reprintDuplicate", () -> {
-            UUID cid = epochGuard.activeCompanyId();
-            if (cid != null) {
-                DeviceAuthorityContext auth = new DeviceAuthorityContext(
-                    DeviceAuthorityContext.ActorKind.INTERACTIVE_PERSON,
-                    UUID.nameUUIDFromBytes("operator".getBytes(java.nio.charset.StandardCharsets.UTF_8)),
-                    cid,
-                    true,
-                    Set.of("company.read", "export", "privateField.read")
-                );
-                List<PrintAttemptRecord> attempts = printAttemptLedger.listAttemptsForCompany(cid);
-                if (!attempts.isEmpty()) {
-                    PrintAttemptRecord last = attempts.get(attempts.size() - 1);
-                    printAttemptLedger.createAuditedReprint(
-                        last.attemptId(),
-                        auth,
-                        "Operator requested audited duplicate reprint via Ctrl+Shift+M",
-                        "%PDF-1.4 DUPLICATE / REPRINT".getBytes(java.nio.charset.StandardCharsets.UTF_8)
-                    );
-                    refreshPrintAttempts(cid);
-                }
-            }
+            executeAuditedReprint("Operator requested audited duplicate reprint via Ctrl+Shift+M");
             commandRegistry.markMutationCompleted("device.reprintDuplicate");
-            statusBannerLabel.setText("Created audited duplicate reprint");
         });
 
         // Day Book & Report row actions (Alt+A, Alt+2, Alt+I, Alt+D, Alt+X, Space, Ctrl+Space, Alt+R, Alt+U, Ctrl+U, Shift+Enter, Alt+N, Alt+Q, Ctrl+O, Ctrl+B, Ctrl+J, Ctrl+Alt+M)
         h.put("daybook.add", () -> {
-            if (VIEW_REPORTS_EXPLORER.equals(activeViewName) && reportsExplorerPanel.isInventoryRouteActive()) {
+            if (VIEW_TRIAL_BALANCE.equals(activeViewName)
+                || (VIEW_REPORTS_EXPLORER.equals(activeViewName)
+                    && reportsExplorerPanel.isAnalyticalReportRouteActive())) {
                 openComparativeColumnModal(true);
             } else {
                 dayBookPanel.triggerAddAtHighlighted();
@@ -7551,7 +8857,13 @@ public final class MoneyCraftDesktopFrame {
         h.put("daybook.duplicate", () -> dayBookPanel.triggerDuplicateHighlighted());
         h.put("daybook.insert", () -> dayBookPanel.triggerInsertAtHighlighted());
         h.put("daybook.delete", () -> {
-            if (VIEW_REPORTS_EXPLORER.equals(activeViewName) && reportsExplorerPanel.isInventoryRouteActive()) {
+            if (VIEW_TRIAL_BALANCE.equals(activeViewName)) {
+                deleteTrialBalanceLastComparativeColumn();
+                commandRegistry.markMutationCompleted("daybook.delete");
+                return;
+            }
+            if (VIEW_REPORTS_EXPLORER.equals(activeViewName)
+                && reportsExplorerPanel.isAnalyticalReportRouteActive()) {
                 reportsExplorerPanel.deleteLastComparativeColumn();
                 commandRegistry.markMutationCompleted("daybook.delete");
                 return;
@@ -7625,14 +8937,20 @@ public final class MoneyCraftDesktopFrame {
         h.put("grid.selectRow", () -> {
             if (VIEW_DAY_BOOK.equals(activeViewName)) {
                 dayBookPanel.toggleSelectHighlightedRow();
-            } else if (VIEW_REPORTS_EXPLORER.equals(activeViewName) && reportsExplorerPanel.isInventoryRouteActive()) {
+            } else if (VIEW_TRIAL_BALANCE.equals(activeViewName)) {
+                toggleTrialBalanceSelectHighlightedRow();
+            } else if (VIEW_REPORTS_EXPLORER.equals(activeViewName)
+                && reportsExplorerPanel.isAnalyticalReportRouteActive()) {
                 reportsExplorerPanel.toggleSelectHighlightedRow();
             }
         });
         h.put("grid.selectAll", () -> {
             if (VIEW_DAY_BOOK.equals(activeViewName)) {
                 dayBookPanel.toggleSelectAllVisibleRows();
-            } else if (VIEW_REPORTS_EXPLORER.equals(activeViewName) && reportsExplorerPanel.isInventoryRouteActive()) {
+            } else if (VIEW_TRIAL_BALANCE.equals(activeViewName)) {
+                toggleTrialBalanceSelectAllRows();
+            } else if (VIEW_REPORTS_EXPLORER.equals(activeViewName)
+                && reportsExplorerPanel.isAnalyticalReportRouteActive()) {
                 reportsExplorerPanel.toggleSelectAllVisibleRows();
             }
         });
@@ -7648,21 +8966,30 @@ public final class MoneyCraftDesktopFrame {
             }
             if (VIEW_DAY_BOOK.equals(activeViewName)) {
                 dayBookPanel.hideSelectedOrFocusedRows();
-            } else if (VIEW_REPORTS_EXPLORER.equals(activeViewName) && reportsExplorerPanel.isInventoryRouteActive()) {
+            } else if (VIEW_TRIAL_BALANCE.equals(activeViewName)) {
+                hideTrialBalanceSelectedOrFocusedRows();
+            } else if (VIEW_REPORTS_EXPLORER.equals(activeViewName)
+                && reportsExplorerPanel.isAnalyticalReportRouteActive()) {
                 reportsExplorerPanel.hideSelectedOrFocusedRows();
             }
         });
         h.put("grid.restoreLine", () -> {
             if (VIEW_DAY_BOOK.equals(activeViewName)) {
                 dayBookPanel.restoreLastHiddenBatch();
-            } else if (VIEW_REPORTS_EXPLORER.equals(activeViewName) && reportsExplorerPanel.isInventoryRouteActive()) {
+            } else if (VIEW_TRIAL_BALANCE.equals(activeViewName)) {
+                restoreTrialBalanceLastHiddenBatch();
+            } else if (VIEW_REPORTS_EXPLORER.equals(activeViewName)
+                && reportsExplorerPanel.isAnalyticalReportRouteActive()) {
                 reportsExplorerPanel.restoreLastHiddenBatch();
             }
         });
         h.put("grid.restoreAllLines", () -> {
             if (VIEW_DAY_BOOK.equals(activeViewName)) {
                 dayBookPanel.restoreAllHiddenRows();
-            } else if (VIEW_REPORTS_EXPLORER.equals(activeViewName) && reportsExplorerPanel.isInventoryRouteActive()) {
+            } else if (VIEW_TRIAL_BALANCE.equals(activeViewName)) {
+                restoreTrialBalanceAllHiddenRows();
+            } else if (VIEW_REPORTS_EXPLORER.equals(activeViewName)
+                && reportsExplorerPanel.isAnalyticalReportRouteActive()) {
                 reportsExplorerPanel.restoreAllHiddenRows();
             }
         });
@@ -7673,7 +9000,13 @@ public final class MoneyCraftDesktopFrame {
             } else if (VIEW_DAY_BOOK.equals(activeViewName)) {
                 boolean expanded = dayBookPanel.toggleExplodeHighlightedRow();
                 statusBannerLabel.setText(expanded ? "Exploded highlighted row [Shift+Enter]" : "Collapsed highlighted row [Shift+Enter]");
-            } else if (VIEW_REPORTS_EXPLORER.equals(activeViewName) && reportsExplorerPanel.isInventoryRouteActive()) {
+            } else if (VIEW_TRIAL_BALANCE.equals(activeViewName)) {
+                toggleTrialBalanceExplodeHighlightedRow();
+            } else if (VIEW_REPORTS_EXPLORER.equals(activeViewName)
+                && reportsExplorerPanel.isFinancialReportRouteActive()) {
+                reportsExplorerPanel.toggleExplodeHighlightedRow();
+            } else if (VIEW_REPORTS_EXPLORER.equals(activeViewName)
+                && reportsExplorerPanel.isInventoryRouteActive()) {
                 reportsExplorerPanel.toggleDetailedMode();
             } else {
                 statusBannerLabel.setText("Row exploded [Shift+Enter]");
@@ -7682,9 +9015,11 @@ public final class MoneyCraftDesktopFrame {
         h.put("report.autoColumn", () -> {
             if (VIEW_REPORTS_EXPLORER.equals(activeViewName) && reportsExplorerPanel.isInventoryRouteActive()) {
                 reportsExplorerPanel.generateAutoValuationColumns();
-            } else if (VIEW_TRIAL_BALANCE.equals(activeViewName) || VIEW_REPORTS_EXPLORER.equals(activeViewName)) {
-                comparativeColumnCount += 4;
-                statusBannerLabel.setText("Auto-Column quarterly comparison added");
+            } else if (VIEW_TRIAL_BALANCE.equals(activeViewName)) {
+                generateTrialBalanceAutoColumns("QUARTERLY");
+            } else if (VIEW_REPORTS_EXPLORER.equals(activeViewName)
+                && reportsExplorerPanel.isFinancialReportRouteActive()) {
+                reportsExplorerPanel.generateAutoQuarterlyColumns();
             } else {
                 statusBannerLabel.setText(
                     "Calculator [Ctrl+N / Alt+N] ready — last result: \u20B9 " + lastCalculatorResult
@@ -7692,7 +9027,9 @@ public final class MoneyCraftDesktopFrame {
             }
         });
         h.put("report.basisOfValues", () -> {
-            if (VIEW_REPORTS_EXPLORER.equals(activeViewName) && reportsExplorerPanel.isInventoryRouteActive()) {
+            if (VIEW_TRIAL_BALANCE.equals(activeViewName)
+                || (VIEW_REPORTS_EXPLORER.equals(activeViewName)
+                    && reportsExplorerPanel.isAnalyticalReportRouteActive())) {
                 openInventoryBasisOfValuesModal();
             } else {
                 openReportFiltersModal(activeReportFromDate, activeReportToDate, null);
@@ -7799,22 +9136,23 @@ public final class MoneyCraftDesktopFrame {
         reportPanelPredicates.put("approval.post", () -> VIEW_REPORTS_EXPLORER.equals(activeViewName)
             && "EXCEPTION:APPROVAL_QUEUE".equals(reportsExplorerPanel.currentRoute()));
         reportPanelPredicates.put("report.addColumn", () -> VIEW_REPORTS_EXPLORER.equals(activeViewName)
-            && reportsExplorerPanel.isInventoryRouteActive());
+            && reportsExplorerPanel.isAnalyticalReportRouteActive());
         reportPanelPredicates.put("report.alterColumn", () -> VIEW_REPORTS_EXPLORER.equals(activeViewName)
-            && reportsExplorerPanel.isInventoryRouteActive());
+            && reportsExplorerPanel.isAnalyticalReportRouteActive());
         reportPanelPredicates.put("report.deleteColumn", () -> VIEW_REPORTS_EXPLORER.equals(activeViewName)
             && !reportsExplorerPanel.comparativeColumns().isEmpty());
         reportPanelPredicates.put("report.switchGroup", () -> VIEW_REPORTS_EXPLORER.equals(activeViewName)
-            && reportsExplorerPanel.isInventoryRouteActive());
+            && reportsExplorerPanel.isAnalyticalReportRouteActive());
         reportPanelPredicates.put("report.toggleItemWise", () -> VIEW_REPORTS_EXPLORER.equals(activeViewName)
-            && reportsExplorerPanel.isInventoryRouteActive());
+            && reportsExplorerPanel.isAnalyticalReportRouteActive());
         reportPanelPredicates.put("report.monthlySummary", () -> VIEW_REPORTS_EXPLORER.equals(activeViewName)
-            && reportsExplorerPanel.isInventoryRouteActive());
+            && reportsExplorerPanel.isAnalyticalReportRouteActive());
         reportPanelPredicates.put("report.toggleProfit", () -> VIEW_REPORTS_EXPLORER.equals(activeViewName)
-            && reportsExplorerPanel.isInventoryRouteActive());
+            && reportsExplorerPanel.isAnalyticalReportRouteActive());
         reportPanelPredicates.put("order.toggleAllOrders", () -> VIEW_REPORTS_EXPLORER.equals(activeViewName)
             && ("INV_BOOK:SALES_ORDERS".equals(reportsExplorerPanel.currentRoute())
-                || "INV_BOOK:PURCHASE_ORDERS".equals(reportsExplorerPanel.currentRoute())));
+                || "INV_BOOK:PURCHASE_ORDERS".equals(reportsExplorerPanel.currentRoute())
+                || reportsExplorerPanel.isFinancialReportRouteActive()));
         reportPanelPredicates.put("order.preclose", () -> VIEW_REPORTS_EXPLORER.equals(activeViewName)
             && ("INV_BOOK:SALES_ORDERS".equals(reportsExplorerPanel.currentRoute())
                 || "INV_BOOK:PURCHASE_ORDERS".equals(reportsExplorerPanel.currentRoute())));
@@ -7822,7 +9160,7 @@ public final class MoneyCraftDesktopFrame {
             && reportsExplorerPanel.isInventoryRouteActive());
         reportPanelPredicates.put("report.drillDown", () -> VIEW_REPORTS_EXPLORER.equals(activeViewName));
         reportPanelPredicates.put("report.stepUp", () -> VIEW_REPORTS_EXPLORER.equals(activeViewName)
-            && reportsExplorerPanel.drillStackDepth() > 0);
+            && (reportsExplorerPanel.drillStackDepth() > 0 || reportsExplorerPanel.financialDrillStackDepth() > 0));
 
         commandRegistry.bindScopedCommands(reportsExplorerPanel, reportPanelHandlers, reportPanelPredicates);
     }
@@ -7839,6 +9177,9 @@ public final class MoneyCraftDesktopFrame {
     private void handleF5ShortcutOrPayment() {
         if (VIEW_TRIAL_BALANCE.equals(activeViewName)) {
             toggleTrialBalanceLedgerWiseView();
+            if (lastTrialBalanceReport != null) {
+                populateTrialBalanceReport(lastTrialBalanceReport);
+            }
             loadTrialBalanceFromServerIfConnected();
         } else if (VIEW_MASTERS.equals(activeViewName)) {
             mastersPanel.loadRouteFromServerOrSeed(mastersPanel.currentRoute());
@@ -7846,6 +9187,8 @@ public final class MoneyCraftDesktopFrame {
             String activeRoute = reportsExplorerPanel.currentRoute();
             if ("REPORT:STOCK_SUMMARY".equals(activeRoute) || "INV_BOOK:GROUP_SUMMARY".equals(activeRoute)) {
                 reportsExplorerPanel.toggleItemWiseMode();
+            } else if (reportsExplorerPanel.isFinancialReportRouteActive()) {
+                reportsExplorerPanel.triggerFinancialF5LedgerWise();
             } else {
                 reportsExplorerPanel.loadRouteFromServerIfConnected(
                     activeRoute,
@@ -7934,93 +9277,461 @@ public final class MoneyCraftDesktopFrame {
         UUID cid = epochGuard.activeCompanyId() != null
             ? epochGuard.activeCompanyId()
             : UUID.fromString("5eeb242a-976c-44e3-898e-0423c32b464c");
-        DeviceAuthorityContext auth = new DeviceAuthorityContext(
-            DeviceAuthorityContext.ActorKind.INTERACTIVE_PERSON,
-            UUID.nameUUIDFromBytes("operator".getBytes(java.nio.charset.StandardCharsets.UTF_8)),
-            cid,
-            true,
-            Set.of("company.read", "export", "privateField.read")
-        );
-        DeviceProfile pageProfile = new DeviceProfile(
-            "OS-PAGE-PDF-A4",
-            "1.0",
-            true,
-            "System",
-            "PagePrintAdapter",
-            "1.0",
-            "ALL",
-            "ALL",
-            DeviceProfile.TransportMode.OS_PRINT_DRIVER,
-            DeviceProfile.CommandLanguage.OS_PAGE_PDF,
-            "UTF-8",
-            0,
-            210,
-            80,
-            60,
-            10,
-            Set.of("CODE128"),
-            Set.of('\u20B9'),
-            Optional.of("INR "),
-            false,
-            false,
-            DeviceProfile.CompletionEvidenceCapability.SPOOLER_DATA_TRANSFERRED_ONLY
-        );
-        byte[] placeholderPdf = "%PDF-1.4\n%%EOF\n".getBytes(java.nio.charset.StandardCharsets.UTF_8);
-        PrintAttemptRecord prepared = printAttemptLedger.prepareAttempt(
-            auth,
-            UUID.randomUUID(),
-            1L,
-            false,
-            placeholderPdf,
-            pageProfile,
-            "OS-DEFAULT-PRINTER"
-        );
-        printAttemptLedger.beginSubmitting(prepared.attemptId(), auth);
-        printAttemptLedger.markSubmitted(
-            prepared.attemptId(),
-            CompletionEvidenceSource.SPOOLER_DATA_TRANSFERRED,
-            "Submitted to PagePrintAdapter spooler"
-        );
-        refreshPrintAttempts(cid);
-        executeDefaultPdfExportDispatch();
-        statusBannerLabel.setText("Dispatched statement to PagePrintAdapter (" + prepared.attemptId().toString().substring(0, 8) + ")");
-    }
+        DeviceAuthorityContext auth = DesktopPrintCoordinator.interactiveAuthority(cid, "operator");
+        DesktopPrintCoordinator.OutputProfileKind profileKind = printCoordinator.selectedProfileKind();
+        String activeRoute = reportsExplorerPanel != null ? reportsExplorerPanel.currentRoute() : "";
+        String slug = DesktopPrintCoordinator.resolveReportPdfSlug(activeViewName, activeRoute);
+        UUID activeVoucherId = resolveActiveVoucherIdForPrint();
+        boolean isVoucherDoc = VIEW_VOUCHER_ENTRY.equals(activeViewName) && activeVoucherId != null;
+        UUID docId = isVoucherDoc ? activeVoucherId : UUID.nameUUIDFromBytes((cid + ":" + slug).getBytes(StandardCharsets.UTF_8));
+        long docVersion = isVoucherDoc && voucherEntryPanel.loadedVersionNo() != null
+            ? Math.max(1L, voucherEntryPanel.loadedVersionNo())
+            : 1L;
+        Map<String, Object> filterBody = buildActiveReportPdfFilterBody(slug, activeRoute, false);
+        PrintableDocumentModel printableModel = buildActivePrintableModel(cid, docId, docVersion, slug, profileKind);
 
-    public void executeDefaultPdfExportDispatch() {
-        if (sessionCoordinator != null && epochGuard.activeCompanyId() != null) {
-            UUID cid = epochGuard.activeCompanyId();
-            ContextEpochGuard.EpochSnapshot snap = epochGuard.captureSnapshot();
-            if (VIEW_VOUCHER_ENTRY.equals(activeViewName) && sessionCoordinator.activeVoucherId().isPresent()) {
-                UUID vid = sessionCoordinator.activeVoucherId().get();
-                DesktopApiClient.deliverOnEdtIfCurrent(
-                    epochGuard,
-                    snap,
-                    sessionCoordinator.apiClient().streamVoucherPdf(cid, vid, UUID.randomUUID()),
-                    bytes -> statusBannerLabel.setText("Exported deterministic voucher PDF (" + bytes.length + " bytes)"),
-                    err -> statusBannerLabel.setText("PDF export error: " + err.getMessage()),
-                    null
-                );
-                return;
-            }
+        // Path B: Direct raw ESC/POS / ESC/P / TSPL compilation via RawDevicePrintCompiler + PrintAttemptLedger
+        if (profileKind != DesktopPrintCoordinator.OutputProfileKind.OS_PAGE_PDF) {
+            PrintAttemptRecord rec = printCoordinator.dispatchRawDocument(
+                auth,
+                printableModel,
+                profileKind,
+                isVoucherDoc,
+                activeVoucherId,
+                slug,
+                filterBody
+            );
+            refreshPrintAttempts(cid);
+            statusBannerLabel.setText(
+                "Dispatched " + profileKind.name() + " raw print (" + rec.state() + ", "
+                    + rec.attemptId().toString().substring(0, 8) + ")"
+            );
+            return;
+        }
+
+        // Path A: Stream canonical server-rendered PDF and dispatch via PagePrintAdapter + PrintAttemptLedger
+        if (sessionCoordinator == null || epochGuard.activeCompanyId() == null) {
+            statusBannerLabel.setText(
+                "PagePrintAdapter requires an active server session to stream signed PDF (or select a Raw ESC/POS/ESC/P profile)."
+            );
+            return;
+        }
+        ContextEpochGuard.EpochSnapshot snap = epochGuard.captureSnapshot();
+        if (isVoucherDoc) {
+            Map<String, Object> opts = new LinkedHashMap<>();
+            opts.put("paperSize", printPaperSize);
+            opts.put("orientation", printOrientation);
             DesktopApiClient.deliverOnEdtIfCurrent(
                 epochGuard,
                 snap,
-                sessionCoordinator.apiClient().streamReportPdf(
-                    cid,
-                    "trial-balance",
-                    Map.of(
-                        "fromDate", sessionCoordinator.activePeriodFrom().toString(),
-                        "toDate", sessionCoordinator.activePeriodTo().toString()
-                    ),
-                    UUID.randomUUID()
-                ),
-                bytes -> statusBannerLabel.setText("Exported deterministic server PDF (" + bytes.length + " bytes)"),
-                err -> statusBannerLabel.setText("PDF export error: " + err.getMessage()),
+                sessionCoordinator.apiClient().streamVoucherPdf(cid, activeVoucherId, opts, UUID.randomUUID()),
+                pdfBytes -> {
+                    PrintAttemptRecord rec = printCoordinator.dispatchServerPdf(
+                        auth,
+                        docId,
+                        docVersion,
+                        pdfBytes,
+                        true,
+                        activeVoucherId,
+                        slug,
+                        opts,
+                        printableModel
+                    );
+                    refreshPrintAttempts(cid);
+                    statusBannerLabel.setText(
+                        "Dispatched voucher PDF (" + pdfBytes.length + " bytes) to PagePrintAdapter ("
+                            + rec.state() + ", " + rec.attemptId().toString().substring(0, 8) + ")"
+                    );
+                },
+                err -> statusBannerLabel.setText("Voucher print PDF error: " + extractErrorMessage(err)),
                 null
             );
             return;
         }
-        statusBannerLabel.setText("Exported deterministic server PDF");
+
+        DesktopApiClient.deliverOnEdtIfCurrent(
+            epochGuard,
+            snap,
+            sessionCoordinator.apiClient().streamReportPdf(cid, slug, filterBody, UUID.randomUUID()),
+            pdfBytes -> {
+                PrintAttemptRecord rec = printCoordinator.dispatchServerPdf(
+                    auth,
+                    docId,
+                    docVersion,
+                    pdfBytes,
+                    false,
+                    null,
+                    slug,
+                    filterBody,
+                    printableModel
+                );
+                refreshPrintAttempts(cid);
+                statusBannerLabel.setText(
+                    "Dispatched " + slug + " PDF (" + pdfBytes.length + " bytes) to PagePrintAdapter ("
+                        + rec.state() + ", " + rec.attemptId().toString().substring(0, 8) + ")"
+                );
+            },
+            err -> statusBannerLabel.setText("Report print PDF error: " + extractErrorMessage(err)),
+            null
+        );
+    }
+
+    public void executeDefaultPdfExportDispatch() {
+        if (sessionCoordinator == null || epochGuard.activeCompanyId() == null) {
+            statusBannerLabel.setText("Connect to MoneyCraft server to export signed PDF");
+            return;
+        }
+        UUID cid = epochGuard.activeCompanyId();
+        ContextEpochGuard.EpochSnapshot snap = epochGuard.captureSnapshot();
+        UUID activeVoucherId = resolveActiveVoucherIdForPrint();
+        if (VIEW_VOUCHER_ENTRY.equals(activeViewName) && activeVoucherId != null) {
+            Map<String, Object> opts = Map.of("paperSize", printPaperSize, "orientation", printOrientation);
+            String suggested = "voucher-" + DesktopPrintCoordinator.truncateClean(voucherNumberField.getText(), 24) + ".pdf";
+            DesktopApiClient.deliverOnEdtIfCurrent(
+                epochGuard,
+                snap,
+                sessionCoordinator.apiClient().streamVoucherPdf(cid, activeVoucherId, opts, UUID.randomUUID()),
+                bytes -> saveExportedBytesAndNotify(suggested, bytes, false, "voucher PDF"),
+                err -> statusBannerLabel.setText("PDF export error: " + extractErrorMessage(err)),
+                null
+            );
+            return;
+        }
+        String activeRoute = reportsExplorerPanel != null ? reportsExplorerPanel.currentRoute() : "";
+        String slug = DesktopPrintCoordinator.resolveReportPdfSlug(activeViewName, activeRoute);
+        Map<String, Object> filterBody = buildActiveReportPdfFilterBody(slug, activeRoute, false);
+        String suggested = slug + "-" + activeReportToDate + ".pdf";
+        DesktopApiClient.deliverOnEdtIfCurrent(
+            epochGuard,
+            snap,
+            sessionCoordinator.apiClient().streamReportPdf(cid, slug, filterBody, UUID.randomUUID()),
+            bytes -> saveExportedBytesAndNotify(suggested, bytes, false, slug + " PDF"),
+            err -> statusBannerLabel.setText("PDF export error: " + extractErrorMessage(err)),
+            null
+        );
+    }
+
+    public void executeScheduleIiiExcelExport() {
+        if (sessionCoordinator == null || epochGuard.activeCompanyId() == null) {
+            statusBannerLabel.setText("Connect to MoneyCraft server to export Schedule III Excel (.xlsx)");
+            return;
+        }
+        UUID cid = epochGuard.activeCompanyId();
+        LocalDate from = sessionCoordinator.activePeriodFrom();
+        LocalDate to = sessionCoordinator.activePeriodTo();
+        String scale = reportsExplorerPanel != null ? reportsExplorerPanel.basisConfig().roundingScale() : "UNITS";
+        boolean incOpt = reportsExplorerPanel != null && reportsExplorerPanel.basisConfig().includeOptional();
+        boolean incPd = reportsExplorerPanel != null && reportsExplorerPanel.basisConfig().includePostDated();
+        ContextEpochGuard.EpochSnapshot snap = epochGuard.captureSnapshot();
+        String suggested = "schedule-iii-" + to + ".xlsx";
+        DesktopApiClient.deliverOnEdtIfCurrent(
+            epochGuard,
+            snap,
+            sessionCoordinator.apiClient().exportScheduleIiiExcel(
+                cid, from, to, to, from.minusDays(1), "DIVISION_I", scale, incOpt, incPd
+            ),
+            bytes -> saveExportedBytesAndNotify(suggested, bytes, true, "Schedule III Excel"),
+            err -> statusBannerLabel.setText("Schedule III Excel export error: " + extractErrorMessage(err)),
+            null
+        );
+    }
+
+    private void saveExportedBytesAndNotify(String suggestedName, byte[] bytes, boolean isExcel, String label) {
+        try {
+            Path saved = printCoordinator.saveExportedFile(shellContentPanel, suggestedName, bytes, isExcel);
+            if (saved == null) {
+                statusBannerLabel.setText("Cancelled " + label + " export");
+            } else {
+                statusBannerLabel.setText(
+                    "Exported " + label + " (" + bytes.length + " bytes) -> " + saved.getFileName()
+                );
+            }
+        } catch (IOException ex) {
+            statusBannerLabel.setText("Failed saving " + label + ": " + ex.getMessage());
+        }
+    }
+
+    public void executeReconcileUnknownPrintAttempts(String reason) {
+        UUID cid = epochGuard.activeCompanyId();
+        if (cid != null) {
+            DeviceAuthorityContext auth = DesktopPrintCoordinator.interactiveAuthority(cid, "operator");
+            for (PrintAttemptRecord rec : printAttemptLedger.listAttemptsForCompany(cid)) {
+                if (rec.state() == PrintAttemptState.OUTCOME_UNKNOWN && !rec.unknownReconciled()) {
+                    printAttemptLedger.reconcileUnknownAttempt(
+                        rec.attemptId(),
+                        auth,
+                        true,
+                        reason == null || reason.isBlank() ? "Operator confirmed paper output" : reason
+                    );
+                }
+            }
+            refreshPrintAttempts(cid);
+        }
+        statusBannerLabel.setText("Reconciled unknown print attempts");
+    }
+
+    public void executeAuditedReprint(String reason) {
+        UUID cid = epochGuard.activeCompanyId();
+        if (cid == null) {
+            statusBannerLabel.setText("Select an active company before audited reprint");
+            return;
+        }
+        List<PrintAttemptRecord> attempts = printAttemptLedger.listAttemptsForCompany(cid);
+        if (attempts.isEmpty()) {
+            statusBannerLabel.setText("No prior print attempts found for audited reprint");
+            return;
+        }
+        int selectedRow = devicePrintLedgerTable != null ? devicePrintLedgerTable.getSelectedRow() : -1;
+        PrintAttemptRecord target = selectedRow >= 0 && selectedRow < attempts.size()
+            ? attempts.get(selectedRow)
+            : attempts.get(attempts.size() - 1);
+        DeviceAuthorityContext auth = DesktopPrintCoordinator.interactiveAuthority(cid, "operator");
+        String effectiveReason = reason == null || reason.isBlank()
+            ? "Operator requested audited duplicate reprint"
+            : reason;
+
+        Optional<DesktopPrintCoordinator.PrintAttemptMetadata> metaOpt =
+            printCoordinator.metadataForAttempt(target.attemptId());
+        if (metaOpt.isPresent()) {
+            DesktopPrintCoordinator.PrintAttemptMetadata meta = metaOpt.get();
+            if (meta.profileKind() != DesktopPrintCoordinator.OutputProfileKind.OS_PAGE_PDF
+                && meta.printableModel() != null) {
+                PrintableDocumentModel duplicateModel = meta.printableModel().asDuplicateReprint();
+                DeviceProfile rawProfile = printCoordinator.buildProfileForKind(meta.profileKind());
+                byte[] compiledDuplicate = printCoordinator.rawDevicePrintCompiler()
+                    .compile(duplicateModel, rawProfile, auth);
+                PrintAttemptRecord rec = printCoordinator.dispatchAuditedReprintWithRealBytes(
+                    target, auth, effectiveReason, compiledDuplicate, meta.profileKind()
+                );
+                refreshPrintAttempts(cid);
+                statusBannerLabel.setText(
+                    "Created audited DUPLICATE raw reprint (" + rec.state() + ", "
+                        + rec.attemptId().toString().substring(0, 8) + ")"
+                );
+                return;
+            }
+            if (sessionCoordinator != null) {
+                ContextEpochGuard.EpochSnapshot snap = epochGuard.captureSnapshot();
+                if (meta.voucherDocument() && meta.voucherId() != null) {
+                    Map<String, Object> dupOpts = new LinkedHashMap<>(meta.filterBody());
+                    dupOpts.put("duplicateWatermark", true);
+                    DesktopApiClient.deliverOnEdtIfCurrent(
+                        epochGuard,
+                        snap,
+                        sessionCoordinator.apiClient().streamVoucherPdf(cid, meta.voucherId(), dupOpts, UUID.randomUUID()),
+                        dupPdfBytes -> {
+                            PrintAttemptRecord rec = printCoordinator.dispatchAuditedReprintWithRealBytes(
+                                target, auth, effectiveReason, dupPdfBytes, DesktopPrintCoordinator.OutputProfileKind.OS_PAGE_PDF
+                            );
+                            refreshPrintAttempts(cid);
+                            statusBannerLabel.setText(
+                                "Created audited DUPLICATE voucher PDF reprint (" + dupPdfBytes.length + " bytes, "
+                                    + rec.state() + ")"
+                            );
+                        },
+                        err -> statusBannerLabel.setText("Audited reprint error: " + extractErrorMessage(err)),
+                        null
+                    );
+                    return;
+                }
+                Map<String, Object> dupFilter = new LinkedHashMap<>(meta.filterBody());
+                dupFilter.put("duplicateWatermark", true);
+                String slug = meta.reportSlug() != null && !meta.reportSlug().isBlank()
+                    ? meta.reportSlug()
+                    : "trial-balance";
+                DesktopApiClient.deliverOnEdtIfCurrent(
+                    epochGuard,
+                    snap,
+                    sessionCoordinator.apiClient().streamReportPdf(cid, slug, dupFilter, UUID.randomUUID()),
+                    dupPdfBytes -> {
+                        PrintAttemptRecord rec = printCoordinator.dispatchAuditedReprintWithRealBytes(
+                            target, auth, effectiveReason, dupPdfBytes, DesktopPrintCoordinator.OutputProfileKind.OS_PAGE_PDF
+                        );
+                        refreshPrintAttempts(cid);
+                        statusBannerLabel.setText(
+                            "Created audited DUPLICATE " + slug + " PDF reprint (" + dupPdfBytes.length + " bytes, "
+                                + rec.state() + ")"
+                        );
+                    },
+                    err -> statusBannerLabel.setText("Audited reprint error: " + extractErrorMessage(err)),
+                    null
+                );
+                return;
+            }
+        }
+
+        // Fallback when reprinting an externally recorded ledger attempt with no metadata cache:
+        // stream real duplicate PDF from server if connected, or compile real duplicate raw document.
+        String activeRoute = reportsExplorerPanel != null ? reportsExplorerPanel.currentRoute() : "";
+        String slug = DesktopPrintCoordinator.resolveReportPdfSlug(activeViewName, activeRoute);
+        if (sessionCoordinator != null) {
+            ContextEpochGuard.EpochSnapshot snap = epochGuard.captureSnapshot();
+            Map<String, Object> dupFilter = buildActiveReportPdfFilterBody(slug, activeRoute, true);
+            DesktopApiClient.deliverOnEdtIfCurrent(
+                epochGuard,
+                snap,
+                sessionCoordinator.apiClient().streamReportPdf(cid, slug, dupFilter, UUID.randomUUID()),
+                dupPdfBytes -> {
+                    PrintAttemptRecord rec = printCoordinator.dispatchAuditedReprintWithRealBytes(
+                        target, auth, effectiveReason, dupPdfBytes, DesktopPrintCoordinator.OutputProfileKind.OS_PAGE_PDF
+                    );
+                    refreshPrintAttempts(cid);
+                    statusBannerLabel.setText(
+                        "Created audited DUPLICATE PDF reprint (" + dupPdfBytes.length + " bytes, " + rec.state() + ")"
+                    );
+                },
+                err -> statusBannerLabel.setText("Audited reprint error: " + extractErrorMessage(err)),
+                null
+            );
+            return;
+        }
+        PrintableDocumentModel dupRaw = buildActivePrintableModel(
+            cid, target.documentId(), target.documentVersion(), slug,
+            DesktopPrintCoordinator.OutputProfileKind.EPSON_ESC_POS
+        ).asDuplicateReprint();
+        DeviceProfile rawProfile = printCoordinator.buildProfileForKind(
+            DesktopPrintCoordinator.OutputProfileKind.EPSON_ESC_POS
+        );
+        byte[] rawDupBytes = printCoordinator.rawDevicePrintCompiler().compile(dupRaw, rawProfile, auth);
+        printCoordinator.dispatchAuditedReprintWithRealBytes(
+            target, auth, effectiveReason, rawDupBytes, DesktopPrintCoordinator.OutputProfileKind.EPSON_ESC_POS
+        );
+        refreshPrintAttempts(cid);
+        statusBannerLabel.setText("Created audited DUPLICATE reprint");
+    }
+
+    private UUID resolveActiveVoucherIdForPrint() {
+        if (voucherEntryPanel != null && voucherEntryPanel.loadedVoucherId() != null) {
+            return voucherEntryPanel.loadedVoucherId();
+        }
+        return sessionCoordinator != null ? sessionCoordinator.activeVoucherId().orElse(null) : null;
+    }
+
+    private Map<String, Object> buildActiveReportPdfFilterBody(
+        String slug,
+        String activeRoute,
+        boolean duplicateWatermark
+    ) {
+        LocalDate from = sessionCoordinator != null ? sessionCoordinator.activePeriodFrom() : activeReportFromDate;
+        LocalDate to = sessionCoordinator != null ? sessionCoordinator.activePeriodTo() : activeReportToDate;
+        boolean onTb = VIEW_TRIAL_BALANCE.equals(activeViewName);
+        ReportBasisOfValuesDialog.BasisConfig basis = onTb
+            ? trialBalanceBasisConfig
+            : (reportsExplorerPanel != null ? reportsExplorerPanel.basisConfig() : ReportBasisOfValuesDialog.BasisConfig.defaults());
+        AgeingBucketsDialog.AgeingConfig ageing = reportsExplorerPanel != null
+            ? reportsExplorerPanel.ageingConfig()
+            : AgeingBucketsDialog.AgeingConfig.defaults();
+        return DesktopPrintCoordinator.buildStandardReportFilterBody(
+            slug,
+            activeRoute,
+            from,
+            to,
+            basis,
+            ageing,
+            onTb ? tbScopedGroupId : (reportsExplorerPanel != null ? reportsExplorerPanel.scopedAccountGroupId() : null),
+            onTb ? null : (reportsExplorerPanel != null ? reportsExplorerPanel.scopedLedgerId() : null),
+            reportsExplorerPanel != null ? reportsExplorerPanel.scopedCostCategoryId() : null,
+            reportsExplorerPanel != null ? reportsExplorerPanel.scopedCostCentreId() : null,
+            reportsExplorerPanel != null ? reportsExplorerPanel.activeCostCentreView() : null,
+            reportsExplorerPanel != null ? reportsExplorerPanel.scopedStockItemId() : null,
+            reportsExplorerPanel != null ? reportsExplorerPanel.scopedStockGroupId() : null,
+            reportsExplorerPanel != null && reportsExplorerPanel.isFinancialColumnarMode(),
+            duplicateWatermark,
+            printPaperSize,
+            printOrientation
+        );
+    }
+
+    private PrintableDocumentModel buildActivePrintableModel(
+        UUID companyId,
+        UUID documentId,
+        long documentVersion,
+        String slug,
+        DesktopPrintCoordinator.OutputProfileKind profileKind
+    ) {
+        String companyName = "MoneyCraft Enterprise";
+        for (CompanyDto c : loadedCompanies) {
+            if (companyId.equals(c.id())) {
+                companyName = c.legalName();
+                break;
+            }
+        }
+        List<PrintableLineItem> items = new ArrayList<>();
+        BigDecimal total = BigDecimal.ZERO;
+        String docNum = VIEW_VOUCHER_ENTRY.equals(activeViewName)
+            ? voucherNumberField.getText().trim()
+            : slug.toUpperCase(Locale.ROOT);
+        String party = VIEW_VOUCHER_ENTRY.equals(activeViewName)
+            ? voucherLedgerField.getText().trim()
+            : activeReportRouteLabel.getText();
+        String narration = VIEW_VOUCHER_ENTRY.equals(activeViewName)
+            ? voucherNarrationField.getText().trim()
+            : ("Period " + activeReportFromDate + " to " + activeReportToDate);
+
+        if (VIEW_VOUCHER_ENTRY.equals(activeViewName)) {
+            for (int r = 0; r < Math.min(voucherLinesTableModel.getRowCount(), 20); r++) {
+                String desc = String.valueOf(voucherLinesTableModel.getValueAt(r, 1));
+                BigDecimal qty = parseSafeBigDecimal(String.valueOf(voucherLinesTableModel.getValueAt(r, 3)), BigDecimal.ONE);
+                BigDecimal rate = parseSafeBigDecimal(String.valueOf(voucherLinesTableModel.getValueAt(r, 4)), BigDecimal.ZERO);
+                BigDecimal dr = parseSafeBigDecimal(String.valueOf(voucherLinesTableModel.getValueAt(r, 5)), BigDecimal.ZERO);
+                BigDecimal cr = parseSafeBigDecimal(String.valueOf(voucherLinesTableModel.getValueAt(r, 6)), BigDecimal.ZERO);
+                BigDecimal amt = dr.compareTo(BigDecimal.ZERO) > 0 ? dr : cr;
+                if (amt.compareTo(BigDecimal.ZERO) == 0 && rate.compareTo(BigDecimal.ZERO) > 0) {
+                    amt = qty.multiply(rate).setScale(2, RoundingMode.HALF_UP);
+                }
+                items.add(new PrintableLineItem(desc, qty.compareTo(BigDecimal.ZERO) > 0 ? qty : BigDecimal.ONE, "NOS", rate, amt));
+                total = total.add(dr);
+            }
+            if (total.compareTo(BigDecimal.ZERO) == 0) {
+                total = parseSafeBigDecimal(voucherDebitField.getText(), BigDecimal.ZERO);
+            }
+        } else if (VIEW_TRIAL_BALANCE.equals(activeViewName)) {
+            for (int i = 0; i < Math.min(visibleTrialBalanceRows.size(), 20); i++) {
+                FinancialReportRenderer.FinancialRow row = visibleTrialBalanceRows.get(i);
+                BigDecimal dr = FinancialReportRenderer.safe(row.numE());
+                BigDecimal cr = FinancialReportRenderer.safe(row.numF());
+                BigDecimal amt = dr.compareTo(BigDecimal.ZERO) > 0 ? dr : cr;
+                items.add(new PrintableLineItem(rowDisplayLabel(row), BigDecimal.ONE, "AC", amt, amt));
+                if (row.depthLevel() == 0) {
+                    total = total.add(dr);
+                }
+            }
+        } else if (VIEW_REPORTS_EXPLORER.equals(activeViewName) && reportsExplorerPanel != null) {
+            List<FinancialReportRenderer.FinancialRow> rows = reportsExplorerPanel.visibleFinancialRows();
+            for (int i = 0; i < Math.min(rows.size(), 20); i++) {
+                FinancialReportRenderer.FinancialRow row = rows.get(i);
+                BigDecimal a = FinancialReportRenderer.safe(row.numA());
+                BigDecimal b = FinancialReportRenderer.safe(row.numB());
+                BigDecimal amt = a.compareTo(BigDecimal.ZERO) > 0 ? a : b;
+                items.add(new PrintableLineItem(rowDisplayLabel(row), BigDecimal.ONE, "LN", amt, amt));
+                total = total.add(amt);
+            }
+        }
+
+        return DesktopPrintCoordinator.buildPrintableModel(
+            companyId,
+            companyName,
+            documentId,
+            documentVersion,
+            docNum,
+            activeContextDate,
+            party,
+            narration,
+            items,
+            total.setScale(2, RoundingMode.HALF_UP),
+            profileKind
+        );
+    }
+
+    private static BigDecimal parseSafeBigDecimal(String raw, BigDecimal fallback) {
+        if (raw == null || raw.isBlank()) {
+            return fallback;
+        }
+        try {
+            return new BigDecimal(raw.replace(",", "").replace("\u20B9", "").trim());
+        } catch (NumberFormatException ex) {
+            return fallback;
+        }
     }
 
     private void loadCompaniesFromServerIfConnected() {
@@ -8051,14 +9762,11 @@ public final class MoneyCraftDesktopFrame {
                 companyId,
                 sessionCoordinator.activePeriodFrom(),
                 sessionCoordinator.activePeriodTo(),
-                false
+                trialBalanceBasisConfig.includeOptional(),
+                trialBalanceBasisConfig.includePostDated(),
+                trialBalanceBasisConfig.roundingScale()
             ),
-            tb -> {
-                List<TrialBalanceRowDto> rows = trialBalanceLedgerWiseMode && !tb.ledgerRows().isEmpty()
-                    ? tb.ledgerRows()
-                    : (!tb.groupRows().isEmpty() ? tb.groupRows() : tb.ledgerRows());
-                populateTrialBalanceRows(rows);
-            },
+            this::populateTrialBalanceReport,
             err -> statusBannerLabel.setText("Failed loading Trial Balance: " + err.getMessage()),
             null
         );
@@ -8474,7 +10182,9 @@ public final class MoneyCraftDesktopFrame {
         String narrationText,
         boolean dirty,
         String voucherType,
-        Component focusedComponent
+        Component focusedComponent,
+        boolean preserveReportState,
+        int restoredReportRow
     ) {
     }
 

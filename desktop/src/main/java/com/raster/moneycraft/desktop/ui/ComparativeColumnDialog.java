@@ -24,8 +24,23 @@ public final class ComparativeColumnDialog extends JPanel {
         LocalDate fromDate,
         LocalDate toDate,
         String valuationMethodOverride,
-        boolean includeOptional
+        boolean includeOptional,
+        boolean includePostDated,
+        String roundingScale
     ) {
+        public ColumnSpec {
+            roundingScale = roundingScale == null || roundingScale.isBlank() ? "UNITS" : roundingScale;
+        }
+
+        public ColumnSpec(
+            String label,
+            LocalDate fromDate,
+            LocalDate toDate,
+            String valuationMethodOverride,
+            boolean includeOptional
+        ) {
+            this(label, fromDate, toDate, valuationMethodOverride, includeOptional, false, "UNITS");
+        }
     }
 
     private final JTextField labelField;
@@ -33,6 +48,8 @@ public final class ComparativeColumnDialog extends JPanel {
     private final JTextField toDateField;
     private final JComboBox<String> valuationCombo;
     private final JCheckBox includeOptionalCheckBox;
+    private final JCheckBox includePostDatedCheckBox;
+    private final JComboBox<String> roundingScaleCombo;
     private final JLabel errorLabel;
 
     public ComparativeColumnDialog(BrandSwingTheme theme, ColumnSpec seed) {
@@ -42,11 +59,11 @@ public final class ComparativeColumnDialog extends JPanel {
         LocalDate defTo = seed != null && seed.toDate() != null ? seed.toDate() : LocalDate.of(2026, 6, 30);
         String defLabel = seed != null && seed.label() != null && !seed.label().isBlank()
             ? seed.label()
-            : "FIFO Comparison";
+            : "Comparative Period";
 
         setBackground(BrandSwingTheme.WHITE);
         setBorder(BorderFactory.createEmptyBorder(10, 12, 10, 12));
-        setPreferredSize(new Dimension(500, 250));
+        setPreferredSize(new Dimension(520, 300));
 
         this.labelField = new JTextField(defLabel, 20);
         this.labelField.setFont(theme.bodyFont(13));
@@ -62,7 +79,7 @@ public final class ComparativeColumnDialog extends JPanel {
         if (seed != null && seed.valuationMethodOverride() != null && !seed.valuationMethodOverride().isBlank()) {
             this.valuationCombo.setSelectedItem(seed.valuationMethodOverride());
         } else {
-            this.valuationCombo.setSelectedItem("FIFO");
+            this.valuationCombo.setSelectedItem("DEFAULT");
         }
 
         this.includeOptionalCheckBox = new JCheckBox(
@@ -71,7 +88,19 @@ public final class ComparativeColumnDialog extends JPanel {
         );
         this.includeOptionalCheckBox.setBackground(BrandSwingTheme.WHITE);
 
-        JPanel grid = new JPanel(new GridLayout(5, 2, 8, 6));
+        this.includePostDatedCheckBox = new JCheckBox(
+            "Include Post-Dated Vouchers",
+            seed != null && seed.includePostDated()
+        );
+        this.includePostDatedCheckBox.setBackground(BrandSwingTheme.WHITE);
+
+        this.roundingScaleCombo = new JComboBox<>(ReportBasisOfValuesDialog.ROUNDING_SCALE_OPTIONS);
+        this.roundingScaleCombo.setFont(theme.bodyFont(13));
+        this.roundingScaleCombo.setSelectedItem(
+            seed != null && seed.roundingScale() != null ? seed.roundingScale() : "UNITS"
+        );
+
+        JPanel grid = new JPanel(new GridLayout(7, 2, 8, 6));
         grid.setBackground(BrandSwingTheme.WHITE);
         grid.add(new JLabel("Column Title:"));
         grid.add(labelField);
@@ -79,10 +108,14 @@ public final class ComparativeColumnDialog extends JPanel {
         grid.add(fromDateField);
         grid.add(new JLabel("To Date (YYYY-MM-DD):"));
         grid.add(toDateField);
-        grid.add(new JLabel("Valuation Override:"));
+        grid.add(new JLabel("Rounding Scale:"));
+        grid.add(roundingScaleCombo);
+        grid.add(new JLabel("Valuation Override (Inventory):"));
         grid.add(valuationCombo);
         grid.add(new JLabel("Optional Vouchers:"));
         grid.add(includeOptionalCheckBox);
+        grid.add(new JLabel("Post-Dated Vouchers:"));
+        grid.add(includePostDatedCheckBox);
         add(grid, BorderLayout.CENTER);
 
         this.errorLabel = new JLabel(" ");
@@ -112,7 +145,15 @@ public final class ComparativeColumnDialog extends JPanel {
         if (title.isEmpty()) {
             title = valOverride != null ? valOverride : (from + ".." + to);
         }
-        return new ColumnSpec(title, from, to, valOverride, includeOptionalCheckBox.isSelected());
+        return new ColumnSpec(
+            title,
+            from,
+            to,
+            valOverride,
+            includeOptionalCheckBox.isSelected(),
+            includePostDatedCheckBox.isSelected(),
+            String.valueOf(roundingScaleCombo.getSelectedItem())
+        );
     }
 
     public JTextField labelField() {
@@ -129,5 +170,17 @@ public final class ComparativeColumnDialog extends JPanel {
 
     public JComboBox<String> valuationCombo() {
         return valuationCombo;
+    }
+
+    public JCheckBox includeOptionalCheckBox() {
+        return includeOptionalCheckBox;
+    }
+
+    public JCheckBox includePostDatedCheckBox() {
+        return includePostDatedCheckBox;
+    }
+
+    public JComboBox<String> roundingScaleCombo() {
+        return roundingScaleCombo;
     }
 }

@@ -11,7 +11,7 @@ import {
   signal,
 } from '@angular/core';
 import { FormsModule } from '@angular/forms';
-import { RouterLink } from '@angular/router';
+import { ActivatedRoute, RouterLink } from '@angular/router';
 import { isEditableTextElement } from '../../core/keyboard/collision-guard';
 import {
   ActiveModalContextHandle,
@@ -25,8 +25,34 @@ import { SemanticIconComponent } from '../../shared/components/semantic-icon/sem
 import { CompanyContextStore } from '../../state/company-context.store';
 import { EditorDraftCoordinatorService } from '../../state/editor-draft-coordinator.service';
 import { NavigationStackStore } from '../../state/navigation-stack.store';
-import { FinancialStatementLineDto, ProfitAndLossReportDto } from './reports.models';
+import {
+  AutoColumnModalComponent,
+  BasisOfValuesModalComponent,
+  ComparativeColumnModalComponent,
+} from './report-analytics-modals.component';
+import {
+  AutoColumnInterval,
+  ComparativeColumnSpec,
+  ReportBasisSettings,
+  exactPercentOfBase,
+  exactSumStrings,
+  filterStatementLinesExact,
+  generateAutoColumnPeriods,
+  lookupComparativeStatementAmount,
+  scaleDisplayWire,
+} from './report-analytics.models';
+import {
+  BalanceSheetFormat,
+  FinancialStatementLineDto,
+  ProfitAndLossReportDto,
+  ReportRoundingScale,
+} from './reports.models';
 import { ReportsService } from './reports.service';
+
+export interface PnlComparativeColumn {
+  readonly spec: ComparativeColumnSpec;
+  readonly report: ProfitAndLossReportDto;
+}
 
 @Component({
   selector: 'mc-profit-and-loss',
@@ -37,22 +63,48 @@ import { ReportsService } from './reports.service';
     IndianCurrencyPipe,
     SemanticIconComponent,
     ReportOutputModalComponent,
+    BasisOfValuesModalComponent,
+    ComparativeColumnModalComponent,
+    AutoColumnModalComponent,
   ],
   changeDetection: ChangeDetectionStrategy.OnPush,
   template: `
     <div class="pnl-page">
       <header class="mc-card pnl-header">
         <div>
-          <span class="pnl-pill">Financial Statements &bull; Trading &amp; Profit &amp; Loss A/c</span>
+          <div class="pnl-pill-row">
+            <span class="pnl-pill">Financial Statements &bull; Trading &amp; Profit &amp; Loss A/c</span>
+            @if (includeOptional()) {
+              <span class="pnl-chip">Incl. Optional</span>
+            }
+            @if (includePostDated()) {
+              <span class="pnl-chip">Incl. Post-Dated</span>
+            }
+            @if (showPercentages()) {
+              <span class="pnl-chip" data-testid="pnl-pct-badge">% of Sales Active (F7)</span>
+            }
+            @if (roundingScale() !== 'UNITS') {
+              <span class="pnl-chip">Scale: {{ roundingScale() }}</span>
+            }
+          </div>
           <h1>Profit &amp; Loss A/c</h1>
           <p class="pnl-sub">
             For the period <span class="mc-code">{{ fromDate() }}</span> to
             <span class="mc-code">{{ toDate() }}</span> &bull;
-            {{ detailedMode() ? 'Detailed Breakdown (Alt+F1)' : 'Condensed Groups (Alt+F1)' }}
+            {{ format() === 'HORIZONTAL' ? 'Horizontal T-Format (Ctrl+H = Vertical)' : 'Vertical Statement (Ctrl+H = Horizontal)' }}
+            &bull; {{ detailedMode() ? 'Detailed (Alt+F1)' : 'Condensed (Alt+F1)' }}
           </p>
         </div>
 
         <div class="pnl-actions">
+          <button
+            type="button"
+            class="mc-btn"
+            data-testid="pnl-toggle-format-btn"
+            (click)="toggleFormat()"
+          >
+            Ctrl+H: {{ format() === 'HORIZONTAL' ? 'Vertical' : 'Horizontal' }}
+          </button>
           <button
             type="button"
             class="mc-btn"
@@ -64,9 +116,46 @@ import { ReportsService } from './reports.service';
           <button
             type="button"
             class="mc-btn"
-            (click)="toggleOptional()"
+            [class.mc-btn-primary]="showPercentages()"
+            data-testid="pnl-toggle-pct-btn"
+            (click)="togglePercentages()"
           >
-            Ctrl+B: {{ includeOptional() ? 'Postings Only' : 'Incl. Optional' }}
+            F7: % of Sales
+          </button>
+          <button
+            type="button"
+            class="mc-btn"
+            data-testid="pnl-add-column-btn"
+            (click)="openAddColumnModal()"
+          >
+            Alt+C: New Col
+          </button>
+          <button
+            type="button"
+            class="mc-btn"
+            [class.mc-btn-primary]="autoColumnar()"
+            data-testid="pnl-auto-column-btn"
+            (click)="openAutoColumnModal()"
+          >
+            Alt+N: Auto-Col{{ comparativeColumns().length > 0 ? ' (' + comparativeColumns().length + ')' : '' }}
+          </button>
+          @if (comparativeColumns().length > 0) {
+            <button
+              type="button"
+              class="mc-btn"
+              data-testid="pnl-delete-column-btn"
+              (click)="deleteLastComparativeColumn()"
+            >
+              Alt+D: Del Col
+            </button>
+          }
+          <button
+            type="button"
+            class="mc-btn"
+            data-testid="pnl-basis-btn"
+            (click)="basisModalOpen.set(true)"
+          >
+            Ctrl+B: Basis
           </button>
           <select
             class="mc-input"
@@ -109,16 +198,28 @@ import { ReportsService } from './reports.service';
             type="button"
             class="mc-btn mc-btn-primary"
             data-testid="pnl-print-pdf-btn"
-            (click)="exportPdf()"
+            (click)="outputModalOpen.set(true)"
           >
             <mc-icon name="print" [size]="16" />
-            <span>Print PDF (Ctrl+P)</span>
+            <span>Print / PDF (Ctrl+P)</span>
           </button>
         </div>
       </header>
 
       @if (statusMessage(); as msg) {
         <div class="pnl-banner" data-testid="pnl-status-banner" role="status">{{ msg }}</div>
+      }
+
+      @if (selectedRowKeys().size > 0) {
+        <div class="pnl-selection-bar" data-testid="pnl-selection-summary" role="status">
+          <span>
+            Selected <strong>{{ selectedRowKeys().size }}</strong> line(s) &bull; Total:
+            <strong class="mc-amount">{{ scaleAmount(selectedSumAmount()) | mcIndianCurrency }}</strong>
+          </span>
+          <button type="button" class="mc-btn mc-btn-secondary" (click)="removeSelectedLine()">
+            Hide Selected (Alt+R)
+          </button>
+        </div>
       }
 
       @if (loading()) {
@@ -160,210 +261,440 @@ import { ReportsService } from './reports.service';
           </article>
         </section>
 
-        <!-- Tier 1: Trading Account -->
-        <section class="mc-card tier-card" data-testid="pnl-trading-account">
-          <header class="tier-head">
-            <h2>Trading Account</h2>
-            <span>Gross Trading Margin</span>
-          </header>
-          <div class="two-pane-grid">
-            <!-- Left: Trading Debit (Opening Stock, Purchases, Direct Expenses, Gross Profit c/o) -->
-            <div class="pane pane-left">
-              <div class="pane-col-head">
-                <span>Particulars (Dr)</span>
-                <span>Amount</span>
-              </div>
-              <ul class="stmt-list">
-                @for (line of tradingDrRows(); track line.id + '-' + line.name) {
-                  <li
-                    class="stmt-row"
-                    [class.stmt-row-active]="selectedKey() === 'TDR:' + line.id"
-                    [class.stmt-row-profit]="line.lineType === 'PROFIT_LOSS'"
-                    (click)="selectLine('TDR:' + line.id)"
-                    (dblclick)="drillLine(line)"
-                  >
-                    <div class="stmt-main">
-                      <span>{{ line.name }}</span>
-                      <span class="mc-amount">{{ scaleAmount(line.amount) | mcIndianCurrency }}</span>
-                    </div>
-                    @if (detailedMode() && line.children.length > 0) {
-                      <ul class="child-list">
-                        @for (ch of line.children; track ch.id + '-' + ch.name) {
-                          <li
-                            class="child-row"
-                            [class.child-row-active]="selectedKey() === 'TDR:' + line.id + ':' + ch.id"
-                            (click)="selectLine('TDR:' + line.id + ':' + ch.id); $event.stopPropagation()"
-                            (dblclick)="drillLine(ch); $event.stopPropagation()"
-                          >
-                            <span>{{ ch.name }}</span>
-                            <span class="mc-amount">{{ scaleAmount(ch.amount) | mcIndianCurrency }}</span>
-                          </li>
-                        }
-                      </ul>
+        @if (format() === 'HORIZONTAL') {
+          <!-- Tier 1: Trading Account (Horizontal) -->
+          <section class="mc-card tier-card" data-testid="pnl-trading-account">
+            <header class="tier-head">
+              <h2>Trading Account</h2>
+              <span>Gross Trading Margin</span>
+            </header>
+            <div class="two-pane-grid">
+              <div class="pane pane-left">
+                <div class="pane-col-head">
+                  <span>Particulars (Dr)</span>
+                  <div class="amt-pair">
+                    @for (col of comparativeColumns(); track col.spec.id) {
+                      <span [attr.data-testid]="'pnl-comp-head-' + col.spec.id">{{ col.spec.label }}</span>
                     }
-                  </li>
-                }
-              </ul>
-              <div class="pane-total">
-                <strong>Total</strong>
-                <strong class="mc-amount" data-testid="pnl-trading-total-dr">
-                  {{ scaleAmount(r.tradingTotal) | mcIndianCurrency }}
-                </strong>
+                    <span>Amount</span>
+                    @if (showPercentages()) {
+                      <span>% Sales</span>
+                    }
+                  </div>
+                </div>
+                <ul class="stmt-list">
+                  @for (line of tradingDrRows(); track line.id + '-' + line.name) {
+                    <li
+                      class="stmt-row"
+                      [class.stmt-row-active]="selectedKey() === 'TDR:' + line.id"
+                      [class.stmt-row-checked]="selectedRowKeys().has('TDR:' + line.id)"
+                      [class.stmt-row-profit]="line.lineType === 'PROFIT_LOSS'"
+                      [attr.data-testid]="'pnl-tdr-row-' + line.id"
+                      (click)="selectLine('TDR:' + line.id)"
+                      (dblclick)="drillLine(line)"
+                    >
+                      <div class="stmt-main">
+                        <span>
+                          @if (line.children.length > 0) {
+                            <span class="expand-marker">
+                              {{ isLineExpanded('TDR:' + line.id) ? '▾' : '▸' }}
+                            </span>
+                          }
+                          {{ line.name }}
+                        </span>
+                        <div class="amt-pair">
+                          @for (col of comparativeColumns(); track col.spec.id) {
+                            <span class="mc-amount muted-amt">
+                              {{
+                                scaleAmount(
+                                  lookupCompAmount(col.report.tradingDebitLines, line),
+                                  col.report.roundingScale
+                                )
+                                  | mcIndianCurrency
+                              }}
+                            </span>
+                          }
+                          <span class="mc-amount">{{ scaleAmount(line.amount) | mcIndianCurrency }}</span>
+                          @if (showPercentages()) {
+                            <span class="mc-amount pct-col" [attr.data-testid]="'pnl-pct-' + line.id">
+                              {{ linePctOfSales(line) }}%
+                            </span>
+                          }
+                        </div>
+                      </div>
+                      @if (isLineExpanded('TDR:' + line.id) && line.children.length > 0) {
+                        <ul class="child-list" [attr.data-testid]="'pnl-sublist-TDR-' + line.id">
+                          @for (ch of line.children; track ch.id + '-' + ch.name) {
+                            <li
+                              class="child-row"
+                              [class.child-row-active]="selectedKey() === 'TDR:' + line.id + ':' + ch.id"
+                              [class.stmt-row-checked]="selectedRowKeys().has('TDR:' + line.id + ':' + ch.id)"
+                              (click)="selectLine('TDR:' + line.id + ':' + ch.id); $event.stopPropagation()"
+                              (dblclick)="drillLine(ch); $event.stopPropagation()"
+                            >
+                              <span>{{ ch.name }}</span>
+                              <span class="mc-amount">{{ scaleAmount(ch.amount) | mcIndianCurrency }}</span>
+                            </li>
+                          }
+                        </ul>
+                      }
+                    </li>
+                  }
+                </ul>
+                <div class="pane-total">
+                  <strong>Total</strong>
+                  <strong class="mc-amount" data-testid="pnl-trading-total-dr">
+                    {{ scaleAmount(effectiveTotals().tradingDr) | mcIndianCurrency }}
+                  </strong>
+                </div>
+              </div>
+
+              <div class="pane">
+                <div class="pane-col-head">
+                  <span>Particulars (Cr)</span>
+                  <div class="amt-pair">
+                    @for (col of comparativeColumns(); track col.spec.id) {
+                      <span>{{ col.spec.label }}</span>
+                    }
+                    <span>Amount</span>
+                    @if (showPercentages()) {
+                      <span>% Sales</span>
+                    }
+                  </div>
+                </div>
+                <ul class="stmt-list">
+                  @for (line of tradingCrRows(); track line.id + '-' + line.name) {
+                    <li
+                      class="stmt-row"
+                      [class.stmt-row-active]="selectedKey() === 'TCR:' + line.id"
+                      [class.stmt-row-checked]="selectedRowKeys().has('TCR:' + line.id)"
+                      [class.stmt-row-profit]="line.lineType === 'PROFIT_LOSS'"
+                      [attr.data-testid]="'pnl-tcr-row-' + line.id"
+                      (click)="selectLine('TCR:' + line.id)"
+                      (dblclick)="drillLine(line)"
+                    >
+                      <div class="stmt-main">
+                        <span>
+                          @if (line.children.length > 0) {
+                            <span class="expand-marker">
+                              {{ isLineExpanded('TCR:' + line.id) ? '▾' : '▸' }}
+                            </span>
+                          }
+                          {{ line.name }}
+                        </span>
+                        <div class="amt-pair">
+                          @for (col of comparativeColumns(); track col.spec.id) {
+                            <span class="mc-amount muted-amt">
+                              {{
+                                scaleAmount(
+                                  lookupCompAmount(col.report.tradingCreditLines, line),
+                                  col.report.roundingScale
+                                )
+                                  | mcIndianCurrency
+                              }}
+                            </span>
+                          }
+                          <span class="mc-amount">{{ scaleAmount(line.amount) | mcIndianCurrency }}</span>
+                          @if (showPercentages()) {
+                            <span class="mc-amount pct-col">{{ linePctOfSales(line) }}%</span>
+                          }
+                        </div>
+                      </div>
+                      @if (isLineExpanded('TCR:' + line.id) && line.children.length > 0) {
+                        <ul class="child-list" [attr.data-testid]="'pnl-sublist-TCR-' + line.id">
+                          @for (ch of line.children; track ch.id + '-' + ch.name) {
+                            <li
+                              class="child-row"
+                              [class.child-row-active]="selectedKey() === 'TCR:' + line.id + ':' + ch.id"
+                              [class.stmt-row-checked]="selectedRowKeys().has('TCR:' + line.id + ':' + ch.id)"
+                              (click)="selectLine('TCR:' + line.id + ':' + ch.id); $event.stopPropagation()"
+                              (dblclick)="drillLine(ch); $event.stopPropagation()"
+                            >
+                              <span>{{ ch.name }}</span>
+                              <span class="mc-amount">{{ scaleAmount(ch.amount) | mcIndianCurrency }}</span>
+                            </li>
+                          }
+                        </ul>
+                      }
+                    </li>
+                  }
+                </ul>
+                <div class="pane-total">
+                  <strong>Total</strong>
+                  <strong class="mc-amount" data-testid="pnl-trading-total-cr">
+                    {{ scaleAmount(effectiveTotals().tradingCr) | mcIndianCurrency }}
+                  </strong>
+                </div>
+              </div>
+            </div>
+          </section>
+
+          <!-- Tier 2: Profit & Loss Account (Horizontal) -->
+          <section class="mc-card tier-card" data-testid="pnl-account-section">
+            <header class="tier-head">
+              <h2>Profit &amp; Loss Account</h2>
+              <span>Indirect Incomes, Indirect Expenses &amp; Net Profit</span>
+            </header>
+            <div class="two-pane-grid">
+              <div class="pane pane-left">
+                <div class="pane-col-head">
+                  <span>Particulars (Dr)</span>
+                  <div class="amt-pair">
+                    @for (col of comparativeColumns(); track col.spec.id) {
+                      <span>{{ col.spec.label }}</span>
+                    }
+                    <span>Amount</span>
+                    @if (showPercentages()) {
+                      <span>% Sales</span>
+                    }
+                  </div>
+                </div>
+                <ul class="stmt-list">
+                  @for (line of pnlDrRows(); track line.id + '-' + line.name) {
+                    <li
+                      class="stmt-row"
+                      [class.stmt-row-active]="selectedKey() === 'PDR:' + line.id"
+                      [class.stmt-row-checked]="selectedRowKeys().has('PDR:' + line.id)"
+                      [class.stmt-row-profit]="line.lineType === 'PROFIT_LOSS'"
+                      (click)="selectLine('PDR:' + line.id)"
+                      (dblclick)="drillLine(line)"
+                    >
+                      <div class="stmt-main">
+                        <span>
+                          @if (line.children.length > 0) {
+                            <span class="expand-marker">
+                              {{ isLineExpanded('PDR:' + line.id) ? '▾' : '▸' }}
+                            </span>
+                          }
+                          {{ line.name }}
+                        </span>
+                        <div class="amt-pair">
+                          @for (col of comparativeColumns(); track col.spec.id) {
+                            <span class="mc-amount muted-amt">
+                              {{
+                                scaleAmount(
+                                  lookupCompAmount(col.report.pnlDebitLines, line),
+                                  col.report.roundingScale
+                                )
+                                  | mcIndianCurrency
+                              }}
+                            </span>
+                          }
+                          <span class="mc-amount">{{ scaleAmount(line.amount) | mcIndianCurrency }}</span>
+                          @if (showPercentages()) {
+                            <span class="mc-amount pct-col">{{ linePctOfSales(line) }}%</span>
+                          }
+                        </div>
+                      </div>
+                      @if (isLineExpanded('PDR:' + line.id) && line.children.length > 0) {
+                        <ul class="child-list">
+                          @for (ch of line.children; track ch.id + '-' + ch.name) {
+                            <li
+                              class="child-row"
+                              [class.child-row-active]="selectedKey() === 'PDR:' + line.id + ':' + ch.id"
+                              (click)="selectLine('PDR:' + line.id + ':' + ch.id); $event.stopPropagation()"
+                              (dblclick)="drillLine(ch); $event.stopPropagation()"
+                            >
+                              <span>{{ ch.name }}</span>
+                              <span class="mc-amount">{{ scaleAmount(ch.amount) | mcIndianCurrency }}</span>
+                            </li>
+                          }
+                        </ul>
+                      }
+                    </li>
+                  }
+                </ul>
+                <div class="pane-total">
+                  <strong>Total</strong>
+                  <strong class="mc-amount" data-testid="pnl-total-dr">
+                    {{ scaleAmount(effectiveTotals().pnlDr) | mcIndianCurrency }}
+                  </strong>
+                </div>
+              </div>
+
+              <div class="pane">
+                <div class="pane-col-head">
+                  <span>Particulars (Cr)</span>
+                  <div class="amt-pair">
+                    @for (col of comparativeColumns(); track col.spec.id) {
+                      <span>{{ col.spec.label }}</span>
+                    }
+                    <span>Amount</span>
+                    @if (showPercentages()) {
+                      <span>% Sales</span>
+                    }
+                  </div>
+                </div>
+                <ul class="stmt-list">
+                  @for (line of pnlCrRows(); track line.id + '-' + line.name) {
+                    <li
+                      class="stmt-row"
+                      [class.stmt-row-active]="selectedKey() === 'PCR:' + line.id"
+                      [class.stmt-row-checked]="selectedRowKeys().has('PCR:' + line.id)"
+                      [class.stmt-row-profit]="line.lineType === 'PROFIT_LOSS'"
+                      (click)="selectLine('PCR:' + line.id)"
+                      (dblclick)="drillLine(line)"
+                    >
+                      <div class="stmt-main">
+                        <span>
+                          @if (line.children.length > 0) {
+                            <span class="expand-marker">
+                              {{ isLineExpanded('PCR:' + line.id) ? '▾' : '▸' }}
+                            </span>
+                          }
+                          {{ line.name }}
+                        </span>
+                        <div class="amt-pair">
+                          @for (col of comparativeColumns(); track col.spec.id) {
+                            <span class="mc-amount muted-amt">
+                              {{
+                                scaleAmount(
+                                  lookupCompAmount(col.report.pnlCreditLines, line),
+                                  col.report.roundingScale
+                                )
+                                  | mcIndianCurrency
+                              }}
+                            </span>
+                          }
+                          <span class="mc-amount">{{ scaleAmount(line.amount) | mcIndianCurrency }}</span>
+                          @if (showPercentages()) {
+                            <span class="mc-amount pct-col">{{ linePctOfSales(line) }}%</span>
+                          }
+                        </div>
+                      </div>
+                      @if (isLineExpanded('PCR:' + line.id) && line.children.length > 0) {
+                        <ul class="child-list">
+                          @for (ch of line.children; track ch.id + '-' + ch.name) {
+                            <li
+                              class="child-row"
+                              [class.child-row-active]="selectedKey() === 'PCR:' + line.id + ':' + ch.id"
+                              (click)="selectLine('PCR:' + line.id + ':' + ch.id); $event.stopPropagation()"
+                              (dblclick)="drillLine(ch); $event.stopPropagation()"
+                            >
+                              <span>{{ ch.name }}</span>
+                              <span class="mc-amount">{{ scaleAmount(ch.amount) | mcIndianCurrency }}</span>
+                            </li>
+                          }
+                        </ul>
+                      }
+                    </li>
+                  }
+                </ul>
+                <div class="pane-total">
+                  <strong>Total</strong>
+                  <strong class="mc-amount" data-testid="pnl-total-cr">
+                    {{ scaleAmount(effectiveTotals().pnlCr) | mcIndianCurrency }}
+                  </strong>
+                </div>
               </div>
             </div>
 
-            <!-- Right: Trading Credit (Sales, Direct Incomes, Closing Stock, Gross Loss c/o) -->
-            <div class="pane">
-              <div class="pane-col-head">
-                <span>Particulars (Cr)</span>
-                <span>Amount</span>
+            <footer class="pnl-footer">
+              <div class="nav-links">
+                <a routerLink="/app/reports/balance-sheet" class="mc-btn">Balance Sheet</a>
+                <a routerLink="/app/reports/trial-balance" class="mc-btn">Trial Balance</a>
+                <a routerLink="/app/reports/stock-summary" class="mc-btn">Stock Summary</a>
               </div>
-              <ul class="stmt-list">
-                @for (line of tradingCrRows(); track line.id + '-' + line.name) {
-                  <li
-                    class="stmt-row"
-                    [class.stmt-row-active]="selectedKey() === 'TCR:' + line.id"
-                    [class.stmt-row-profit]="line.lineType === 'PROFIT_LOSS'"
-                    (click)="selectLine('TCR:' + line.id)"
-                    (dblclick)="drillLine(line)"
-                  >
-                    <div class="stmt-main">
-                      <span>{{ line.name }}</span>
+              <span class="hint-text">
+                Enter = Drill Down &bull; Shift+Enter = Explode Row &bull; F7 = % Sales &bull; Ctrl+H = Vertical
+              </span>
+            </footer>
+          </section>
+        } @else {
+          <!-- Vertical Statement Format (Ctrl+H) -->
+          <section class="mc-card tier-card" data-testid="pnl-vertical-view">
+            <div class="vertical-section-title">I. Trading Account — Revenue &amp; Cost of Goods Sold</div>
+            <ul class="stmt-list">
+              @for (line of tradingCrRows(); track 'V-TCR-' + line.id) {
+                <li
+                  class="stmt-row"
+                  [class.stmt-row-active]="selectedKey() === 'TCR:' + line.id"
+                  (click)="selectLine('TCR:' + line.id)"
+                  (dblclick)="drillLine(line)"
+                >
+                  <div class="stmt-main">
+                    <span>{{ line.name }} (Cr)</span>
+                    <div class="amt-pair">
                       <span class="mc-amount">{{ scaleAmount(line.amount) | mcIndianCurrency }}</span>
+                      @if (showPercentages()) {
+                        <span class="mc-amount pct-col">{{ linePctOfSales(line) }}%</span>
+                      }
                     </div>
-                    @if (detailedMode() && line.children.length > 0) {
-                      <ul class="child-list">
-                        @for (ch of line.children; track ch.id + '-' + ch.name) {
-                          <li
-                            class="child-row"
-                            [class.child-row-active]="selectedKey() === 'TCR:' + line.id + ':' + ch.id"
-                            (click)="selectLine('TCR:' + line.id + ':' + ch.id); $event.stopPropagation()"
-                            (dblclick)="drillLine(ch); $event.stopPropagation()"
-                          >
-                            <span>{{ ch.name }}</span>
-                            <span class="mc-amount">{{ scaleAmount(ch.amount) | mcIndianCurrency }}</span>
-                          </li>
-                        }
-                      </ul>
-                    }
-                  </li>
-                }
-              </ul>
-              <div class="pane-total">
-                <strong>Total</strong>
-                <strong class="mc-amount" data-testid="pnl-trading-total-cr">
-                  {{ scaleAmount(r.tradingTotal) | mcIndianCurrency }}
-                </strong>
-              </div>
-            </div>
-          </div>
-        </section>
-
-        <!-- Tier 2: Profit & Loss Account -->
-        <section class="mc-card tier-card" data-testid="pnl-account-section">
-          <header class="tier-head">
-            <h2>Profit &amp; Loss Account</h2>
-            <span>Indirect Incomes, Indirect Expenses &amp; Net Profit</span>
-          </header>
-          <div class="two-pane-grid">
-            <div class="pane pane-left">
-              <div class="pane-col-head">
-                <span>Particulars (Dr)</span>
-                <span>Amount</span>
-              </div>
-              <ul class="stmt-list">
-                @for (line of pnlDrRows(); track line.id + '-' + line.name) {
-                  <li
-                    class="stmt-row"
-                    [class.stmt-row-active]="selectedKey() === 'PDR:' + line.id"
-                    [class.stmt-row-profit]="line.lineType === 'PROFIT_LOSS'"
-                    (click)="selectLine('PDR:' + line.id)"
-                    (dblclick)="drillLine(line)"
-                  >
-                    <div class="stmt-main">
-                      <span>{{ line.name }}</span>
+                  </div>
+                </li>
+              }
+              @for (line of tradingDrRows(); track 'V-TDR-' + line.id) {
+                <li
+                  class="stmt-row"
+                  [class.stmt-row-active]="selectedKey() === 'TDR:' + line.id"
+                  [class.stmt-row-profit]="line.lineType === 'PROFIT_LOSS'"
+                  (click)="selectLine('TDR:' + line.id)"
+                  (dblclick)="drillLine(line)"
+                >
+                  <div class="stmt-main">
+                    <span>{{ line.name }} (Dr)</span>
+                    <div class="amt-pair">
                       <span class="mc-amount">{{ scaleAmount(line.amount) | mcIndianCurrency }}</span>
+                      @if (showPercentages()) {
+                        <span class="mc-amount pct-col">{{ linePctOfSales(line) }}%</span>
+                      }
                     </div>
-                    @if (detailedMode() && line.children.length > 0) {
-                      <ul class="child-list">
-                        @for (ch of line.children; track ch.id + '-' + ch.name) {
-                          <li
-                            class="child-row"
-                            [class.child-row-active]="selectedKey() === 'PDR:' + line.id + ':' + ch.id"
-                            (click)="selectLine('PDR:' + line.id + ':' + ch.id); $event.stopPropagation()"
-                            (dblclick)="drillLine(ch); $event.stopPropagation()"
-                          >
-                            <span>{{ ch.name }}</span>
-                            <span class="mc-amount">{{ scaleAmount(ch.amount) | mcIndianCurrency }}</span>
-                          </li>
-                        }
-                      </ul>
-                    }
-                  </li>
-                }
-              </ul>
-              <div class="pane-total">
-                <strong>Total</strong>
-                <strong class="mc-amount" data-testid="pnl-total-dr">
-                  {{ scaleAmount(r.pnlTotal) | mcIndianCurrency }}
-                </strong>
-              </div>
-            </div>
+                  </div>
+                </li>
+              }
+            </ul>
 
-            <div class="pane">
-              <div class="pane-col-head">
-                <span>Particulars (Cr)</span>
-                <span>Amount</span>
-              </div>
-              <ul class="stmt-list">
-                @for (line of pnlCrRows(); track line.id + '-' + line.name) {
-                  <li
-                    class="stmt-row"
-                    [class.stmt-row-active]="selectedKey() === 'PCR:' + line.id"
-                    [class.stmt-row-profit]="line.lineType === 'PROFIT_LOSS'"
-                    (click)="selectLine('PCR:' + line.id)"
-                    (dblclick)="drillLine(line)"
-                  >
-                    <div class="stmt-main">
-                      <span>{{ line.name }}</span>
+            <div class="vertical-section-title">II. Profit &amp; Loss Account — Operating Income &amp; Indirect Expenses</div>
+            <ul class="stmt-list">
+              @for (line of pnlCrRows(); track 'V-PCR-' + line.id) {
+                <li
+                  class="stmt-row"
+                  [class.stmt-row-active]="selectedKey() === 'PCR:' + line.id"
+                  [class.stmt-row-profit]="line.lineType === 'PROFIT_LOSS'"
+                  (click)="selectLine('PCR:' + line.id)"
+                  (dblclick)="drillLine(line)"
+                >
+                  <div class="stmt-main">
+                    <span>{{ line.name }} (Cr)</span>
+                    <div class="amt-pair">
                       <span class="mc-amount">{{ scaleAmount(line.amount) | mcIndianCurrency }}</span>
+                      @if (showPercentages()) {
+                        <span class="mc-amount pct-col">{{ linePctOfSales(line) }}%</span>
+                      }
                     </div>
-                    @if (detailedMode() && line.children.length > 0) {
-                      <ul class="child-list">
-                        @for (ch of line.children; track ch.id + '-' + ch.name) {
-                          <li
-                            class="child-row"
-                            [class.child-row-active]="selectedKey() === 'PCR:' + line.id + ':' + ch.id"
-                            (click)="selectLine('PCR:' + line.id + ':' + ch.id); $event.stopPropagation()"
-                            (dblclick)="drillLine(ch); $event.stopPropagation()"
-                          >
-                            <span>{{ ch.name }}</span>
-                            <span class="mc-amount">{{ scaleAmount(ch.amount) | mcIndianCurrency }}</span>
-                          </li>
-                        }
-                      </ul>
-                    }
-                  </li>
-                }
-              </ul>
-              <div class="pane-total">
-                <strong>Total</strong>
-                <strong class="mc-amount" data-testid="pnl-total-cr">
-                  {{ scaleAmount(r.pnlTotal) | mcIndianCurrency }}
-                </strong>
+                  </div>
+                </li>
+              }
+              @for (line of pnlDrRows(); track 'V-PDR-' + line.id) {
+                <li
+                  class="stmt-row"
+                  [class.stmt-row-active]="selectedKey() === 'PDR:' + line.id"
+                  [class.stmt-row-profit]="line.lineType === 'PROFIT_LOSS'"
+                  (click)="selectLine('PDR:' + line.id)"
+                  (dblclick)="drillLine(line)"
+                >
+                  <div class="stmt-main">
+                    <span>{{ line.name }} (Dr)</span>
+                    <div class="amt-pair">
+                      <span class="mc-amount">{{ scaleAmount(line.amount) | mcIndianCurrency }}</span>
+                      @if (showPercentages()) {
+                        <span class="mc-amount pct-col">{{ linePctOfSales(line) }}%</span>
+                      }
+                    </div>
+                  </div>
+                </li>
+              }
+            </ul>
+            <footer class="pnl-footer">
+              <div class="nav-links">
+                <a routerLink="/app/reports/balance-sheet" class="mc-btn">Balance Sheet</a>
+                <a routerLink="/app/reports/trial-balance" class="mc-btn">Trial Balance</a>
+                <a routerLink="/app/reports/stock-summary" class="mc-btn">Stock Summary</a>
               </div>
-            </div>
-          </div>
-
-          <footer class="pnl-footer">
-            <div class="nav-links">
-              <a routerLink="/app/reports/balance-sheet" class="mc-btn">Balance Sheet</a>
-              <a routerLink="/app/reports/trial-balance" class="mc-btn">Trial Balance</a>
-              <a routerLink="/app/reports/stock-summary" class="mc-btn">Stock Summary</a>
-            </div>
-            <span class="hint-text">Arrow Up/Down + Enter = Drill Down onto Go To Stack &bull; Ctrl+P = PDF</span>
-          </footer>
-        </section>
+              <span class="hint-text">Vertical Layout &bull; Ctrl+H = Horizontal T-Format</span>
+            </footer>
+          </section>
+        }
       }
 
       @if (periodModalOpen()) {
@@ -413,11 +744,37 @@ import { ReportsService } from './reports.service';
         </div>
       }
 
+      <mc-basis-of-values-modal
+        [open]="basisModalOpen()"
+        reportTitle="Profit & Loss A/c"
+        [settings]="currentBasisSettings()"
+        [showFormatOption]="true"
+        [showPercentagesOption]="true"
+        (applied)="applyBasisSettings($event)"
+        (closed)="basisModalOpen.set(false)"
+      />
+
+      <mc-comparative-column-modal
+        [open]="columnModalOpen()"
+        [mode]="columnModalMode()"
+        [initialSpec]="editingColumnSpec()"
+        (submitted)="onComparativeColumnSubmitted($event)"
+        (closed)="columnModalOpen.set(false)"
+      />
+
+      <mc-auto-column-modal
+        [open]="autoColumnModalOpen()"
+        [hasExistingColumns]="comparativeColumns().length > 0"
+        (intervalSelected)="onAutoColumnIntervalSelected($event)"
+        (cleared)="clearComparativeColumns()"
+        (closed)="autoColumnModalOpen.set(false)"
+      />
+
       <mc-report-output-modal
         [open]="outputModalOpen()"
         reportTitle="Profit & Loss A/c"
         [boundsLabel]="fromDate() + ' to ' + toDate()"
-        (printRequested)="exportPdf()"
+        (printRequested)="printPdf()"
         (exportRequested)="exportPdf()"
         (closed)="outputModalOpen.set(false)"
       />
@@ -454,12 +811,29 @@ import { ReportsService } from './reports.service';
       font-weight: 400;
     }
 
+    .pnl-pill-row {
+      display: flex;
+      align-items: center;
+      gap: 0.45rem;
+      flex-wrap: wrap;
+    }
+
     .pnl-pill {
       font-size: 0.68rem;
       font-weight: 700;
       text-transform: uppercase;
       letter-spacing: 0.05em;
       color: #4ce1bd;
+    }
+
+    .pnl-chip {
+      background: rgba(76, 225, 189, 0.16);
+      border: 1px solid #4ce1bd;
+      color: #4ce1bd;
+      border-radius: 4px;
+      padding: 0.08rem 0.45rem;
+      font-size: 0.7rem;
+      font-weight: 600;
     }
 
     .pnl-actions {
@@ -476,6 +850,18 @@ import { ReportsService } from './reports.service';
       border-radius: 6px;
       font-size: 0.8rem;
       font-weight: 600;
+    }
+
+    .pnl-selection-bar {
+      padding: 0.45rem 0.85rem;
+      background: #e6f7f5;
+      border: 1px solid #008d87;
+      color: #142f42;
+      border-radius: 6px;
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      font-size: 0.8rem;
     }
 
     .state-box {
@@ -574,6 +960,24 @@ import { ReportsService } from './reports.service';
       text-transform: uppercase;
     }
 
+    .amt-pair {
+      display: flex;
+      align-items: center;
+      gap: 1rem;
+    }
+
+    .muted-amt {
+      color: #64748b;
+      font-weight: 500;
+    }
+
+    .pct-col {
+      min-width: 58px;
+      color: #006d68;
+      font-size: 0.78rem;
+      font-weight: 700;
+    }
+
     .stmt-list {
       list-style: none;
       margin: 0;
@@ -592,6 +996,10 @@ import { ReportsService } from './reports.service';
       border-left: 3px solid #008d87;
     }
 
+    .stmt-row-checked {
+      background: #fef9c3;
+    }
+
     .stmt-row-profit {
       background: #f0fdf4;
       font-weight: 700;
@@ -604,6 +1012,13 @@ import { ReportsService } from './reports.service';
       align-items: center;
       font-weight: 600;
       font-size: 0.85rem;
+    }
+
+    .expand-marker {
+      display: inline-block;
+      width: 0.95rem;
+      color: #008d87;
+      font-weight: 700;
     }
 
     .child-list {
@@ -636,6 +1051,15 @@ import { ReportsService } from './reports.service';
       display: flex;
       justify-content: space-between;
       align-items: center;
+    }
+
+    .vertical-section-title {
+      padding: 0.55rem 0.95rem;
+      background: #142f42;
+      color: #ffffff;
+      font-size: 0.8rem;
+      font-weight: 700;
+      letter-spacing: 0.03em;
     }
 
     .pnl-footer {
@@ -681,18 +1105,31 @@ import { ReportsService } from './reports.service';
 })
 export class ProfitAndLossComponent implements OnInit {
   readonly embeddedOverlay = input<boolean>(false);
+  readonly overlayFrameId = input<string | null>(null);
+  readonly initialFromDate = input<string | null>(null);
+  readonly initialToDate = input<string | null>(null);
 
   private readonly companyContext = inject(CompanyContextStore);
   private readonly reportsService = inject(ReportsService);
   private readonly shortcutRegistry = inject(ShortcutCommandRegistry);
   private readonly draftCoordinator = inject(EditorDraftCoordinatorService);
   private readonly navStack = inject(NavigationStackStore);
+  private readonly route = inject(ActivatedRoute, { optional: true });
   private readonly destroyRef = inject(DestroyRef);
 
   readonly fromDate = signal<string>(this.companyContext.periodFrom());
   readonly toDate = signal<string>(this.companyContext.periodTo());
+  readonly format = signal<BalanceSheetFormat>('HORIZONTAL');
   readonly includeOptional = signal<boolean>(false);
+  readonly includePostDated = signal<boolean>(false);
+  readonly roundingScale = signal<ReportRoundingScale>('UNITS');
   readonly detailedMode = signal<boolean>(false);
+  readonly showPercentages = signal<boolean>(false);
+  readonly explodedRowKeys = signal<ReadonlySet<string>>(new Set());
+  readonly comparativeColumns = signal<readonly PnlComparativeColumn[]>([]);
+  readonly autoColumnar = computed<boolean>(
+    () => this.comparativeColumns().length > 0 || this.autoColumnModalOpen(),
+  );
   readonly scaleFactor = signal<
     'DEFAULT' | 'HUNDREDS' | 'THOUSANDS' | 'LAKHS' | 'MILLIONS' | 'CRORES'
   >('DEFAULT');
@@ -700,10 +1137,18 @@ export class ProfitAndLossComponent implements OnInit {
   readonly loading = signal<boolean>(false);
   readonly report = signal<ProfitAndLossReportDto | null>(null);
   readonly selectedKey = signal<string>('');
+  readonly selectedRowKeys = signal<ReadonlySet<string>>(new Set());
+  readonly hiddenBatches = signal<readonly (readonly string[])[]>([]);
+  readonly removedKeys = computed<readonly string[]>(() => this.hiddenBatches().flat());
+
   readonly statusMessage = signal<string | null>(null);
   readonly periodModalOpen = signal<boolean>(false);
+  readonly basisModalOpen = signal<boolean>(false);
+  readonly columnModalOpen = signal<boolean>(false);
+  readonly columnModalMode = signal<'ADD' | 'ALTER'>('ADD');
+  readonly editingColumnSpec = signal<ComparativeColumnSpec | null>(null);
+  readonly autoColumnModalOpen = signal<boolean>(false);
   readonly outputModalOpen = signal<boolean>(false);
-  readonly removedKeys = signal<readonly string[]>([]);
 
   draftFrom = '';
   draftTo = '';
@@ -758,11 +1203,21 @@ export class ProfitAndLossComponent implements OnInit {
     });
   }
 
+  readonly currentBasisSettings = computed<ReportBasisSettings>(() => ({
+    includeOptional: this.includeOptional(),
+    includePostDated: this.includePostDated(),
+    roundingScale: this.roundingScale(),
+    format: this.format(),
+    showPercentages: this.showPercentages(),
+  }));
+
   readonly tradingDrRows = computed<readonly FinancialStatementLineDto[]>(() => {
     const r = this.report();
     if (!r) return [];
+    const hidden = new Set(this.removedKeys());
+    const scale = this.companyContext.currencyScale();
     if (r.tradingDebitLines.length > 0) {
-      return r.tradingDebitLines.filter((l) => !this.removedKeys().includes('TDR:' + l.id));
+      return filterStatementLinesExact(r.tradingDebitLines, 'TDR', hidden, scale);
     }
     const synthesized: FinancialStatementLineDto[] = [
       { id: 'opening-stock', lineType: 'STOCK', name: 'Opening Stock', amount: r.openingStockValue, children: [] },
@@ -786,15 +1241,16 @@ export class ProfitAndLossComponent implements OnInit {
         children: [],
       });
     }
-    return synthesized.filter((l) => !this.removedKeys().includes('TDR:' + l.id));
+    return filterStatementLinesExact(synthesized, 'TDR', hidden, scale);
   });
 
   readonly tradingCrRows = computed<readonly FinancialStatementLineDto[]>(() => {
     const r = this.report();
     if (!r) return [];
-    const hidden = this.removedKeys();
+    const hidden = new Set(this.removedKeys());
+    const scale = this.companyContext.currencyScale();
     if (r.tradingCreditLines.length > 0) {
-      return r.tradingCreditLines.filter((l) => !hidden.includes('TCR:' + l.id));
+      return filterStatementLinesExact(r.tradingCreditLines, 'TCR', hidden, scale);
     }
     const synthesized: FinancialStatementLineDto[] = [
       { id: 'sales-accounts', lineType: 'GROUP', name: 'Sales Accounts', amount: r.salesTotal, children: [] },
@@ -824,14 +1280,16 @@ export class ProfitAndLossComponent implements OnInit {
         children: [],
       });
     }
-    return synthesized.filter((l) => !this.removedKeys().includes('TCR:' + l.id));
+    return filterStatementLinesExact(synthesized, 'TCR', hidden, scale);
   });
 
   readonly pnlDrRows = computed<readonly FinancialStatementLineDto[]>(() => {
     const r = this.report();
     if (!r) return [];
+    const hidden = new Set(this.removedKeys());
+    const scale = this.companyContext.currencyScale();
     if (r.pnlDebitLines.length > 0) {
-      return r.pnlDebitLines.filter((l) => !this.removedKeys().includes('PDR:' + l.id));
+      return filterStatementLinesExact(r.pnlDebitLines, 'PDR', hidden, scale);
     }
     const synthesized: FinancialStatementLineDto[] = [];
     if (this.isPositive(r.grossLoss)) {
@@ -859,14 +1317,16 @@ export class ProfitAndLossComponent implements OnInit {
         children: [],
       });
     }
-    return synthesized.filter((l) => !this.removedKeys().includes('PDR:' + l.id));
+    return filterStatementLinesExact(synthesized, 'PDR', hidden, scale);
   });
 
   readonly pnlCrRows = computed<readonly FinancialStatementLineDto[]>(() => {
     const r = this.report();
     if (!r) return [];
+    const hidden = new Set(this.removedKeys());
+    const scale = this.companyContext.currencyScale();
     if (r.pnlCreditLines.length > 0) {
-      return r.pnlCreditLines.filter((l) => !this.removedKeys().includes('PCR:' + l.id));
+      return filterStatementLinesExact(r.pnlCreditLines, 'PCR', hidden, scale);
     }
     const synthesized: FinancialStatementLineDto[] = [];
     if (this.isPositive(r.grossProfit)) {
@@ -896,61 +1356,182 @@ export class ProfitAndLossComponent implements OnInit {
         children: [],
       });
     }
-    return synthesized.filter((l) => !this.removedKeys().includes('PCR:' + l.id));
+    return filterStatementLinesExact(synthesized, 'PCR', hidden, scale);
   });
 
-  readonly navigableLines = computed<readonly { readonly key: string; readonly line: FinancialStatementLineDto }[]>(
-    () => {
-      const detailed = this.detailedMode();
-      const out: { readonly key: string; readonly line: FinancialStatementLineDto }[] = [];
-      const appendRows = (prefix: string, rows: readonly FinancialStatementLineDto[]): void => {
-        for (const line of rows) {
-          out.push({ key: `${prefix}:${line.id}`, line });
-          if (detailed && line.children?.length) {
-            for (const ch of line.children) {
-              out.push({ key: `${prefix}:${line.id}:${ch.id}`, line: ch });
-            }
+  readonly effectiveTotals = computed(() => {
+    const r = this.report();
+    const scale = this.companyContext.currencyScale();
+    if (!r) {
+      const z = ExactDecimal.zero(scale).toWireString(scale);
+      return { tradingDr: z, tradingCr: z, pnlDr: z, pnlCr: z };
+    }
+    if (this.removedKeys().length === 0) {
+      return {
+        tradingDr: r.tradingTotal,
+        tradingCr: r.tradingTotal,
+        pnlDr: r.pnlTotal,
+        pnlCr: r.pnlTotal,
+      };
+    }
+    return {
+      tradingDr: exactSumStrings(this.tradingDrRows().map((l) => l.amount), scale),
+      tradingCr: exactSumStrings(this.tradingCrRows().map((l) => l.amount), scale),
+      pnlDr: exactSumStrings(this.pnlDrRows().map((l) => l.amount), scale),
+      pnlCr: exactSumStrings(this.pnlCrRows().map((l) => l.amount), scale),
+    };
+  });
+
+  readonly navigableLines = computed<
+    readonly { readonly key: string; readonly line: FinancialStatementLineDto }[]
+  >(() => {
+    const detailed = this.detailedMode();
+    const exploded = this.explodedRowKeys();
+    const out: { readonly key: string; readonly line: FinancialStatementLineDto }[] = [];
+    const appendRows = (prefix: string, rows: readonly FinancialStatementLineDto[]): void => {
+      for (const line of rows) {
+        const key = `${prefix}:${line.id}`;
+        out.push({ key, line });
+        if ((detailed || exploded.has(key)) && line.children?.length) {
+          for (const ch of line.children) {
+            out.push({ key: `${key}:${ch.id}`, line: ch });
           }
         }
-      };
-      appendRows('TDR', this.tradingDrRows());
-      appendRows('TCR', this.tradingCrRows());
-      appendRows('PDR', this.pnlDrRows());
-      appendRows('PCR', this.pnlCrRows());
-      return out;
-    },
-  );
+      }
+    };
+    appendRows('TDR', this.tradingDrRows());
+    appendRows('TCR', this.tradingCrRows());
+    appendRows('PDR', this.pnlDrRows());
+    appendRows('PCR', this.pnlCrRows());
+    return out;
+  });
+
+  readonly selectedSumAmount = computed<string>(() => {
+    const sel = this.selectedRowKeys();
+    const scale = this.companyContext.currencyScale();
+    const lines = this.navigableLines().filter((it) => sel.has(it.key));
+    return exactSumStrings(lines.map((it) => it.line.amount), scale);
+  });
+
+  private isActiveTopView(): boolean {
+    return this.embeddedOverlay() || !this.navStack.hasOverlays();
+  }
+
+  private anyModalOpen(): boolean {
+    return (
+      this.periodModalOpen() ||
+      this.basisModalOpen() ||
+      this.columnModalOpen() ||
+      this.autoColumnModalOpen() ||
+      this.outputModalOpen()
+    );
+  }
 
   ngOnInit(): void {
+    const qp = this.route?.snapshot.queryParamMap;
+    if (this.initialFromDate() ?? qp?.get('fromDate')) {
+      this.fromDate.set((this.initialFromDate() ?? qp?.get('fromDate'))!);
+    }
+    if (this.initialToDate() ?? qp?.get('toDate')) {
+      this.toDate.set((this.initialToDate() ?? qp?.get('toDate'))!);
+    }
+
+    const saved = this.navStack.getFrameState<{ selectedKey?: string }>(this.overlayFrameId());
+    if (saved?.selectedKey) {
+      this.selectedKey.set(saved.selectedKey);
+    }
+
+    const enabled = (): boolean => this.isActiveTopView() && !this.anyModalOpen();
     const disposers = [
-      this.shortcutRegistry.bindHandler('report.toggleDetailed', 'SCREEN', () => {
-        this.detailedMode.set(!this.detailedMode());
-      }),
-      this.shortcutRegistry.bindHandler('report.basisOfValues', 'SCREEN', () => {
-        this.toggleOptional();
-      }),
-      this.shortcutRegistry.bindHandler('context.changeDate', 'SCREEN', () => {
-        this.openPeriodModal();
-      }),
-      this.shortcutRegistry.bindHandler('print.current', 'SCREEN', () => {
-        void this.exportPdf();
-      }),
+      this.shortcutRegistry.bindHandler('report.changeView', 'REPORT', () => this.toggleFormat(), enabled),
+      this.shortcutRegistry.bindHandler('voucher.changeMode', 'SCREEN', () => this.toggleFormat(), enabled),
+      this.shortcutRegistry.bindHandler(
+        'report.toggleProfit',
+        'REPORT',
+        () => this.togglePercentages(),
+        enabled,
+      ),
+      this.shortcutRegistry.bindHandler(
+        'report.toggleDetailed',
+        'REPORT',
+        () => this.detailedMode.set(!this.detailedMode()),
+        enabled,
+      ),
+      this.shortcutRegistry.bindHandler(
+        'report.explodeRow',
+        'REPORT',
+        () => this.explodeFocusedRow(),
+        enabled,
+      ),
+      this.shortcutRegistry.bindHandler(
+        'report.addColumn',
+        'REPORT',
+        () => this.openAddColumnModal(),
+        enabled,
+      ),
+      this.shortcutRegistry.bindHandler(
+        'report.alterColumn',
+        'REPORT',
+        () => this.openAlterColumnModal(),
+        () => enabled() && this.comparativeColumns().length > 0,
+      ),
+      this.shortcutRegistry.bindHandler(
+        'report.autoColumn',
+        'REPORT',
+        () => this.openAutoColumnModal(),
+        enabled,
+      ),
+      this.shortcutRegistry.bindHandler(
+        'report.deleteColumn',
+        'REPORT',
+        () => this.deleteLastComparativeColumn(),
+        () => enabled() && this.comparativeColumns().length > 0,
+      ),
+      this.shortcutRegistry.bindHandler(
+        'report.basisOfValues',
+        'REPORT',
+        () => this.basisModalOpen.set(true),
+        enabled,
+      ),
+      this.shortcutRegistry.bindHandler('context.changeDate', 'REPORT', () => this.openPeriodModal(), enabled),
+      this.shortcutRegistry.bindHandler('context.changePeriod', 'REPORT', () => this.openPeriodModal(), enabled),
+      this.shortcutRegistry.bindHandler(
+        'print.current',
+        'REPORT',
+        () => this.outputModalOpen.set(true),
+        enabled,
+      ),
       this.draftCoordinator.registerReportRefresher(() => this.reload()),
-      this.shortcutRegistry.bindHandler('register.removeLine', 'SCREEN', () => {
-        this.removeSelectedLine();
-      }),
-      this.shortcutRegistry.bindHandler('register.restoreLine', 'SCREEN', () => {
-        this.restoreLastRemovedLine();
-      }),
-      this.shortcutRegistry.bindHandler('register.restoreAllLines', 'SCREEN', () => {
-        this.removedKeys.set([]);
-      }),
-      this.shortcutRegistry.bindHandler('report.explodeRow', 'SCREEN', () => {
-        this.detailedMode.set(!this.detailedMode());
-      }),
-      this.shortcutRegistry.bindHandler('report.addColumn', 'SCREEN', () => {
-        this.detailedMode.set(!this.detailedMode());
-      }),
+      this.shortcutRegistry.bindHandler(
+        'register.toggleSelectRow',
+        'REPORT',
+        () => this.toggleSelectFocusedRow(),
+        enabled,
+      ),
+      this.shortcutRegistry.bindHandler(
+        'register.selectAllRows',
+        'REPORT',
+        () => this.toggleSelectAllRows(),
+        enabled,
+      ),
+      this.shortcutRegistry.bindHandler(
+        'register.removeLine',
+        'REPORT',
+        () => this.removeSelectedLine(),
+        enabled,
+      ),
+      this.shortcutRegistry.bindHandler(
+        'register.restoreLine',
+        'REPORT',
+        () => this.restoreLastRemovedLine(),
+        enabled,
+      ),
+      this.shortcutRegistry.bindHandler(
+        'register.restoreAllLines',
+        'REPORT',
+        () => this.restoreAllRemovedLines(),
+        enabled,
+      ),
       this.shortcutRegistry.bindHandler(
         'nav.escape',
         'MODAL',
@@ -959,13 +1540,25 @@ export class ProfitAndLossComponent implements OnInit {
             this.outputModalOpen.set(false);
             return true;
           }
+          if (this.basisModalOpen()) {
+            this.basisModalOpen.set(false);
+            return true;
+          }
+          if (this.columnModalOpen()) {
+            this.columnModalOpen.set(false);
+            return true;
+          }
+          if (this.autoColumnModalOpen()) {
+            this.autoColumnModalOpen.set(false);
+            return true;
+          }
           if (this.periodModalOpen()) {
             this.periodModalOpen.set(false);
             return true;
           }
           return false;
         },
-        () => this.periodModalOpen() || this.outputModalOpen(),
+        () => this.isActiveTopView() && this.anyModalOpen(),
       ),
     ];
     this.destroyRef.onDestroy(() => {
@@ -978,21 +1571,193 @@ export class ProfitAndLossComponent implements OnInit {
     void this.reload();
   }
 
-  removeSelectedLine(): void {
+  isLineExpanded(key: string): boolean {
+    return this.detailedMode() || this.explodedRowKeys().has(key);
+  }
+
+  explodeFocusedRow(): void {
+    const items = this.navigableLines();
+    const cur = items.find((i) => i.key === this.selectedKey()) ?? items[0];
+    if (!cur) return;
+    const parts = cur.key.split(':');
+    const parentKey = parts.length >= 2 ? `${parts[0]}:${parts[1]}` : cur.key;
+    const next = new Set(this.explodedRowKeys());
+    if (next.has(parentKey)) next.delete(parentKey);
+    else next.add(parentKey);
+    this.explodedRowKeys.set(next);
+  }
+
+  toggleFormat(): void {
+    this.format.set(this.format() === 'HORIZONTAL' ? 'VERTICAL' : 'HORIZONTAL');
+    void this.reload();
+  }
+
+  togglePercentages(): void {
+    this.showPercentages.set(!this.showPercentages());
+  }
+
+  linePctOfSales(line: FinancialStatementLineDto): string {
+    if (line.pctOfSales !== undefined && line.pctOfSales !== null) {
+      return line.pctOfSales;
+    }
+    return exactPercentOfBase(line.amount, this.report()?.salesTotal ?? '0.00');
+  }
+
+  toggleSelectFocusedRow(): void {
     const items = this.navigableLines();
     if (items.length === 0) return;
-    const currentKey = this.selectedKey() || items[0].key;
-    if (!this.removedKeys().includes(currentKey)) {
-      this.removedKeys.set([...this.removedKeys(), currentKey]);
-      const next = this.navigableLines()[0];
-      this.selectedKey.set(next ? next.key : '');
+    const idx = Math.max(0, items.findIndex((i) => i.key === this.selectedKey()));
+    const key = items[idx].key;
+    const next = new Set(this.selectedRowKeys());
+    if (next.has(key)) next.delete(key);
+    else next.add(key);
+    this.selectedRowKeys.set(next);
+    if (idx < items.length - 1) {
+      this.selectedKey.set(items[idx + 1].key);
     }
   }
 
+  toggleSelectAllRows(): void {
+    const items = this.navigableLines();
+    if (this.selectedRowKeys().size === items.length && items.length > 0) {
+      this.selectedRowKeys.set(new Set());
+    } else {
+      this.selectedRowKeys.set(new Set(items.map((i) => i.key)));
+    }
+  }
+
+  removeSelectedLine(): void {
+    const items = this.navigableLines();
+    if (items.length === 0) return;
+    const selected = Array.from(this.selectedRowKeys());
+    const batch = selected.length > 0 ? selected : [this.selectedKey() || items[0].key];
+    this.hiddenBatches.set([...this.hiddenBatches(), batch]);
+    this.selectedRowKeys.set(new Set());
+    const next = this.navigableLines()[0];
+    this.selectedKey.set(next ? next.key : '');
+  }
+
   restoreLastRemovedLine(): void {
-    const stack = this.removedKeys();
+    const stack = this.hiddenBatches();
     if (stack.length === 0) return;
-    this.removedKeys.set(stack.slice(0, -1));
+    this.hiddenBatches.set(stack.slice(0, -1));
+  }
+
+  restoreAllRemovedLines(): void {
+    this.hiddenBatches.set([]);
+  }
+
+  openAddColumnModal(): void {
+    this.columnModalMode.set('ADD');
+    this.editingColumnSpec.set({
+      id: `pnl-cmp-${Date.now()}`,
+      label: 'Comparative',
+      fromDate: this.fromDate(),
+      toDate: this.toDate(),
+      asOfDate: this.toDate(),
+      includeOptional: this.includeOptional(),
+      includePostDated: this.includePostDated(),
+    });
+    this.columnModalOpen.set(true);
+  }
+
+  openAlterColumnModal(): void {
+    const cols = this.comparativeColumns();
+    if (cols.length === 0) return;
+    this.columnModalMode.set('ALTER');
+    this.editingColumnSpec.set(cols[cols.length - 1].spec);
+    this.columnModalOpen.set(true);
+  }
+
+  openAutoColumnModal(): void {
+    this.autoColumnModalOpen.set(true);
+  }
+
+  async onComparativeColumnSubmitted(spec: ComparativeColumnSpec): Promise<void> {
+    this.columnModalOpen.set(false);
+    const companyId = this.companyContext.activeCompany()?.id;
+    if (!companyId) return;
+    try {
+      const fetched = await this.reportsService.getProfitAndLoss(companyId, {
+        fromDate: spec.fromDate,
+        toDate: spec.toDate,
+        format: this.format(),
+        includeOptional: spec.includeOptional,
+        includePostDated: spec.includePostDated,
+        roundingScale: this.roundingScale(),
+      });
+      if (this.columnModalMode() === 'ALTER' && this.comparativeColumns().length > 0) {
+        const next = [...this.comparativeColumns()];
+        next[next.length - 1] = { spec, report: fetched };
+        this.comparativeColumns.set(next);
+      } else {
+        this.comparativeColumns.set([...this.comparativeColumns(), { spec, report: fetched }]);
+      }
+      this.statusMessage.set(`Loaded live comparative P&L column: ${spec.label}.`);
+    } catch {
+      this.statusMessage.set(`Unable to fetch comparative period ${spec.label}.`);
+    }
+  }
+
+  async onAutoColumnIntervalSelected(interval: AutoColumnInterval): Promise<void> {
+    this.autoColumnModalOpen.set(false);
+    const companyId = this.companyContext.activeCompany()?.id;
+    if (!companyId) return;
+    const specs = generateAutoColumnPeriods(
+      interval,
+      this.fromDate(),
+      this.toDate(),
+      this.includeOptional(),
+      this.includePostDated(),
+    );
+    try {
+      const fetched = await Promise.all(
+        specs.map(async (spec) => ({
+          spec,
+          report: await this.reportsService.getProfitAndLoss(companyId, {
+            fromDate: spec.fromDate,
+            toDate: spec.toDate,
+            format: this.format(),
+            includeOptional: spec.includeOptional,
+            includePostDated: spec.includePostDated,
+            roundingScale: this.roundingScale(),
+          }),
+        })),
+      );
+      this.comparativeColumns.set(fetched);
+      this.statusMessage.set(`Generated ${fetched.length} live ${interval.toLowerCase()} column(s).`);
+    } catch {
+      this.statusMessage.set('Unable to generate auto columns.');
+    }
+  }
+
+  deleteLastComparativeColumn(): void {
+    const cols = this.comparativeColumns();
+    if (cols.length === 0) return;
+    this.comparativeColumns.set(cols.slice(0, -1));
+  }
+
+  clearComparativeColumns(): void {
+    this.autoColumnModalOpen.set(false);
+    this.comparativeColumns.set([]);
+  }
+
+  lookupCompAmount(
+    lines: readonly FinancialStatementLineDto[],
+    target: FinancialStatementLineDto,
+  ): string {
+    return lookupComparativeStatementAmount(lines, target);
+  }
+
+  applyBasisSettings(next: ReportBasisSettings): void {
+    this.basisModalOpen.set(false);
+    this.includeOptional.set(next.includeOptional);
+    this.includePostDated.set(next.includePostDated);
+    this.roundingScale.set(next.roundingScale);
+    if (next.format) this.format.set(next.format);
+    if (next.showPercentages !== undefined) this.showPercentages.set(next.showPercentages);
+    this.scaleFactor.set(next.roundingScale === 'UNITS' || next.roundingScale === 'ACTUAL' ? 'DEFAULT' : next.roundingScale);
+    void this.reload();
   }
 
   async reload(): Promise<void> {
@@ -1003,11 +1768,18 @@ export class ProfitAndLossComponent implements OnInit {
       const data = await this.reportsService.getProfitAndLoss(companyId, {
         fromDate: this.fromDate(),
         toDate: this.toDate(),
+        format: this.format(),
         includeOptional: this.includeOptional(),
+        includePostDated: this.includePostDated(),
+        roundingScale: this.roundingScale(),
       });
       this.report.set(data);
-      const first = this.navigableLines()[0];
-      if (first) this.selectedKey.set(first.key);
+      this.hiddenBatches.set([]);
+      this.selectedRowKeys.set(new Set());
+      if (!this.selectedKey()) {
+        const first = this.navigableLines()[0];
+        if (first) this.selectedKey.set(first.key);
+      }
     } catch {
       this.report.set(null);
     } finally {
@@ -1026,23 +1798,13 @@ export class ProfitAndLossComponent implements OnInit {
     this.scaleFactor.set(factor);
   }
 
-  scaleAmount(wire: string): string {
-    const factor = this.scaleFactor();
-    if (factor === 'DEFAULT') return wire;
-    const scale = this.companyContext.currencyScale();
-    const dec = ExactDecimal.tryParse(wire, scale, 'HALF_UP');
-    if (!dec) return wire;
-    const divisorInt =
-      factor === 'HUNDREDS'
-        ? 100
-        : factor === 'THOUSANDS'
-          ? 1000
-          : factor === 'LAKHS'
-            ? 100000
-            : factor === 'MILLIONS'
-              ? 1000000
-              : 10000000;
-    return dec.divHalfUp(ExactDecimal.fromInt(divisorInt, 0), scale).toWireString(scale);
+  scaleAmount(wire: string, serverScale?: ReportRoundingScale | null): string {
+    return scaleDisplayWire(
+      wire,
+      this.scaleFactor(),
+      serverScale !== undefined ? serverScale : this.report()?.roundingScale,
+      this.companyContext.currencyScale(),
+    );
   }
 
   openPeriodModal(): void {
@@ -1065,26 +1827,64 @@ export class ProfitAndLossComponent implements OnInit {
   }
 
   drillLine(line: FinancialStatementLineDto): void {
+    this.navStack.saveFrameState(this.overlayFrameId(), { selectedKey: this.selectedKey() });
     if (line.lineType === 'STOCK' || line.name.toLowerCase().includes('stock')) {
       this.navStack.push({
         title: `Stock Summary: ${line.name}`,
         route: '/app/reports/stock-summary',
+        params: { fromDate: this.fromDate(), toDate: this.toDate() },
       });
       return;
     }
     if (line.lineType === 'LEDGER' || line.ledgerId) {
       this.navStack.push({
-        title: `Ledger Vouchers: ${line.name}`,
-        route: '/app/daybook',
-        params: { ledgerId: line.ledgerId ?? line.id, ledgerName: line.name },
+        title: `Ledger Monthly Summary: ${line.name}`,
+        route: '/app/reports/account-books',
+        params: {
+          bookType: 'LEDGER_VOUCHERS',
+          ledgerId: line.ledgerId ?? line.id,
+          ledgerName: line.name,
+          view: 'MONTHLY',
+          fromDate: this.fromDate(),
+          toDate: this.toDate(),
+        },
       });
       return;
     }
     this.navStack.push({
-      title: `Trial Balance: ${line.name}`,
+      title: `Group Summary: ${line.name}`,
       route: '/app/reports/trial-balance',
-      params: { groupId: line.groupId ?? line.id },
+      params: {
+        groupId: line.groupId ?? line.id,
+        groupName: line.name,
+        fromDate: this.fromDate(),
+        toDate: this.toDate(),
+      },
     });
+  }
+
+  private buildPdfPayload(): Record<string, unknown> {
+    return {
+      fromDate: this.fromDate(),
+      toDate: this.toDate(),
+      format: this.format(),
+      includeOptional: this.includeOptional(),
+      includePostDated: this.includePostDated(),
+      roundingScale: this.roundingScale(),
+      detailed: this.detailedMode(),
+    };
+  }
+
+  async printPdf(): Promise<void> {
+    const companyId = this.companyContext.activeCompany()?.id;
+    if (!companyId) return;
+    await this.reportsService.printReportPdf(
+      companyId,
+      'profit-and-loss',
+      this.buildPdfPayload(),
+      `ProfitAndLoss_${this.fromDate()}_${this.toDate()}.pdf`,
+    );
+    this.statusMessage.set('Profit & Loss A/c PDF opened for printing.');
   }
 
   async exportPdf(): Promise<void> {
@@ -1093,12 +1893,7 @@ export class ProfitAndLossComponent implements OnInit {
     await this.reportsService.exportReportPdf(
       companyId,
       'profit-and-loss',
-      {
-        fromDate: this.fromDate(),
-        toDate: this.toDate(),
-        includeOptional: this.includeOptional(),
-        detailed: this.detailedMode(),
-      },
+      this.buildPdfPayload(),
       `ProfitAndLoss_${this.fromDate()}_${this.toDate()}.pdf`,
     );
     this.statusMessage.set('Profit & Loss A/c PDF generated cleanly.');
@@ -1111,8 +1906,9 @@ export class ProfitAndLossComponent implements OnInit {
 
   @HostListener('document:keydown', ['$event'])
   onKeyDown(event: KeyboardEvent): void {
-    if (this.periodModalOpen() || isEditableTextElement(event.target)) return;
-    if (this.navStack.hasOverlays() && !this.embeddedOverlay()) return;
+    if (this.anyModalOpen() || isEditableTextElement(event.target) || !this.isActiveTopView()) {
+      return;
+    }
     if (event.altKey || event.ctrlKey || event.metaKey) return;
 
     const items = this.navigableLines();
@@ -1125,6 +1921,12 @@ export class ProfitAndLossComponent implements OnInit {
     } else if (event.key === 'ArrowUp') {
       event.preventDefault();
       this.selectedKey.set(items[(idx - 1 + items.length) % items.length].key);
+    } else if (event.key === 'Home') {
+      event.preventDefault();
+      this.selectedKey.set(items[0].key);
+    } else if (event.key === 'End') {
+      event.preventDefault();
+      this.selectedKey.set(items[items.length - 1].key);
     } else if (event.key === 'Enter') {
       const current = items[idx];
       if (current) {

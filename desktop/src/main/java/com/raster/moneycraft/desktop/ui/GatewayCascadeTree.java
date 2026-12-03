@@ -115,6 +115,15 @@ public final class GatewayCascadeTree {
                 return activateNode(node, i);
             }
         }
+        if (upper == 'H') {
+            for (int i = 0; i < items.size(); i++) {
+                MenuNode node = items.get(i);
+                if ("REPORT:SCHEDULE_III".equals(node.targetActionId())) {
+                    this.selectedIndex = i;
+                    return activateNode(node, i);
+                }
+            }
+        }
         return new DrillOutcome(false, null, breadcrumbPath());
     }
 
@@ -197,7 +206,8 @@ public final class GatewayCascadeTree {
             MenuNode.leaf('T', "Trial Balance", MoneyCraftDesktopFrame.VIEW_TRIAL_BALANCE),
             MenuNode.leaf('D', "Day Book", MoneyCraftDesktopFrame.VIEW_DAY_BOOK),
             MenuNode.leaf('C', "Cash Flow", "REPORT:CASH_FLOW"),
-            MenuNode.leaf('F', "Funds Flow / Schedule III", "REPORT:SCHEDULE_III"),
+            MenuNode.leaf('F', "Funds Flow", "REPORT:FUNDS_FLOW"),
+            MenuNode.leaf('3', "Schedule III (Div I / NCE)", "REPORT:SCHEDULE_III"),
             MenuNode.branch('A', "Account Books", List.of(
                 MenuNode.leaf('C', "Cash/Bank Book(s)", "BOOK:CASH_BANK_SUMMARY"),
                 MenuNode.leaf('L', "Ledger Vouchers", "BOOK:LEDGER_VOUCHERS"),
@@ -247,6 +257,7 @@ public final class GatewayCascadeTree {
                 MenuNode.leaf('P', "Overdue Payables", "EXCEPTION:OVERDUE_PAYABLES"),
                 MenuNode.leaf('O', "Optional Vouchers", "EXCEPTION:OPTIONAL_VOUCHERS"),
                 MenuNode.leaf('C', "Cancelled Vouchers", "EXCEPTION:CANCELLED_VOUCHERS"),
+                MenuNode.leaf('T', "Post-Dated Vouchers", "EXCEPTION:POST_DATED_VOUCHERS"),
                 MenuNode.leaf('M', "Memorandum Vouchers", "EXCEPTION:MEMORANDUM_VOUCHERS"),
                 MenuNode.leaf('J', "Reversing Journals", "EXCEPTION:REVERSING_JOURNALS"),
                 MenuNode.leaf('A', "Voucher Approval Queue", "EXCEPTION:APPROVAL_QUEUE")

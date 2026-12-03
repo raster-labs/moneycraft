@@ -10,6 +10,7 @@ import com.raster.moneycraft.desktop.client.dto.CompanyF12ConfigDto;
 import com.raster.moneycraft.desktop.client.dto.CreateCompanyCommand;
 import com.raster.moneycraft.desktop.client.dto.CreateLedgerCommand;
 import com.raster.moneycraft.desktop.client.dto.CursorPageDto;
+import com.raster.moneycraft.desktop.client.dto.FinancialReportDtos;
 import com.raster.moneycraft.desktop.client.dto.GstComputePreviewDto;
 import com.raster.moneycraft.desktop.client.dto.LedgerDto;
 import com.raster.moneycraft.desktop.client.dto.MasterDtos;
@@ -640,6 +641,17 @@ public final class DesktopApiClient implements AutoCloseable {
         LocalDate toDate,
         boolean includeOptional
     ) {
+        return getTrialBalance(companyId, fromDate, toDate, includeOptional, false, "UNITS");
+    }
+
+    public CompletableFuture<TrialBalanceReportDto> getTrialBalance(
+        UUID companyId,
+        LocalDate fromDate,
+        LocalDate toDate,
+        boolean includeOptional,
+        boolean includePostDated,
+        String roundingScale
+    ) {
         Objects.requireNonNull(companyId, "companyId must not be null");
         Map<String, String> params = new LinkedHashMap<>();
         if (fromDate != null) {
@@ -649,6 +661,12 @@ public final class DesktopApiClient implements AutoCloseable {
             params.put("toDate", toDate.toString());
         }
         params.put("includeOptional", Boolean.toString(includeOptional));
+        if (includePostDated) {
+            params.put("includePostDated", "true");
+        }
+        if (roundingScale != null && !roundingScale.isBlank() && !"UNITS".equalsIgnoreCase(roundingScale)) {
+            params.put("roundingScale", roundingScale);
+        }
         return sendGetJson(
             buildPathWithQuery("/api/v1/companies/" + companyId + "/reports/trial-balance", params),
             true,
@@ -663,6 +681,17 @@ public final class DesktopApiClient implements AutoCloseable {
         String format,
         boolean includeOptional
     ) {
+        return getBalanceSheet(companyId, asOfDate, format, includeOptional, false, "UNITS");
+    }
+
+    public CompletableFuture<BalanceSheetReportDto> getBalanceSheet(
+        UUID companyId,
+        LocalDate asOfDate,
+        String format,
+        boolean includeOptional,
+        boolean includePostDated,
+        String roundingScale
+    ) {
         Objects.requireNonNull(companyId, "companyId must not be null");
         Map<String, String> params = new LinkedHashMap<>();
         if (asOfDate != null) {
@@ -672,6 +701,12 @@ public final class DesktopApiClient implements AutoCloseable {
             params.put("format", format);
         }
         params.put("includeOptional", Boolean.toString(includeOptional));
+        if (includePostDated) {
+            params.put("includePostDated", "true");
+        }
+        if (roundingScale != null && !roundingScale.isBlank()) {
+            params.put("roundingScale", roundingScale);
+        }
         return sendGetJson(
             buildPathWithQuery("/api/v1/companies/" + companyId + "/reports/balance-sheet", params),
             true,
@@ -687,7 +722,7 @@ public final class DesktopApiClient implements AutoCloseable {
         LocalDate fromDate,
         LocalDate toDate
     ) {
-        return getAccountBookReport(companyId, bookType, groupId, null, fromDate, toDate);
+        return getAccountBookReport(companyId, bookType, groupId, null, fromDate, toDate, false, false, false, "UNITS");
     }
 
     public CompletableFuture<AccountBookReportDto> getAccountBookReport(
@@ -697,6 +732,21 @@ public final class DesktopApiClient implements AutoCloseable {
         UUID ledgerId,
         LocalDate fromDate,
         LocalDate toDate
+    ) {
+        return getAccountBookReport(companyId, bookType, groupId, ledgerId, fromDate, toDate, false, false, false, "UNITS");
+    }
+
+    public CompletableFuture<AccountBookReportDto> getAccountBookReport(
+        UUID companyId,
+        String bookType,
+        UUID groupId,
+        UUID ledgerId,
+        LocalDate fromDate,
+        LocalDate toDate,
+        boolean columnar,
+        boolean includeOptional,
+        boolean includePostDated,
+        String roundingScale
     ) {
         Objects.requireNonNull(companyId, "companyId must not be null");
         Objects.requireNonNull(bookType, "bookType must not be null");
@@ -713,6 +763,18 @@ public final class DesktopApiClient implements AutoCloseable {
         }
         if (toDate != null) {
             params.put("toDate", toDate.toString());
+        }
+        if (columnar) {
+            params.put("columnar", "true");
+        }
+        if (includeOptional) {
+            params.put("includeOptional", "true");
+        }
+        if (includePostDated) {
+            params.put("includePostDated", "true");
+        }
+        if (roundingScale != null && !roundingScale.isBlank() && !"UNITS".equalsIgnoreCase(roundingScale)) {
+            params.put("roundingScale", roundingScale);
         }
         return sendGetJson(
             buildPathWithQuery("/api/v1/companies/" + companyId + "/reports/account-books", params),
@@ -955,14 +1017,101 @@ public final class DesktopApiClient implements AutoCloseable {
     }
 
     public CompletableFuture<byte[]> streamVoucherPdf(UUID companyId, UUID voucherId, UUID intentionId) {
+        return streamVoucherPdf(companyId, voucherId, Map.of(), intentionId);
+    }
+
+    public CompletableFuture<byte[]> streamVoucherPdf(
+        UUID companyId,
+        UUID voucherId,
+        Map<String, Object> optionsBody,
+        UUID intentionId
+    ) {
         Objects.requireNonNull(companyId, "companyId must not be null");
         Objects.requireNonNull(voucherId, "voucherId must not be null");
+        Map<String, Object> safeBody = optionsBody == null ? Map.of() : optionsBody;
         UUID resolvedIntention = intentionId == null ? UUID.randomUUID() : intentionId;
-        String idempotencyKey = canonicalizer.deriveIdempotencyKey("voucher.pdf", resolvedIntention, voucherId.toString());
+        String idempotencyKey = canonicalizer.deriveIdempotencyKey("voucher.pdf", resolvedIntention, safeBody);
         return streamPdfPost(
             "/api/v1/companies/" + companyId + "/vouchers/" + voucherId + "/print-pdf",
-            Map.of(),
+            safeBody,
             idempotencyKey
+        );
+    }
+
+    public CompletableFuture<VersionedResponse<FinancialReportDtos.PrintConfigDto>> getPrintConfig(UUID companyId) {
+        Objects.requireNonNull(companyId, "companyId must not be null");
+        return sendGetVersioned(
+            "/api/v1/companies/" + companyId + "/print-config",
+            FinancialReportDtos.PrintConfigDto.class
+        );
+    }
+
+    public CompletableFuture<VersionedResponse<FinancialReportDtos.PrintConfigDto>> updatePrintConfig(
+        UUID companyId,
+        FinancialReportDtos.UpdatePrintConfigRequest request,
+        String ifMatchEtag,
+        UUID intentionId
+    ) {
+        Objects.requireNonNull(companyId, "companyId must not be null");
+        Objects.requireNonNull(request, "request must not be null");
+        UUID resolvedIntention = intentionId == null ? UUID.randomUUID() : intentionId;
+        String idempotencyKey = canonicalizer.deriveIdempotencyKey("print.config.update", resolvedIntention, request);
+        return sendMutationJson(
+            resolvedIntention,
+            "print.config.update",
+            "PUT",
+            "/api/v1/companies/" + companyId + "/print-config",
+            request,
+            idempotencyKey,
+            ifMatchEtag,
+            FinancialReportDtos.PrintConfigDto.class
+        );
+    }
+
+    public CompletableFuture<byte[]> exportScheduleIiiExcel(
+        UUID companyId,
+        LocalDate fromDate,
+        LocalDate toDate,
+        LocalDate asOfDate,
+        LocalDate comparativeAsOfDate,
+        String entityFormat,
+        String roundingScale,
+        boolean includeOptional,
+        boolean includePostDated
+    ) {
+        Objects.requireNonNull(companyId, "companyId must not be null");
+        Map<String, String> params = new LinkedHashMap<>();
+        if (fromDate != null) {
+            params.put("fromDate", fromDate.toString());
+        }
+        if (toDate != null) {
+            params.put("toDate", toDate.toString());
+        }
+        if (asOfDate != null) {
+            params.put("asOfDate", asOfDate.toString());
+        }
+        if (comparativeAsOfDate != null) {
+            params.put("comparativeAsOfDate", comparativeAsOfDate.toString());
+        }
+        if (entityFormat != null && !entityFormat.isBlank()) {
+            params.put("entityFormat", entityFormat);
+        }
+        if (roundingScale != null && !roundingScale.isBlank()) {
+            params.put("roundingScale", roundingScale);
+        }
+        if (includeOptional) {
+            params.put("includeOptional", "true");
+        }
+        if (includePostDated) {
+            params.put("includePostDated", "true");
+        }
+        String path = buildPathWithQuery(
+            "/api/v1/companies/" + companyId + "/reports/schedule-iii/export-excel",
+            params
+        );
+        return streamBinaryGet(
+            path,
+            "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet, application/problem+json"
         );
     }
 
@@ -2803,6 +2952,18 @@ public final class DesktopApiClient implements AutoCloseable {
         LocalDate toDate,
         boolean includeOptional
     ) {
+        return getProfitAndLoss(companyId, fromDate, toDate, "HORIZONTAL", includeOptional, false, "UNITS");
+    }
+
+    public CompletableFuture<ProfitAndLossReportDto> getProfitAndLoss(
+        UUID companyId,
+        LocalDate fromDate,
+        LocalDate toDate,
+        String format,
+        boolean includeOptional,
+        boolean includePostDated,
+        String roundingScale
+    ) {
         Objects.requireNonNull(companyId, "companyId must not be null");
         Map<String, String> params = new LinkedHashMap<>();
         if (fromDate != null) {
@@ -2811,7 +2972,16 @@ public final class DesktopApiClient implements AutoCloseable {
         if (toDate != null) {
             params.put("toDate", toDate.toString());
         }
+        if (format != null && !format.isBlank()) {
+            params.put("format", format);
+        }
         params.put("includeOptional", Boolean.toString(includeOptional));
+        if (includePostDated) {
+            params.put("includePostDated", "true");
+        }
+        if (roundingScale != null && !roundingScale.isBlank()) {
+            params.put("roundingScale", roundingScale);
+        }
         return sendGetJson(
             buildPathWithQuery("/api/v1/companies/" + companyId + "/reports/profit-and-loss", params),
             true,
@@ -2832,6 +3002,43 @@ public final class DesktopApiClient implements AutoCloseable {
         }
         if (comparativeAsOfDate != null) {
             params.put("comparativeAsOfDate", comparativeAsOfDate.toString());
+        }
+        return sendGetJson(
+            buildPathWithQuery("/api/v1/companies/" + companyId + "/reports/schedule-iii", params),
+            true,
+            new TypeReference<>() {
+            }
+        );
+    }
+
+    public CompletableFuture<FinancialReportDtos.ScheduleIiiReportDto> getScheduleIiiTyped(
+        UUID companyId,
+        LocalDate asOfDate,
+        LocalDate comparativeAsOfDate,
+        String entityFormat,
+        String roundingScale,
+        boolean includeOptional,
+        boolean includePostDated
+    ) {
+        Objects.requireNonNull(companyId, "companyId must not be null");
+        Map<String, String> params = new LinkedHashMap<>();
+        if (asOfDate != null) {
+            params.put("asOfDate", asOfDate.toString());
+        }
+        if (comparativeAsOfDate != null) {
+            params.put("comparativeAsOfDate", comparativeAsOfDate.toString());
+        }
+        if (entityFormat != null && !entityFormat.isBlank()) {
+            params.put("entityFormat", entityFormat);
+        }
+        if (roundingScale != null && !roundingScale.isBlank()) {
+            params.put("roundingScale", roundingScale);
+        }
+        if (includeOptional) {
+            params.put("includeOptional", "true");
+        }
+        if (includePostDated) {
+            params.put("includePostDated", "true");
         }
         return sendGetJson(
             buildPathWithQuery("/api/v1/companies/" + companyId + "/reports/schedule-iii", params),
@@ -2862,6 +3069,72 @@ public final class DesktopApiClient implements AutoCloseable {
         );
     }
 
+    public CompletableFuture<FinancialReportDtos.CashFlowReportDto> getCashFlowTyped(
+        UUID companyId,
+        LocalDate fromDate,
+        LocalDate toDate,
+        boolean includeOptional,
+        boolean includePostDated,
+        String roundingScale
+    ) {
+        Objects.requireNonNull(companyId, "companyId must not be null");
+        Map<String, String> params = new LinkedHashMap<>();
+        if (fromDate != null) {
+            params.put("fromDate", fromDate.toString());
+        }
+        if (toDate != null) {
+            params.put("toDate", toDate.toString());
+        }
+        if (includeOptional) {
+            params.put("includeOptional", "true");
+        }
+        if (includePostDated) {
+            params.put("includePostDated", "true");
+        }
+        if (roundingScale != null && !roundingScale.isBlank()) {
+            params.put("roundingScale", roundingScale);
+        }
+        return sendGetJson(
+            buildPathWithQuery("/api/v1/companies/" + companyId + "/reports/cash-flow", params),
+            true,
+            new TypeReference<>() {
+            }
+        );
+    }
+
+    public CompletableFuture<FinancialReportDtos.FundsFlowReportDto> getFundsFlowTyped(
+        UUID companyId,
+        LocalDate fromDate,
+        LocalDate toDate,
+        boolean includeOptional,
+        boolean includePostDated,
+        String roundingScale
+    ) {
+        Objects.requireNonNull(companyId, "companyId must not be null");
+        Map<String, String> params = new LinkedHashMap<>();
+        if (fromDate != null) {
+            params.put("fromDate", fromDate.toString());
+        }
+        if (toDate != null) {
+            params.put("toDate", toDate.toString());
+        }
+        if (includeOptional) {
+            params.put("includeOptional", "true");
+        }
+        if (includePostDated) {
+            params.put("includePostDated", "true");
+        }
+        if (roundingScale != null && !roundingScale.isBlank()) {
+            params.put("roundingScale", roundingScale);
+        }
+        return sendGetJson(
+            buildPathWithQuery("/api/v1/companies/" + companyId + "/reports/funds-flow", params),
+            true,
+            new TypeReference<>() {
+            }
+        );
+    }
+
     public CompletableFuture<JsonNode> getRatioAnalysisReport(
         UUID companyId,
         LocalDate fromDate,
@@ -2883,21 +3156,156 @@ public final class DesktopApiClient implements AutoCloseable {
         );
     }
 
+    public CompletableFuture<FinancialReportDtos.RatioAnalysisReportDto> getRatioAnalysisTyped(
+        UUID companyId,
+        LocalDate fromDate,
+        LocalDate toDate,
+        boolean includeOptional,
+        boolean includePostDated,
+        String roundingScale
+    ) {
+        Objects.requireNonNull(companyId, "companyId must not be null");
+        Map<String, String> params = new LinkedHashMap<>();
+        if (fromDate != null) {
+            params.put("fromDate", fromDate.toString());
+        }
+        if (toDate != null) {
+            params.put("toDate", toDate.toString());
+        }
+        if (includeOptional) {
+            params.put("includeOptional", "true");
+        }
+        if (includePostDated) {
+            params.put("includePostDated", "true");
+        }
+        if (roundingScale != null && !roundingScale.isBlank()) {
+            params.put("roundingScale", roundingScale);
+        }
+        return sendGetJson(
+            buildPathWithQuery("/api/v1/companies/" + companyId + "/reports/ratios", params),
+            true,
+            new TypeReference<>() {
+            }
+        );
+    }
+
     public CompletableFuture<JsonNode> getAgeingReport(
         UUID companyId,
-        String nature,
+        String type,
         LocalDate asOfDate
     ) {
         Objects.requireNonNull(companyId, "companyId must not be null");
         Map<String, String> params = new LinkedHashMap<>();
-        if (nature != null && !nature.isBlank()) {
-            params.put("nature", nature);
+        if (type != null && !type.isBlank()) {
+            params.put("type", type);
         }
         if (asOfDate != null) {
             params.put("asOfDate", asOfDate.toString());
         }
         return sendGetJson(
             buildPathWithQuery("/api/v1/companies/" + companyId + "/reports/ageing", params),
+            true,
+            new TypeReference<>() {
+            }
+        );
+    }
+
+    public CompletableFuture<FinancialReportDtos.AgeingReportDto> getAgeingTyped(
+        UUID companyId,
+        String type,
+        LocalDate asOfDate,
+        String ageingBy,
+        String buckets,
+        UUID ledgerId,
+        UUID groupId,
+        boolean includeOptional,
+        boolean includePostDated,
+        String roundingScale
+    ) {
+        Objects.requireNonNull(companyId, "companyId must not be null");
+        Map<String, String> params = new LinkedHashMap<>();
+        if (type != null && !type.isBlank()) {
+            params.put("type", type);
+        }
+        if (asOfDate != null) {
+            params.put("asOfDate", asOfDate.toString());
+        }
+        if (ageingBy != null && !ageingBy.isBlank()) {
+            params.put("ageingBy", ageingBy);
+        }
+        if (buckets != null && !buckets.isBlank()) {
+            params.put("buckets", buckets);
+        }
+        if (ledgerId != null) {
+            params.put("ledgerId", ledgerId.toString());
+        }
+        if (groupId != null) {
+            params.put("groupId", groupId.toString());
+        }
+        if (includeOptional) {
+            params.put("includeOptional", "true");
+        }
+        if (includePostDated) {
+            params.put("includePostDated", "true");
+        }
+        if (roundingScale != null && !roundingScale.isBlank()) {
+            params.put("roundingScale", roundingScale);
+        }
+        return sendGetJson(
+            buildPathWithQuery("/api/v1/companies/" + companyId + "/reports/ageing", params),
+            true,
+            new TypeReference<>() {
+            }
+        );
+    }
+
+    public CompletableFuture<FinancialReportDtos.CostCentreReportDto> getCostCentresTyped(
+        UUID companyId,
+        String view,
+        UUID categoryId,
+        UUID costCentreId,
+        UUID ledgerId,
+        UUID groupId,
+        LocalDate fromDate,
+        LocalDate toDate,
+        boolean includeOptional,
+        boolean includePostDated,
+        String roundingScale
+    ) {
+        Objects.requireNonNull(companyId, "companyId must not be null");
+        Map<String, String> params = new LinkedHashMap<>();
+        if (view != null && !view.isBlank()) {
+            params.put("view", view);
+        }
+        if (categoryId != null) {
+            params.put("categoryId", categoryId.toString());
+        }
+        if (costCentreId != null) {
+            params.put("costCentreId", costCentreId.toString());
+        }
+        if (ledgerId != null) {
+            params.put("ledgerId", ledgerId.toString());
+        }
+        if (groupId != null) {
+            params.put("groupId", groupId.toString());
+        }
+        if (fromDate != null) {
+            params.put("fromDate", fromDate.toString());
+        }
+        if (toDate != null) {
+            params.put("toDate", toDate.toString());
+        }
+        if (includeOptional) {
+            params.put("includeOptional", "true");
+        }
+        if (includePostDated) {
+            params.put("includePostDated", "true");
+        }
+        if (roundingScale != null && !roundingScale.isBlank()) {
+            params.put("roundingScale", roundingScale);
+        }
+        return sendGetJson(
+            buildPathWithQuery("/api/v1/companies/" + companyId + "/reports/cost-centres", params),
             true,
             new TypeReference<>() {
             }
@@ -4179,6 +4587,39 @@ public final class DesktopApiClient implements AutoCloseable {
         unresolvedMutations.clear();
         httpClient.close();
         ioExecutor.close();
+    }
+
+    private CompletableFuture<byte[]> streamBinaryGet(String path, String acceptHeader) {
+        return CompletableFuture.supplyAsync(() -> {
+            recordOffEdtExecution();
+            URI uri = resolvePath(path);
+            HttpRequest request = baseRequest(uri, true)
+                .header("Accept", acceptHeader)
+                .GET()
+                .build();
+            try {
+                HttpResponse<InputStream> response = httpClient.send(request, HttpResponse.BodyHandlers.ofInputStream());
+                try (InputStream in = response.body()) {
+                    byte[] bytes = in.readAllBytes();
+                    if (response.statusCode() >= 400) {
+                        throw parseProblemException(
+                            response.statusCode(),
+                            new String(bytes, StandardCharsets.UTF_8),
+                            response.headers().firstValue("ETag").orElse(null)
+                        );
+                    }
+                    if (bytes.length == 0) {
+                        throw new IllegalStateException("Server binary export response was empty.");
+                    }
+                    return bytes;
+                }
+            } catch (InterruptedException ex) {
+                Thread.currentThread().interrupt();
+                throw new IllegalStateException("Interrupted while streaming binary export.", ex);
+            } catch (IOException ex) {
+                throw new IllegalStateException("Transport failure while streaming binary export: " + ex.getMessage(), ex);
+            }
+        }, ioExecutor);
     }
 
     private CompletableFuture<byte[]> streamPdfPost(String path, Object body, String idempotencyKey) {

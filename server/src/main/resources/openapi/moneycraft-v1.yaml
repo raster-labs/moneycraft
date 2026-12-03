@@ -4404,7 +4404,7 @@ paths:
     get:
       operationId: getTrialBalanceReport
       tags: [Reporting]
-      summary: Penny-exact hierarchical and ledger-wise Trial Balance statement
+      summary: Penny-exact hierarchical and ledger-wise Trial Balance statement with integrated Opening Stock & Unadjusted Forex Gain/Loss
       parameters:
         - $ref: '#/components/parameters/CompanyIdPath'
         - name: fromDate
@@ -4431,6 +4431,12 @@ paths:
           schema:
             type: string
             enum: [ACTUAL, INCLUDE_OPTIONAL, INCLUDE_POST_DATED]
+        - name: roundingScale
+          in: query
+          schema:
+            type: string
+            enum: [UNITS, ACTUAL, HUNDREDS, THOUSANDS, LAKHS, CRORES]
+            default: UNITS
       responses:
         '200':
           description: Trial Balance report
@@ -4443,7 +4449,7 @@ paths:
     get:
       operationId: getProfitAndLossReport
       tags: [Reporting]
-      summary: Two-stage Trading & Profit and Loss Account integrated with 8-method inventory valuation
+      summary: Two-stage Trading & Profit and Loss Account with real groupId hierarchy, % of sales, and integrated/non-integrated inventory
       parameters:
         - $ref: '#/components/parameters/CompanyIdPath'
         - name: fromDate
@@ -4456,6 +4462,12 @@ paths:
           schema:
             type: string
             format: date
+        - name: format
+          in: query
+          schema:
+            type: string
+            enum: [HORIZONTAL, VERTICAL]
+            default: HORIZONTAL
         - name: includeOptional
           in: query
           schema:
@@ -4470,6 +4482,12 @@ paths:
           schema:
             type: string
             enum: [ACTUAL, INCLUDE_OPTIONAL, INCLUDE_POST_DATED]
+        - name: roundingScale
+          in: query
+          schema:
+            type: string
+            enum: [UNITS, ACTUAL, HUNDREDS, THOUSANDS, LAKHS, CRORES]
+            default: UNITS
       responses:
         '200':
           description: Profit & Loss report
@@ -4482,7 +4500,7 @@ paths:
     get:
       operationId: getBalanceSheetReport
       tags: [Reporting]
-      summary: Horizontal or Vertical Balance Sheet reconciled to 0.00 difference
+      summary: Horizontal or Vertical Balance Sheet with Unadjusted Forex Gain/Loss & Opening Stock equality reconciled to 0.00 difference
       parameters:
         - $ref: '#/components/parameters/CompanyIdPath'
         - name: asOfDate
@@ -4509,6 +4527,12 @@ paths:
           schema:
             type: string
             enum: [ACTUAL, INCLUDE_OPTIONAL, INCLUDE_POST_DATED]
+        - name: roundingScale
+          in: query
+          schema:
+            type: string
+            enum: [UNITS, ACTUAL, HUNDREDS, THOUSANDS, LAKHS, CRORES]
+            default: UNITS
       responses:
         '200':
           description: Balance Sheet report
@@ -4521,7 +4545,7 @@ paths:
     get:
       operationId: getScheduleIiiReport
       tags: [Reporting]
-      summary: MCA Schedule III Division I (Corporate) & ICAI Non-Corporate Entity (NCE) Statements & Notes
+      summary: MCA Schedule III Division I (Corporate) & ICAI Non-Corporate Entity (NCE) Statements, Notes, and Unmapped Ledger Warnings
       parameters:
         - $ref: '#/components/parameters/CompanyIdPath'
         - name: asOfDate
@@ -4543,7 +4567,22 @@ paths:
           in: query
           schema:
             type: string
-            enum: [ACTUAL, HUNDREDS, THOUSANDS, LAKHS, CRORES]
+            enum: [UNITS, ACTUAL, HUNDREDS, THOUSANDS, LAKHS, CRORES]
+        - name: includeOptional
+          in: query
+          schema:
+            type: boolean
+            default: false
+        - name: includePostDated
+          in: query
+          schema:
+            type: boolean
+            default: false
+        - name: basis
+          in: query
+          schema:
+            type: string
+            enum: [ACTUAL, INCLUDE_OPTIONAL, INCLUDE_POST_DATED]
       responses:
         '200':
           description: Schedule III report
@@ -4552,11 +4591,11 @@ paths:
               schema:
                 $ref: '#/components/schemas/ScheduleIiiReportDto'
 
-  /companies/{companyId}/reports/cash-flow:
+  /companies/{companyId}/reports/schedule-iii/export-excel:
     get:
-      operationId: getCashFlowReport
+      operationId: exportScheduleIiiExcel
       tags: [Reporting]
-      summary: Operating, Investing & Financing Cash Flow Statement with monthly breakdown
+      summary: Export multi-sheet Apache POI (.xlsx) MCA Schedule III workbook (Balance Sheet, Statement of P&L, Notes to Accounts, Unmapped Ledgers)
       parameters:
         - $ref: '#/components/parameters/CompanyIdPath'
         - name: fromDate
@@ -4569,6 +4608,85 @@ paths:
           schema:
             type: string
             format: date
+        - name: asOfDate
+          in: query
+          schema:
+            type: string
+            format: date
+        - name: comparativeAsOfDate
+          in: query
+          schema:
+            type: string
+            format: date
+        - name: entityFormat
+          in: query
+          schema:
+            type: string
+            enum: [DIVISION_I, NCE]
+            default: DIVISION_I
+        - name: roundingScale
+          in: query
+          schema:
+            type: string
+            enum: [UNITS, ACTUAL, HUNDREDS, THOUSANDS, LAKHS, CRORES]
+            default: ACTUAL
+        - name: includeOptional
+          in: query
+          schema:
+            type: boolean
+            default: false
+        - name: includePostDated
+          in: query
+          schema:
+            type: boolean
+            default: false
+      responses:
+        '200':
+          description: MCA Schedule III Excel workbook (.xlsx)
+          content:
+            application/vnd.openxmlformats-officedocument.spreadsheetml.sheet:
+              schema:
+                type: string
+                format: binary
+
+  /companies/{companyId}/reports/cash-flow:
+    get:
+      operationId: getCashFlowReport
+      tags: [Reporting]
+      summary: Operating, Investing & Financing Cash Flow Statement with groupId drill-down and monthly breakdown
+      parameters:
+        - $ref: '#/components/parameters/CompanyIdPath'
+        - name: fromDate
+          in: query
+          schema:
+            type: string
+            format: date
+        - name: toDate
+          in: query
+          schema:
+            type: string
+            format: date
+        - name: includeOptional
+          in: query
+          schema:
+            type: boolean
+            default: false
+        - name: includePostDated
+          in: query
+          schema:
+            type: boolean
+            default: false
+        - name: basis
+          in: query
+          schema:
+            type: string
+            enum: [ACTUAL, INCLUDE_OPTIONAL, INCLUDE_POST_DATED]
+        - name: roundingScale
+          in: query
+          schema:
+            type: string
+            enum: [UNITS, ACTUAL, HUNDREDS, THOUSANDS, LAKHS, CRORES]
+            default: UNITS
       responses:
         '200':
           description: Cash Flow report
@@ -4577,11 +4695,11 @@ paths:
               schema:
                 $ref: '#/components/schemas/CashFlowReportDto'
 
-  /companies/{companyId}/reports/ratios:
+  /companies/{companyId}/reports/funds-flow:
     get:
-      operationId: getRatioAnalysisReport
+      operationId: getFundsFlowReport
       tags: [Reporting]
-      summary: Principal Groups & Financial Ratio Analysis
+      summary: Funds Flow Statement with Working Capital Changes (Current Assets & Current Liabilities) and Sources vs. Application of Funds
       parameters:
         - $ref: '#/components/parameters/CompanyIdPath'
         - name: fromDate
@@ -4594,6 +4712,73 @@ paths:
           schema:
             type: string
             format: date
+        - name: includeOptional
+          in: query
+          schema:
+            type: boolean
+            default: false
+        - name: includePostDated
+          in: query
+          schema:
+            type: boolean
+            default: false
+        - name: basis
+          in: query
+          schema:
+            type: string
+            enum: [ACTUAL, INCLUDE_OPTIONAL, INCLUDE_POST_DATED]
+        - name: roundingScale
+          in: query
+          schema:
+            type: string
+            enum: [UNITS, ACTUAL, HUNDREDS, THOUSANDS, LAKHS, CRORES]
+            default: UNITS
+      responses:
+        '200':
+          description: Funds Flow report
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/FundsFlowReportDto'
+
+  /companies/{companyId}/reports/ratios:
+    get:
+      operationId: getRatioAnalysisReport
+      tags: [Reporting]
+      summary: Complete TallyPrime 7.2 Principal Groups & Financial Ratio Analysis with groupId drill-down targets
+      parameters:
+        - $ref: '#/components/parameters/CompanyIdPath'
+        - name: fromDate
+          in: query
+          schema:
+            type: string
+            format: date
+        - name: toDate
+          in: query
+          schema:
+            type: string
+            format: date
+        - name: includeOptional
+          in: query
+          schema:
+            type: boolean
+            default: false
+        - name: includePostDated
+          in: query
+          schema:
+            type: boolean
+            default: false
+        - name: basis
+          in: query
+          schema:
+            type: string
+            enum: [ACTUAL, INCLUDE_OPTIONAL, INCLUDE_POST_DATED]
+        - name: roundingScale
+          in: query
+          schema:
+            type: string
+            enum: [UNITS, ACTUAL, HUNDREDS, THOUSANDS, LAKHS, CRORES]
+            default: UNITS
       responses:
         '200':
           description: Ratio Analysis report
@@ -4606,19 +4791,62 @@ paths:
     get:
       operationId: getBillsAgeingReport
       tags: [Reporting]
-      summary: Bills Receivable / Bills Payable 0-30 / 31-60 / 61-90 / >90 Ageing Statement
+      summary: Configurable Bills Receivable / Payable / Ledger / Group Outstandings & Ageing Statement with ON_ACCOUNT disclosure
       parameters:
         - $ref: '#/components/parameters/CompanyIdPath'
         - name: type
           in: query
           schema:
             type: string
-            enum: [RECEIVABLES, PAYABLES]
+            enum: [RECEIVABLES, PAYABLES, ALL]
+            default: RECEIVABLES
         - name: asOfDate
           in: query
           schema:
             type: string
             format: date
+        - name: ageingBy
+          in: query
+          schema:
+            type: string
+            enum: [DUE_DATE, BILL_DATE]
+            default: DUE_DATE
+        - name: buckets
+          in: query
+          description: Custom ageing ranges (e.g. 0-30,31-60,61-90,90+ or 0,15,45,90)
+          schema:
+            type: string
+        - name: ledgerId
+          in: query
+          schema:
+            type: string
+            format: uuid
+        - name: groupId
+          in: query
+          schema:
+            type: string
+            format: uuid
+        - name: includeOptional
+          in: query
+          schema:
+            type: boolean
+            default: false
+        - name: includePostDated
+          in: query
+          schema:
+            type: boolean
+            default: false
+        - name: basis
+          in: query
+          schema:
+            type: string
+            enum: [ACTUAL, INCLUDE_OPTIONAL, INCLUDE_POST_DATED]
+        - name: roundingScale
+          in: query
+          schema:
+            type: string
+            enum: [UNITS, ACTUAL, HUNDREDS, THOUSANDS, LAKHS, CRORES]
+            default: UNITS
       responses:
         '200':
           description: Bills Ageing report
@@ -4626,6 +4854,73 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/BillsAgeingReportDto'
+
+  /companies/{companyId}/reports/cost-centres:
+    get:
+      operationId: getCostCentresReport
+      tags: [Reporting]
+      summary: Analytical Cost Centres report supporting Category Summary, Cost Centre Break-up, Ledger Break-up, and Group Break-up
+      parameters:
+        - $ref: '#/components/parameters/CompanyIdPath'
+        - name: view
+          in: query
+          schema:
+            type: string
+            enum: [CATEGORY_SUMMARY, COST_CENTRE_BREAKUP, LEDGER_BREAKUP, GROUP_BREAKUP]
+            default: CATEGORY_SUMMARY
+        - name: categoryId
+          in: query
+          schema:
+            type: string
+            format: uuid
+        - name: costCentreId
+          in: query
+          schema:
+            type: string
+            format: uuid
+        - name: ledgerId
+          in: query
+          schema:
+            type: string
+            format: uuid
+        - name: groupId
+          in: query
+          schema:
+            type: string
+            format: uuid
+        - name: fromDate
+          in: query
+          schema:
+            type: string
+            format: date
+        - name: toDate
+          in: query
+          schema:
+            type: string
+            format: date
+        - name: includeOptional
+          in: query
+          schema:
+            type: boolean
+            default: false
+        - name: includePostDated
+          in: query
+          schema:
+            type: boolean
+            default: false
+        - name: roundingScale
+          in: query
+          schema:
+            type: string
+            enum: [UNITS, ACTUAL, HUNDREDS, THOUSANDS, LAKHS, CRORES]
+            default: UNITS
+      responses:
+        '200':
+          description: Cost Centres analytical report
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/CostCentreReportDto'
 
   /companies/{companyId}/search/smartfind:
     get:
@@ -5188,11 +5483,63 @@ paths:
               schema:
                 type: object
 
+  /companies/{companyId}/print-config:
+    get:
+      operationId: getCompanyPrintConfig
+      tags: [PrintPdf]
+      summary: Fetch persisted company print & branding configuration (or canonical defaults with ETag)
+      parameters:
+        - $ref: '#/components/parameters/CompanyIdPath'
+      responses:
+        '200':
+          description: Company print configuration
+          headers:
+            ETag:
+              schema:
+                type: string
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/PrintConfigDto'
+    put:
+      operationId: updateCompanyPrintConfig
+      tags: [PrintPdf]
+      summary: Update persistent company print & branding configuration (COMPANY_ADMIN/INSTALLATION_OWNER, ETag/If-Match, local PNG/SVG logo <= 1MiB)
+      parameters:
+        - $ref: '#/components/parameters/CompanyIdPath'
+        - name: If-Match
+          in: header
+          required: true
+          schema:
+            type: string
+            example: '"v1"'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/UpdatePrintConfigRequest'
+      responses:
+        '200':
+          description: Updated company print configuration
+          headers:
+            ETag:
+              schema:
+                type: string
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/PrintConfigDto'
+        '412':
+          description: Stale ETag version conflict
+        '422':
+          description: Invalid print configuration or logo data URI
+
   /companies/{companyId}/vouchers/{voucherId}/print-pdf:
     post:
       operationId: printVoucherPdf
       tags: [PrintPdf]
-      summary: Render deterministic Brand v0.2.0 Tax Invoice / Voucher PDF with embedded Manrope & JetBrains Mono subsets
+      summary: Render deterministic Brand v0.2.0 Tax Invoice / Purchase Order / Voucher PDF hydrated with PrintConfig (HSN summary, Indian words, local Signed QR)
       parameters:
         - $ref: '#/components/parameters/CompanyIdPath'
         - name: voucherId
@@ -5207,7 +5554,7 @@ paths:
         content:
           application/json:
             schema:
-              type: object
+              $ref: '#/components/schemas/VoucherPrintRequest'
       responses:
         '200':
           description: Deterministic PDF document
@@ -5221,7 +5568,7 @@ paths:
     post:
       operationId: printReportPdf
       tags: [PrintPdf]
-      summary: Render deterministic Brand v0.2.0 Financial / Ageing / Stock Summary statement PDF
+      summary: Render deterministic Brand v0.2.0 Financial / Analytical / Supply-Chain statement PDF hydrated with Company Print Config
       parameters:
         - $ref: '#/components/parameters/CompanyIdPath'
         - name: reportType
@@ -5229,14 +5576,39 @@ paths:
           required: true
           schema:
             type: string
-            enum: [trial-balance, profit-and-loss, balance-sheet, schedule-iii, day-book, stock-summary, ageing]
+            enum:
+              - trial-balance
+              - profit-and-loss
+              - balance-sheet
+              - schedule-iii
+              - cash-flow
+              - funds-flow
+              - ratios
+              - day-book
+              - ledger
+              - ledger-statement
+              - group-summary
+              - account-books
+              - account-book
+              - bills-receivable
+              - bills-payable
+              - ageing
+              - cost-centres
+              - statistics
+              - exceptions
+              - stock-summary
+              - stock-query
+              - godown-summary
+              - batch-ageing
+              - movement-analysis
+              - bills-pending
         - $ref: '#/components/parameters/RequiredIdempotencyKey'
       requestBody:
         required: false
         content:
           application/json:
             schema:
-              type: object
+              $ref: '#/components/schemas/ReportPrintRequest'
       responses:
         '200':
           description: Deterministic PDF statement
@@ -5327,7 +5699,7 @@ paths:
     get:
       operationId: getAccountBookReport
       tags: [Reports]
-      summary: Fetch Level 3 Account Books and Voucher Registers with monthly summaries and running balances
+      summary: Fetch Level 3 Account Books and Voucher Registers with monthly summaries, running balances, and F8 Columnar Register support
       parameters:
         - $ref: '#/components/parameters/CompanyIdPath'
         - name: bookType
@@ -5359,13 +5731,44 @@ paths:
           schema:
             type: string
             format: date
+        - name: columnar
+          in: query
+          required: false
+          schema:
+            type: boolean
+            default: false
+        - name: includeOptional
+          in: query
+          required: false
+          schema:
+            type: boolean
+            default: false
+        - name: includePostDated
+          in: query
+          required: false
+          schema:
+            type: boolean
+            default: false
+        - name: basis
+          in: query
+          required: false
+          schema:
+            type: string
+            enum: [ACTUAL, INCLUDE_OPTIONAL, INCLUDE_POST_DATED]
+        - name: roundingScale
+          in: query
+          required: false
+          schema:
+            type: string
+            enum: [UNITS, ACTUAL, HUNDREDS, THOUSANDS, LAKHS, CRORES]
+            default: UNITS
       responses:
         '200':
           description: Account book report
           content:
             application/json:
               schema:
-                type: object
+                $ref: '#/components/schemas/AccountBookReportDto'
 
   /companies/{companyId}/reports/stock-query:
     get:
@@ -11391,6 +11794,10 @@ components:
           format: date
         includeOptional:
           type: boolean
+        includePostDated:
+          type: boolean
+        roundingScale:
+          type: string
         groupRows:
           type: array
           items:
@@ -11399,6 +11806,10 @@ components:
           type: array
           items:
             type: object
+        unadjustedForexDebit:
+          type: string
+        unadjustedForexCredit:
+          type: string
         totalOpeningDebit:
           type: string
         totalOpeningCredit:
@@ -11425,6 +11836,14 @@ components:
         toDate:
           type: string
           format: date
+        format:
+          type: string
+        roundingScale:
+          type: string
+        includeOptional:
+          type: boolean
+        includePostDated:
+          type: boolean
         openingStockValue:
           type: string
         closingStockValue:
@@ -11433,11 +11852,41 @@ components:
           type: string
         purchaseTotal:
           type: string
-        grossProfit:
+        directExpensesTotal:
+          type: string
+        directIncomesTotal:
           type: string
         indirectExpensesTotal:
           type: string
+        indirectIncomesTotal:
+          type: string
+        tradingDebitLines:
+          type: array
+          items:
+            type: object
+        tradingCreditLines:
+          type: array
+          items:
+            type: object
+        tradingTotal:
+          type: string
+        grossProfit:
+          type: string
+        grossLoss:
+          type: string
+        pnlDebitLines:
+          type: array
+          items:
+            type: object
+        pnlCreditLines:
+          type: array
+          items:
+            type: object
+        pnlTotal:
+          type: string
         netProfit:
+          type: string
+        netLoss:
           type: string
         signedNetProfit:
           type: string
@@ -11449,6 +11898,30 @@ components:
           type: string
           format: date
         format:
+          type: string
+        roundingScale:
+          type: string
+        includeOptional:
+          type: boolean
+        includePostDated:
+          type: boolean
+        liabilityLines:
+          type: array
+          items:
+            type: object
+        assetLines:
+          type: array
+          items:
+            type: object
+        closingStockValue:
+          type: string
+        profitAndLossBalance:
+          type: string
+        unadjustedForexDebit:
+          type: string
+        unadjustedForexCredit:
+          type: string
+        openingBalanceDifference:
           type: string
         totalLiabilities:
           type: string
@@ -11465,10 +11938,33 @@ components:
         asOfDate:
           type: string
           format: date
+        comparativeAsOfDate:
+          type: [string, 'null']
+          format: date
         entityFormat:
           type: string
         roundingScale:
           type: string
+        includeOptional:
+          type: boolean
+        includePostDated:
+          type: boolean
+        balanceSheetLines:
+          type: array
+          items:
+            type: object
+        statementOfPnlLines:
+          type: array
+          items:
+            type: object
+        notes:
+          type: array
+          items:
+            type: object
+        unmappedLedgers:
+          type: array
+          items:
+            type: object
         totalEquityAndLiabilities:
           type: string
         totalAssets:
@@ -11481,26 +11977,156 @@ components:
     CashFlowReportDto:
       type: object
       properties:
+        fromDate:
+          type: string
+          format: date
+        toDate:
+          type: string
+          format: date
+        includeOptional:
+          type: boolean
+        includePostDated:
+          type: boolean
+        roundingScale:
+          type: string
         openingCashAndBank:
           type: string
         netCashMovement:
           type: string
         closingCashAndBank:
           type: string
+        isReconciled:
+          type: boolean
+        activities:
+          type: array
+          items:
+            type: object
+        monthlySummary:
+          type: array
+          items:
+            type: object
+
+    FundsFlowReportDto:
+      type: object
+      properties:
+        fromDate:
+          type: string
+          format: date
+        toDate:
+          type: string
+          format: date
+        includeOptional:
+          type: boolean
+        includePostDated:
+          type: boolean
+        roundingScale:
+          type: string
+        openingCurrentAssets:
+          type: string
+        closingCurrentAssets:
+          type: string
+        openingCurrentLiabilities:
+          type: string
+        closingCurrentLiabilities:
+          type: string
+        openingWorkingCapital:
+          type: string
+        closingWorkingCapital:
+          type: string
+        workingCapitalChange:
+          type: string
+        fundsFromOperations:
+          type: string
+        totalSources:
+          type: string
+        totalApplications:
+          type: string
+        differenceAmount:
+          type: string
+        isBalanced:
+          type: boolean
+        sourcesOfFunds:
+          type: array
+          items:
+            type: object
+        applicationOfFunds:
+          type: array
+          items:
+            type: object
+        workingCapitalLines:
+          type: array
+          items:
+            type: object
+        monthlySummary:
+          type: array
+          items:
+            type: object
 
     RatioAnalysisReportDto:
       type: object
       properties:
+        fromDate:
+          type: string
+          format: date
+        toDate:
+          type: string
+          format: date
+        includeOptional:
+          type: boolean
+        includePostDated:
+          type: boolean
+        roundingScale:
+          type: string
         workingCapital:
+          type: string
+        cashInHand:
+          type: string
+        bankAccounts:
+          type: string
+        bankOdAc:
+          type: string
+        sundryDebtors:
+          type: string
+        debtorsDueTillToday:
+          type: string
+        sundryCreditors:
+          type: string
+        creditorsDueTillToday:
+          type: string
+        salesAccounts:
+          type: string
+        purchaseAccounts:
+          type: string
+        stockInHand:
+          type: string
+        netProfit:
+          type: string
+        workingCapitalTurnover:
+          type: string
+        inventoryTurnover:
           type: string
         currentRatio:
           type: string
         quickRatio:
           type: string
+        debtEquityRatio:
+          type: string
         grossProfitPct:
           type: string
         netProfitPct:
           type: string
+        operatingCostPct:
+          type: string
+        receivableTurnoverDays:
+          type: string
+        returnOnInvestmentPct:
+          type: string
+        returnOnWorkingCapitalPct:
+          type: string
+        items:
+          type: array
+          items:
+            type: object
 
     BillsAgeingReportDto:
       type: object
@@ -11510,7 +12136,362 @@ components:
         asOfDate:
           type: string
           format: date
+        ageingBy:
+          type: string
+        bucketsSpec:
+          type: string
+        ledgerId:
+          type: [string, 'null']
+          format: uuid
+        groupId:
+          type: [string, 'null']
+          format: uuid
+        includeOptional:
+          type: boolean
+        includePostDated:
+          type: boolean
+        roundingScale:
+          type: string
         totalPendingAmount:
+          type: string
+        totalOnAccountAmount:
+          type: string
+        netPendingAfterOnAccount:
+          type: string
+        bucketDefinitions:
+          type: array
+          items:
+            type: object
+        dynamicBucketTotals:
+          type: object
+          additionalProperties:
+            type: string
+        partySummaries:
+          type: array
+          items:
+            type: object
+        bills:
+          type: array
+          items:
+            type: object
+        onAccountRows:
+          type: array
+          items:
+            type: object
+
+    CostCentreReportDto:
+      type: object
+      properties:
+        view:
+          type: string
+        title:
+          type: string
+        fromDate:
+          type: string
+          format: date
+        toDate:
+          type: string
+          format: date
+        includeOptional:
+          type: boolean
+        includePostDated:
+          type: boolean
+        roundingScale:
+          type: string
+        categoryId:
+          type: [string, 'null']
+          format: uuid
+        costCentreId:
+          type: [string, 'null']
+          format: uuid
+        ledgerId:
+          type: [string, 'null']
+          format: uuid
+        groupId:
+          type: [string, 'null']
+          format: uuid
+        totalDebit:
+          type: string
+        totalCredit:
+          type: string
+        netBalance:
+          type: string
+        netSide:
+          type: string
+        rows:
+          type: array
+          items:
+            type: object
+        voucherRows:
+          type: array
+          items:
+            type: object
+
+    AccountBookReportDto:
+      type: object
+      properties:
+        bookType:
+          type: string
+        title:
+          type: string
+        groupId:
+          type: [string, 'null']
+          format: uuid
+        groupName:
+          type: [string, 'null']
+        ledgerId:
+          type: [string, 'null']
+          format: uuid
+        ledgerName:
+          type: [string, 'null']
+        fromDate:
+          type: string
+          format: date
+        toDate:
+          type: string
+          format: date
+        columnar:
+          type: boolean
+        includeOptional:
+          type: boolean
+        includePostDated:
+          type: boolean
+        roundingScale:
+          type: string
+        voucherCount:
+          type: integer
+          format: int64
+        openingDebit:
+          type: string
+        openingCredit:
+          type: string
+        totalDebit:
+          type: string
+        totalCredit:
+          type: string
+        closingDebit:
+          type: string
+        closingCredit:
+          type: string
+        columnHeaders:
+          type: array
+          items:
+            type: string
+        columnTotals:
+          type: object
+          additionalProperties:
+            type: string
+        summaryRows:
+          type: array
+          items:
+            type: object
+        monthlySummary:
+          type: array
+          items:
+            type: object
+        voucherRows:
+          type: array
+          items:
+            type: object
+
+    PrintConfigDto:
+      type: object
+      properties:
+        companyId:
+          type: string
+          format: uuid
+        paperSize:
+          type: string
+          enum: [A4, A5, LETTER, LEGAL, THERMAL_80MM, THERMAL_58MM]
+        orientation:
+          type: string
+          enum: [PORTRAIT, LANDSCAPE]
+        defaultCopies:
+          type: integer
+          minimum: 1
+          maximum: 20
+        invoiceTitle:
+          type: string
+        purchaseOrderTitle:
+          type: string
+        accentColorHex:
+          type: string
+        watermarkText:
+          type: [string, 'null']
+        companyLogoDataUri:
+          type: [string, 'null']
+        showCompanyLogo:
+          type: boolean
+        showBankDetails:
+          type: boolean
+        showHsnSummary:
+          type: boolean
+        showAmountInWords:
+          type: boolean
+        showSignedQr:
+          type: boolean
+        showGstinPan:
+          type: boolean
+        showNarration:
+          type: boolean
+        bankDetailsOverride:
+          type: [string, 'null']
+        termsAndConditions:
+          type: [string, 'null']
+        declarationText:
+          type: string
+        authorizedSignatoryLabel:
+          type: string
+        footerNote:
+          type: [string, 'null']
+        versionNo:
+          type: integer
+          format: int64
+        updatedBy:
+          type: [string, 'null']
+          format: uuid
+        updatedAt:
+          type: [string, 'null']
+          format: date-time
+
+    UpdatePrintConfigRequest:
+      type: object
+      properties:
+        paperSize:
+          type: string
+          enum: [A4, A5, LETTER, LEGAL, THERMAL_80MM, THERMAL_58MM]
+        orientation:
+          type: string
+          enum: [PORTRAIT, LANDSCAPE]
+        defaultCopies:
+          type: integer
+          minimum: 1
+          maximum: 20
+        invoiceTitle:
+          type: string
+        purchaseOrderTitle:
+          type: string
+        accentColorHex:
+          type: string
+        watermarkText:
+          type: [string, 'null']
+          description: Optional watermark text. Omit or send null to preserve existing value; send empty string "" to clear to null.
+        companyLogoDataUri:
+          type: [string, 'null']
+          description: Local data:image/png or data:image/svg+xml URI (max 1 MiB). Omit or send null to preserve existing value; send empty string "" to clear to null.
+        showCompanyLogo:
+          type: boolean
+        showBankDetails:
+          type: boolean
+        showHsnSummary:
+          type: boolean
+        showAmountInWords:
+          type: boolean
+        showSignedQr:
+          type: boolean
+        showGstinPan:
+          type: boolean
+        showNarration:
+          type: boolean
+        bankDetailsOverride:
+          type: [string, 'null']
+          description: Optional bank details override. Omit or send null to preserve existing value; send empty string "" to clear to null.
+        termsAndConditions:
+          type: [string, 'null']
+          description: Optional terms and conditions text. Omit or send null to preserve existing value; send empty string "" to clear to null.
+        declarationText:
+          type: string
+        authorizedSignatoryLabel:
+          type: string
+        footerNote:
+          type: [string, 'null']
+          description: Optional footer note. Omit or send null to preserve existing value; send empty string "" to clear to null.
+        versionNo:
+          type: integer
+          format: int64
+
+    VoucherPrintRequest:
+      type: object
+      properties:
+        title:
+          type: string
+        showNarration:
+          type: boolean
+        showBillAllocations:
+          type: boolean
+        showInventoryDetails:
+          type: boolean
+        copiesLabel:
+          type: string
+        duplicateWatermark:
+          type: boolean
+        paperSize:
+          type: string
+        orientation:
+          type: string
+
+    ReportPrintRequest:
+      type: object
+      properties:
+        fromDate:
+          type: string
+          format: date
+        toDate:
+          type: string
+          format: date
+        asOfDate:
+          type: string
+          format: date
+        comparativeAsOfDate:
+          type: string
+          format: date
+        format:
+          type: string
+        type:
+          type: string
+        entityFormat:
+          type: string
+        roundingScale:
+          type: string
+        includeOptional:
+          type: boolean
+        includePostDated:
+          type: boolean
+        stockGroupId:
+          type: string
+          format: uuid
+        valuationMethodOverride:
+          type: string
+        groupId:
+          type: string
+          format: uuid
+        ledgerId:
+          type: string
+          format: uuid
+        costCategoryId:
+          type: string
+          format: uuid
+        costCentreId:
+          type: string
+          format: uuid
+        stockItemId:
+          type: string
+          format: uuid
+        bookType:
+          type: string
+        columnar:
+          type: boolean
+        ageingBy:
+          type: string
+        buckets:
+          type: string
+        view:
+          type: string
+        duplicateWatermark:
+          type: boolean
+        paperSize:
+          type: string
+        orientation:
           type: string
 
     SmartFindHitDto:

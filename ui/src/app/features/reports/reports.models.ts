@@ -1,5 +1,7 @@
 /**
- * MoneyCraft 1.0.0 — Phase 6 Financial, Statutory Schedule III, Cash Flow, Ratio & Ageing Report Models
+ * MoneyCraft 1.0.0 — Wave 5 Financial Statements, Statutory Schedule III, Cash Flow, Funds Flow,
+ * Ratio Analysis, Cost Centres, Bills Ageing, Account Books, Exceptions, Statistics, Stock Query
+ * & Persistent Company Print Configuration Models.
  *
  * Every monetary balance, ratio, and percentage is serialized as an exact decimal string
  * (`"610949.71"`, `"49385.71"`) — zero IEEE-754 floating-point math.
@@ -10,14 +12,120 @@ export type PrintableReportType =
   | 'profit-and-loss'
   | 'balance-sheet'
   | 'schedule-iii'
+  | 'cash-flow'
+  | 'funds-flow'
+  | 'ratios'
   | 'day-book'
+  | 'ledger'
+  | 'ledger-statement'
+  | 'group-summary'
+  | 'account-books'
+  | 'account-book'
+  | 'bills-receivable'
+  | 'bills-payable'
+  | 'ageing'
+  | 'cost-centres'
+  | 'statistics'
+  | 'exceptions'
   | 'stock-summary'
-  | 'ageing';
+  | 'stock-query'
+  | 'godown-summary'
+  | 'batch-ageing'
+  | 'movement-analysis'
+  | 'bills-pending';
 
 export type BalanceSheetFormat = 'HORIZONTAL' | 'VERTICAL';
 export type ScheduleIiiEntityFormat = 'DIVISION_I' | 'NCE';
 export type ScheduleIiiRoundingScale = 'ACTUAL' | 'HUNDREDS' | 'THOUSANDS' | 'LAKHS' | 'CRORES';
+export type ReportRoundingScale = 'UNITS' | 'ACTUAL' | 'HUNDREDS' | 'THOUSANDS' | 'LAKHS' | 'CRORES';
 export type BillsAgeingType = 'RECEIVABLES' | 'PAYABLES';
+export type AgeingByMode = 'DUE_DATE' | 'BILL_DATE';
+export type PrintPaperSize = 'A4' | 'A5' | 'LETTER' | 'LEGAL' | 'THERMAL_80MM' | 'THERMAL_58MM';
+export type PrintOrientation = 'PORTRAIT' | 'LANDSCAPE';
+
+// ---------------------------------------------------------------------------
+// 0. Persistent Company Print Configuration (`GET/PUT /print-config`)
+// ---------------------------------------------------------------------------
+
+export interface PrintConfigDto {
+  readonly companyId: string;
+  readonly paperSize: PrintPaperSize;
+  readonly orientation: PrintOrientation;
+  readonly defaultCopies: number;
+  readonly invoiceTitle: string;
+  readonly purchaseOrderTitle: string;
+  readonly accentColorHex: string;
+  readonly watermarkText: string | null;
+  readonly companyLogoDataUri: string | null;
+  readonly showCompanyLogo: boolean;
+  readonly showBankDetails: boolean;
+  readonly showHsnSummary: boolean;
+  readonly showAmountInWords: boolean;
+  readonly showSignedQr: boolean;
+  readonly showGstinPan: boolean;
+  readonly showNarration: boolean;
+  readonly bankDetailsOverride: string | null;
+  readonly termsAndConditions: string | null;
+  readonly declarationText: string | null;
+  readonly authorizedSignatoryLabel: string;
+  readonly footerNote: string | null;
+  readonly versionNo: number;
+  readonly updatedBy?: string | null;
+  readonly updatedAt?: string | null;
+}
+
+export interface UpdatePrintConfigRequest {
+  readonly paperSize: PrintPaperSize;
+  readonly orientation: PrintOrientation;
+  readonly defaultCopies: number;
+  readonly invoiceTitle: string;
+  readonly purchaseOrderTitle: string;
+  readonly accentColorHex: string;
+  readonly watermarkText: string | null;
+  readonly companyLogoDataUri: string | null;
+  readonly showCompanyLogo: boolean;
+  readonly showBankDetails: boolean;
+  readonly showHsnSummary: boolean;
+  readonly showAmountInWords: boolean;
+  readonly showSignedQr: boolean;
+  readonly showGstinPan: boolean;
+  readonly showNarration: boolean;
+  readonly bankDetailsOverride: string | null;
+  readonly termsAndConditions: string | null;
+  readonly declarationText: string | null;
+  readonly authorizedSignatoryLabel: string;
+  readonly footerNote: string | null;
+  readonly versionNo?: number;
+}
+
+export interface PrintConfigWithEtag {
+  readonly config: PrintConfigDto;
+  readonly etag: string;
+}
+
+export const DEFAULT_PRINT_CONFIG_REQUEST: UpdatePrintConfigRequest = Object.freeze({
+  paperSize: 'A4',
+  orientation: 'PORTRAIT',
+  defaultCopies: 1,
+  invoiceTitle: 'Tax Invoice',
+  purchaseOrderTitle: 'Purchase Order',
+  accentColorHex: '#008D87',
+  watermarkText: null,
+  companyLogoDataUri: null,
+  showCompanyLogo: true,
+  showBankDetails: true,
+  showHsnSummary: true,
+  showAmountInWords: true,
+  showSignedQr: true,
+  showGstinPan: true,
+  showNarration: true,
+  bankDetailsOverride: null,
+  termsAndConditions: null,
+  declarationText:
+    'We declare that this invoice shows the actual price of the goods described and that all particulars are true and correct.',
+  authorizedSignatoryLabel: 'Authorised Signatory',
+  footerNote: 'This is a Computer Generated Document',
+});
 
 // ---------------------------------------------------------------------------
 // 1. Trial Balance (`GET /reports/trial-balance`)
@@ -25,10 +133,14 @@ export type BillsAgeingType = 'RECEIVABLES' | 'PAYABLES';
 
 export interface TrialBalanceRowDto {
   readonly id: string;
+  readonly groupId?: string | null;
+  readonly ledgerId?: string | null;
+  readonly ledgerName?: string | null;
   readonly parentGroupId?: string | null;
   readonly groupName?: string | null;
   readonly code?: string | null;
   readonly name: string;
+  readonly nature?: string | null;
   readonly rowType: 'GROUP' | 'LEDGER';
   readonly depthLevel: number;
   readonly openingDebit: string;
@@ -44,6 +156,8 @@ export interface TrialBalanceReportDto {
   readonly fromDate: string;
   readonly toDate: string;
   readonly includeOptional: boolean;
+  readonly includePostDated?: boolean;
+  readonly roundingScale?: ReportRoundingScale;
   readonly groupRows: readonly TrialBalanceRowDto[];
   readonly ledgerRows: readonly TrialBalanceRowDto[];
   readonly unadjustedForexDebit: string;
@@ -80,12 +194,17 @@ export interface FinancialStatementLineDto {
   readonly comparativeAmount?: string | null;
   readonly ledgerId?: string | null;
   readonly groupId?: string | null;
+  readonly pctOfSales?: string | null;
   readonly children: readonly FinancialStatementLineDto[];
 }
 
 export interface ProfitAndLossReportDto {
   readonly fromDate: string;
   readonly toDate: string;
+  readonly format?: BalanceSheetFormat;
+  readonly roundingScale?: ReportRoundingScale;
+  readonly includeOptional?: boolean;
+  readonly includePostDated?: boolean;
   readonly openingStockValue: string;
   readonly closingStockValue: string;
   readonly salesTotal: string;
@@ -110,10 +229,15 @@ export interface ProfitAndLossReportDto {
 export interface BalanceSheetReportDto {
   readonly asOfDate: string;
   readonly format: BalanceSheetFormat;
+  readonly roundingScale?: ReportRoundingScale;
+  readonly includeOptional?: boolean;
+  readonly includePostDated?: boolean;
   readonly liabilityLines: readonly FinancialStatementLineDto[];
   readonly assetLines: readonly FinancialStatementLineDto[];
   readonly closingStockValue: string;
   readonly profitAndLossBalance: string;
+  readonly unadjustedForexDebit?: string;
+  readonly unadjustedForexCredit?: string;
   readonly openingBalanceDifference: string;
   readonly totalLiabilities: string;
   readonly totalAssets: string;
@@ -122,7 +246,7 @@ export interface BalanceSheetReportDto {
 }
 
 // ---------------------------------------------------------------------------
-// 3. MCA Schedule III (`GET /reports/schedule-iii`)
+// 3. MCA Schedule III (`GET /reports/schedule-iii`, `/schedule-iii/export-excel`)
 // ---------------------------------------------------------------------------
 
 export interface ScheduleIiiLineDto {
@@ -141,15 +265,31 @@ export interface ScheduleIiiNoteItemDto {
   readonly name: string;
   readonly currentAmount: string;
   readonly comparativeAmount: string;
+  readonly entityType?: string | null;
+  readonly ledgerId?: string | null;
+  readonly groupId?: string | null;
 }
 
 export interface ScheduleIiiNoteDto {
   readonly noteNo: string;
   readonly lineCode: string;
   readonly title: string;
+  readonly totalAmount?: string;
   readonly currentTotal: string;
   readonly comparativeTotal: string;
   readonly items: readonly ScheduleIiiNoteItemDto[];
+  readonly ledgerIds?: readonly string[];
+}
+
+export interface ScheduleIiiUnmappedLedgerDto {
+  readonly ledgerId: string;
+  readonly ledgerName: string;
+  readonly groupId: string | null;
+  readonly groupName: string;
+  readonly nature: string;
+  readonly fallbackLineCode: string;
+  readonly closingAmount: string;
+  readonly closingSide: string;
 }
 
 export interface ScheduleIiiReportDto {
@@ -157,9 +297,12 @@ export interface ScheduleIiiReportDto {
   readonly comparativeAsOfDate: string | null;
   readonly entityFormat: ScheduleIiiEntityFormat;
   readonly roundingScale: ScheduleIiiRoundingScale;
+  readonly includeOptional?: boolean;
+  readonly includePostDated?: boolean;
   readonly balanceSheetLines: readonly ScheduleIiiLineDto[];
   readonly statementOfPnlLines: readonly ScheduleIiiLineDto[];
   readonly notes: readonly ScheduleIiiNoteDto[];
+  readonly unmappedLedgers?: readonly ScheduleIiiUnmappedLedgerDto[];
   readonly totalEquityAndLiabilities: string;
   readonly totalAssets: string;
   readonly netProfitForPeriod: string;
@@ -167,7 +310,7 @@ export interface ScheduleIiiReportDto {
 }
 
 // ---------------------------------------------------------------------------
-// 4. Cash Flow & Ratio Analysis (`GET /reports/cash-flow`, `GET /reports/ratios`)
+// 4. Cash Flow, Funds Flow & Ratio Analysis
 // ---------------------------------------------------------------------------
 
 export interface CashFlowMonthRowDto {
@@ -186,9 +329,15 @@ export interface CashFlowActivityRowDto {
   readonly inflow: string;
   readonly outflow: string;
   readonly netFlow: string;
+  readonly groupId?: string | null;
 }
 
 export interface CashFlowReportDto {
+  readonly fromDate?: string;
+  readonly toDate?: string;
+  readonly includeOptional?: boolean;
+  readonly includePostDated?: boolean;
+  readonly roundingScale?: ReportRoundingScale;
   readonly openingCashAndBank: string;
   readonly operatingInflow: string;
   readonly operatingOutflow: string;
@@ -197,33 +346,139 @@ export interface CashFlowReportDto {
   readonly financingCashFlow: string;
   readonly netCashMovement: string;
   readonly closingCashAndBank: string;
+  readonly isReconciled?: boolean;
   readonly monthlySummary: readonly CashFlowMonthRowDto[];
   readonly activities: readonly CashFlowActivityRowDto[];
 }
 
+export interface FundsFlowLineDto {
+  readonly id: string;
+  readonly side: string;
+  readonly particulars: string;
+  readonly amount: string;
+  readonly groupId?: string | null;
+}
+
+export interface FundsFlowWorkingCapitalRowDto {
+  readonly groupId?: string | null;
+  readonly section: string;
+  readonly particulars: string;
+  readonly openingAmount: string;
+  readonly closingAmount: string;
+  readonly changeAmount: string;
+  readonly workingCapitalImpact: string;
+}
+
+export interface FundsFlowMonthRowDto {
+  readonly monthLabel: string;
+  readonly fromDate: string;
+  readonly toDate: string;
+  readonly openingWorkingCapital: string;
+  readonly closingWorkingCapital: string;
+  readonly workingCapitalChange: string;
+  readonly sourcesTotal: string;
+  readonly applicationsTotal: string;
+  readonly netFlow: string;
+}
+
+export interface FundsFlowReportDto {
+  readonly fromDate: string;
+  readonly toDate: string;
+  readonly includeOptional: boolean;
+  readonly includePostDated: boolean;
+  readonly roundingScale: ReportRoundingScale;
+  readonly openingCurrentAssets: string;
+  readonly closingCurrentAssets: string;
+  readonly openingCurrentLiabilities: string;
+  readonly closingCurrentLiabilities: string;
+  readonly openingWorkingCapital: string;
+  readonly closingWorkingCapital: string;
+  readonly workingCapitalChange: string;
+  readonly fundsFromOperations: string;
+  readonly totalSources: string;
+  readonly totalApplications: string;
+  readonly differenceAmount: string;
+  readonly isBalanced: boolean;
+  readonly sourcesOfFunds: readonly FundsFlowLineDto[];
+  readonly applicationOfFunds: readonly FundsFlowLineDto[];
+  readonly workingCapitalLines: readonly FundsFlowWorkingCapitalRowDto[];
+  readonly monthlySummary: readonly FundsFlowMonthRowDto[];
+}
+
+export interface RatioAnalysisItemDto {
+  readonly code: string;
+  readonly label: string;
+  readonly side: string;
+  readonly value: string;
+  readonly unit: string;
+  readonly groupId?: string | null;
+  readonly route?: string | null;
+}
+
 export interface RatioAnalysisReportDto {
+  readonly fromDate?: string;
+  readonly toDate?: string;
+  readonly includeOptional?: boolean;
+  readonly includePostDated?: boolean;
+  readonly roundingScale?: ReportRoundingScale;
   readonly workingCapital: string;
   readonly cashInHand: string;
   readonly bankAccounts: string;
+  readonly bankOdAc?: string;
   readonly sundryDebtors: string;
+  readonly debtorsDueTillToday?: string;
   readonly sundryCreditors: string;
+  readonly creditorsDueTillToday?: string;
   readonly salesAccounts: string;
   readonly purchaseAccounts: string;
   readonly stockInHand: string;
   readonly netProfit: string;
+  readonly workingCapitalTurnover?: string;
   readonly currentRatio: string;
   readonly quickRatio: string;
   readonly debtEquityRatio: string;
   readonly grossProfitPct: string;
   readonly netProfitPct: string;
+  readonly operatingCostPct?: string;
+  readonly returnOnInvestmentPct?: string;
   readonly returnOnWorkingCapitalPct: string;
   readonly inventoryTurnover: string;
   readonly receivableTurnoverDays: string;
+  readonly items?: readonly RatioAnalysisItemDto[];
 }
 
 // ---------------------------------------------------------------------------
-// 5. Bills Receivable / Payable Ageing (`GET /reports/ageing`)
+// 5. Bills Receivable / Payable & Dynamic Ageing (`GET /reports/ageing`)
 // ---------------------------------------------------------------------------
+
+export interface AgeingBucketDefinitionDto {
+  readonly code: string;
+  readonly label: string;
+  readonly minDays: number;
+  readonly maxDaysInclusive: number | null;
+}
+
+export interface AgeingOnAccountRowDto {
+  readonly ledgerId: string;
+  readonly partyName: string;
+  readonly partyGstin?: string | null;
+  readonly onAccountAmount: string;
+  readonly side: string;
+}
+
+export interface AgeingPartySummaryDto {
+  readonly ledgerId: string;
+  readonly partyName: string;
+  readonly partyGstin?: string | null;
+  readonly billCount: number;
+  readonly bucket0To30: string;
+  readonly bucket31To60: string;
+  readonly bucket61To90: string;
+  readonly bucketOver90: string;
+  readonly totalPending: string;
+  readonly onAccountAmount: string;
+  readonly dynamicBucketAmounts: Readonly<Record<string, string>>;
+}
 
 export interface AgeingBillRowDto {
   readonly id: string;
@@ -236,13 +491,14 @@ export interface AgeingBillRowDto {
   readonly dueDate: string;
   readonly ageDays: number;
   readonly overdueDays: number;
-  readonly bucket: '0_30' | '31_60' | '61_90' | 'GT_90';
+  readonly bucket: '0_30' | '31_60' | '61_90' | 'GT_90' | string;
   readonly originalAmount: string;
   readonly pendingAmount: string;
   readonly bucket0To30: string;
   readonly bucket31To60: string;
   readonly bucket61To90: string;
   readonly bucketOver90: string;
+  readonly dynamicBucketAmounts?: Readonly<Record<string, string>>;
 }
 
 export interface AgeingBucketTotalsDto {
@@ -256,9 +512,88 @@ export interface AgeingBucketTotalsDto {
 export interface BillsAgeingReportDto {
   readonly type: BillsAgeingType;
   readonly asOfDate: string;
+  readonly ageingBy?: AgeingByMode;
+  readonly bucketsSpec?: string;
+  readonly ledgerId?: string | null;
+  readonly groupId?: string | null;
+  readonly includeOptional?: boolean;
+  readonly includePostDated?: boolean;
+  readonly roundingScale?: ReportRoundingScale;
   readonly bills: readonly AgeingBillRowDto[];
   readonly bucketTotals: AgeingBucketTotalsDto;
   readonly totalPendingAmount: string;
+  readonly totalOnAccountAmount?: string;
+  readonly netPendingAfterOnAccount?: string;
+  readonly bucketDefinitions?: readonly AgeingBucketDefinitionDto[];
+  readonly dynamicBucketTotals?: Readonly<Record<string, string>>;
+  readonly partySummaries?: readonly AgeingPartySummaryDto[];
+  readonly onAccountRows?: readonly AgeingOnAccountRowDto[];
+}
+
+// ---------------------------------------------------------------------------
+// 5b. Cost Centres Analytical Report (`GET /reports/cost-centres`)
+// ---------------------------------------------------------------------------
+
+export type CostCentreViewMode =
+  | 'CATEGORY_SUMMARY'
+  | 'COST_CENTRE_BREAKUP'
+  | 'LEDGER_BREAKUP'
+  | 'GROUP_BREAKUP';
+
+export interface CostCentreReportRowDto {
+  readonly entityId: string;
+  readonly rowType: string;
+  readonly name: string;
+  readonly categoryId?: string | null;
+  readonly categoryName?: string | null;
+  readonly costCentreId?: string | null;
+  readonly costCentreName?: string | null;
+  readonly parentEntityId?: string | null;
+  readonly ledgerId?: string | null;
+  readonly groupId?: string | null;
+  readonly depthLevel: number;
+  readonly voucherCount: number;
+  readonly debitTotal: string;
+  readonly creditTotal: string;
+  readonly closingBalance: string;
+  readonly closingSide: string;
+  readonly children: readonly CostCentreReportRowDto[];
+}
+
+export interface CostCentreVoucherRowDto {
+  readonly voucherId: string;
+  readonly voucherDate: string;
+  readonly voucherTypeName: string;
+  readonly voucherNumber: string;
+  readonly ledgerId?: string | null;
+  readonly ledgerName: string;
+  readonly costCategoryId?: string | null;
+  readonly costCategoryName?: string | null;
+  readonly costCentreId?: string | null;
+  readonly costCentreName?: string | null;
+  readonly side: string;
+  readonly amount: string;
+  readonly narration?: string | null;
+}
+
+export interface CostCentreReportDto {
+  readonly view: CostCentreViewMode;
+  readonly title: string;
+  readonly fromDate: string;
+  readonly toDate: string;
+  readonly includeOptional: boolean;
+  readonly includePostDated: boolean;
+  readonly roundingScale: ReportRoundingScale;
+  readonly categoryId?: string | null;
+  readonly costCentreId?: string | null;
+  readonly ledgerId?: string | null;
+  readonly groupId?: string | null;
+  readonly totalDebit: string;
+  readonly totalCredit: string;
+  readonly netBalance: string;
+  readonly netSide: string;
+  readonly rows: readonly CostCentreReportRowDto[];
+  readonly voucherRows: readonly CostCentreVoucherRowDto[];
 }
 
 // ---------------------------------------------------------------------------
@@ -286,6 +621,7 @@ export type ExceptionReportType =
   | 'OVERDUE_PAYABLES'
   | 'OPTIONAL_VOUCHERS'
   | 'CANCELLED_VOUCHERS'
+  | 'POST_DATED_VOUCHERS'
   | 'MEMORANDUM_VOUCHERS'
   | 'REVERSING_JOURNALS'
   | 'APPROVAL_QUEUE';
@@ -297,6 +633,7 @@ export type TallyLevel3WorkbenchMode =
   | 'STOCK_QUERY';
 
 export interface AccountBookMonthlySummaryDto {
+  readonly monthKey?: string;
   readonly monthLabel: string;
   readonly fromDate: string;
   readonly toDate: string;
@@ -304,24 +641,49 @@ export interface AccountBookMonthlySummaryDto {
   readonly debitAmount: string;
   readonly creditAmount: string;
   readonly closingBalance: string;
+  readonly closingSide?: string;
 }
 
 export interface AccountBookRowDto {
   readonly id: string;
+  readonly entityId?: string | null;
+  readonly rowType?: string | null;
+  readonly parentGroupId?: string | null;
   readonly voucherId?: string | null;
   readonly rowDate: string;
   readonly particulars: string;
   readonly voucherTypeName: string;
   readonly voucherNumber: string;
+  readonly partyGstin?: string | null;
+  readonly supplierInvoiceNo?: string | null;
   readonly debitAmount: string;
   readonly creditAmount: string;
   readonly closingBalance: string;
+  readonly runningSide?: string | null;
+  readonly children?: readonly AccountBookRowDto[];
+  readonly columnAmounts?: Readonly<Record<string, string>>;
 }
 
 export interface AccountBookReportDto {
   readonly bookType: AccountBookType;
+  readonly title?: string;
+  readonly groupId?: string | null;
+  readonly groupName?: string | null;
+  readonly ledgerId?: string | null;
+  readonly ledgerName?: string | null;
   readonly fromDate: string;
   readonly toDate: string;
+  readonly columnar?: boolean;
+  readonly includeOptional?: boolean;
+  readonly includePostDated?: boolean;
+  readonly roundingScale?: ReportRoundingScale;
+  readonly voucherCount?: number;
+  readonly openingDebit?: string;
+  readonly openingCredit?: string;
+  readonly closingDebit?: string;
+  readonly closingCredit?: string;
+  readonly columnHeaders?: readonly string[];
+  readonly columnTotals?: Readonly<Record<string, string>>;
   readonly monthlySummary: readonly AccountBookMonthlySummaryDto[];
   readonly rows: readonly AccountBookRowDto[];
   readonly totalDebit: string;
@@ -332,14 +694,18 @@ export interface AccountBookReportDto {
 export interface ExceptionReportRowDto {
   readonly id: string;
   readonly entityId: string;
+  readonly entityType?: string;
   readonly voucherId?: string | null;
   readonly code: string;
   readonly name: string;
   readonly secondaryLabel: string;
   readonly rowDate: string;
+  readonly dueDate?: string | null;
+  readonly overdueDays?: number | null;
   readonly quantity: string;
   readonly amount: string;
   readonly status: string;
+  readonly narration?: string | null;
 }
 
 export interface ExceptionReportDto {
@@ -352,17 +718,25 @@ export interface ExceptionReportDto {
 }
 
 export interface StatisticsVoucherTypeRowDto {
+  readonly voucherTypeId?: string | null;
   readonly voucherTypeName: string;
+  readonly abbreviation?: string | null;
   readonly category: string;
+  readonly shortcutKey?: string | null;
   readonly postedCount: number;
   readonly optionalCount: number;
   readonly cancelledCount: number;
+  readonly draftCount?: number;
+  readonly postDatedCount?: number;
+  readonly activeCount?: number;
   readonly totalCount: number;
 }
 
 export interface StatisticsMasterRowDto {
+  readonly code?: string;
   readonly masterType: string;
   readonly count: number;
+  readonly route?: string | null;
 }
 
 export interface StatisticsReportDto {
@@ -370,6 +744,11 @@ export interface StatisticsReportDto {
   readonly toDate: string;
   readonly voucherTypeCounts: readonly StatisticsVoucherTypeRowDto[];
   readonly masterCounts: readonly StatisticsMasterRowDto[];
+  readonly totalPostedVouchers?: number;
+  readonly totalOptionalVouchers?: number;
+  readonly totalCancelledVouchers?: number;
+  readonly totalDraftVouchers?: number;
+  readonly totalPostDatedVouchers?: number;
   readonly totalVouchers: number;
   readonly totalMasters: number;
 }

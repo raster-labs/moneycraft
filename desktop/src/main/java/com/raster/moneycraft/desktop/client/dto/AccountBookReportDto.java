@@ -21,6 +21,10 @@ public record AccountBookReportDto(
     String ledgerName,
     LocalDate fromDate,
     LocalDate toDate,
+    boolean columnar,
+    boolean includeOptional,
+    boolean includePostDated,
+    String roundingScale,
     int voucherCount,
     BigDecimal openingDebit,
     BigDecimal openingCredit,
@@ -28,16 +32,22 @@ public record AccountBookReportDto(
     BigDecimal totalCredit,
     BigDecimal closingDebit,
     BigDecimal closingCredit,
+    List<String> columnHeaders,
+    Map<String, String> columnTotals,
     List<Map<String, Object>> summaryRows,
     List<Map<String, Object>> monthlySummary,
     List<Map<String, Object>> voucherRows
 ) {
     public AccountBookReportDto {
+        roundingScale = roundingScale == null || roundingScale.isBlank() ? "UNITS" : roundingScale;
+        columnHeaders = columnHeaders == null ? List.of() : List.copyOf(columnHeaders);
+        columnTotals = columnTotals == null ? Map.of() : Map.copyOf(columnTotals);
         summaryRows = summaryRows == null ? List.of() : List.copyOf(summaryRows);
         monthlySummary = monthlySummary == null ? List.of() : List.copyOf(monthlySummary);
         voucherRows = voucherRows == null ? List.of() : List.copyOf(voucherRows);
     }
 
+    @JsonIgnoreProperties(ignoreUnknown = true)
     public record ExceptionReportDto(
         String type,
         String title,
@@ -56,6 +66,7 @@ public record AccountBookReportDto(
         }
     }
 
+    @JsonIgnoreProperties(ignoreUnknown = true)
     public record StatisticsReportDto(
         LocalDate fromDate,
         LocalDate toDate,
@@ -65,6 +76,7 @@ public record AccountBookReportDto(
         long totalOptionalVouchers,
         long totalCancelledVouchers,
         long totalDraftVouchers,
+        long totalPostDatedVouchers,
         long totalActiveVouchers,
         long totalVouchers,
         int totalMasterTypes

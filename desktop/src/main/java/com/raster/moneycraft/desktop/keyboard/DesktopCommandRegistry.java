@@ -101,6 +101,19 @@ public final class DesktopCommandRegistry {
         aliases.put("voucher.stockQuery", List.of(KeyStroke.getKeyStroke("alt S")));
         aliases.put("voucher.linkOpenOrder", List.of(KeyStroke.getKeyStroke("alt shift O")));
         aliases.put("voucher.expandBomPreview", List.of(KeyStroke.getKeyStroke("alt B")));
+        aliases.put("report.changeView", List.of(KeyStroke.getKeyStroke("ctrl H"), KeyStroke.getKeyStroke("alt H")));
+        aliases.put("report.verticalToggle", List.of(KeyStroke.getKeyStroke("ctrl H"), KeyStroke.getKeyStroke("alt H")));
+        aliases.put("report.switchLedgerOrGroup", List.of(KeyStroke.getKeyStroke(KeyEvent.VK_F4, 0)));
+        aliases.put("report.switchLedger", List.of(KeyStroke.getKeyStroke(KeyEvent.VK_F4, 0)));
+        aliases.put("report.toggleLedgerWise", List.of(KeyStroke.getKeyStroke(KeyEvent.VK_F5, 0)));
+        aliases.put("report.ledgerWise", List.of(KeyStroke.getKeyStroke(KeyEvent.VK_F5, 0)));
+        aliases.put("report.monthlyOrAgeing", List.of(KeyStroke.getKeyStroke(KeyEvent.VK_F6, 0)));
+        aliases.put("report.ageingBuckets", List.of(KeyStroke.getKeyStroke(KeyEvent.VK_F6, 0)));
+        aliases.put("report.togglePercentages", List.of(KeyStroke.getKeyStroke(KeyEvent.VK_F7, 0)));
+        aliases.put("report.showPercentages", List.of(KeyStroke.getKeyStroke(KeyEvent.VK_F7, 0)));
+        aliases.put("report.toggleColumnar", List.of(KeyStroke.getKeyStroke(KeyEvent.VK_F8, 0)));
+        aliases.put("report.columnar", List.of(KeyStroke.getKeyStroke(KeyEvent.VK_F8, 0)));
+        aliases.put("print.exportExcel", List.of(KeyStroke.getKeyStroke("alt shift E")));
         return Collections.unmodifiableMap(aliases);
     }
 
@@ -1239,6 +1252,134 @@ public final class DesktopCommandRegistry {
             "mc.icon.post-ledger", true, KeyStroke.getKeyStroke("alt P"),
             null, "Approval Queue > Post Voucher",
             List.of("Panel-scoped Alt+P in Approval Queue")
+        ));
+        registerCommand(new DesktopCommandDefinition(
+            "report.cursorMove", "Move report cursor", "report.read", StateTokenRole.ACTION_SECONDARY,
+            null, false, KeyStroke.getKeyStroke(KeyEvent.VK_DOWN, 0),
+            null, "Reports > Move Cursor", List.of()
+        ));
+        registerCommand(new DesktopCommandDefinition(
+            "report.changeView", "Toggle Horizontal / Vertical statement format", "report.read", StateTokenRole.ACTION_SECONDARY,
+            null, false, KeyStroke.getKeyStroke("ctrl H"),
+            KeyStroke.getKeyStroke("alt H"), "Reports > Change View",
+            List.of("Report-scoped Ctrl+H / Alt+H (KEY-RPT-020)")
+        ));
+        registerCommand(new DesktopCommandDefinition(
+            "report.verticalToggle", "Toggle Vertical statement layout", "report.read", StateTokenRole.ACTION_SECONDARY,
+            null, false, KeyStroke.getKeyStroke("ctrl H"),
+            KeyStroke.getKeyStroke("alt H"), "Reports > Vertical Toggle",
+            List.of("Report-scoped Ctrl+H / Alt+H alias (KEY-RPT-020)")
+        ));
+        registerCommand(new DesktopCommandDefinition(
+            "report.switchLedger", "Switch Ledger / Group / Cost Centre", "report.read", StateTokenRole.ACTION_SECONDARY,
+            "mc.icon.filter", false, KeyStroke.getKeyStroke(KeyEvent.VK_F4, 0),
+            null, "Reports > Switch Ledger",
+            List.of("Report-scoped F4 (KEY-RPT-021)")
+        ));
+        registerCommand(new DesktopCommandDefinition(
+            "report.switchLedgerOrGroup", "Switch Ledger / Group / Cost Centre", "report.read", StateTokenRole.ACTION_SECONDARY,
+            "mc.icon.filter", false, KeyStroke.getKeyStroke(KeyEvent.VK_F4, 0),
+            null, "Reports > Switch Ledger or Group",
+            List.of("Report-scoped F4 (KEY-RPT-021)")
+        ));
+        registerCommand(new DesktopCommandDefinition(
+            "report.ledgerWise", "Toggle Ledger-wise flat view", "report.read", StateTokenRole.ACTION_SECONDARY,
+            null, false, KeyStroke.getKeyStroke(KeyEvent.VK_F5, 0),
+            null, "Reports > Ledger-Wise",
+            List.of("Report-scoped F5 (KEY-RPT-022)")
+        ));
+        registerCommand(new DesktopCommandDefinition(
+            "report.toggleLedgerWise", "Toggle Ledger-wise flat view", "report.read", StateTokenRole.ACTION_SECONDARY,
+            null, false, KeyStroke.getKeyStroke(KeyEvent.VK_F5, 0),
+            null, "Reports > Toggle Ledger-Wise",
+            List.of("Report-scoped F5 (KEY-RPT-022)")
+        ));
+        registerCommand(new DesktopCommandDefinition(
+            "report.monthlyOrAgeing", "Toggle Monthly Summary / Ageing Buckets", "report.read", StateTokenRole.ACTION_SECONDARY,
+            null, false, KeyStroke.getKeyStroke(KeyEvent.VK_F6, 0),
+            null, "Reports > Monthly / Ageing",
+            List.of("Report-scoped F6 (KEY-RPT-023)")
+        ));
+        registerCommand(new DesktopCommandDefinition(
+            "report.ageingBuckets", "Configure Ageing Methods & Custom Buckets", "report.read", StateTokenRole.ACTION_SECONDARY,
+            null, false, KeyStroke.getKeyStroke(KeyEvent.VK_F6, 0),
+            null, "Reports > Ageing Buckets",
+            List.of("Outstandings/Ageing F6 (KEY-RPT-023)")
+        ));
+        registerCommand(new DesktopCommandDefinition(
+            "report.showPercentages", "Show / hide % of Net Sales", "report.read", StateTokenRole.ACTION_SECONDARY,
+            null, false, KeyStroke.getKeyStroke(KeyEvent.VK_F7, 0),
+            null, "Reports > Show Percentages",
+            List.of("Report-scoped F7 (KEY-RPT-024)")
+        ));
+        registerCommand(new DesktopCommandDefinition(
+            "report.togglePercentages", "Toggle % of Net Sales", "report.read", StateTokenRole.ACTION_SECONDARY,
+            null, false, KeyStroke.getKeyStroke(KeyEvent.VK_F7, 0),
+            null, "Reports > Toggle Percentages",
+            List.of("Report-scoped F7 (KEY-RPT-024)")
+        ));
+        registerCommand(new DesktopCommandDefinition(
+            "report.columnar", "Toggle Columnar Register", "report.read", StateTokenRole.ACTION_SECONDARY,
+            null, false, KeyStroke.getKeyStroke(KeyEvent.VK_F8, 0),
+            null, "Reports > Columnar Register",
+            List.of("Register-scoped F8 (KEY-RPT-025)")
+        ));
+        registerCommand(new DesktopCommandDefinition(
+            "report.toggleColumnar", "Toggle Columnar Register", "report.read", StateTokenRole.ACTION_SECONDARY,
+            null, false, KeyStroke.getKeyStroke(KeyEvent.VK_F8, 0),
+            null, "Reports > Toggle Columnar Register",
+            List.of("Register-scoped F8 (KEY-RPT-025)")
+        ));
+        registerCommand(new DesktopCommandDefinition(
+            "report.periodStep", "Step report period forward/backward", "report.read", StateTokenRole.ACTION_SECONDARY,
+            null, false, KeyStroke.getKeyStroke(KeyEvent.VK_CLOSE_BRACKET, 0),
+            KeyStroke.getKeyStroke(KeyEvent.VK_OPEN_BRACKET, 0), "Reports > Step Period",
+            List.of("KEY-RPT-027")
+        ));
+        registerCommand(new DesktopCommandDefinition(
+            "gateway.balanceSheet", "Open Balance Sheet", "report.read", StateTokenRole.ACTION_SECONDARY,
+            null, false, KeyStroke.getKeyStroke("alt shift B"),
+            null, "Gateway > Balance Sheet", List.of("KEY-RPT-001")
+        ));
+        registerCommand(new DesktopCommandDefinition(
+            "gateway.profitLoss", "Open Profit & Loss A/c", "report.read", StateTokenRole.ACTION_SECONDARY,
+            null, false, KeyStroke.getKeyStroke("alt shift Y"),
+            null, "Gateway > Profit & Loss A/c", List.of("KEY-RPT-002")
+        ));
+        registerCommand(new DesktopCommandDefinition(
+            "gateway.ratioAnalysis", "Open Ratio Analysis", "report.read", StateTokenRole.ACTION_SECONDARY,
+            null, false, KeyStroke.getKeyStroke("alt shift Z"),
+            null, "Gateway > Ratio Analysis", List.of("KEY-RPT-003")
+        ));
+        registerCommand(new DesktopCommandDefinition(
+            "gateway.displayReports", "Open Display More Reports", "report.read", StateTokenRole.ACTION_SECONDARY,
+            null, false, KeyStroke.getKeyStroke("alt shift M"),
+            null, "Gateway > Display More Reports", List.of("KEY-RPT-004")
+        ));
+        registerCommand(new DesktopCommandDefinition(
+            "print.configure", "Company Print Configuration", "export", StateTokenRole.ACTION_SECONDARY,
+            "mc.icon.print", false, KeyStroke.getKeyStroke("ctrl alt shift P"),
+            null, "Print > Print Configuration", List.of("MENU-RPT-033")
+        ));
+        registerCommand(new DesktopCommandDefinition(
+            "print.deviceConsole", "Local Device & Spooler Console", "export", StateTokenRole.ACTION_SECONDARY,
+            "mc.icon.print", false, KeyStroke.getKeyStroke("ctrl alt shift D"),
+            null, "Print > Local Device Console", List.of("WF-RPT-012")
+        ));
+        registerCommand(new DesktopCommandDefinition(
+            "print.reprint", "Audited Duplicate Reprint", "export", StateTokenRole.ACTION_PRIMARY,
+            "mc.icon.print", false, KeyStroke.getKeyStroke("ctrl shift M"),
+            null, "Print > Audited Reprint", List.of("KEY-RPT-032")
+        ));
+        registerCommand(new DesktopCommandDefinition(
+            "print.rawDevice", "Dispatch Raw ESC/POS / ESC/P / TSPL Print", "export", StateTokenRole.ACTION_SECONDARY,
+            "mc.icon.print", false, KeyStroke.getKeyStroke("ctrl alt shift R"),
+            null, "Print > Raw Device Output", List.of("WF-RPT-012")
+        ));
+        registerCommand(new DesktopCommandDefinition(
+            "print.exportExcel", "Export Schedule III Excel (.xlsx)", "export", StateTokenRole.ACTION_SECONDARY,
+            "mc.icon.export", false, KeyStroke.getKeyStroke("alt shift E"),
+            null, "Export > Schedule III Excel (.xlsx)", List.of("KEY-RPT-031")
         ));
     }
 

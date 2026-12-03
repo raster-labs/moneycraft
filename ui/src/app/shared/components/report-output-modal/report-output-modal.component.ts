@@ -83,6 +83,37 @@ import { SemanticIconComponent } from '../semantic-icon/semantic-icon.component'
               }
             </button>
 
+            @if (excelExportEnabled()) {
+              <button
+                type="button"
+                class="mc-btn mc-btn-secondary"
+                [disabled]="!exportPermitted()"
+                data-testid="report-output-excel-btn"
+                (click)="onExportExcel()"
+              >
+                <mc-icon name="export" [size]="16" />
+                <span>Export Excel</span>
+                @if (actionHint('print.exportExcel', 'X/x'); as hint) {
+                  <span class="mc-action-key-badge" aria-hidden="true">[{{ hint }}]</span>
+                }
+              </button>
+            }
+
+            @if (configureEnabled()) {
+              <button
+                type="button"
+                class="mc-btn mc-btn-secondary"
+                data-testid="report-output-configure-btn"
+                (click)="onConfigure()"
+              >
+                <mc-icon name="details" [size]="16" />
+                <span>Configure</span>
+                @if (actionHint('print.configure', 'G/g'); as hint) {
+                  <span class="mc-action-key-badge" aria-hidden="true">[{{ hint }}]</span>
+                }
+              </button>
+            }
+
             <button
               #closeBtn
               type="button"
@@ -162,9 +193,13 @@ export class ReportOutputModalComponent {
   readonly reportTitle = input<string>('Financial Report');
   readonly boundsLabel = input<string>('');
   readonly exportPermitted = input<boolean>(true);
+  readonly excelExportEnabled = input<boolean>(false);
+  readonly configureEnabled = input<boolean>(true);
 
   readonly printRequested = output<void>();
   readonly exportRequested = output<void>();
+  readonly excelExportRequested = output<void>();
+  readonly configureRequested = output<void>();
   readonly closed = output<void>();
 
   private readonly closeBtn = viewChild<ElementRef<HTMLButtonElement>>('closeBtn');
@@ -185,7 +220,10 @@ export class ReportOutputModalComponent {
     });
   }
 
-  actionHint(commandId: string, pairSpec: 'P/p' | 'E/e' | 'C/c'): string | null {
+  actionHint(
+    commandId: string,
+    pairSpec: 'P/p' | 'E/e' | 'X/x' | 'G/g' | 'C/c',
+  ): string | null {
     return this.shortcutRegistry.effectiveActionHint(
       'report.output',
       commandId,
@@ -209,6 +247,20 @@ export class ReportOutputModalComponent {
     this.onClose();
   }
 
+  onExportExcel(): void {
+    if (!this.exportPermitted() || !this.excelExportEnabled()) {
+      return;
+    }
+    this.excelExportRequested.emit();
+    this.onClose();
+  }
+
+  onConfigure(): void {
+    this.onClose();
+    this.configureRequested.emit();
+    this.shortcutRegistry.triggerCommand('print.configure');
+  }
+
   onClose(event?: Event): void {
     event?.preventDefault();
     event?.stopPropagation();
@@ -226,7 +278,7 @@ export class ReportOutputModalComponent {
       this.invokingElement = document.activeElement;
     }
     this.deactivateContext();
-    const actions: readonly ModalActionDefinition[] = [
+    const actions: ModalActionDefinition[] = [
       {
         contextId: 'report.output',
         locale: 'en-GB',
@@ -253,19 +305,48 @@ export class ReportOutputModalComponent {
         iconSemanticId: 'mc.icon.export',
         stateTokenRole: 'action.secondary',
       },
-      {
+    ];
+    if (this.excelExportEnabled()) {
+      actions.push({
         contextId: 'report.output',
         locale: 'en-GB',
-        commandId: 'editor.close',
-        label: 'Close',
-        letterPair: asciiPair('C/c'),
-        permissionRef: 'authenticated',
-        effect: 'Close output modal and restore output control.',
-        normalActivation: () => this.onClose(),
-        iconSemanticId: 'mc.icon.close',
+        commandId: 'print.exportExcel',
+        label: 'Export Excel',
+        letterPair: asciiPair('X/x'),
+        enabledWhen: () => this.exportPermitted(),
+        permissionRef: 'export',
+        effect: 'Download multi-sheet Schedule III Excel (.xlsx) workbook.',
+        normalActivation: () => this.onExportExcel(),
+        iconSemanticId: 'mc.icon.export',
         stateTokenRole: 'action.secondary',
-      },
-    ];
+      });
+    }
+    if (this.configureEnabled()) {
+      actions.push({
+        contextId: 'report.output',
+        locale: 'en-GB',
+        commandId: 'print.configure',
+        label: 'Configure',
+        letterPair: asciiPair('G/g'),
+        permissionRef: 'authenticated',
+        effect: 'Open persistent company Print Configuration dialog.',
+        normalActivation: () => this.onConfigure(),
+        iconSemanticId: 'mc.icon.details',
+        stateTokenRole: 'action.secondary',
+      });
+    }
+    actions.push({
+      contextId: 'report.output',
+      locale: 'en-GB',
+      commandId: 'editor.close',
+      label: 'Close',
+      letterPair: asciiPair('C/c'),
+      permissionRef: 'authenticated',
+      effect: 'Close output modal and restore output control.',
+      normalActivation: () => this.onClose(),
+      iconSemanticId: 'mc.icon.close',
+      stateTokenRole: 'action.secondary',
+    });
     this.modalHandle = this.shortcutRegistry.openModalContext(actions, 'en-GB');
     queueMicrotask(() => {
       this.closeBtn()?.nativeElement.focus();

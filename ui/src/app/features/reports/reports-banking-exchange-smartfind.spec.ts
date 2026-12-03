@@ -141,11 +141,16 @@ describe('Phase 6 — Financial Statements, SmartFind, Auto-BRS & Clean-Room .18
       'Assets = Liabilities',
     );
 
-    // Alt+N Auto-Columnar toggle
+    // Alt+N opens Auto-Column modal (Wave 5 GAP-W5-WEB-003 replaces pre-Wave 5 silent boolean toggle)
     const altN = new KeyboardEvent('keydown', { key: 'n', code: 'KeyN', altKey: true });
     shortcutRegistry.dispatchKeyboardEvent(altN);
     fixture.detectChanges();
     expect(fixture.componentInstance.autoColumnar()).toBe(true);
+    expect(fixture.componentInstance.autoColumnModalOpen()).toBe(true);
+    // Close Auto-Column modal with Esc before dispatching Ctrl+H
+    shortcutRegistry.dispatchKeyboardEvent(new KeyboardEvent('keydown', { key: 'Escape', code: 'Escape' }));
+    fixture.detectChanges();
+    expect(fixture.componentInstance.autoColumnModalOpen()).toBe(false);
 
     // Ctrl+H switches Horizontal -> Vertical and reloads with format=VERTICAL
     const ctrlH = new KeyboardEvent('keydown', { key: 'h', code: 'KeyH', ctrlKey: true });
@@ -191,9 +196,12 @@ describe('Phase 6 — Financial Statements, SmartFind, Auto-BRS & Clean-Room .18
     fixture.detectChanges();
     expect(fixture.componentInstance.visibleLiabilityLines().length).toBe(1);
 
-    // Ctrl+P triggers PDF export
+    // Ctrl+P opens <mc-report-output-modal> (Wave 5 GAP-W5-WEB-002), then [E] triggers PDF export
     const ctrlP = new KeyboardEvent('keydown', { key: 'p', code: 'KeyP', ctrlKey: true });
     shortcutRegistry.dispatchKeyboardEvent(ctrlP);
+    fixture.detectChanges();
+    expect(fixture.componentInstance.outputModalOpen()).toBe(true);
+    shortcutRegistry.dispatchKeyboardEvent(new KeyboardEvent('keydown', { key: 'e', code: 'KeyE' }));
 
     const pdfReq = httpMock.expectOne(
       (req) =>

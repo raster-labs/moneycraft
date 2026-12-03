@@ -31,8 +31,10 @@ import org.springframework.transaction.PlatformTransactionManager;
 import org.springframework.transaction.support.TransactionTemplate;
 
 /**
- * Penny-exact Financial & Ageing Statement Engine computing Trial Balance, Trading & P&L A/c,
- * Balance Sheet, MCA Schedule III (Division I & NCE), Cash Flow, Ratio Analysis, and Bills Ageing.
+ * Penny-exact Financial &amp; Ageing Statement Engine computing Trial Balance, Trading &amp; P&amp;L A/c,
+ * Balance Sheet, MCA Schedule III (Division I &amp; NCE + Excel export), Cash Flow, Funds Flow,
+ * Ratio Analysis, and Configurable Bills Outstandings &amp; Ageing.
+ * Uses pure BigDecimal arithmetic with zero binary floating-point types.
  */
 @Service
 public class FinancialStatementService {
@@ -46,6 +48,26 @@ public class FinancialStatementService {
         "bank accounts",
         "bank od a/c",
         "bank occ a/c"
+    );
+
+    private static final Set<String> KNOWN_SCHEDULE_III_CODES = Set.of(
+        "SCH3_SHARE_CAPITAL", "EQ_SHARE_CAPITAL",
+        "SCH3_RESERVES_AND_SURPLUS", "EQ_RESERVES_SURPLUS",
+        "SCH3_BORROWINGS", "SCH3_SECURED_LOANS", "SCH3_UNSECURED_LOANS", "NCL_LONG_TERM_BORROWINGS",
+        "NCL_LONG_TERM_PROVISIONS",
+        "SCH3_SHORT_TERM_BORROWINGS", "CL_SHORT_TERM_BORROWINGS",
+        "SCH3_TRADE_PAYABLES", "CL_TRADE_PAYABLES",
+        "SCH3_CURRENT_LIABILITIES", "SCH3_STATUTORY_DUES", "SCH3_INTER_BRANCH", "SCH3_SUSPENSE",
+        "CL_OTHER_CURRENT_LIABILITIES",
+        "SCH3_PROVISIONS", "CL_SHORT_TERM_PROVISIONS",
+        "SCH3_PPE_FIXED_ASSETS", "NCA_PPE_TANGIBLE",
+        "SCH3_INVESTMENTS", "NCA_NON_CURRENT_INVESTMENTS",
+        "SCH3_SECURITY_DEPOSITS", "SCH3_OTHER_NON_CURRENT_ASSETS", "NCA_LONG_TERM_LOANS_ADVANCES",
+        "SCH3_INVENTORIES", "CA_INVENTORIES",
+        "SCH3_TRADE_RECEIVABLES", "CA_TRADE_RECEIVABLES",
+        "SCH3_CASH_AND_CASH_EQUIVALENTS", "SCH3_BANK_BALANCES", "CA_CASH_AND_EQUIVALENTS",
+        "SCH3_LOANS_AND_ADVANCES", "CA_SHORT_TERM_LOANS_ADVANCES",
+        "SCH3_CURRENT_ASSETS", "CA_OTHER_CURRENT_ASSETS"
     );
 
     private final RbacAuthorizationService rbacGuard;
@@ -65,6 +87,10 @@ public class FinancialStatementService {
         this.businessTxTemplate = new TransactionTemplate(businessTransactionManager);
     }
 
+    // =========================================================================
+    // 1. Trial Balance
+    // =========================================================================
+
     public ReportingDtos.TrialBalanceReportDto getTrialBalance(
         MoneyCraftPrincipal principal,
         UUID companyId,
@@ -72,7 +98,7 @@ public class FinancialStatementService {
         LocalDate rawToDate,
         boolean includeOptional
     ) {
-        return getTrialBalance(principal, companyId, rawFromDate, rawToDate, includeOptional, false);
+        return getTrialBalance(principal, companyId, rawFromDate, rawToDate, includeOptional, false, "UNITS");
     }
 
     public ReportingDtos.TrialBalanceReportDto getTrialBalance(
@@ -83,97 +109,223 @@ public class FinancialStatementService {
         boolean includeOptional,
         boolean includePostDated
     ) {
+        return getTrialBalance(principal, companyId, rawFromDate, rawToDate, includeOptional, includePostDated, "UNITS");
+    }
+
+    public ReportingDtos.TrialBalanceReportDto getTrialBalance(
+        MoneyCraftPrincipal principal,
+        UUID companyId,
+        LocalDate rawFromDate,
+        LocalDate rawToDate,
+        boolean includeOptional,
+        boolean includePostDated,
+        String rawRoundingScale
+    ) {
         rbacGuard.requireCompanyAccess(principal, companyId);
         return businessTxTemplate.execute(tx -> {
             CompanyMeta company = loadCompanyMeta(companyId);
             LocalDate fromDate = rawFromDate != null ? rawFromDate : company.financialYearFrom();
             LocalDate toDate = rawToDate != null ? rawToDate : defaultFyEnd(company.financialYearFrom());
             validateDateRange(fromDate, toDate);
+
+            String roundingScale = normalizeRoundingScale(rawRoundingScale, "UNITS");
+            BigDecimal divisor = roundingDivisor(roundingScale);
+            int outScale = outputScale(roundingScale, company.currencyScale());
 
             LedgerComputationSnapshot snap = computeLedgers(
                 companyId, fromDate, toDate, includeOptional, includePostDated
             );
-            int scale = company.currencyScale();
+            BigDecimal integratedOpeningStock = company.inventoryIntegrated()
+                ? queryTotalStockItemOpeningValue(companyId)
+                : BigDecimal.ZERO;
 
-            List<ReportingDtos.TrialBalanceRowDto> ledgerRows = new ArrayList<>();
-            BigDecimal totalOpenDr = BigDecimal.ZERO;
-            BigDecimal totalOpenCr = BigDecimal.ZERO;
-            BigDecimal totalPeriodDr = BigDecimal.ZERO;
-            BigDecimal totalPeriodCr = BigDecimal.ZERO;
-            BigDecimal totalCloseDr = BigDecimal.ZERO;
-            BigDecimal totalCloseCr = BigDecimal.ZERO;
-
-            for (ComputedLedger cl : snap.ledgers()) {
-                boolean nonZero = cl.openDr().signum() != 0
-                    || cl.openCr().signum() != 0
-                    || cl.periodDr().signum() != 0
-                    || cl.periodCr().signum() != 0
-                    || cl.closeDr().signum() != 0
-                    || cl.closeCr().signum() != 0;
-                if (!nonZero) {
-                    continue;
-                }
-                totalOpenDr = totalOpenDr.add(cl.openDr());
-                totalOpenCr = totalOpenCr.add(cl.openCr());
-                totalPeriodDr = totalPeriodDr.add(cl.periodDr());
-                totalPeriodCr = totalPeriodCr.add(cl.periodCr());
-                totalCloseDr = totalCloseDr.add(cl.closeDr());
-                totalCloseCr = totalCloseCr.add(cl.closeCr());
-
-                GroupRow grp = cl.groupId() != null ? snap.groupsById().get(cl.groupId()) : null;
-                ledgerRows.add(new ReportingDtos.TrialBalanceRowDto(
-                    cl.id(),
-                    cl.groupId(),
-                    grp != null ? grp.name() : "Primary",
-                    cl.id(),
-                    cl.name(),
-                    cl.groupId(),
-                    cl.aliasCode(),
-                    cl.name(),
-                    grp != null ? grp.nature() : "LIABILITIES",
-                    "LEDGER",
-                    1,
-                    fmt(cl.openDr(), scale),
-                    fmt(cl.openCr(), scale),
-                    fmt(cl.periodDr(), scale),
-                    fmt(cl.periodCr(), scale),
-                    fmt(cl.closeDr(), scale),
-                    fmt(cl.closeCr(), scale),
-                    List.of()
-                ));
-            }
-
-            List<ReportingDtos.TrialBalanceRowDto> groupRows = buildTrialBalanceGroupTree(
-                snap,
-                scale
-            );
-
-            BigDecimal unadjForex = queryUnadjustedForexDelta(companyId, toDate);
-            BigDecimal unadjForexDr = unadjForex.signum() > 0 ? unadjForex : BigDecimal.ZERO;
-            BigDecimal unadjForexCr = unadjForex.signum() < 0 ? unadjForex.negate() : BigDecimal.ZERO;
-
-            BigDecimal diff = totalCloseDr.subtract(totalCloseCr).abs();
-            boolean balanced = diff.compareTo(BigDecimal.ZERO) == 0;
-
-            return new ReportingDtos.TrialBalanceReportDto(
+            return assembleTrialBalance(
                 fromDate,
                 toDate,
                 includeOptional,
-                groupRows,
-                ledgerRows,
-                fmt(unadjForexDr, scale),
-                fmt(unadjForexCr, scale),
-                fmt(totalOpenDr, scale),
-                fmt(totalOpenCr, scale),
-                fmt(totalPeriodDr, scale),
-                fmt(totalPeriodCr, scale),
-                fmt(totalCloseDr, scale),
-                fmt(totalCloseCr, scale),
-                fmt(diff, scale),
-                balanced
+                includePostDated,
+                roundingScale,
+                company.inventoryIntegrated(),
+                integratedOpeningStock,
+                snap,
+                divisor,
+                outScale
             );
         });
     }
+
+    static ReportingDtos.TrialBalanceReportDto assembleTrialBalance(
+        LocalDate fromDate,
+        LocalDate toDate,
+        boolean includeOptional,
+        boolean includePostDated,
+        String roundingScale,
+        boolean inventoryIntegrated,
+        BigDecimal integratedOpeningStock,
+        LedgerComputationSnapshot snap,
+        BigDecimal divisor,
+        int outScale
+    ) {
+        BigDecimal openingStockVal = inventoryIntegrated && integratedOpeningStock != null
+            && integratedOpeningStock.signum() > 0
+            ? integratedOpeningStock
+            : BigDecimal.ZERO;
+
+        List<ReportingDtos.TrialBalanceRowDto> ledgerRows = new ArrayList<>();
+        BigDecimal totalOpenDr = BigDecimal.ZERO;
+        BigDecimal totalOpenCr = BigDecimal.ZERO;
+        BigDecimal totalPeriodDr = BigDecimal.ZERO;
+        BigDecimal totalPeriodCr = BigDecimal.ZERO;
+        BigDecimal totalCloseDr = BigDecimal.ZERO;
+        BigDecimal totalCloseCr = BigDecimal.ZERO;
+
+        for (ComputedLedger cl : snap.ledgers()) {
+            if (inventoryIntegrated && isUnderNamedBranch(cl.groupId(), "Stock-in-Hand", snap.groupsById())) {
+                continue;
+            }
+            boolean nonZero = cl.openDr().signum() != 0
+                || cl.openCr().signum() != 0
+                || cl.periodDr().signum() != 0
+                || cl.periodCr().signum() != 0
+                || cl.closeDr().signum() != 0
+                || cl.closeCr().signum() != 0;
+            if (!nonZero) {
+                continue;
+            }
+            totalOpenDr = totalOpenDr.add(cl.openDr());
+            totalOpenCr = totalOpenCr.add(cl.openCr());
+            totalPeriodDr = totalPeriodDr.add(cl.periodDr());
+            totalPeriodCr = totalPeriodCr.add(cl.periodCr());
+            totalCloseDr = totalCloseDr.add(cl.closeDr());
+            totalCloseCr = totalCloseCr.add(cl.closeCr());
+
+            GroupRow grp = cl.groupId() != null ? snap.groupsById().get(cl.groupId()) : null;
+            ledgerRows.add(new ReportingDtos.TrialBalanceRowDto(
+                cl.id(),
+                cl.groupId(),
+                grp != null ? grp.name() : "Primary",
+                cl.id(),
+                cl.name(),
+                cl.groupId(),
+                cl.aliasCode(),
+                cl.name(),
+                grp != null ? grp.nature() : "LIABILITIES",
+                cl.groupId() == null ? "PROFIT_LOSS" : "LEDGER",
+                1,
+                fmtScaled(cl.openDr(), divisor, outScale),
+                fmtScaled(cl.openCr(), divisor, outScale),
+                fmtScaled(cl.periodDr(), divisor, outScale),
+                fmtScaled(cl.periodCr(), divisor, outScale),
+                fmtScaled(cl.closeDr(), divisor, outScale),
+                fmtScaled(cl.closeCr(), divisor, outScale),
+                List.of()
+            ));
+        }
+
+        // Integrated Inventory Opening Stock participates in TB under Current Assets -> Stock-in-Hand
+        if (openingStockVal.signum() > 0) {
+            totalOpenDr = totalOpenDr.add(openingStockVal);
+            totalCloseDr = totalCloseDr.add(openingStockVal);
+            GroupRow stockGroup = findGroupByName(snap.groupsById(), "Stock-in-Hand");
+            GroupRow caGroup = findGroupByName(snap.groupsById(), "Current Assets");
+            GroupRow hostGroup = stockGroup != null ? stockGroup : caGroup;
+            ledgerRows.add(new ReportingDtos.TrialBalanceRowDto(
+                null,
+                hostGroup != null ? hostGroup.id() : null,
+                hostGroup != null ? hostGroup.name() : "Stock-in-Hand",
+                null,
+                "Opening Stock",
+                hostGroup != null ? hostGroup.id() : null,
+                "OPENING_STOCK",
+                "Opening Stock",
+                "ASSETS",
+                "STOCK",
+                1,
+                fmtScaled(openingStockVal, divisor, outScale),
+                fmtScaled(BigDecimal.ZERO, divisor, outScale),
+                fmtScaled(BigDecimal.ZERO, divisor, outScale),
+                fmtScaled(BigDecimal.ZERO, divisor, outScale),
+                fmtScaled(openingStockVal, divisor, outScale),
+                fmtScaled(BigDecimal.ZERO, divisor, outScale),
+                List.of()
+            ));
+        }
+
+        // Unadjusted Forex Gain/Loss: positive = Gain (Credit), negative = Loss (Debit)
+        BigDecimal preForex = snap.totalPreForexGainMinusLoss();
+        BigDecimal closeForex = snap.totalClosingForexGainMinusLoss();
+        BigDecimal openForexDr = preForex.signum() < 0 ? preForex.negate() : BigDecimal.ZERO;
+        BigDecimal openForexCr = preForex.signum() > 0 ? preForex : BigDecimal.ZERO;
+        BigDecimal unadjForexDr = closeForex.signum() < 0 ? closeForex.negate() : BigDecimal.ZERO;
+        BigDecimal unadjForexCr = closeForex.signum() > 0 ? closeForex : BigDecimal.ZERO;
+
+        if (preForex.signum() != 0 || closeForex.signum() != 0) {
+            totalOpenDr = totalOpenDr.add(openForexDr);
+            totalOpenCr = totalOpenCr.add(openForexCr);
+            totalCloseDr = totalCloseDr.add(unadjForexDr);
+            totalCloseCr = totalCloseCr.add(unadjForexCr);
+
+            ledgerRows.add(new ReportingDtos.TrialBalanceRowDto(
+                null,
+                null,
+                "Unadjusted Forex Gain/Loss",
+                null,
+                "Unadjusted Forex Gain/Loss",
+                null,
+                "UNADJUSTED_FOREX",
+                "Unadjusted Forex Gain/Loss",
+                closeForex.signum() >= 0 ? "LIABILITIES" : "ASSETS",
+                "FOREX",
+                0,
+                fmtScaled(openForexDr, divisor, outScale),
+                fmtScaled(openForexCr, divisor, outScale),
+                fmtScaled(BigDecimal.ZERO, divisor, outScale),
+                fmtScaled(BigDecimal.ZERO, divisor, outScale),
+                fmtScaled(unadjForexDr, divisor, outScale),
+                fmtScaled(unadjForexCr, divisor, outScale),
+                List.of()
+            ));
+        }
+
+        List<ReportingDtos.TrialBalanceRowDto> groupRows = buildTrialBalanceGroupTree(
+            snap,
+            inventoryIntegrated,
+            openingStockVal,
+            openForexDr,
+            openForexCr,
+            unadjForexDr,
+            unadjForexCr,
+            divisor,
+            outScale
+        );
+
+        BigDecimal diff = totalCloseDr.subtract(totalCloseCr).abs();
+        boolean balanced = diff.compareTo(BigDecimal.ZERO) == 0;
+
+        return new ReportingDtos.TrialBalanceReportDto(
+            fromDate,
+            toDate,
+            includeOptional,
+            includePostDated,
+            roundingScale,
+            groupRows,
+            ledgerRows,
+            fmtScaled(unadjForexDr, divisor, outScale),
+            fmtScaled(unadjForexCr, divisor, outScale),
+            fmtScaled(totalOpenDr, divisor, outScale),
+            fmtScaled(totalOpenCr, divisor, outScale),
+            fmtScaled(totalPeriodDr, divisor, outScale),
+            fmtScaled(totalPeriodCr, divisor, outScale),
+            fmtScaled(totalCloseDr, divisor, outScale),
+            fmtScaled(totalCloseCr, divisor, outScale),
+            fmtScaled(diff, divisor, outScale),
+            balanced
+        );
+    }
+
+    // =========================================================================
+    // 2. Trading & Profit and Loss Account
+    // =========================================================================
 
     public ReportingDtos.ProfitAndLossReportDto getProfitAndLoss(
         MoneyCraftPrincipal principal,
@@ -182,7 +334,9 @@ public class FinancialStatementService {
         LocalDate rawToDate,
         boolean includeOptional
     ) {
-        return getProfitAndLoss(principal, companyId, rawFromDate, rawToDate, includeOptional, false);
+        return getProfitAndLoss(
+            principal, companyId, rawFromDate, rawToDate, includeOptional, false, "HORIZONTAL", "UNITS"
+        );
     }
 
     public ReportingDtos.ProfitAndLossReportDto getProfitAndLoss(
@@ -192,6 +346,21 @@ public class FinancialStatementService {
         LocalDate rawToDate,
         boolean includeOptional,
         boolean includePostDated
+    ) {
+        return getProfitAndLoss(
+            principal, companyId, rawFromDate, rawToDate, includeOptional, includePostDated, "HORIZONTAL", "UNITS"
+        );
+    }
+
+    public ReportingDtos.ProfitAndLossReportDto getProfitAndLoss(
+        MoneyCraftPrincipal principal,
+        UUID companyId,
+        LocalDate rawFromDate,
+        LocalDate rawToDate,
+        boolean includeOptional,
+        boolean includePostDated,
+        String rawFormat,
+        String rawRoundingScale
     ) {
         rbacGuard.requireCompanyAccess(principal, companyId);
         return businessTxTemplate.execute(tx -> {
@@ -199,11 +368,17 @@ public class FinancialStatementService {
             LocalDate fromDate = rawFromDate != null ? rawFromDate : company.financialYearFrom();
             LocalDate toDate = rawToDate != null ? rawToDate : defaultFyEnd(company.financialYearFrom());
             validateDateRange(fromDate, toDate);
+            String format = "VERTICAL".equalsIgnoreCase(rawFormat) ? "VERTICAL" : "HORIZONTAL";
+            String roundingScale = normalizeRoundingScale(rawRoundingScale, "UNITS");
             return computeProfitAndLossInTx(
-                principal, companyId, company, fromDate, toDate, includeOptional, includePostDated
+                principal, companyId, company, fromDate, toDate, includeOptional, includePostDated, format, roundingScale
             );
         });
     }
+
+    // =========================================================================
+    // 3. Balance Sheet
+    // =========================================================================
 
     public ReportingDtos.BalanceSheetReportDto getBalanceSheet(
         MoneyCraftPrincipal principal,
@@ -212,7 +387,7 @@ public class FinancialStatementService {
         String rawFormat,
         boolean includeOptional
     ) {
-        return getBalanceSheet(principal, companyId, rawAsOfDate, rawFormat, includeOptional, false);
+        return getBalanceSheet(principal, companyId, rawAsOfDate, rawFormat, includeOptional, false, "UNITS");
     }
 
     public ReportingDtos.BalanceSheetReportDto getBalanceSheet(
@@ -222,17 +397,36 @@ public class FinancialStatementService {
         String rawFormat,
         boolean includeOptional,
         boolean includePostDated
+    ) {
+        return getBalanceSheet(
+            principal, companyId, rawAsOfDate, rawFormat, includeOptional, includePostDated, "UNITS"
+        );
+    }
+
+    public ReportingDtos.BalanceSheetReportDto getBalanceSheet(
+        MoneyCraftPrincipal principal,
+        UUID companyId,
+        LocalDate rawAsOfDate,
+        String rawFormat,
+        boolean includeOptional,
+        boolean includePostDated,
+        String rawRoundingScale
     ) {
         rbacGuard.requireCompanyAccess(principal, companyId);
         return businessTxTemplate.execute(tx -> {
             CompanyMeta company = loadCompanyMeta(companyId);
             LocalDate asOfDate = rawAsOfDate != null ? rawAsOfDate : defaultFyEnd(company.financialYearFrom());
             String format = "VERTICAL".equalsIgnoreCase(rawFormat) ? "VERTICAL" : "HORIZONTAL";
+            String roundingScale = normalizeRoundingScale(rawRoundingScale, "UNITS");
             return computeBalanceSheetInTx(
-                principal, companyId, company, asOfDate, format, includeOptional, includePostDated
+                principal, companyId, company, asOfDate, format, includeOptional, includePostDated, roundingScale
             );
         });
     }
+
+    // =========================================================================
+    // 4. MCA Schedule III (Division I / NCE) & Apache POI Excel Export
+    // =========================================================================
 
     public ReportingDtos.ScheduleIiiReportDto getScheduleIii(
         MoneyCraftPrincipal principal,
@@ -242,16 +436,35 @@ public class FinancialStatementService {
         String rawEntityFormat,
         String rawRoundingScale
     ) {
+        return getScheduleIii(
+            principal, companyId, rawAsOfDate, comparativeAsOfDate, rawEntityFormat, rawRoundingScale, false, false
+        );
+    }
+
+    public ReportingDtos.ScheduleIiiReportDto getScheduleIii(
+        MoneyCraftPrincipal principal,
+        UUID companyId,
+        LocalDate rawAsOfDate,
+        LocalDate comparativeAsOfDate,
+        String rawEntityFormat,
+        String rawRoundingScale,
+        boolean includeOptional,
+        boolean includePostDated
+    ) {
         rbacGuard.requireCompanyAccess(principal, companyId);
         return businessTxTemplate.execute(tx -> {
             CompanyMeta company = loadCompanyMeta(companyId);
             LocalDate asOfDate = rawAsOfDate != null ? rawAsOfDate : defaultFyEnd(company.financialYearFrom());
             String entityFormat = "NCE".equalsIgnoreCase(rawEntityFormat) ? "NCE" : "DIVISION_I";
-            String roundingScale = normalizeRoundingScale(rawRoundingScale);
+            String roundingScale = normalizeRoundingScale(rawRoundingScale, "ACTUAL");
 
-            ScheduleIiiRawBucket cur = computeScheduleIiiBucket(principal, companyId, company, asOfDate);
+            ScheduleIiiRawBucket cur = computeScheduleIiiBucket(
+                principal, companyId, company, asOfDate, includeOptional, includePostDated
+            );
             ScheduleIiiRawBucket comp = comparativeAsOfDate != null
-                ? computeScheduleIiiBucket(principal, companyId, company, comparativeAsOfDate)
+                ? computeScheduleIiiBucket(
+                    principal, companyId, company, comparativeAsOfDate, includeOptional, includePostDated
+                )
                 : ScheduleIiiRawBucket.empty();
 
             return buildScheduleIiiReport(
@@ -260,11 +473,62 @@ public class FinancialStatementService {
                 comparativeAsOfDate,
                 entityFormat,
                 roundingScale,
+                includeOptional,
+                includePostDated,
                 cur,
                 comp
             );
         });
     }
+
+    public byte[] exportScheduleIiiExcel(
+        MoneyCraftPrincipal principal,
+        UUID companyId,
+        LocalDate rawFromDate,
+        LocalDate rawToDate,
+        LocalDate rawAsOfDate,
+        LocalDate comparativeAsOfDate,
+        String rawEntityFormat,
+        String rawRoundingScale,
+        boolean includeOptional,
+        boolean includePostDated
+    ) {
+        rbacGuard.requireCompanyAccess(principal, companyId);
+        return businessTxTemplate.execute(tx -> {
+            CompanyMeta company = loadCompanyMeta(companyId);
+            LocalDate effectiveAsOf = rawAsOfDate != null
+                ? rawAsOfDate
+                : (rawToDate != null ? rawToDate : defaultFyEnd(company.financialYearFrom()));
+            String entityFormat = "NCE".equalsIgnoreCase(rawEntityFormat) ? "NCE" : "DIVISION_I";
+            String roundingScale = normalizeRoundingScale(rawRoundingScale, "ACTUAL");
+
+            ScheduleIiiRawBucket cur = computeScheduleIiiBucket(
+                principal, companyId, company, effectiveAsOf, includeOptional, includePostDated
+            );
+            ScheduleIiiRawBucket comp = comparativeAsOfDate != null
+                ? computeScheduleIiiBucket(
+                    principal, companyId, company, comparativeAsOfDate, includeOptional, includePostDated
+                )
+                : ScheduleIiiRawBucket.empty();
+
+            ReportingDtos.ScheduleIiiReportDto report = buildScheduleIiiReport(
+                company,
+                effectiveAsOf,
+                comparativeAsOfDate,
+                entityFormat,
+                roundingScale,
+                includeOptional,
+                includePostDated,
+                cur,
+                comp
+            );
+            return ScheduleIiiExcelExporter.exportWorkbook(company.legalName(), report);
+        });
+    }
+
+    // =========================================================================
+    // 5. Cash Flow Statement
+    // =========================================================================
 
     public ReportingDtos.CashFlowReportDto getCashFlow(
         MoneyCraftPrincipal principal,
@@ -272,15 +536,60 @@ public class FinancialStatementService {
         LocalDate rawFromDate,
         LocalDate rawToDate
     ) {
+        return getCashFlow(principal, companyId, rawFromDate, rawToDate, false, false, "UNITS");
+    }
+
+    public ReportingDtos.CashFlowReportDto getCashFlow(
+        MoneyCraftPrincipal principal,
+        UUID companyId,
+        LocalDate rawFromDate,
+        LocalDate rawToDate,
+        boolean includeOptional,
+        boolean includePostDated,
+        String rawRoundingScale
+    ) {
         rbacGuard.requireCompanyAccess(principal, companyId);
         return businessTxTemplate.execute(tx -> {
             CompanyMeta company = loadCompanyMeta(companyId);
             LocalDate fromDate = rawFromDate != null ? rawFromDate : company.financialYearFrom();
             LocalDate toDate = rawToDate != null ? rawToDate : defaultFyEnd(company.financialYearFrom());
             validateDateRange(fromDate, toDate);
-            return computeCashFlowInTx(companyId, company, fromDate, toDate);
+            String roundingScale = normalizeRoundingScale(rawRoundingScale, "UNITS");
+            return computeCashFlowInTx(
+                companyId, company, fromDate, toDate, includeOptional, includePostDated, roundingScale
+            );
         });
     }
+
+    // =========================================================================
+    // 6. Funds Flow Statement (Working Capital Changes + Sources & Applications)
+    // =========================================================================
+
+    public ReportingDtos.FundsFlowReportDto getFundsFlow(
+        MoneyCraftPrincipal principal,
+        UUID companyId,
+        LocalDate rawFromDate,
+        LocalDate rawToDate,
+        boolean includeOptional,
+        boolean includePostDated,
+        String rawRoundingScale
+    ) {
+        rbacGuard.requireCompanyAccess(principal, companyId);
+        return businessTxTemplate.execute(tx -> {
+            CompanyMeta company = loadCompanyMeta(companyId);
+            LocalDate fromDate = rawFromDate != null ? rawFromDate : company.financialYearFrom();
+            LocalDate toDate = rawToDate != null ? rawToDate : defaultFyEnd(company.financialYearFrom());
+            validateDateRange(fromDate, toDate);
+            String roundingScale = normalizeRoundingScale(rawRoundingScale, "UNITS");
+            return computeFundsFlowInTx(
+                principal, companyId, company, fromDate, toDate, includeOptional, includePostDated, roundingScale
+            );
+        });
+    }
+
+    // =========================================================================
+    // 7. Ratio Analysis (Full TallyPrime 7.2 Principal Groups & Ratios)
+    // =========================================================================
 
     public ReportingDtos.RatioAnalysisReportDto getRatios(
         MoneyCraftPrincipal principal,
@@ -288,6 +597,18 @@ public class FinancialStatementService {
         LocalDate rawFromDate,
         LocalDate rawToDate
     ) {
+        return getRatios(principal, companyId, rawFromDate, rawToDate, false, false, "UNITS");
+    }
+
+    public ReportingDtos.RatioAnalysisReportDto getRatios(
+        MoneyCraftPrincipal principal,
+        UUID companyId,
+        LocalDate rawFromDate,
+        LocalDate rawToDate,
+        boolean includeOptional,
+        boolean includePostDated,
+        String rawRoundingScale
+    ) {
         rbacGuard.requireCompanyAccess(principal, companyId);
         return businessTxTemplate.execute(tx -> {
             CompanyMeta company = loadCompanyMeta(companyId);
@@ -295,69 +616,248 @@ public class FinancialStatementService {
             LocalDate toDate = rawToDate != null ? rawToDate : defaultFyEnd(company.financialYearFrom());
             validateDateRange(fromDate, toDate);
 
+            String roundingScale = normalizeRoundingScale(rawRoundingScale, "UNITS");
+            BigDecimal divisor = roundingDivisor(roundingScale);
+            int outScale = outputScale(roundingScale, company.currencyScale());
+
             ReportingDtos.ProfitAndLossReportDto pnl = computeProfitAndLossInTx(
-                principal, companyId, company, fromDate, toDate, false
+                principal, companyId, company, fromDate, toDate, includeOptional, includePostDated,
+                "HORIZONTAL", "UNITS"
             );
-            LedgerComputationSnapshot snap = computeLedgers(companyId, fromDate, toDate, false);
-            int scale = company.currencyScale();
+            LedgerComputationSnapshot snap = computeLedgers(
+                companyId, fromDate, toDate, includeOptional, includePostDated
+            );
+            DueTillTodayTotals dueTotals = computeDueTillDateTotals(
+                companyId, toDate, snap.groupsById(), includePostDated
+            );
 
-            BigDecimal closingStock = new BigDecimal(pnl.closingStockValue());
-            BigDecimal openingStock = new BigDecimal(pnl.openingStockValue());
-            BigDecimal cashInHand = sumGroupNetDrMinusCr(snap, "Cash-in-Hand", false);
-            BigDecimal bankAccounts = sumGroupNetDrMinusCr(snap, "Bank Accounts", false);
-            BigDecimal sundryDebtors = sumGroupNetDrMinusCr(snap, "Sundry Debtors", false);
-            BigDecimal sundryCreditors = sumGroupNetDrMinusCr(snap, "Sundry Creditors", false).negate();
-
-            BigDecimal currentAssets = sumGroupNetDrMinusCr(snap, "Current Assets", true).add(closingStock);
-            BigDecimal currentLiabilities = sumGroupNetDrMinusCr(snap, "Current Liabilities", false).negate();
-            BigDecimal loansLiability = sumGroupNetDrMinusCr(snap, "Loans (Liability)", false).negate();
-            BigDecimal capitalAccount = sumGroupNetDrMinusCr(snap, "Capital Account", false).negate();
-            BigDecimal netProfit = new BigDecimal(pnl.signedNetProfit());
-            BigDecimal equity = capitalAccount.add(netProfit);
-
-            BigDecimal workingCapital = currentAssets.subtract(currentLiabilities);
-            BigDecimal quickAssets = currentAssets.subtract(closingStock);
-            BigDecimal sales = new BigDecimal(pnl.salesTotal());
-            BigDecimal purchases = new BigDecimal(pnl.purchaseTotal());
-            BigDecimal grossProfit = new BigDecimal(pnl.grossProfit()).subtract(new BigDecimal(pnl.grossLoss()));
-            BigDecimal cogs = openingStock.add(purchases)
-                .add(new BigDecimal(pnl.directExpensesTotal()))
-                .subtract(closingStock);
-            BigDecimal avgInventory = openingStock.add(closingStock)
-                .divide(new BigDecimal("2"), HIGH_PREC);
-
-            BigDecimal currentRatio = safeDivide(currentAssets, currentLiabilities, 2);
-            BigDecimal quickRatio = safeDivide(quickAssets, currentLiabilities, 2);
-            BigDecimal debtEquityRatio = safeDivide(loansLiability, equity, 2);
-            BigDecimal grossProfitPct = safeDivide(grossProfit.multiply(HUNDRED), sales, 2);
-            BigDecimal netProfitPct = safeDivide(netProfit.multiply(HUNDRED), sales, 2);
-            BigDecimal returnOnWcPct = safeDivide(netProfit.multiply(HUNDRED), workingCapital, 2);
-            BigDecimal invTurnover = safeDivide(cogs.max(BigDecimal.ZERO), avgInventory, 2);
-            BigDecimal recvDays = safeDivide(sundryDebtors.multiply(DAYS_IN_YEAR), sales, 2);
-
-            return new ReportingDtos.RatioAnalysisReportDto(
+            return assembleRatioAnalysis(
                 fromDate,
                 toDate,
-                fmt(workingCapital, scale),
-                fmt(cashInHand, scale),
-                fmt(bankAccounts, scale),
-                fmt(sundryDebtors, scale),
-                fmt(sundryCreditors, scale),
-                pnl.salesTotal(),
-                pnl.purchaseTotal(),
-                fmt(closingStock, scale),
-                fmt(netProfit, scale),
-                fmt(currentRatio, 2),
-                fmt(quickRatio, 2),
-                fmt(debtEquityRatio, 2),
-                fmt(grossProfitPct, 2),
-                fmt(netProfitPct, 2),
-                fmt(returnOnWcPct, 2),
-                fmt(invTurnover, 2),
-                fmt(recvDays, 2)
+                includeOptional,
+                includePostDated,
+                roundingScale,
+                company.inventoryIntegrated(),
+                pnl,
+                snap,
+                dueTotals.debtorsDueTillToday(),
+                dueTotals.creditorsDueTillToday(),
+                divisor,
+                outScale
             );
         });
     }
+
+    static ReportingDtos.RatioAnalysisReportDto assembleRatioAnalysis(
+        LocalDate fromDate,
+        LocalDate toDate,
+        boolean includeOptional,
+        boolean includePostDated,
+        String roundingScale,
+        boolean inventoryIntegrated,
+        ReportingDtos.ProfitAndLossReportDto pnl,
+        LedgerComputationSnapshot snap,
+        BigDecimal debtorsDueTillToday,
+        BigDecimal creditorsDueTillToday,
+        BigDecimal divisor,
+        int outScale
+    ) {
+        BigDecimal openingStock = new BigDecimal(pnl.openingStockValue());
+        BigDecimal closingStock = inventoryIntegrated
+            ? new BigDecimal(pnl.closingStockValue())
+            : sumGroupNetDrMinusCr(snap, "Stock-in-Hand", false).max(BigDecimal.ZERO);
+
+        BigDecimal cashInHand = sumGroupNetDrMinusCr(snap, "Cash-in-Hand", false);
+        BigDecimal bankAccounts = sumGroupNetDrMinusCr(snap, "Bank Accounts", false);
+        BigDecimal bankOdAc = sumGroupNetDrMinusCr(snap, "Bank OD A/c", false).negate()
+            .add(sumGroupNetDrMinusCr(snap, "Bank OCC A/c", false).negate());
+        BigDecimal sundryDebtors = sumGroupNetDrMinusCr(snap, "Sundry Debtors", false);
+        BigDecimal sundryCreditors = sumGroupNetDrMinusCr(snap, "Sundry Creditors", false).negate();
+
+        BigDecimal currentAssets = inventoryIntegrated
+            ? sumGroupNetDrMinusCr(snap, "Current Assets", true).add(closingStock)
+            : sumGroupNetDrMinusCr(snap, "Current Assets", false);
+        BigDecimal currentLiabilities = sumGroupNetDrMinusCr(snap, "Current Liabilities", false).negate();
+        BigDecimal loansLiability = sumGroupNetDrMinusCr(snap, "Loans (Liability)", false).negate();
+        BigDecimal capitalAccount = sumGroupNetDrMinusCr(snap, "Capital Account", false).negate();
+        BigDecimal pnlOrphanCr = BigDecimal.ZERO;
+        for (ComputedLedger cl : snap.ledgers()) {
+            if (cl.groupId() == null) {
+                pnlOrphanCr = pnlOrphanCr.add(cl.closeCr().subtract(cl.closeDr()));
+            }
+        }
+        BigDecimal netProfit = new BigDecimal(pnl.signedNetProfit());
+        BigDecimal equity = capitalAccount.add(pnlOrphanCr).add(netProfit);
+
+        BigDecimal workingCapital = currentAssets.subtract(currentLiabilities);
+        BigDecimal quickAssets = currentAssets.subtract(closingStock);
+        BigDecimal sales = new BigDecimal(pnl.salesTotal());
+        BigDecimal purchases = new BigDecimal(pnl.purchaseTotal());
+        BigDecimal directExpenses = new BigDecimal(pnl.directExpensesTotal());
+        BigDecimal indirectExpenses = new BigDecimal(pnl.indirectExpensesTotal());
+        BigDecimal grossProfit = new BigDecimal(pnl.grossProfit()).subtract(new BigDecimal(pnl.grossLoss()));
+        BigDecimal cogs = openingStock.add(purchases).add(directExpenses).subtract(closingStock);
+        BigDecimal operatingCost = cogs.add(indirectExpenses);
+        BigDecimal avgInventory = openingStock.add(closingStock).divide(new BigDecimal("2"), HIGH_PREC);
+
+        BigDecimal currentRatio = safeDivide(currentAssets, currentLiabilities, 2);
+        BigDecimal quickRatio = safeDivide(quickAssets, currentLiabilities, 2);
+        BigDecimal debtEquityRatio = safeDivide(loansLiability, equity, 2);
+        BigDecimal grossProfitPct = safeDivide(grossProfit.multiply(HUNDRED), sales, 2);
+        BigDecimal netProfitPct = safeDivide(netProfit.multiply(HUNDRED), sales, 2);
+        BigDecimal operatingCostPct = safeDivide(operatingCost.multiply(HUNDRED), sales, 2);
+        BigDecimal workingCapitalTurnover = safeDivide(sales, workingCapital, 2);
+        BigDecimal returnOnInvestmentPct = safeDivide(netProfit.multiply(HUNDRED), equity, 2);
+        BigDecimal returnOnWcPct = safeDivide(netProfit.multiply(HUNDRED), workingCapital, 2);
+        BigDecimal invTurnover = safeDivide(cogs.max(BigDecimal.ZERO), avgInventory, 2);
+        BigDecimal recvDays = safeDivide(sundryDebtors.multiply(DAYS_IN_YEAR), sales, 2);
+
+        UUID caId = groupIdByName(snap.groupsById(), "Current Assets");
+        UUID clId = groupIdByName(snap.groupsById(), "Current Liabilities");
+        UUID cashId = groupIdByName(snap.groupsById(), "Cash-in-Hand");
+        UUID bankId = groupIdByName(snap.groupsById(), "Bank Accounts");
+        UUID bankOdId = groupIdByName(snap.groupsById(), "Bank OD A/c");
+        UUID debtorsId = groupIdByName(snap.groupsById(), "Sundry Debtors");
+        UUID creditorsId = groupIdByName(snap.groupsById(), "Sundry Creditors");
+        UUID salesId = groupIdByName(snap.groupsById(), "Sales Accounts");
+        UUID purchId = groupIdByName(snap.groupsById(), "Purchase Accounts");
+        UUID stockId = groupIdByName(snap.groupsById(), "Stock-in-Hand");
+        UUID loansId = groupIdByName(snap.groupsById(), "Loans (Liability)");
+        UUID capitalId = groupIdByName(snap.groupsById(), "Capital Account");
+
+        List<ReportingDtos.RatioAnalysisItemDto> items = List.of(
+            new ReportingDtos.RatioAnalysisItemDto(
+                "WORKING_CAPITAL", "Working Capital", "PRINCIPAL_GROUP",
+                fmtScaled(workingCapital, divisor, outScale), "AMOUNT", caId, "/app/reports/balance-sheet"
+            ),
+            new ReportingDtos.RatioAnalysisItemDto(
+                "CASH_IN_HAND", "Cash-in-Hand", "PRINCIPAL_GROUP",
+                fmtScaled(cashInHand, divisor, outScale), "AMOUNT", cashId, "/app/reports/trial-balance"
+            ),
+            new ReportingDtos.RatioAnalysisItemDto(
+                "BANK_ACCOUNTS", "Bank Accounts", "PRINCIPAL_GROUP",
+                fmtScaled(bankAccounts, divisor, outScale), "AMOUNT", bankId, "/app/reports/trial-balance"
+            ),
+            new ReportingDtos.RatioAnalysisItemDto(
+                "BANK_OD_AC", "Bank OD A/c", "PRINCIPAL_GROUP",
+                fmtScaled(bankOdAc, divisor, outScale), "AMOUNT", bankOdId, "/app/reports/trial-balance"
+            ),
+            new ReportingDtos.RatioAnalysisItemDto(
+                "SUNDRY_DEBTORS", "Sundry Debtors", "PRINCIPAL_GROUP",
+                fmtScaled(sundryDebtors, divisor, outScale), "AMOUNT", debtorsId, "/app/reports/trial-balance"
+            ),
+            new ReportingDtos.RatioAnalysisItemDto(
+                "DEBTORS_DUE_TILL_TODAY", "Sundry Debtors (Due till today)", "PRINCIPAL_GROUP",
+                fmtScaled(debtorsDueTillToday, divisor, outScale), "AMOUNT", debtorsId,
+                "/app/reports/bills-receivable"
+            ),
+            new ReportingDtos.RatioAnalysisItemDto(
+                "SUNDRY_CREDITORS", "Sundry Creditors", "PRINCIPAL_GROUP",
+                fmtScaled(sundryCreditors, divisor, outScale), "AMOUNT", creditorsId, "/app/reports/trial-balance"
+            ),
+            new ReportingDtos.RatioAnalysisItemDto(
+                "CREDITORS_DUE_TILL_TODAY", "Sundry Creditors (Due till today)", "PRINCIPAL_GROUP",
+                fmtScaled(creditorsDueTillToday, divisor, outScale), "AMOUNT", creditorsId,
+                "/app/reports/bills-payable"
+            ),
+            new ReportingDtos.RatioAnalysisItemDto(
+                "SALES_ACCOUNTS", "Sales Accounts", "PRINCIPAL_GROUP",
+                fmtScaled(sales, divisor, outScale), "AMOUNT", salesId, "/app/reports/trial-balance"
+            ),
+            new ReportingDtos.RatioAnalysisItemDto(
+                "PURCHASE_ACCOUNTS", "Purchase Accounts", "PRINCIPAL_GROUP",
+                fmtScaled(purchases, divisor, outScale), "AMOUNT", purchId, "/app/reports/trial-balance"
+            ),
+            new ReportingDtos.RatioAnalysisItemDto(
+                "STOCK_IN_HAND", "Stock-in-Hand", "PRINCIPAL_GROUP",
+                fmtScaled(closingStock, divisor, outScale), "AMOUNT", stockId, "/app/reports/stock-summary"
+            ),
+            new ReportingDtos.RatioAnalysisItemDto(
+                "NET_PROFIT", "Nett Profit", "PRINCIPAL_GROUP",
+                fmtScaled(netProfit, divisor, outScale), "AMOUNT", null, "/app/reports/profit-and-loss"
+            ),
+            new ReportingDtos.RatioAnalysisItemDto(
+                "WORKING_CAPITAL_TURNOVER", "Wkg. Capital Turnover", "PRINCIPAL_GROUP",
+                fmt(workingCapitalTurnover, 2), "TIMES", caId, "/app/reports/balance-sheet"
+            ),
+            new ReportingDtos.RatioAnalysisItemDto(
+                "INVENTORY_TURNOVER", "Inventory Turnover", "PRINCIPAL_GROUP",
+                fmt(invTurnover, 2), "TIMES", stockId, "/app/reports/stock-summary"
+            ),
+            new ReportingDtos.RatioAnalysisItemDto(
+                "CURRENT_RATIO", "Current Ratio", "PRINCIPAL_RATIO",
+                fmt(currentRatio, 2), "RATIO", caId, "/app/reports/balance-sheet"
+            ),
+            new ReportingDtos.RatioAnalysisItemDto(
+                "QUICK_RATIO", "Quick Ratio", "PRINCIPAL_RATIO",
+                fmt(quickRatio, 2), "RATIO", clId, "/app/reports/balance-sheet"
+            ),
+            new ReportingDtos.RatioAnalysisItemDto(
+                "DEBT_EQUITY_RATIO", "Debt/Equity Ratio", "PRINCIPAL_RATIO",
+                fmt(debtEquityRatio, 2), "RATIO", loansId, "/app/reports/balance-sheet"
+            ),
+            new ReportingDtos.RatioAnalysisItemDto(
+                "GROSS_PROFIT_PCT", "Gross Profit %", "PRINCIPAL_RATIO",
+                fmt(grossProfitPct, 2), "PERCENT", salesId, "/app/reports/profit-and-loss"
+            ),
+            new ReportingDtos.RatioAnalysisItemDto(
+                "NET_PROFIT_PCT", "Nett Profit %", "PRINCIPAL_RATIO",
+                fmt(netProfitPct, 2), "PERCENT", null, "/app/reports/profit-and-loss"
+            ),
+            new ReportingDtos.RatioAnalysisItemDto(
+                "OPERATING_COST_PCT", "Operating Cost %", "PRINCIPAL_RATIO",
+                fmt(operatingCostPct, 2), "PERCENT", purchId, "/app/reports/profit-and-loss"
+            ),
+            new ReportingDtos.RatioAnalysisItemDto(
+                "RECEIVABLE_TURNOVER_DAYS", "Recv. Turnover in days", "PRINCIPAL_RATIO",
+                fmt(recvDays, 2), "DAYS", debtorsId, "/app/reports/bills-receivable"
+            ),
+            new ReportingDtos.RatioAnalysisItemDto(
+                "RETURN_ON_INVESTMENT_PCT", "Return on Investment %", "PRINCIPAL_RATIO",
+                fmt(returnOnInvestmentPct, 2), "PERCENT", capitalId, "/app/reports/balance-sheet"
+            ),
+            new ReportingDtos.RatioAnalysisItemDto(
+                "RETURN_ON_WORKING_CAPITAL_PCT", "Return on Wkg. Capital %", "PRINCIPAL_RATIO",
+                fmt(returnOnWcPct, 2), "PERCENT", caId, "/app/reports/balance-sheet"
+            )
+        );
+
+        return new ReportingDtos.RatioAnalysisReportDto(
+            fromDate,
+            toDate,
+            includeOptional,
+            includePostDated,
+            roundingScale,
+            fmtScaled(workingCapital, divisor, outScale),
+            fmtScaled(cashInHand, divisor, outScale),
+            fmtScaled(bankAccounts, divisor, outScale),
+            fmtScaled(bankOdAc, divisor, outScale),
+            fmtScaled(sundryDebtors, divisor, outScale),
+            fmtScaled(debtorsDueTillToday, divisor, outScale),
+            fmtScaled(sundryCreditors, divisor, outScale),
+            fmtScaled(creditorsDueTillToday, divisor, outScale),
+            fmtScaled(sales, divisor, outScale),
+            fmtScaled(purchases, divisor, outScale),
+            fmtScaled(closingStock, divisor, outScale),
+            fmtScaled(netProfit, divisor, outScale),
+            fmt(workingCapitalTurnover, 2),
+            fmt(invTurnover, 2),
+            fmt(currentRatio, 2),
+            fmt(quickRatio, 2),
+            fmt(debtEquityRatio, 2),
+            fmt(grossProfitPct, 2),
+            fmt(netProfitPct, 2),
+            fmt(operatingCostPct, 2),
+            fmt(recvDays, 2),
+            fmt(returnOnInvestmentPct, 2),
+            fmt(returnOnWcPct, 2),
+            items
+        );
+    }
+
+    // =========================================================================
+    // 8. Configurable Bills Outstandings & Ageing (Bill-Date / Due-Date / Buckets / On-Account)
+    // =========================================================================
 
     public ReportingDtos.AgeingReportDto getAgeing(
         MoneyCraftPrincipal principal,
@@ -365,25 +865,41 @@ public class FinancialStatementService {
         String rawType,
         LocalDate rawAsOfDate
     ) {
+        return getAgeing(
+            principal, companyId, rawType, rawAsOfDate, "DUE_DATE", null, null, null, false, false, "UNITS"
+        );
+    }
+
+    public ReportingDtos.AgeingReportDto getAgeing(
+        MoneyCraftPrincipal principal,
+        UUID companyId,
+        String rawType,
+        LocalDate rawAsOfDate,
+        String rawAgeingBy,
+        String rawBuckets,
+        UUID ledgerId,
+        UUID groupId,
+        boolean includeOptional,
+        boolean includePostDated,
+        String rawRoundingScale
+    ) {
         rbacGuard.requireCompanyAccess(principal, companyId);
         return businessTxTemplate.execute(tx -> {
             CompanyMeta company = loadCompanyMeta(companyId);
             LocalDate asOfDate = rawAsOfDate != null ? rawAsOfDate : defaultFyEnd(company.financialYearFrom());
-            String type = "PAYABLES".equalsIgnoreCase(rawType) ? "PAYABLES" : "RECEIVABLES";
-            return computeAgeingInTx(companyId, company, type, asOfDate);
+            String type = normalizeAgeingType(rawType);
+            String ageingBy = "BILL_DATE".equalsIgnoreCase(rawAgeingBy) ? "BILL_DATE" : "DUE_DATE";
+            String roundingScale = normalizeRoundingScale(rawRoundingScale, "UNITS");
+            return computeAgeingInTx(
+                companyId, company, type, asOfDate, ageingBy, rawBuckets, ledgerId, groupId,
+                includeOptional, includePostDated, roundingScale
+            );
         });
     }
 
-    private ReportingDtos.ProfitAndLossReportDto computeProfitAndLossInTx(
-        MoneyCraftPrincipal principal,
-        UUID companyId,
-        CompanyMeta company,
-        LocalDate fromDate,
-        LocalDate toDate,
-        boolean includeOptional
-    ) {
-        return computeProfitAndLossInTx(principal, companyId, company, fromDate, toDate, includeOptional, false);
-    }
+    // =========================================================================
+    // Internal Computation Engines
+    // =========================================================================
 
     private ReportingDtos.ProfitAndLossReportDto computeProfitAndLossInTx(
         MoneyCraftPrincipal principal,
@@ -392,108 +908,137 @@ public class FinancialStatementService {
         LocalDate fromDate,
         LocalDate toDate,
         boolean includeOptional,
-        boolean includePostDated
+        boolean includePostDated,
+        String format,
+        String roundingScale
     ) {
-        int scale = company.currencyScale();
+        BigDecimal divisor = roundingDivisor(roundingScale);
+        int outScale = outputScale(roundingScale, company.currencyScale());
         LedgerComputationSnapshot snap = computeLedgers(
             companyId, fromDate, toDate, includeOptional, includePostDated
         );
-        int stockItemCount = countActiveStockItems(companyId);
         boolean includeRevenueOpening = !fromDate.isAfter(company.booksBeginningFrom());
 
         BigDecimal openingStock;
         BigDecimal closingStock;
-        if (stockItemCount > 0) {
-            LocalDate valStart = earliestValuationStart(companyId, company);
-            if (toDate.isBefore(valStart)) {
-                openingStock = BigDecimal.ZERO;
-                closingStock = BigDecimal.ZERO;
-            } else {
-                if (!fromDate.isAfter(company.booksBeginningFrom()) || fromDate.minusDays(1).isBefore(valStart)) {
-                    openingStock = queryTotalStockItemOpeningValue(companyId);
+        if (company.inventoryIntegrated()) {
+            int stockItemCount = countActiveStockItems(companyId);
+            if (stockItemCount > 0) {
+                LocalDate valStart = earliestValuationStart(companyId, company);
+                if (toDate.isBefore(valStart)) {
+                    openingStock = BigDecimal.ZERO;
+                    closingStock = BigDecimal.ZERO;
                 } else {
-                    openingStock = new BigDecimal(
+                    if (!fromDate.isAfter(company.booksBeginningFrom()) || fromDate.minusDays(1).isBefore(valStart)) {
+                        openingStock = queryTotalStockItemOpeningValue(companyId);
+                    } else {
+                        openingStock = new BigDecimal(
+                            valuationService.getStockSummary(
+                                principal, companyId, valStart, fromDate.minusDays(1), null, null
+                            ).totalClosingValue()
+                        );
+                    }
+                    closingStock = new BigDecimal(
                         valuationService.getStockSummary(
-                            principal, companyId, valStart, fromDate.minusDays(1), null, null
+                            principal, companyId, valStart, toDate, null, null
                         ).totalClosingValue()
                     );
                 }
-                closingStock = new BigDecimal(
-                    valuationService.getStockSummary(
-                        principal, companyId, valStart, toDate, null, null
-                    ).totalClosingValue()
-                );
+            } else {
+                openingStock = BigDecimal.ZERO;
+                closingStock = BigDecimal.ZERO;
             }
         } else {
-            openingStock = BigDecimal.ZERO;
+            BigDecimal stockLedgerOpening = BigDecimal.ZERO;
             for (ComputedLedger cl : snap.ledgers()) {
-                GroupRow top = resolveTopGroup(cl.groupId(), snap.groupsById());
-                GroupRow direct = cl.groupId() != null ? snap.groupsById().get(cl.groupId()) : null;
-                if (direct != null && "Stock-in-Hand".equalsIgnoreCase(direct.name()) && cl.openDr().signum() > 0) {
-                    openingStock = openingStock.add(cl.openDr());
-                } else if (top != null && "Stock-in-Hand".equalsIgnoreCase(top.name()) && cl.openDr().signum() > 0) {
-                    openingStock = openingStock.add(cl.openDr());
+                if (isUnderNamedBranch(cl.groupId(), "Stock-in-Hand", snap.groupsById())) {
+                    BigDecimal netOpen = cl.openDr().subtract(cl.openCr());
+                    if (netOpen.signum() > 0) {
+                        stockLedgerOpening = stockLedgerOpening.add(netOpen);
+                    }
                 }
             }
-            closingStock = BigDecimal.ZERO;
+            openingStock = stockLedgerOpening;
+            closingStock = stockLedgerOpening;
         }
 
+        return assembleProfitAndLoss(
+            fromDate,
+            toDate,
+            format,
+            roundingScale,
+            includeOptional,
+            includePostDated,
+            includeRevenueOpening,
+            openingStock,
+            closingStock,
+            snap,
+            divisor,
+            outScale
+        );
+    }
+
+    static ReportingDtos.ProfitAndLossReportDto assembleProfitAndLoss(
+        LocalDate fromDate,
+        LocalDate toDate,
+        String format,
+        String roundingScale,
+        boolean includeOptional,
+        boolean includePostDated,
+        boolean includeRevenueOpening,
+        BigDecimal openingStock,
+        BigDecimal closingStock,
+        LedgerComputationSnapshot snap,
+        BigDecimal divisor,
+        int outScale
+    ) {
+        List<GroupRow> pnlRootGroups = snap.groupsById().values().stream()
+            .filter(g -> g.parentGroupId() == null && ("INCOME".equals(g.nature()) || "EXPENSES".equals(g.nature())))
+            .sorted(Comparator.comparingInt(GroupRow::sortOrder).thenComparing(GroupRow::name))
+            .toList();
+
+        List<PnlGroupNode> salesNodes = new ArrayList<>();
+        List<PnlGroupNode> directIncomeNodes = new ArrayList<>();
+        List<PnlGroupNode> purchaseNodes = new ArrayList<>();
+        List<PnlGroupNode> directExpenseNodes = new ArrayList<>();
+        List<PnlGroupNode> indirectExpenseNodes = new ArrayList<>();
+        List<PnlGroupNode> indirectIncomeNodes = new ArrayList<>();
+
         BigDecimal salesTotal = BigDecimal.ZERO;
+        BigDecimal directIncomesTotal = BigDecimal.ZERO;
         BigDecimal purchaseTotal = BigDecimal.ZERO;
         BigDecimal directExpensesTotal = BigDecimal.ZERO;
-        BigDecimal directIncomesTotal = BigDecimal.ZERO;
         BigDecimal indirectExpensesTotal = BigDecimal.ZERO;
         BigDecimal indirectIncomesTotal = BigDecimal.ZERO;
 
-        List<ReportingDtos.FinancialStatementLineDto> salesChildren = new ArrayList<>();
-        List<ReportingDtos.FinancialStatementLineDto> purchaseChildren = new ArrayList<>();
-        List<ReportingDtos.FinancialStatementLineDto> dirExpChildren = new ArrayList<>();
-        List<ReportingDtos.FinancialStatementLineDto> dirIncChildren = new ArrayList<>();
-        List<ReportingDtos.FinancialStatementLineDto> indExpChildren = new ArrayList<>();
-        List<ReportingDtos.FinancialStatementLineDto> indIncChildren = new ArrayList<>();
-
-        for (ComputedLedger cl : snap.ledgers()) {
-            if (cl.groupId() == null) {
+        for (GroupRow root : pnlRootGroups) {
+            boolean creditNature = "INCOME".equals(root.nature());
+            PnlGroupNode node = buildPnlGroupNode(root, snap, includeRevenueOpening, creditNature);
+            if (node.amount().signum() == 0 && node.children().isEmpty()) {
                 continue;
             }
-            GroupRow top = resolveTopGroup(cl.groupId(), snap.groupsById());
-            if (top == null || (!"INCOME".equals(top.nature()) && !"EXPENSES".equals(top.nature()))) {
-                continue;
-            }
-            BigDecimal dr = cl.periodDr().add(includeRevenueOpening ? cl.initOpenDr() : BigDecimal.ZERO);
-            BigDecimal cr = cl.periodCr().add(includeRevenueOpening ? cl.initOpenCr() : BigDecimal.ZERO);
-            if (dr.signum() == 0 && cr.signum() == 0) {
-                continue;
-            }
-
-            if ("INCOME".equals(top.nature()) && top.affectsGrossProfit()) {
-                BigDecimal netCr = cr.subtract(dr);
-                ReportingDtos.FinancialStatementLineDto item = ledgerStmtLine(cl, netCr, scale);
-                if ("Sales Accounts".equalsIgnoreCase(top.name())) {
-                    salesTotal = salesTotal.add(netCr);
-                    salesChildren.add(item);
+            if (creditNature && root.affectsGrossProfit()) {
+                if ("Sales Accounts".equalsIgnoreCase(root.name())) {
+                    salesTotal = salesTotal.add(node.amount());
+                    salesNodes.add(node);
                 } else {
-                    directIncomesTotal = directIncomesTotal.add(netCr);
-                    dirIncChildren.add(item);
+                    directIncomesTotal = directIncomesTotal.add(node.amount());
+                    directIncomeNodes.add(node);
                 }
-            } else if ("EXPENSES".equals(top.nature()) && top.affectsGrossProfit()) {
-                BigDecimal netDr = dr.subtract(cr);
-                ReportingDtos.FinancialStatementLineDto item = ledgerStmtLine(cl, netDr, scale);
-                if ("Purchase Accounts".equalsIgnoreCase(top.name())) {
-                    purchaseTotal = purchaseTotal.add(netDr);
-                    purchaseChildren.add(item);
+            } else if (!creditNature && root.affectsGrossProfit()) {
+                if ("Purchase Accounts".equalsIgnoreCase(root.name())) {
+                    purchaseTotal = purchaseTotal.add(node.amount());
+                    purchaseNodes.add(node);
                 } else {
-                    directExpensesTotal = directExpensesTotal.add(netDr);
-                    dirExpChildren.add(item);
+                    directExpensesTotal = directExpensesTotal.add(node.amount());
+                    directExpenseNodes.add(node);
                 }
-            } else if ("INCOME".equals(top.nature())) {
-                BigDecimal netCr = cr.subtract(dr);
-                indirectIncomesTotal = indirectIncomesTotal.add(netCr);
-                indIncChildren.add(ledgerStmtLine(cl, netCr, scale));
+            } else if (creditNature) {
+                indirectIncomesTotal = indirectIncomesTotal.add(node.amount());
+                indirectIncomeNodes.add(node);
             } else {
-                BigDecimal netDr = dr.subtract(cr);
-                indirectExpensesTotal = indirectExpensesTotal.add(netDr);
-                indExpChildren.add(ledgerStmtLine(cl, netDr, scale));
+                indirectExpensesTotal = indirectExpensesTotal.add(node.amount());
+                indirectExpenseNodes.add(node);
             }
         }
 
@@ -514,51 +1059,43 @@ public class FinancialStatementService {
         if (openingStock.signum() != 0) {
             tradingDrLines.add(new ReportingDtos.FinancialStatementLineDto(
                 "OPENING_STOCK", "STOCK", "OPENING_STOCK", "Opening Stock",
-                fmt(openingStock, scale), null, null, null, List.of()
+                fmtScaled(openingStock, divisor, outScale), null, null, null, List.of(),
+                pctOfSales(openingStock, salesTotal)
             ));
         }
-        if (purchaseTotal.signum() != 0 || !purchaseChildren.isEmpty()) {
-            tradingDrLines.add(new ReportingDtos.FinancialStatementLineDto(
-                "PURCHASE_ACCOUNTS", "GROUP", "PURCHASES", "Purchase Accounts",
-                fmt(purchaseTotal, scale), null, null, null, purchaseChildren
-            ));
+        for (PnlGroupNode node : purchaseNodes) {
+            tradingDrLines.add(toPnlDto(node, "PURCHASES", salesTotal, divisor, outScale));
         }
-        if (directExpensesTotal.signum() != 0 || !dirExpChildren.isEmpty()) {
-            tradingDrLines.add(new ReportingDtos.FinancialStatementLineDto(
-                "DIRECT_EXPENSES", "GROUP", "DIRECT_EXPENSES", "Direct Expenses",
-                fmt(directExpensesTotal, scale), null, null, null, dirExpChildren
-            ));
+        for (PnlGroupNode node : directExpenseNodes) {
+            tradingDrLines.add(toPnlDto(node, "DIRECT_EXPENSES", salesTotal, divisor, outScale));
         }
         if (grossProfit.signum() > 0) {
             tradingDrLines.add(new ReportingDtos.FinancialStatementLineDto(
                 "GROSS_PROFIT_CO", "PROFIT_LOSS", "GROSS_PROFIT", "Gross Profit c/o",
-                fmt(grossProfit, scale), null, null, null, List.of()
+                fmtScaled(grossProfit, divisor, outScale), null, null, null, List.of(),
+                pctOfSales(grossProfit, salesTotal)
             ));
         }
 
         List<ReportingDtos.FinancialStatementLineDto> tradingCrLines = new ArrayList<>();
-        if (salesTotal.signum() != 0 || !salesChildren.isEmpty()) {
-            tradingCrLines.add(new ReportingDtos.FinancialStatementLineDto(
-                "SALES_ACCOUNTS", "GROUP", "SALES", "Sales Accounts",
-                fmt(salesTotal, scale), null, null, null, salesChildren
-            ));
+        for (PnlGroupNode node : salesNodes) {
+            tradingCrLines.add(toPnlDto(node, "SALES", salesTotal, divisor, outScale));
         }
-        if (directIncomesTotal.signum() != 0 || !dirIncChildren.isEmpty()) {
-            tradingCrLines.add(new ReportingDtos.FinancialStatementLineDto(
-                "DIRECT_INCOMES", "GROUP", "DIRECT_INCOMES", "Direct Incomes",
-                fmt(directIncomesTotal, scale), null, null, null, dirIncChildren
-            ));
+        for (PnlGroupNode node : directIncomeNodes) {
+            tradingCrLines.add(toPnlDto(node, "DIRECT_INCOMES", salesTotal, divisor, outScale));
         }
         if (closingStock.signum() != 0) {
             tradingCrLines.add(new ReportingDtos.FinancialStatementLineDto(
                 "CLOSING_STOCK", "STOCK", "CLOSING_STOCK", "Closing Stock",
-                fmt(closingStock, scale), null, null, null, List.of()
+                fmtScaled(closingStock, divisor, outScale), null, null, null, List.of(),
+                pctOfSales(closingStock, salesTotal)
             ));
         }
         if (grossLoss.signum() > 0) {
             tradingCrLines.add(new ReportingDtos.FinancialStatementLineDto(
                 "GROSS_LOSS_CO", "PROFIT_LOSS", "GROSS_LOSS", "Gross Loss c/o",
-                fmt(grossLoss, scale), null, null, null, List.of()
+                fmtScaled(grossLoss, divisor, outScale), null, null, null, List.of(),
+                pctOfSales(grossLoss, salesTotal)
             ));
         }
 
@@ -571,19 +1108,18 @@ public class FinancialStatementService {
         if (grossLoss.signum() > 0) {
             pnlDrLines.add(new ReportingDtos.FinancialStatementLineDto(
                 "GROSS_LOSS_BF", "PROFIT_LOSS", "GROSS_LOSS_BF", "Gross Loss b/f",
-                fmt(grossLoss, scale), null, null, null, List.of()
+                fmtScaled(grossLoss, divisor, outScale), null, null, null, List.of(),
+                pctOfSales(grossLoss, salesTotal)
             ));
         }
-        if (indirectExpensesTotal.signum() != 0 || !indExpChildren.isEmpty()) {
-            pnlDrLines.add(new ReportingDtos.FinancialStatementLineDto(
-                "INDIRECT_EXPENSES", "GROUP", "INDIRECT_EXPENSES", "Indirect Expenses",
-                fmt(indirectExpensesTotal, scale), null, null, null, indExpChildren
-            ));
+        for (PnlGroupNode node : indirectExpenseNodes) {
+            pnlDrLines.add(toPnlDto(node, "INDIRECT_EXPENSES", salesTotal, divisor, outScale));
         }
         if (netProfit.signum() > 0) {
             pnlDrLines.add(new ReportingDtos.FinancialStatementLineDto(
                 "NET_PROFIT", "PROFIT_LOSS", "NET_PROFIT", "Net Profit",
-                fmt(netProfit, scale), null, null, null, List.of()
+                fmtScaled(netProfit, divisor, outScale), null, null, null, List.of(),
+                pctOfSales(netProfit, salesTotal)
             ));
         }
 
@@ -591,19 +1127,18 @@ public class FinancialStatementService {
         if (grossProfit.signum() > 0) {
             pnlCrLines.add(new ReportingDtos.FinancialStatementLineDto(
                 "GROSS_PROFIT_BF", "PROFIT_LOSS", "GROSS_PROFIT_BF", "Gross Profit b/f",
-                fmt(grossProfit, scale), null, null, null, List.of()
+                fmtScaled(grossProfit, divisor, outScale), null, null, null, List.of(),
+                pctOfSales(grossProfit, salesTotal)
             ));
         }
-        if (indirectIncomesTotal.signum() != 0 || !indIncChildren.isEmpty()) {
-            pnlCrLines.add(new ReportingDtos.FinancialStatementLineDto(
-                "INDIRECT_INCOMES", "GROUP", "INDIRECT_INCOMES", "Indirect Incomes",
-                fmt(indirectIncomesTotal, scale), null, null, null, indIncChildren
-            ));
+        for (PnlGroupNode node : indirectIncomeNodes) {
+            pnlCrLines.add(toPnlDto(node, "INDIRECT_INCOMES", salesTotal, divisor, outScale));
         }
         if (netLoss.signum() > 0) {
             pnlCrLines.add(new ReportingDtos.FinancialStatementLineDto(
                 "NET_LOSS", "PROFIT_LOSS", "NET_LOSS", "Net Loss",
-                fmt(netLoss, scale), null, null, null, List.of()
+                fmtScaled(netLoss, divisor, outScale), null, null, null, List.of(),
+                pctOfSales(netLoss, salesTotal)
             ));
         }
 
@@ -612,25 +1147,103 @@ public class FinancialStatementService {
         return new ReportingDtos.ProfitAndLossReportDto(
             fromDate,
             toDate,
-            fmt(openingStock, scale),
-            fmt(closingStock, scale),
-            fmt(salesTotal, scale),
-            fmt(purchaseTotal, scale),
-            fmt(directExpensesTotal, scale),
-            fmt(directIncomesTotal, scale),
-            fmt(indirectExpensesTotal, scale),
-            fmt(indirectIncomesTotal, scale),
+            format,
+            roundingScale,
+            includeOptional,
+            includePostDated,
+            fmtScaled(openingStock, divisor, outScale),
+            fmtScaled(closingStock, divisor, outScale),
+            fmtScaled(salesTotal, divisor, outScale),
+            fmtScaled(purchaseTotal, divisor, outScale),
+            fmtScaled(directExpensesTotal, divisor, outScale),
+            fmtScaled(directIncomesTotal, divisor, outScale),
+            fmtScaled(indirectExpensesTotal, divisor, outScale),
+            fmtScaled(indirectIncomesTotal, divisor, outScale),
             tradingDrLines,
             tradingCrLines,
-            fmt(tradingTotal, scale),
-            fmt(grossProfit, scale),
-            fmt(grossLoss, scale),
+            fmtScaled(tradingTotal, divisor, outScale),
+            fmtScaled(grossProfit, divisor, outScale),
+            fmtScaled(grossLoss, divisor, outScale),
             pnlDrLines,
             pnlCrLines,
-            fmt(pnlTotal, scale),
-            fmt(netProfit, scale),
-            fmt(netLoss, scale),
-            fmt(signedNetProfit, scale)
+            fmtScaled(pnlTotal, divisor, outScale),
+            fmtScaled(netProfit, divisor, outScale),
+            fmtScaled(netLoss, divisor, outScale),
+            fmtScaled(signedNetProfit, divisor, outScale)
+        );
+    }
+
+    private static PnlGroupNode buildPnlGroupNode(
+        GroupRow group,
+        LedgerComputationSnapshot snap,
+        boolean includeRevenueOpening,
+        boolean creditNature
+    ) {
+        BigDecimal total = BigDecimal.ZERO;
+        List<PnlGroupNode> children = new ArrayList<>();
+
+        for (GroupRow sub : snap.childGroupsByParent().getOrDefault(group.id(), List.of())) {
+            PnlGroupNode subNode = buildPnlGroupNode(sub, snap, includeRevenueOpening, creditNature);
+            if (subNode.amount().signum() != 0 || !subNode.children().isEmpty()) {
+                total = total.add(subNode.amount());
+                children.add(subNode);
+            }
+        }
+
+        for (ComputedLedger cl : snap.ledgersByGroup().getOrDefault(group.id(), List.of())) {
+            BigDecimal dr = cl.periodDr().add(includeRevenueOpening ? cl.initOpenDr() : BigDecimal.ZERO);
+            BigDecimal cr = cl.periodCr().add(includeRevenueOpening ? cl.initOpenCr() : BigDecimal.ZERO);
+            if (dr.signum() == 0 && cr.signum() == 0) {
+                continue;
+            }
+            BigDecimal amt = creditNature ? cr.subtract(dr) : dr.subtract(cr);
+            total = total.add(amt);
+            children.add(new PnlGroupNode(
+                cl.id().toString(),
+                "LEDGER",
+                cl.aliasCode(),
+                cl.name(),
+                amt,
+                cl.id(),
+                group.id(),
+                List.of()
+            ));
+        }
+
+        return new PnlGroupNode(
+            group.id().toString(),
+            "GROUP",
+            group.aliasCode(),
+            group.name(),
+            total,
+            null,
+            group.id(),
+            children
+        );
+    }
+
+    private static ReportingDtos.FinancialStatementLineDto toPnlDto(
+        PnlGroupNode node,
+        String fallbackCode,
+        BigDecimal salesTotal,
+        BigDecimal divisor,
+        int outScale
+    ) {
+        List<ReportingDtos.FinancialStatementLineDto> childDtos = node.children().stream()
+            .map(c -> toPnlDto(c, c.code() != null ? c.code() : c.lineType(), salesTotal, divisor, outScale))
+            .toList();
+        String code = node.code() != null && !node.code().isBlank() ? node.code() : fallbackCode;
+        return new ReportingDtos.FinancialStatementLineDto(
+            node.id(),
+            node.lineType(),
+            code,
+            node.name(),
+            fmtScaled(node.amount(), divisor, outScale),
+            null,
+            node.ledgerId(),
+            node.groupId(),
+            childDtos,
+            pctOfSales(node.amount(), salesTotal)
         );
     }
 
@@ -641,21 +1254,60 @@ public class FinancialStatementService {
         LocalDate asOfDate,
         String format,
         boolean includeOptional,
-        boolean includePostDated
+        boolean includePostDated,
+        String roundingScale
     ) {
-        int scale = company.currencyScale();
+        BigDecimal divisor = roundingDivisor(roundingScale);
+        int outScale = outputScale(roundingScale, company.currencyScale());
+
         LocalDate cumulativeStart = earliestValuationStart(companyId, company);
         if (asOfDate.isBefore(cumulativeStart)) {
             cumulativeStart = asOfDate;
         }
         ReportingDtos.ProfitAndLossReportDto cumPnl = computeProfitAndLossInTx(
-            principal, companyId, company, cumulativeStart, asOfDate, includeOptional, includePostDated
+            principal, companyId, company, cumulativeStart, asOfDate, includeOptional, includePostDated,
+            "HORIZONTAL", "UNITS"
         );
         LedgerComputationSnapshot snap = computeLedgers(
             companyId, cumulativeStart, asOfDate, includeOptional, includePostDated
         );
-        BigDecimal closingStock = new BigDecimal(cumPnl.closingStockValue());
+        BigDecimal integratedOpeningStock = company.inventoryIntegrated()
+            ? queryTotalStockItemOpeningValue(companyId)
+            : BigDecimal.ZERO;
+        BigDecimal closingStock = company.inventoryIntegrated()
+            ? new BigDecimal(cumPnl.closingStockValue())
+            : sumGroupNetDrMinusCr(snap, "Stock-in-Hand", false).max(BigDecimal.ZERO);
 
+        return assembleBalanceSheet(
+            asOfDate,
+            format,
+            roundingScale,
+            includeOptional,
+            includePostDated,
+            company.inventoryIntegrated(),
+            integratedOpeningStock,
+            closingStock,
+            new BigDecimal(cumPnl.signedNetProfit()),
+            snap,
+            divisor,
+            outScale
+        );
+    }
+
+    static ReportingDtos.BalanceSheetReportDto assembleBalanceSheet(
+        LocalDate asOfDate,
+        String format,
+        String roundingScale,
+        boolean includeOptional,
+        boolean includePostDated,
+        boolean inventoryIntegrated,
+        BigDecimal integratedOpeningStock,
+        BigDecimal closingStock,
+        BigDecimal cumulativeSignedNetProfit,
+        LedgerComputationSnapshot snap,
+        BigDecimal divisor,
+        int outScale
+    ) {
         List<ReportingDtos.FinancialStatementLineDto> liabilityLines = new ArrayList<>();
         List<ReportingDtos.FinancialStatementLineDto> assetLines = new ArrayList<>();
         BigDecimal totalLiabilities = BigDecimal.ZERO;
@@ -667,11 +1319,16 @@ public class FinancialStatementService {
             .toList();
 
         for (GroupRow top : topGroups) {
+            BigDecimal injectedStock = inventoryIntegrated && "Current Assets".equalsIgnoreCase(top.name())
+                ? closingStock
+                : BigDecimal.ZERO;
             BsNodeResult node = buildBalanceSheetGroupNode(
                 top,
                 snap,
-                "Current Assets".equalsIgnoreCase(top.name()) ? closingStock : BigDecimal.ZERO,
-                scale
+                inventoryIntegrated,
+                injectedStock,
+                divisor,
+                outScale
             );
             if (node.signedDrMinusCr().signum() == 0 && node.children().isEmpty()) {
                 continue;
@@ -684,7 +1341,7 @@ public class FinancialStatementService {
                     "GROUP",
                     top.scheduleIiiLineCode(),
                     top.name(),
-                    fmt(crAmt, scale),
+                    fmtScaled(crAmt, divisor, outScale),
                     null,
                     null,
                     top.id(),
@@ -698,13 +1355,45 @@ public class FinancialStatementService {
                     "GROUP",
                     top.scheduleIiiLineCode(),
                     top.name(),
-                    fmt(drAmt, scale),
+                    fmtScaled(drAmt, divisor, outScale),
                     null,
                     null,
                     top.id(),
                     node.children()
                 ));
             }
+        }
+
+        // Unadjusted Forex Gain/Loss: positive = Gain (Credit -> Liabilities), negative = Loss (Debit -> Assets)
+        BigDecimal closeForex = snap.totalClosingForexGainMinusLoss();
+        BigDecimal unadjForexDr = closeForex.signum() < 0 ? closeForex.negate() : BigDecimal.ZERO;
+        BigDecimal unadjForexCr = closeForex.signum() > 0 ? closeForex : BigDecimal.ZERO;
+        if (unadjForexCr.signum() > 0) {
+            totalLiabilities = totalLiabilities.add(unadjForexCr);
+            liabilityLines.add(new ReportingDtos.FinancialStatementLineDto(
+                "UNADJUSTED_FOREX",
+                "FOREX",
+                "UNADJUSTED_FOREX",
+                "Unadjusted Forex Gain/Loss",
+                fmtScaled(unadjForexCr, divisor, outScale),
+                null,
+                null,
+                null,
+                List.of()
+            ));
+        } else if (unadjForexDr.signum() > 0) {
+            totalAssets = totalAssets.add(unadjForexDr);
+            assetLines.add(new ReportingDtos.FinancialStatementLineDto(
+                "UNADJUSTED_FOREX",
+                "FOREX",
+                "UNADJUSTED_FOREX",
+                "Unadjusted Forex Gain/Loss",
+                fmtScaled(unadjForexDr, divisor, outScale),
+                null,
+                null,
+                null,
+                List.of()
+            ));
         }
 
         // Profit & Loss A/c ledger + cumulative Net Profit / Loss
@@ -714,7 +1403,7 @@ public class FinancialStatementService {
                 pnlLedgerCrMinusDr = pnlLedgerCrMinusDr.add(cl.closeCr().subtract(cl.closeDr()));
             }
         }
-        BigDecimal cumulativeProfitCr = pnlLedgerCrMinusDr.add(new BigDecimal(cumPnl.signedNetProfit()));
+        BigDecimal cumulativeProfitCr = pnlLedgerCrMinusDr.add(cumulativeSignedNetProfit);
         if (cumulativeProfitCr.signum() > 0) {
             totalLiabilities = totalLiabilities.add(cumulativeProfitCr);
             liabilityLines.add(new ReportingDtos.FinancialStatementLineDto(
@@ -722,7 +1411,7 @@ public class FinancialStatementService {
                 "PROFIT_LOSS",
                 "EQ_RESERVES_SURPLUS",
                 "Profit & Loss A/c",
-                fmt(cumulativeProfitCr, scale),
+                fmtScaled(cumulativeProfitCr, divisor, outScale),
                 null,
                 null,
                 null,
@@ -736,7 +1425,7 @@ public class FinancialStatementService {
                 "PROFIT_LOSS",
                 "EQ_RESERVES_SURPLUS",
                 "Profit & Loss A/c",
-                fmt(lossDr, scale),
+                fmtScaled(lossDr, divisor, outScale),
                 null,
                 null,
                 null,
@@ -744,10 +1433,15 @@ public class FinancialStatementService {
             ));
         }
 
-        // Difference in Opening Balances (if initial ledger openings were asymmetric)
-        BigDecimal initDrSum = BigDecimal.ZERO;
+        // Difference in Opening Balances (accounting for integrated Opening Stock so balanced books never emit a false diff)
+        BigDecimal initDrSum = inventoryIntegrated && integratedOpeningStock != null
+            ? integratedOpeningStock
+            : BigDecimal.ZERO;
         BigDecimal initCrSum = BigDecimal.ZERO;
         for (ComputedLedger cl : snap.ledgers()) {
+            if (inventoryIntegrated && isUnderNamedBranch(cl.groupId(), "Stock-in-Hand", snap.groupsById())) {
+                continue;
+            }
             initDrSum = initDrSum.add(cl.initOpenDr());
             initCrSum = initCrSum.add(cl.initOpenCr());
         }
@@ -759,7 +1453,7 @@ public class FinancialStatementService {
                 "DIFF",
                 "DIFF_OPENING",
                 "Difference in Opening Balances",
-                fmt(openDiffDrMinusCr, scale),
+                fmtScaled(openDiffDrMinusCr, divisor, outScale),
                 null,
                 null,
                 null,
@@ -773,7 +1467,7 @@ public class FinancialStatementService {
                 "DIFF",
                 "DIFF_OPENING",
                 "Difference in Opening Balances",
-                fmt(diffAsset, scale),
+                fmtScaled(diffAsset, divisor, outScale),
                 null,
                 null,
                 null,
@@ -787,50 +1481,58 @@ public class FinancialStatementService {
         return new ReportingDtos.BalanceSheetReportDto(
             asOfDate,
             format,
+            roundingScale,
+            includeOptional,
+            includePostDated,
             liabilityLines,
             assetLines,
-            fmt(closingStock, scale),
-            fmt(cumulativeProfitCr, scale),
-            fmt(openDiffDrMinusCr.abs(), scale),
-            fmt(totalLiabilities, scale),
-            fmt(totalAssets, scale),
-            fmt(diff, scale),
+            fmtScaled(closingStock, divisor, outScale),
+            fmtScaled(cumulativeProfitCr, divisor, outScale),
+            fmtScaled(unadjForexDr, divisor, outScale),
+            fmtScaled(unadjForexCr, divisor, outScale),
+            fmtScaled(openDiffDrMinusCr.abs(), divisor, outScale),
+            fmtScaled(totalLiabilities, divisor, outScale),
+            fmtScaled(totalAssets, divisor, outScale),
+            fmtScaled(diff, divisor, outScale),
             balanced
         );
     }
 
-    private BsNodeResult buildBalanceSheetGroupNode(
+    private static BsNodeResult buildBalanceSheetGroupNode(
         GroupRow group,
         LedgerComputationSnapshot snap,
+        boolean inventoryIntegrated,
         BigDecimal injectedClosingStock,
-        int scale
+        BigDecimal divisor,
+        int outScale
     ) {
         BigDecimal signedDrMinusCr = BigDecimal.ZERO;
         List<ReportingDtos.FinancialStatementLineDto> children = new ArrayList<>();
 
-        if (injectedClosingStock.signum() > 0) {
+        if (inventoryIntegrated && injectedClosingStock.signum() > 0) {
             signedDrMinusCr = signedDrMinusCr.add(injectedClosingStock);
+            GroupRow stockGrp = findGroupByName(snap.groupsById(), "Stock-in-Hand");
             children.add(new ReportingDtos.FinancialStatementLineDto(
                 "CLOSING_STOCK",
                 "STOCK",
                 "CA_INVENTORIES",
                 "Closing Stock",
-                fmt(injectedClosingStock, scale),
+                fmtScaled(injectedClosingStock, divisor, outScale),
                 null,
                 null,
-                null,
+                stockGrp != null ? stockGrp.id() : null,
                 List.of()
             ));
         }
 
-        List<GroupRow> subGroups = snap.childGroupsByParent()
-            .getOrDefault(group.id(), List.of());
+        List<GroupRow> subGroups = snap.childGroupsByParent().getOrDefault(group.id(), List.of());
         for (GroupRow childGrp : subGroups) {
-            if ("Stock-in-Hand".equalsIgnoreCase(childGrp.name())) {
-                // Integrated inventory replaces Stock-in-Hand opening with Closing Stock
+            if (inventoryIntegrated && "Stock-in-Hand".equalsIgnoreCase(childGrp.name())) {
                 continue;
             }
-            BsNodeResult childNode = buildBalanceSheetGroupNode(childGrp, snap, BigDecimal.ZERO, scale);
+            BsNodeResult childNode = buildBalanceSheetGroupNode(
+                childGrp, snap, inventoryIntegrated, BigDecimal.ZERO, divisor, outScale
+            );
             if (childNode.signedDrMinusCr().signum() != 0) {
                 signedDrMinusCr = signedDrMinusCr.add(childNode.signedDrMinusCr());
                 BigDecimal displayAmt = "LIABILITIES".equals(group.nature())
@@ -841,7 +1543,7 @@ public class FinancialStatementService {
                     "GROUP",
                     childGrp.scheduleIiiLineCode(),
                     childGrp.name(),
-                    fmt(displayAmt, scale),
+                    fmtScaled(displayAmt, divisor, outScale),
                     null,
                     null,
                     childGrp.id(),
@@ -850,7 +1552,7 @@ public class FinancialStatementService {
             }
         }
 
-        if (!"Stock-in-Hand".equalsIgnoreCase(group.name())) {
+        if (!inventoryIntegrated || !"Stock-in-Hand".equalsIgnoreCase(group.name())) {
             List<ComputedLedger> directLedgers = snap.ledgersByGroup().getOrDefault(group.id(), List.of());
             for (ComputedLedger cl : directLedgers) {
                 BigDecimal ledgerDrMinusCr = cl.closeDr().subtract(cl.closeCr());
@@ -866,7 +1568,7 @@ public class FinancialStatementService {
                     "LEDGER",
                     group.scheduleIiiLineCode(),
                     cl.name(),
-                    fmt(displayAmt, scale),
+                    fmtScaled(displayAmt, divisor, outScale),
                     null,
                     cl.id(),
                     group.id(),
@@ -878,32 +1580,67 @@ public class FinancialStatementService {
         return new BsNodeResult(signedDrMinusCr, children);
     }
 
+    // =========================================================================
+    // Schedule III Computation Helpers
+    // =========================================================================
+
     private ScheduleIiiRawBucket computeScheduleIiiBucket(
         MoneyCraftPrincipal principal,
         UUID companyId,
         CompanyMeta company,
-        LocalDate asOfDate
+        LocalDate asOfDate,
+        boolean includeOptional,
+        boolean includePostDated
     ) {
         LocalDate start = earliestValuationStart(companyId, company);
         if (asOfDate.isBefore(start)) {
             start = asOfDate;
         }
         ReportingDtos.ProfitAndLossReportDto pnl = computeProfitAndLossInTx(
-            principal, companyId, company, start, asOfDate, false
+            principal, companyId, company, start, asOfDate, includeOptional, includePostDated,
+            "HORIZONTAL", "UNITS"
         );
-        LedgerComputationSnapshot snap = computeLedgers(companyId, start, asOfDate, false);
+        LedgerComputationSnapshot snap = computeLedgers(
+            companyId, start, asOfDate, includeOptional, includePostDated
+        );
+        BigDecimal integratedOpeningStock = company.inventoryIntegrated()
+            ? queryTotalStockItemOpeningValue(companyId)
+            : BigDecimal.ZERO;
+        return assembleScheduleIiiBucket(
+            company.inventoryIntegrated(),
+            company.currencyScale(),
+            integratedOpeningStock,
+            !start.isAfter(company.booksBeginningFrom()),
+            pnl,
+            snap
+        );
+    }
 
+    static ScheduleIiiRawBucket assembleScheduleIiiBucket(
+        boolean inventoryIntegrated,
+        int currencyScale,
+        BigDecimal integratedOpeningStock,
+        boolean includeRevenueOpening,
+        ReportingDtos.ProfitAndLossReportDto pnl,
+        LedgerComputationSnapshot snap
+    ) {
         Map<String, BigDecimal> lineTotals = new LinkedHashMap<>();
         Map<String, List<NoteEntry>> lineItems = new LinkedHashMap<>();
+        List<ReportingDtos.ScheduleIiiUnmappedLedgerDto> unmapped = new ArrayList<>();
+
+        Map<String, BigDecimal> pnlTotals = new LinkedHashMap<>();
+        Map<String, List<NoteEntry>> pnlItems = new LinkedHashMap<>();
 
         for (ComputedLedger cl : snap.ledgers()) {
             BigDecimal netDrMinusCr = cl.closeDr().subtract(cl.closeCr());
-            if (netDrMinusCr.signum() == 0) {
-                continue;
-            }
             if (cl.groupId() == null) {
-                BigDecimal crAmt = netDrMinusCr.negate();
-                addScheduleBucket(lineTotals, lineItems, "EQ_RESERVES_SURPLUS", cl.id().toString(), cl.name(), crAmt);
+                if (netDrMinusCr.signum() != 0) {
+                    BigDecimal crAmt = netDrMinusCr.negate();
+                    addScheduleBucket(
+                        lineTotals, lineItems, "EQ_RESERVES_SURPLUS",
+                        cl.id().toString(), cl.name(), crAmt, "LEDGER", cl.id(), null
+                    );
+                }
                 continue;
             }
             GroupRow grp = snap.groupsById().get(cl.groupId());
@@ -911,26 +1648,77 @@ public class FinancialStatementService {
             if (grp == null || top == null) {
                 continue;
             }
-            if ("Stock-in-Hand".equalsIgnoreCase(grp.name()) || "Stock-in-Hand".equalsIgnoreCase(top.name())) {
-                continue;
-            }
+
             if ("INCOME".equals(top.nature()) || "EXPENSES".equals(top.nature())) {
+                BigDecimal dr = cl.periodDr().add(includeRevenueOpening ? cl.initOpenDr() : BigDecimal.ZERO);
+                BigDecimal cr = cl.periodCr().add(includeRevenueOpening ? cl.initOpenCr() : BigDecimal.ZERO);
+                if (dr.signum() == 0 && cr.signum() == 0) {
+                    continue;
+                }
+                if ("INCOME".equals(top.nature())) {
+                    BigDecimal amt = cr.subtract(dr);
+                    String code = top.affectsGrossProfit() ? "REV_FROM_OPERATIONS" : "OTHER_INCOME";
+                    addScheduleBucket(pnlTotals, pnlItems, code, cl.id().toString(), cl.name(), amt, "LEDGER", cl.id(), grp.id());
+                } else {
+                    BigDecimal amt = dr.subtract(cr);
+                    String code = classifyScheduleIiiExpenseCode(cl.name(), grp, top);
+                    addScheduleBucket(pnlTotals, pnlItems, code, cl.id().toString(), cl.name(), amt, "LEDGER", cl.id(), grp.id());
+                }
                 continue;
             }
+
+            if (netDrMinusCr.signum() == 0) {
+                continue;
+            }
+            if (inventoryIntegrated && isUnderNamedBranch(cl.groupId(), "Stock-in-Hand", snap.groupsById())) {
+                continue;
+            }
+
             String rawCode = firstNonBlank(grp.scheduleIiiLineCode(), top.scheduleIiiLineCode());
+            boolean explicitlyMapped = isKnownScheduleIiiCode(rawCode);
             String code = normalizeScheduleIiiCode(rawCode, top.nature());
+            if (!explicitlyMapped) {
+                unmapped.add(new ReportingDtos.ScheduleIiiUnmappedLedgerDto(
+                    cl.id(),
+                    cl.name(),
+                    grp.id(),
+                    grp.name(),
+                    top.nature(),
+                    code,
+                    fmt(netDrMinusCr.abs(), currencyScale),
+                    netDrMinusCr.signum() >= 0 ? "DR" : "CR"
+                ));
+            }
             if (code.startsWith("EQ_") || code.startsWith("NCL_") || code.startsWith("CL_")) {
                 BigDecimal liabAmt = netDrMinusCr.negate();
-                addScheduleBucket(lineTotals, lineItems, code, cl.id().toString(), cl.name(), liabAmt);
+                addScheduleBucket(lineTotals, lineItems, code, cl.id().toString(), cl.name(), liabAmt, "LEDGER", cl.id(), grp.id());
             } else {
-                addScheduleBucket(lineTotals, lineItems, code, cl.id().toString(), cl.name(), netDrMinusCr);
+                addScheduleBucket(lineTotals, lineItems, code, cl.id().toString(), cl.name(), netDrMinusCr, "LEDGER", cl.id(), grp.id());
             }
         }
 
-        BigDecimal closingStock = new BigDecimal(pnl.closingStockValue());
-        if (closingStock.signum() != 0) {
+        if (inventoryIntegrated) {
+            BigDecimal closingStock = new BigDecimal(pnl.closingStockValue());
+            if (closingStock.signum() != 0) {
+                GroupRow stockGrp = findGroupByName(snap.groupsById(), "Stock-in-Hand");
+                addScheduleBucket(
+                    lineTotals, lineItems, "CA_INVENTORIES", "CLOSING_STOCK", "Closing Stock", closingStock,
+                    "STOCK", null, stockGrp != null ? stockGrp.id() : null
+                );
+            }
+        }
+
+        // Unadjusted Forex Gain/Loss on Schedule III
+        BigDecimal closeForex = snap.totalClosingForexGainMinusLoss();
+        if (closeForex.signum() > 0) {
             addScheduleBucket(
-                lineTotals, lineItems, "CA_INVENTORIES", "CLOSING_STOCK", "Closing Stock", closingStock
+                lineTotals, lineItems, "CL_OTHER_CURRENT_LIABILITIES", "UNADJUSTED_FOREX",
+                "Unadjusted Forex Gain/Loss", closeForex, "FOREX", null, null
+            );
+        } else if (closeForex.signum() < 0) {
+            addScheduleBucket(
+                lineTotals, lineItems, "CA_OTHER_CURRENT_ASSETS", "UNADJUSTED_FOREX",
+                "Unadjusted Forex Gain/Loss", closeForex.negate(), "FOREX", null, null
             );
         }
 
@@ -938,14 +1726,19 @@ public class FinancialStatementService {
         if (signedNp.signum() != 0) {
             addScheduleBucket(
                 lineTotals, lineItems, "EQ_RESERVES_SURPLUS", "CURRENT_PERIOD_PROFIT",
-                "Surplus / (Deficit) in Statement of Profit & Loss", signedNp
+                "Surplus / (Deficit) in Statement of Profit & Loss", signedNp, "PROFIT_LOSS", null, null
             );
         }
 
-        // Opening balance diff if any
-        BigDecimal initDr = BigDecimal.ZERO;
+        // Opening balance diff if any (including integrated opening stock)
+        BigDecimal initDr = inventoryIntegrated && integratedOpeningStock != null
+            ? integratedOpeningStock
+            : BigDecimal.ZERO;
         BigDecimal initCr = BigDecimal.ZERO;
         for (ComputedLedger cl : snap.ledgers()) {
+            if (inventoryIntegrated && isUnderNamedBranch(cl.groupId(), "Stock-in-Hand", snap.groupsById())) {
+                continue;
+            }
             initDr = initDr.add(cl.initOpenDr());
             initCr = initCr.add(cl.initOpenCr());
         }
@@ -953,11 +1746,67 @@ public class FinancialStatementService {
         if (openDiff.signum() != 0) {
             addScheduleBucket(
                 lineTotals, lineItems, "EQ_RESERVES_SURPLUS", "OPENING_BALANCE_DIFF",
-                "Opening Balance Adjustment", openDiff
+                "Opening Balance Adjustment", openDiff, "DIFF", null, null
             );
         }
 
-        return new ScheduleIiiRawBucket(lineTotals, lineItems, pnl);
+        // Changes in Inventories line for Statement of P&L
+        BigDecimal invChange = new BigDecimal(pnl.openingStockValue()).subtract(new BigDecimal(pnl.closingStockValue()));
+        if (invChange.signum() != 0) {
+            GroupRow stockGrp = findGroupByName(snap.groupsById(), "Stock-in-Hand");
+            addScheduleBucket(
+                pnlTotals, pnlItems, "CHANGES_IN_INVENTORIES", "CHANGES_IN_INVENTORIES",
+                "Opening Stock minus Closing Stock", invChange, "STOCK", null, stockGrp != null ? stockGrp.id() : null
+            );
+        }
+
+        return new ScheduleIiiRawBucket(lineTotals, lineItems, pnlTotals, pnlItems, unmapped, pnl);
+    }
+
+    private static String classifyScheduleIiiExpenseCode(String ledgerName, GroupRow grp, GroupRow top) {
+        String rawCode = firstNonBlank(grp.scheduleIiiLineCode(), top.scheduleIiiLineCode()).toUpperCase(Locale.ROOT);
+        if (rawCode.contains("EMPLOYEE")) {
+            return "EMPLOYEE_BENEFITS_EXPENSE";
+        }
+        if (rawCode.contains("FINANCE")) {
+            return "FINANCE_COSTS";
+        }
+        if (rawCode.contains("DEPRECIATION")) {
+            return "DEPRECIATION_AMORTISATION";
+        }
+        if (rawCode.contains("TAX_EXPENSE")) {
+            return "TAX_EXPENSE";
+        }
+        if (rawCode.contains("MATERIAL")) {
+            return "COST_OF_MATERIALS";
+        }
+        if ("Purchase Accounts".equalsIgnoreCase(top.name())) {
+            return "PURCHASES_STOCK_IN_TRADE";
+        }
+        String combined = ((ledgerName == null ? "" : ledgerName) + " " + grp.name()).toLowerCase(Locale.ROOT);
+        if (combined.contains("salary") || combined.contains("salaries") || combined.contains("wages")
+            || combined.contains("employee") || combined.contains("payroll") || combined.contains("staff welfare")
+            || combined.contains("provident fund") || combined.contains("gratuity")) {
+            return "EMPLOYEE_BENEFITS_EXPENSE";
+        }
+        if (combined.contains("interest") || combined.contains("finance cost") || combined.contains("bank charge")) {
+            return "FINANCE_COSTS";
+        }
+        if (combined.contains("depreciation") || combined.contains("amortisation") || combined.contains("amortization")) {
+            return "DEPRECIATION_AMORTISATION";
+        }
+        if (combined.contains("income tax") || combined.contains("deferred tax") || combined.contains("provision for tax")) {
+            return "TAX_EXPENSE";
+        }
+        if (combined.contains("raw material") || combined.contains("materials consumed")) {
+            return "COST_OF_MATERIALS";
+        }
+        return "OTHER_EXPENSES";
+    }
+
+    private static boolean isKnownScheduleIiiCode(String rawCode) {
+        return rawCode != null && !rawCode.isBlank()
+            && KNOWN_SCHEDULE_III_CODES.contains(rawCode.trim().toUpperCase(Locale.ROOT));
     }
 
     private static String normalizeScheduleIiiCode(String rawCode, String topNature) {
@@ -990,17 +1839,19 @@ public class FinancialStatementService {
         };
     }
 
-    private ReportingDtos.ScheduleIiiReportDto buildScheduleIiiReport(
+    static ReportingDtos.ScheduleIiiReportDto buildScheduleIiiReport(
         CompanyMeta company,
         LocalDate asOfDate,
         LocalDate comparativeAsOfDate,
         String entityFormat,
         String roundingScale,
+        boolean includeOptional,
+        boolean includePostDated,
         ScheduleIiiRawBucket cur,
         ScheduleIiiRawBucket comp
     ) {
         boolean nce = "NCE".equals(entityFormat);
-        int outScale = "ACTUAL".equals(roundingScale) ? company.currencyScale() : 2;
+        int outScale = outputScale(roundingScale, company.currencyScale());
         BigDecimal divisor = roundingDivisor(roundingScale);
 
         List<ScheduleLineSpec> bsSpecs = List.of(
@@ -1045,9 +1896,9 @@ public class FinancialStatementService {
             }
         }
 
-        // Preserve exact Schedule III BS equality under LAKHS/CRORES display rounding
+        // Preserve exact Schedule III BS equality under HUNDREDS/THOUSANDS/LAKHS/CRORES display rounding
         BigDecimal roundingResidual = assetsCur.subtract(eqLiabCur);
-        if (!"ACTUAL".equals(roundingScale) && roundingResidual.signum() != 0) {
+        if (BigDecimal.ONE.compareTo(divisor) != 0 && roundingResidual.signum() != 0) {
             scaledCur.put(
                 "EQ_RESERVES_SURPLUS",
                 scaledCur.get("EQ_RESERVES_SURPLUS").add(roundingResidual)
@@ -1068,33 +1919,7 @@ public class FinancialStatementService {
 
             if (cVal.signum() != 0 || pVal.signum() != 0 || !curItems.isEmpty() || !compItems.isEmpty()) {
                 noteNo = Integer.toString(noteCounter++);
-                Map<String, BigDecimal> compById = new HashMap<>();
-                for (NoteEntry ne : compItems) {
-                    compById.merge(ne.name(), ne.amount(), BigDecimal::add);
-                }
-                List<ReportingDtos.ScheduleIiiNoteItemDto> noteItems = new ArrayList<>();
-                Set<String> seenNames = new HashSet<>();
-                for (NoteEntry ne : curItems) {
-                    seenNames.add(ne.name());
-                    BigDecimal ic = scaleDiv(ne.amount(), divisor, outScale);
-                    BigDecimal ip = scaleDiv(compById.getOrDefault(ne.name(), BigDecimal.ZERO), divisor, outScale);
-                    noteItems.add(new ReportingDtos.ScheduleIiiNoteItemDto(
-                        ne.id(), ne.name(), fmt(ic, outScale), fmt(ip, outScale)
-                    ));
-                }
-                for (NoteEntry ne : compItems) {
-                    if (seenNames.add(ne.name())) {
-                        BigDecimal ip = scaleDiv(ne.amount(), divisor, outScale);
-                        noteItems.add(new ReportingDtos.ScheduleIiiNoteItemDto(
-                            ne.id(), ne.name(), fmt(BigDecimal.ZERO, outScale), fmt(ip, outScale)
-                        ));
-                    }
-                }
-                String cTotStr = fmt(cVal, outScale);
-                String pTotStr = fmt(pVal, outScale);
-                notes.add(new ReportingDtos.ScheduleIiiNoteDto(
-                    noteNo, spec.code(), spec.label(), cTotStr, cTotStr, pTotStr, noteItems
-                ));
+                notes.add(buildScheduleNote(noteNo, spec.code(), spec.label(), cVal, pVal, curItems, compItems, divisor, outScale));
             }
 
             bsLines.add(new ReportingDtos.ScheduleIiiLineDto(
@@ -1111,8 +1936,10 @@ public class FinancialStatementService {
         }
 
         List<ReportingDtos.ScheduleIiiLineDto> pnlLines = buildScheduleIiiPnlLines(
-            cur.pnl(),
-            comp.pnl(),
+            cur,
+            comp,
+            notes,
+            noteCounter,
             divisor,
             outScale
         );
@@ -1128,9 +1955,12 @@ public class FinancialStatementService {
             comparativeAsOfDate,
             entityFormat,
             roundingScale,
+            includeOptional,
+            includePostDated,
             bsLines,
             pnlLines,
             notes,
+            cur.unmappedLedgers(),
             fmt(eqLiabCur, outScale),
             fmt(assetsCur, outScale),
             fmt(netProfitScaled, outScale),
@@ -1138,66 +1968,188 @@ public class FinancialStatementService {
         );
     }
 
-    private List<ReportingDtos.ScheduleIiiLineDto> buildScheduleIiiPnlLines(
-        ReportingDtos.ProfitAndLossReportDto curPnl,
-        ReportingDtos.ProfitAndLossReportDto compPnl,
+    private static ReportingDtos.ScheduleIiiNoteDto buildScheduleNote(
+        String noteNo,
+        String lineCode,
+        String title,
+        BigDecimal cVal,
+        BigDecimal pVal,
+        List<NoteEntry> curItems,
+        List<NoteEntry> compItems,
         BigDecimal divisor,
         int outScale
     ) {
-        BigDecimal cRev = curPnl != null
-            ? new BigDecimal(curPnl.salesTotal()).add(new BigDecimal(curPnl.directIncomesTotal()))
-            : BigDecimal.ZERO;
-        BigDecimal pRev = compPnl != null
-            ? new BigDecimal(compPnl.salesTotal()).add(new BigDecimal(compPnl.directIncomesTotal()))
-            : BigDecimal.ZERO;
+        Map<String, BigDecimal> compByName = new HashMap<>();
+        for (NoteEntry ne : compItems) {
+            compByName.merge(ne.name(), ne.amount(), BigDecimal::add);
+        }
+        List<ReportingDtos.ScheduleIiiNoteItemDto> noteItems = new ArrayList<>();
+        Set<String> seenNames = new HashSet<>();
+        List<UUID> ledgerIds = new ArrayList<>();
 
-        BigDecimal cOtherInc = curPnl != null ? new BigDecimal(curPnl.indirectIncomesTotal()) : BigDecimal.ZERO;
-        BigDecimal pOtherInc = compPnl != null ? new BigDecimal(compPnl.indirectIncomesTotal()) : BigDecimal.ZERO;
-
-        BigDecimal cPurch = curPnl != null ? new BigDecimal(curPnl.purchaseTotal()) : BigDecimal.ZERO;
-        BigDecimal pPurch = compPnl != null ? new BigDecimal(compPnl.purchaseTotal()) : BigDecimal.ZERO;
-
-        BigDecimal cInvChange = curPnl != null
-            ? new BigDecimal(curPnl.openingStockValue()).subtract(new BigDecimal(curPnl.closingStockValue()))
-            : BigDecimal.ZERO;
-        BigDecimal pInvChange = compPnl != null
-            ? new BigDecimal(compPnl.openingStockValue()).subtract(new BigDecimal(compPnl.closingStockValue()))
-            : BigDecimal.ZERO;
-
-        BigDecimal cOtherExp = curPnl != null
-            ? new BigDecimal(curPnl.directExpensesTotal()).add(new BigDecimal(curPnl.indirectExpensesTotal()))
-            : BigDecimal.ZERO;
-        BigDecimal pOtherExp = compPnl != null
-            ? new BigDecimal(compPnl.directExpensesTotal()).add(new BigDecimal(compPnl.indirectExpensesTotal()))
-            : BigDecimal.ZERO;
-
-        BigDecimal cNp = curPnl != null ? new BigDecimal(curPnl.signedNetProfit()) : BigDecimal.ZERO;
-        BigDecimal pNp = compPnl != null ? new BigDecimal(compPnl.signedNetProfit()) : BigDecimal.ZERO;
-
-        return List.of(
-            pnlSchedLine("REV_FROM_OPERATIONS", "I. Revenue from Operations", "INCOME", false,
-                scaleDiv(cRev, divisor, outScale), scaleDiv(pRev, divisor, outScale), outScale),
-            pnlSchedLine("OTHER_INCOME", "II. Other Income", "INCOME", false,
-                scaleDiv(cOtherInc, divisor, outScale), scaleDiv(pOtherInc, divisor, outScale), outScale),
-            pnlSchedLine("PURCHASES_STOCK_IN_TRADE", "Purchases of Stock-in-Trade", "EXPENSES", false,
-                scaleDiv(cPurch, divisor, outScale), scaleDiv(pPurch, divisor, outScale), outScale),
-            pnlSchedLine("CHANGES_IN_INVENTORIES", "Changes in Inventories", "EXPENSES", false,
-                scaleDiv(cInvChange, divisor, outScale), scaleDiv(pInvChange, divisor, outScale), outScale),
-            pnlSchedLine("OTHER_EXPENSES", "Other Expenses", "EXPENSES", false,
-                scaleDiv(cOtherExp, divisor, outScale), scaleDiv(pOtherExp, divisor, outScale), outScale),
-            pnlSchedLine("PROFIT_FOR_THE_PERIOD", "Profit / (Loss) for the Period", "PROFIT", true,
-                scaleDiv(cNp, divisor, outScale), scaleDiv(pNp, divisor, outScale), outScale)
+        for (NoteEntry ne : curItems) {
+            seenNames.add(ne.name());
+            if (ne.ledgerId() != null && !ledgerIds.contains(ne.ledgerId())) {
+                ledgerIds.add(ne.ledgerId());
+            }
+            BigDecimal ic = scaleDiv(ne.amount(), divisor, outScale);
+            BigDecimal ip = scaleDiv(compByName.getOrDefault(ne.name(), BigDecimal.ZERO), divisor, outScale);
+            noteItems.add(new ReportingDtos.ScheduleIiiNoteItemDto(
+                ne.id(), ne.name(), fmt(ic, outScale), fmt(ip, outScale),
+                ne.entityType(), ne.ledgerId(), ne.groupId()
+            ));
+        }
+        for (NoteEntry ne : compItems) {
+            if (seenNames.add(ne.name())) {
+                if (ne.ledgerId() != null && !ledgerIds.contains(ne.ledgerId())) {
+                    ledgerIds.add(ne.ledgerId());
+                }
+                BigDecimal ip = scaleDiv(ne.amount(), divisor, outScale);
+                noteItems.add(new ReportingDtos.ScheduleIiiNoteItemDto(
+                    ne.id(), ne.name(), fmt(BigDecimal.ZERO, outScale), fmt(ip, outScale),
+                    ne.entityType(), ne.ledgerId(), ne.groupId()
+                ));
+            }
+        }
+        String cTotStr = fmt(cVal, outScale);
+        String pTotStr = fmt(pVal, outScale);
+        return new ReportingDtos.ScheduleIiiNoteDto(
+            noteNo, lineCode, title, cTotStr, cTotStr, pTotStr, noteItems, List.copyOf(ledgerIds)
         );
     }
+
+    private static List<ReportingDtos.ScheduleIiiLineDto> buildScheduleIiiPnlLines(
+        ScheduleIiiRawBucket cur,
+        ScheduleIiiRawBucket comp,
+        List<ReportingDtos.ScheduleIiiNoteDto> notes,
+        int startingNoteCounter,
+        BigDecimal divisor,
+        int outScale
+    ) {
+        int noteCounter = startingNoteCounter;
+        List<ReportingDtos.ScheduleIiiLineDto> lines = new ArrayList<>();
+
+        BigDecimal cRev = cur.pnlTotals().getOrDefault("REV_FROM_OPERATIONS", BigDecimal.ZERO);
+        BigDecimal pRev = comp.pnlTotals().getOrDefault("REV_FROM_OPERATIONS", BigDecimal.ZERO);
+        BigDecimal cOtherInc = cur.pnlTotals().getOrDefault("OTHER_INCOME", BigDecimal.ZERO);
+        BigDecimal pOtherInc = comp.pnlTotals().getOrDefault("OTHER_INCOME", BigDecimal.ZERO);
+        BigDecimal cTotalRev = cRev.add(cOtherInc);
+        BigDecimal pTotalRev = pRev.add(pOtherInc);
+
+        String revNote = appendPnlNoteIfPresent(
+            notes, noteCounter, "REV_FROM_OPERATIONS", "Revenue from Operations", cur, comp, divisor, outScale
+        );
+        if (revNote != null) {
+            noteCounter++;
+        }
+        String otherIncNote = appendPnlNoteIfPresent(
+            notes, noteCounter, "OTHER_INCOME", "Other Income", cur, comp, divisor, outScale
+        );
+        if (otherIncNote != null) {
+            noteCounter++;
+        }
+
+        lines.add(pnlSchedLine("REV_FROM_OPERATIONS", "I. Revenue from Operations", "INCOME", revNote, false,
+            scaleDiv(cRev, divisor, outScale), scaleDiv(pRev, divisor, outScale), outScale));
+        lines.add(pnlSchedLine("OTHER_INCOME", "II. Other Income", "INCOME", otherIncNote, false,
+            scaleDiv(cOtherInc, divisor, outScale), scaleDiv(pOtherInc, divisor, outScale), outScale));
+        lines.add(pnlSchedLine("TOTAL_REVENUE", "III. Total Revenue (I + II)", "INCOME", null, true,
+            scaleDiv(cTotalRev, divisor, outScale), scaleDiv(pTotalRev, divisor, outScale), outScale));
+
+        List<ScheduleLineSpec> expenseSpecs = List.of(
+            new ScheduleLineSpec("COST_OF_MATERIALS", "Cost of Materials Consumed", "EXPENSES"),
+            new ScheduleLineSpec("PURCHASES_STOCK_IN_TRADE", "Purchases of Stock-in-Trade", "EXPENSES"),
+            new ScheduleLineSpec("CHANGES_IN_INVENTORIES", "Changes in Inventories", "EXPENSES"),
+            new ScheduleLineSpec("EMPLOYEE_BENEFITS_EXPENSE", "Employee Benefits Expense", "EXPENSES"),
+            new ScheduleLineSpec("FINANCE_COSTS", "Finance Costs", "EXPENSES"),
+            new ScheduleLineSpec("DEPRECIATION_AMORTISATION", "Depreciation and Amortisation Expense", "EXPENSES"),
+            new ScheduleLineSpec("OTHER_EXPENSES", "Other Expenses", "EXPENSES")
+        );
+
+        BigDecimal cTotalExp = BigDecimal.ZERO;
+        BigDecimal pTotalExp = BigDecimal.ZERO;
+        for (ScheduleLineSpec expSpec : expenseSpecs) {
+            BigDecimal cAmt = cur.pnlTotals().getOrDefault(expSpec.code(), BigDecimal.ZERO);
+            BigDecimal pAmt = comp.pnlTotals().getOrDefault(expSpec.code(), BigDecimal.ZERO);
+            cTotalExp = cTotalExp.add(cAmt);
+            pTotalExp = pTotalExp.add(pAmt);
+
+            String expNote = appendPnlNoteIfPresent(
+                notes, noteCounter, expSpec.code(), expSpec.label(), cur, comp, divisor, outScale
+            );
+            if (expNote != null) {
+                noteCounter++;
+            }
+            lines.add(pnlSchedLine(expSpec.code(), expSpec.label(), "EXPENSES", expNote, false,
+                scaleDiv(cAmt, divisor, outScale), scaleDiv(pAmt, divisor, outScale), outScale));
+        }
+
+        lines.add(pnlSchedLine("TOTAL_EXPENSES", "IV. Total Expenses", "EXPENSES", null, true,
+            scaleDiv(cTotalExp, divisor, outScale), scaleDiv(pTotalExp, divisor, outScale), outScale));
+
+        BigDecimal cPbt = cTotalRev.subtract(cTotalExp);
+        BigDecimal pPbt = pTotalRev.subtract(pTotalExp);
+        lines.add(pnlSchedLine("PROFIT_BEFORE_TAX", "V. Profit Before Tax (III - IV)", "PROFIT", null, true,
+            scaleDiv(cPbt, divisor, outScale), scaleDiv(pPbt, divisor, outScale), outScale));
+
+        BigDecimal cTax = cur.pnlTotals().getOrDefault("TAX_EXPENSE", BigDecimal.ZERO);
+        BigDecimal pTax = comp.pnlTotals().getOrDefault("TAX_EXPENSE", BigDecimal.ZERO);
+        String taxNote = appendPnlNoteIfPresent(
+            notes, noteCounter, "TAX_EXPENSE", "Tax Expense", cur, comp, divisor, outScale
+        );
+        lines.add(pnlSchedLine("TAX_EXPENSE", "VI. Tax Expense", "TAX", taxNote, false,
+            scaleDiv(cTax, divisor, outScale), scaleDiv(pTax, divisor, outScale), outScale));
+
+        BigDecimal cPat = cPbt.subtract(cTax);
+        BigDecimal pPat = pPbt.subtract(pTax);
+        lines.add(pnlSchedLine("PROFIT_FOR_THE_PERIOD", "VII. Profit / (Loss) for the Period (V - VI)", "PROFIT",
+            null, true, scaleDiv(cPat, divisor, outScale), scaleDiv(pPat, divisor, outScale), outScale));
+
+        return lines;
+    }
+
+    private static String appendPnlNoteIfPresent(
+        List<ReportingDtos.ScheduleIiiNoteDto> notes,
+        int noteCounter,
+        String code,
+        String title,
+        ScheduleIiiRawBucket cur,
+        ScheduleIiiRawBucket comp,
+        BigDecimal divisor,
+        int outScale
+    ) {
+        BigDecimal cVal = scaleDiv(cur.pnlTotals().getOrDefault(code, BigDecimal.ZERO), divisor, outScale);
+        BigDecimal pVal = scaleDiv(comp.pnlTotals().getOrDefault(code, BigDecimal.ZERO), divisor, outScale);
+        List<NoteEntry> curItems = cur.pnlItems().getOrDefault(code, List.of());
+        List<NoteEntry> compItems = comp.pnlItems().getOrDefault(code, List.of());
+        if (cVal.signum() == 0 && pVal.signum() == 0 && curItems.isEmpty() && compItems.isEmpty()) {
+            return null;
+        }
+        String noteNo = Integer.toString(noteCounter);
+        notes.add(buildScheduleNote(noteNo, code, title, cVal, pVal, curItems, compItems, divisor, outScale));
+        return noteNo;
+    }
+
+    // =========================================================================
+    // Cash Flow & Funds Flow Computation Helpers
+    // =========================================================================
 
     private ReportingDtos.CashFlowReportDto computeCashFlowInTx(
         UUID companyId,
         CompanyMeta company,
         LocalDate fromDate,
-        LocalDate toDate
+        LocalDate toDate,
+        boolean includeOptional,
+        boolean includePostDated,
+        String roundingScale
     ) {
         int scale = company.currencyScale();
-        LedgerComputationSnapshot snap = computeLedgers(companyId, fromDate, toDate, false);
+        BigDecimal divisor = roundingDivisor(roundingScale);
+        int outScale = outputScale(roundingScale, scale);
+
+        LedgerComputationSnapshot snap = computeLedgers(
+            companyId, fromDate, toDate, includeOptional, includePostDated
+        );
 
         Set<UUID> cashLedgerIds = new HashSet<>();
         BigDecimal openingCashAndBank = BigDecimal.ZERO;
@@ -1211,9 +2163,10 @@ public class FinancialStatementService {
             }
         }
 
-        List<ActiveJournalEntryRow> periodEntries = businessJdbcTemplate.query(
+        List<ActiveJournalEntryRow> periodEntries = new ArrayList<>(businessJdbcTemplate.query(
             """
-            SELECT e.journal_id, j.effective_date, e.ledger_id, e.side, e.amount
+            SELECT e.journal_id, COALESCE(j.effective_date, j.voucher_date) AS eff_date,
+                   e.ledger_id, e.side, e.amount
               FROM mc_entry e
               JOIN mc_journal j
                 ON j.company_id = e.company_id
@@ -1224,13 +2177,13 @@ public class FinancialStatementService {
                AND j.is_post_dated = false
                AND e.posting_batch_no = j.current_posting_batch_no
                AND e.is_reversal = false
-               AND j.effective_date >= ?
-               AND j.effective_date <= ?
-             ORDER BY j.effective_date ASC, e.journal_id ASC, e.id ASC
+               AND COALESCE(j.effective_date, j.voucher_date) >= ?
+               AND COALESCE(j.effective_date, j.voucher_date) <= ?
+             ORDER BY eff_date ASC, e.journal_id ASC, e.id ASC
             """,
             (rs, rowNum) -> new ActiveJournalEntryRow(
                 rs.getObject("journal_id", UUID.class),
-                rs.getObject("effective_date", LocalDate.class),
+                rs.getObject("eff_date", LocalDate.class),
                 rs.getObject("ledger_id", UUID.class),
                 rs.getString("side"),
                 rs.getBigDecimal("amount")
@@ -1238,7 +2191,65 @@ public class FinancialStatementService {
             companyId,
             fromDate,
             toDate
-        );
+        ));
+
+        if (includeOptional) {
+            periodEntries.addAll(businessJdbcTemplate.query(
+                """
+                SELECT jl.journal_id, COALESCE(j.effective_date, j.voucher_date) AS eff_date,
+                       jl.ledger_id, jl.side, jl.amount
+                  FROM mc_journal_line jl
+                  JOIN mc_journal j
+                    ON j.company_id = jl.company_id AND j.id = jl.journal_id
+                 WHERE j.company_id = ?
+                   AND j.posting_nature = 'OPTIONAL'
+                   AND j.is_post_dated = false
+                   AND j.status IN ('POSTED', 'DRAFT')
+                   AND COALESCE(j.effective_date, j.voucher_date) >= ?
+                   AND COALESCE(j.effective_date, j.voucher_date) <= ?
+                 ORDER BY eff_date ASC, jl.journal_id ASC, jl.line_no ASC
+                """,
+                (rs, rowNum) -> new ActiveJournalEntryRow(
+                    rs.getObject("journal_id", UUID.class),
+                    rs.getObject("eff_date", LocalDate.class),
+                    rs.getObject("ledger_id", UUID.class),
+                    rs.getString("side"),
+                    rs.getBigDecimal("amount")
+                ),
+                companyId,
+                fromDate,
+                toDate
+            ));
+        }
+
+        if (includePostDated) {
+            periodEntries.addAll(businessJdbcTemplate.query(
+                """
+                SELECT jl.journal_id, COALESCE(j.effective_date, j.voucher_date) AS eff_date,
+                       jl.ledger_id, jl.side, jl.amount
+                  FROM mc_journal_line jl
+                  JOIN mc_journal j
+                    ON j.company_id = jl.company_id AND j.id = jl.journal_id
+                 WHERE j.company_id = ?
+                   AND j.is_post_dated = true
+                   AND j.posting_nature = 'NORMAL'
+                   AND j.status IN ('POSTED', 'DRAFT', 'APPROVED')
+                   AND COALESCE(j.effective_date, j.voucher_date) >= ?
+                   AND COALESCE(j.effective_date, j.voucher_date) <= ?
+                 ORDER BY eff_date ASC, jl.journal_id ASC, jl.line_no ASC
+                """,
+                (rs, rowNum) -> new ActiveJournalEntryRow(
+                    rs.getObject("journal_id", UUID.class),
+                    rs.getObject("eff_date", LocalDate.class),
+                    rs.getObject("ledger_id", UUID.class),
+                    rs.getString("side"),
+                    rs.getBigDecimal("amount")
+                ),
+                companyId,
+                fromDate,
+                toDate
+            ));
+        }
 
         Map<UUID, List<ActiveJournalEntryRow>> byJournal = new LinkedHashMap<>();
         for (ActiveJournalEntryRow row : periodEntries) {
@@ -1310,7 +2321,7 @@ public class FinancialStatementService {
                 } else {
                     opOut = opOut.add(absCashMove);
                 }
-                recordCashActivity(activityMap, "OPERATING", "Operating Cash Movements", isInflow, absCashMove);
+                recordCashActivity(activityMap, "OPERATING", "Operating Cash Movements", null, isInflow, absCashMove);
                 continue;
             }
 
@@ -1330,6 +2341,7 @@ public class FinancialStatementService {
                 );
                 GroupRow top = cl != null ? resolveTopGroup(cl.groupId(), snap.groupsById()) : null;
                 String headName = top != null ? top.name() : (cl != null ? cl.name() : "Operating Activities");
+                UUID headGroupId = top != null ? top.id() : (cl != null ? cl.groupId() : null);
 
                 if ("INVESTING".equals(category)) {
                     if (isInflow) {
@@ -1350,7 +2362,7 @@ public class FinancialStatementService {
                         opOut = opOut.add(share);
                     }
                 }
-                recordCashActivity(activityMap, category, headName, isInflow, share);
+                recordCashActivity(activityMap, category, headName, headGroupId, isInflow, share);
             }
         }
 
@@ -1370,9 +2382,10 @@ public class FinancialStatementService {
             ReportingDtos.CashFlowActivityRowDto dto = new ReportingDtos.CashFlowActivityRowDto(
                 acc.category,
                 acc.particulars,
-                fmt(acc.inflow, scale),
-                fmt(acc.outflow, scale),
-                fmt(net, scale)
+                fmtScaled(acc.inflow, divisor, outScale),
+                fmtScaled(acc.outflow, divisor, outScale),
+                fmtScaled(net, divisor, outScale),
+                acc.groupId
             );
             allActivities.add(dto);
             if ("INVESTING".equals(acc.category)) {
@@ -1398,30 +2411,33 @@ public class FinancialStatementService {
                 label,
                 mStart,
                 mEnd,
-                fmt(mAcc.inflow, scale),
-                fmt(mAcc.outflow, scale),
-                fmt(net, scale),
-                fmt(runningCash, scale)
+                fmtScaled(mAcc.inflow, divisor, outScale),
+                fmtScaled(mAcc.outflow, divisor, outScale),
+                fmtScaled(net, divisor, outScale),
+                fmtScaled(runningCash, divisor, outScale)
             ));
         }
 
         return new ReportingDtos.CashFlowReportDto(
             fromDate,
             toDate,
-            fmt(openingCashAndBank, scale),
-            fmt(opIn, scale),
-            fmt(opOut, scale),
-            fmt(netOp, scale),
-            fmt(invIn, scale),
-            fmt(invOut, scale),
-            fmt(netInv, scale),
-            fmt(netInv, scale),
-            fmt(finIn, scale),
-            fmt(finOut, scale),
-            fmt(netFin, scale),
-            fmt(netFin, scale),
-            fmt(netMove, scale),
-            fmt(closingCashAndBank, scale),
+            includeOptional,
+            includePostDated,
+            roundingScale,
+            fmtScaled(openingCashAndBank, divisor, outScale),
+            fmtScaled(opIn, divisor, outScale),
+            fmtScaled(opOut, divisor, outScale),
+            fmtScaled(netOp, divisor, outScale),
+            fmtScaled(invIn, divisor, outScale),
+            fmtScaled(invOut, divisor, outScale),
+            fmtScaled(netInv, divisor, outScale),
+            fmtScaled(netInv, divisor, outScale),
+            fmtScaled(finIn, divisor, outScale),
+            fmtScaled(finOut, divisor, outScale),
+            fmtScaled(netFin, divisor, outScale),
+            fmtScaled(netFin, divisor, outScale),
+            fmtScaled(netMove, divisor, outScale),
+            fmtScaled(closingCashAndBank, divisor, outScale),
             reconciled,
             opLines,
             invLines,
@@ -1431,22 +2447,370 @@ public class FinancialStatementService {
         );
     }
 
+    private ReportingDtos.FundsFlowReportDto computeFundsFlowInTx(
+        MoneyCraftPrincipal principal,
+        UUID companyId,
+        CompanyMeta company,
+        LocalDate fromDate,
+        LocalDate toDate,
+        boolean includeOptional,
+        boolean includePostDated,
+        String roundingScale
+    ) {
+        BigDecimal divisor = roundingDivisor(roundingScale);
+        int outScale = outputScale(roundingScale, company.currencyScale());
+
+        ReportingDtos.ProfitAndLossReportDto periodPnl = computeProfitAndLossInTx(
+            principal, companyId, company, fromDate, toDate, includeOptional, includePostDated,
+            "HORIZONTAL", "UNITS"
+        );
+        LedgerComputationSnapshot snap = computeLedgers(
+            companyId, fromDate, toDate, includeOptional, includePostDated
+        );
+        BigDecimal openingStock = new BigDecimal(periodPnl.openingStockValue());
+        BigDecimal closingStock = new BigDecimal(periodPnl.closingStockValue());
+        BigDecimal fundsFromOperations = new BigDecimal(periodPnl.signedNetProfit());
+
+        return assembleFundsFlow(
+            fromDate,
+            toDate,
+            includeOptional,
+            includePostDated,
+            roundingScale,
+            company.inventoryIntegrated(),
+            openingStock,
+            closingStock,
+            fundsFromOperations,
+            snap,
+            divisor,
+            outScale
+        );
+    }
+
+    static ReportingDtos.FundsFlowReportDto assembleFundsFlow(
+        LocalDate fromDate,
+        LocalDate toDate,
+        boolean includeOptional,
+        boolean includePostDated,
+        String roundingScale,
+        boolean inventoryIntegrated,
+        BigDecimal openingStock,
+        BigDecimal closingStock,
+        BigDecimal fundsFromOperations,
+        LedgerComputationSnapshot snap,
+        BigDecimal divisor,
+        int outScale
+    ) {
+        List<ReportingDtos.FundsFlowWorkingCapitalRowDto> wcLines = new ArrayList<>();
+        BigDecimal openCa = BigDecimal.ZERO;
+        BigDecimal closeCa = BigDecimal.ZERO;
+        BigDecimal openCl = BigDecimal.ZERO;
+        BigDecimal closeCl = BigDecimal.ZERO;
+
+        GroupRow currentAssetsGroup = findGroupByName(snap.groupsById(), "Current Assets");
+        GroupRow currentLiabGroup = findGroupByName(snap.groupsById(), "Current Liabilities");
+
+        if (currentAssetsGroup != null) {
+            if (inventoryIntegrated && (openingStock.signum() != 0 || closingStock.signum() != 0)) {
+                GroupRow stockGrp = findGroupByName(snap.groupsById(), "Stock-in-Hand");
+                BigDecimal chg = closingStock.subtract(openingStock);
+                openCa = openCa.add(openingStock);
+                closeCa = closeCa.add(closingStock);
+                wcLines.add(new ReportingDtos.FundsFlowWorkingCapitalRowDto(
+                    stockGrp != null ? stockGrp.id() : currentAssetsGroup.id(),
+                    "CURRENT_ASSETS",
+                    "Stock-in-Hand",
+                    fmtScaled(openingStock, divisor, outScale),
+                    fmtScaled(closingStock, divisor, outScale),
+                    fmtScaled(chg, divisor, outScale),
+                    fmtScaled(chg, divisor, outScale)
+                ));
+            }
+            for (GroupRow sub : snap.childGroupsByParent().getOrDefault(currentAssetsGroup.id(), List.of())) {
+                if (inventoryIntegrated && "Stock-in-Hand".equalsIgnoreCase(sub.name())) {
+                    continue;
+                }
+                BigDecimal subOpen = sumGroupOpeningDrMinusCr(snap, sub.id(), inventoryIntegrated);
+                BigDecimal subClose = sumGroupClosingDrMinusCr(snap, sub.id(), inventoryIntegrated);
+                if (subOpen.signum() == 0 && subClose.signum() == 0) {
+                    continue;
+                }
+                BigDecimal chg = subClose.subtract(subOpen);
+                openCa = openCa.add(subOpen);
+                closeCa = closeCa.add(subClose);
+                wcLines.add(new ReportingDtos.FundsFlowWorkingCapitalRowDto(
+                    sub.id(),
+                    "CURRENT_ASSETS",
+                    sub.name(),
+                    fmtScaled(subOpen, divisor, outScale),
+                    fmtScaled(subClose, divisor, outScale),
+                    fmtScaled(chg, divisor, outScale),
+                    fmtScaled(chg, divisor, outScale)
+                ));
+            }
+            BigDecimal directCaOpen = BigDecimal.ZERO;
+            BigDecimal directCaClose = BigDecimal.ZERO;
+            for (ComputedLedger cl : snap.ledgersByGroup().getOrDefault(currentAssetsGroup.id(), List.of())) {
+                directCaOpen = directCaOpen.add(cl.openDr().subtract(cl.openCr()));
+                directCaClose = directCaClose.add(cl.closeDr().subtract(cl.closeCr()));
+            }
+            if (directCaOpen.signum() != 0 || directCaClose.signum() != 0) {
+                BigDecimal chg = directCaClose.subtract(directCaOpen);
+                openCa = openCa.add(directCaOpen);
+                closeCa = closeCa.add(directCaClose);
+                wcLines.add(new ReportingDtos.FundsFlowWorkingCapitalRowDto(
+                    currentAssetsGroup.id(),
+                    "CURRENT_ASSETS",
+                    "Other Current Assets",
+                    fmtScaled(directCaOpen, divisor, outScale),
+                    fmtScaled(directCaClose, divisor, outScale),
+                    fmtScaled(chg, divisor, outScale),
+                    fmtScaled(chg, divisor, outScale)
+                ));
+            }
+        }
+
+        if (currentLiabGroup != null) {
+            for (GroupRow sub : snap.childGroupsByParent().getOrDefault(currentLiabGroup.id(), List.of())) {
+                BigDecimal subOpen = sumGroupOpeningDrMinusCr(snap, sub.id(), false).negate();
+                BigDecimal subClose = sumGroupClosingDrMinusCr(snap, sub.id(), false).negate();
+                if (subOpen.signum() == 0 && subClose.signum() == 0) {
+                    continue;
+                }
+                BigDecimal chg = subClose.subtract(subOpen);
+                openCl = openCl.add(subOpen);
+                closeCl = closeCl.add(subClose);
+                wcLines.add(new ReportingDtos.FundsFlowWorkingCapitalRowDto(
+                    sub.id(),
+                    "CURRENT_LIABILITIES",
+                    sub.name(),
+                    fmtScaled(subOpen, divisor, outScale),
+                    fmtScaled(subClose, divisor, outScale),
+                    fmtScaled(chg, divisor, outScale),
+                    fmtScaled(chg.negate(), divisor, outScale)
+                ));
+            }
+            BigDecimal directClOpen = BigDecimal.ZERO;
+            BigDecimal directClClose = BigDecimal.ZERO;
+            for (ComputedLedger cl : snap.ledgersByGroup().getOrDefault(currentLiabGroup.id(), List.of())) {
+                directClOpen = directClOpen.add(cl.openCr().subtract(cl.openDr()));
+                directClClose = directClClose.add(cl.closeCr().subtract(cl.closeDr()));
+            }
+            if (directClOpen.signum() != 0 || directClClose.signum() != 0) {
+                BigDecimal chg = directClClose.subtract(directClOpen);
+                openCl = openCl.add(directClOpen);
+                closeCl = closeCl.add(directClClose);
+                wcLines.add(new ReportingDtos.FundsFlowWorkingCapitalRowDto(
+                    currentLiabGroup.id(),
+                    "CURRENT_LIABILITIES",
+                    "Other Current Liabilities",
+                    fmtScaled(directClOpen, divisor, outScale),
+                    fmtScaled(directClClose, divisor, outScale),
+                    fmtScaled(chg, divisor, outScale),
+                    fmtScaled(chg.negate(), divisor, outScale)
+                ));
+            }
+        }
+
+        BigDecimal openWc = openCa.subtract(openCl);
+        BigDecimal closeWc = closeCa.subtract(closeCl);
+        BigDecimal wcChange = closeWc.subtract(openWc);
+
+        // Sources & Applications of Funds from Non-Current Groups + Funds from Operations
+        List<ReportingDtos.FundsFlowLineDto> sources = new ArrayList<>();
+        List<ReportingDtos.FundsFlowLineDto> applications = new ArrayList<>();
+        BigDecimal totalSources = BigDecimal.ZERO;
+        BigDecimal totalApplications = BigDecimal.ZERO;
+
+        List<GroupRow> nonCurrentRoots = snap.groupsById().values().stream()
+            .filter(g -> g.parentGroupId() == null
+                && ("LIABILITIES".equals(g.nature()) || "ASSETS".equals(g.nature()))
+                && !"Current Assets".equalsIgnoreCase(g.name())
+                && !"Current Liabilities".equalsIgnoreCase(g.name()))
+            .sorted(Comparator.comparingInt(GroupRow::sortOrder).thenComparing(GroupRow::name))
+            .toList();
+
+        for (GroupRow root : nonCurrentRoots) {
+            BigDecimal openDrMinusCr = sumGroupOpeningDrMinusCr(snap, root.id(), false);
+            BigDecimal closeDrMinusCr = sumGroupClosingDrMinusCr(snap, root.id(), false);
+            BigDecimal deltaCrMinusDr = openDrMinusCr.subtract(closeDrMinusCr);
+            if (deltaCrMinusDr.signum() > 0) {
+                totalSources = totalSources.add(deltaCrMinusDr);
+                sources.add(new ReportingDtos.FundsFlowLineDto(
+                    root.id().toString(),
+                    "SOURCE",
+                    root.name(),
+                    fmtScaled(deltaCrMinusDr, divisor, outScale),
+                    root.id()
+                ));
+            } else if (deltaCrMinusDr.signum() < 0) {
+                BigDecimal appAmt = deltaCrMinusDr.negate();
+                totalApplications = totalApplications.add(appAmt);
+                applications.add(new ReportingDtos.FundsFlowLineDto(
+                    root.id().toString(),
+                    "APPLICATION",
+                    root.name(),
+                    fmtScaled(appAmt, divisor, outScale),
+                    root.id()
+                ));
+            }
+        }
+
+        // Unadjusted Forex period change
+        BigDecimal periodForexChange = snap.totalClosingForexGainMinusLoss()
+            .subtract(snap.totalPreForexGainMinusLoss());
+        if (periodForexChange.signum() > 0) {
+            totalSources = totalSources.add(periodForexChange);
+            sources.add(new ReportingDtos.FundsFlowLineDto(
+                "UNADJUSTED_FOREX", "SOURCE", "Unadjusted Forex Gain",
+                fmtScaled(periodForexChange, divisor, outScale), null
+            ));
+        } else if (periodForexChange.signum() < 0) {
+            BigDecimal fxLoss = periodForexChange.negate();
+            totalApplications = totalApplications.add(fxLoss);
+            applications.add(new ReportingDtos.FundsFlowLineDto(
+                "UNADJUSTED_FOREX", "APPLICATION", "Unadjusted Forex Loss",
+                fmtScaled(fxLoss, divisor, outScale), null
+            ));
+        }
+
+        // Orphan Profit & Loss A/c direct period postings (if any)
+        BigDecimal orphanPnlDeltaCr = BigDecimal.ZERO;
+        for (ComputedLedger cl : snap.ledgers()) {
+            if (cl.groupId() == null) {
+                orphanPnlDeltaCr = orphanPnlDeltaCr.add(cl.periodCr().subtract(cl.periodDr()));
+            }
+        }
+        if (orphanPnlDeltaCr.signum() > 0) {
+            totalSources = totalSources.add(orphanPnlDeltaCr);
+            sources.add(new ReportingDtos.FundsFlowLineDto(
+                "PROFIT_LOSS_ADJ", "SOURCE", "Profit & Loss A/c Adjustments",
+                fmtScaled(orphanPnlDeltaCr, divisor, outScale), null
+            ));
+        } else if (orphanPnlDeltaCr.signum() < 0) {
+            BigDecimal adjApp = orphanPnlDeltaCr.negate();
+            totalApplications = totalApplications.add(adjApp);
+            applications.add(new ReportingDtos.FundsFlowLineDto(
+                "PROFIT_LOSS_ADJ", "APPLICATION", "Profit & Loss A/c Appropriations",
+                fmtScaled(adjApp, divisor, outScale), null
+            ));
+        }
+
+        if (fundsFromOperations.signum() > 0) {
+            totalSources = totalSources.add(fundsFromOperations);
+            sources.add(new ReportingDtos.FundsFlowLineDto(
+                "FUNDS_FROM_OPERATIONS", "SOURCE", "Funds from Operations (Net Profit)",
+                fmtScaled(fundsFromOperations, divisor, outScale), null
+            ));
+        } else if (fundsFromOperations.signum() < 0) {
+            BigDecimal opLoss = fundsFromOperations.negate();
+            totalApplications = totalApplications.add(opLoss);
+            applications.add(new ReportingDtos.FundsFlowLineDto(
+                "FUNDS_LOST_IN_OPERATIONS", "APPLICATION", "Funds Lost in Operations (Net Loss)",
+                fmtScaled(opLoss, divisor, outScale), null
+            ));
+        }
+
+        // Net Increase / Decrease in Working Capital balances Sources == Applications
+        if (wcChange.signum() > 0) {
+            totalApplications = totalApplications.add(wcChange);
+            applications.add(new ReportingDtos.FundsFlowLineDto(
+                "NET_WC_INCREASE", "APPLICATION", "Net Increase in Working Capital",
+                fmtScaled(wcChange, divisor, outScale), currentAssetsGroup != null ? currentAssetsGroup.id() : null
+            ));
+        } else if (wcChange.signum() < 0) {
+            BigDecimal wcDec = wcChange.negate();
+            totalSources = totalSources.add(wcDec);
+            sources.add(new ReportingDtos.FundsFlowLineDto(
+                "NET_WC_DECREASE", "SOURCE", "Net Decrease in Working Capital",
+                fmtScaled(wcDec, divisor, outScale), currentAssetsGroup != null ? currentAssetsGroup.id() : null
+            ));
+        }
+
+        BigDecimal diff = totalSources.subtract(totalApplications).abs();
+        boolean balanced = diff.compareTo(BigDecimal.ZERO) == 0;
+
+        // Build clean monthly summary slots across [fromDate, toDate]
+        List<ReportingDtos.FundsFlowMonthRowDto> monthly = new ArrayList<>();
+        YearMonth ymCur = YearMonth.from(fromDate);
+        YearMonth ymEnd = YearMonth.from(toDate);
+        int guard = 0;
+        while (!ymCur.isAfter(ymEnd) && guard++ < 60) {
+            LocalDate mStart = ymCur.atDay(1).isBefore(fromDate) ? fromDate : ymCur.atDay(1);
+            LocalDate mEnd = ymCur.atEndOfMonth().isAfter(toDate) ? toDate : ymCur.atEndOfMonth();
+            String label = ymCur.getMonth().getDisplayName(TextStyle.SHORT, Locale.ENGLISH) + " " + ymCur.getYear();
+            boolean isLast = ymCur.equals(ymEnd);
+            monthly.add(new ReportingDtos.FundsFlowMonthRowDto(
+                label,
+                mStart,
+                mEnd,
+                fmtScaled(openWc, divisor, outScale),
+                fmtScaled(isLast ? closeWc : openWc, divisor, outScale),
+                fmtScaled(isLast ? wcChange : BigDecimal.ZERO, divisor, outScale),
+                fmtScaled(isLast ? totalSources : BigDecimal.ZERO, divisor, outScale),
+                fmtScaled(isLast ? totalApplications : BigDecimal.ZERO, divisor, outScale),
+                fmtScaled(isLast ? wcChange : BigDecimal.ZERO, divisor, outScale)
+            ));
+            ymCur = ymCur.plusMonths(1);
+        }
+
+        return new ReportingDtos.FundsFlowReportDto(
+            fromDate,
+            toDate,
+            includeOptional,
+            includePostDated,
+            roundingScale,
+            fmtScaled(openCa, divisor, outScale),
+            fmtScaled(closeCa, divisor, outScale),
+            fmtScaled(openCl, divisor, outScale),
+            fmtScaled(closeCl, divisor, outScale),
+            fmtScaled(openWc, divisor, outScale),
+            fmtScaled(closeWc, divisor, outScale),
+            fmtScaled(wcChange, divisor, outScale),
+            fmtScaled(fundsFromOperations, divisor, outScale),
+            fmtScaled(totalSources, divisor, outScale),
+            fmtScaled(totalApplications, divisor, outScale),
+            fmtScaled(diff, divisor, outScale),
+            balanced,
+            sources,
+            applications,
+            wcLines,
+            monthly
+        );
+    }
+
+    // =========================================================================
+    // Configurable Ageing Engine (DUE_DATE / BILL_DATE, Custom Buckets, Ledger/Group, ON_ACCOUNT)
+    // =========================================================================
+
     private ReportingDtos.AgeingReportDto computeAgeingInTx(
         UUID companyId,
         CompanyMeta company,
         String type,
-        LocalDate asOfDate
+        LocalDate asOfDate,
+        String ageingBy,
+        String rawBuckets,
+        UUID filterLedgerId,
+        UUID filterGroupId,
+        boolean includeOptional,
+        boolean includePostDated,
+        String roundingScale
     ) {
         int scale = company.currencyScale();
-        boolean receivables = "RECEIVABLES".equals(type);
+        BigDecimal divisor = roundingDivisor(roundingScale);
+        int outScale = outputScale(roundingScale, scale);
 
         Map<UUID, GroupRow> groupsById = loadCompanyGroups(companyId);
+        Set<UUID> allowedGroupIds = new HashSet<>();
+        if (filterGroupId != null) {
+            collectSubtreeGroups(filterGroupId, groupsById, allowedGroupIds);
+        }
 
-        List<RawBillAllocRow> rows = businessJdbcTemplate.query(
+        List<RawBillAllocRow> rows = new ArrayList<>(businessJdbcTemplate.query(
             """
             SELECT ba.id, ba.journal_id, ba.ledger_id AS party_ledger_id, l.name AS party_name,
                    l.gstin AS party_gstin, l.group_id, ba.allocation_type, ba.bill_name,
-                   j.effective_date AS voucher_date, ba.due_date, ba.side, ba.amount
+                   COALESCE(j.effective_date, j.voucher_date) AS eff_date, ba.due_date, ba.side, ba.amount
               FROM mc_bill_allocation ba
               JOIN mc_journal j
                 ON j.company_id = ba.company_id
@@ -1455,12 +2819,14 @@ public class FinancialStatementService {
                 ON l.company_id = ba.company_id
                AND l.id = ba.ledger_id
              WHERE ba.company_id = ?
-               AND j.status = 'POSTED'
-               AND j.posting_nature = 'NORMAL'
-               AND j.is_post_dated = false
-               AND j.effective_date <= ?
-               AND ba.allocation_type IN ('NEW_REF', 'ADVANCE', 'AGST_REF')
-             ORDER BY j.effective_date ASC, ba.created_at ASC, ba.id ASC
+               AND (
+                   (j.status = 'POSTED' AND j.posting_nature = 'NORMAL' AND j.is_post_dated = false)
+                   OR (? AND j.posting_nature = 'OPTIONAL' AND j.is_post_dated = false AND j.status IN ('POSTED', 'DRAFT'))
+                   OR (? AND j.is_post_dated = true AND j.posting_nature = 'NORMAL' AND j.status IN ('POSTED', 'DRAFT', 'APPROVED'))
+               )
+               AND COALESCE(j.effective_date, j.voucher_date) <= ?
+               AND ba.allocation_type IN ('NEW_REF', 'ADVANCE', 'AGST_REF', 'ON_ACCOUNT')
+             ORDER BY eff_date ASC, ba.created_at ASC, ba.id ASC
             """,
             (rs, rowNum) -> new RawBillAllocRow(
                 rs.getObject("id", UUID.class),
@@ -1471,29 +2837,96 @@ public class FinancialStatementService {
                 rs.getObject("group_id", UUID.class),
                 rs.getString("allocation_type"),
                 rs.getString("bill_name"),
-                rs.getObject("voucher_date", LocalDate.class),
+                rs.getObject("eff_date", LocalDate.class),
                 rs.getObject("due_date", LocalDate.class),
                 rs.getString("side"),
                 rs.getBigDecimal("amount")
             ),
             companyId,
+            includeOptional,
+            includePostDated,
             asOfDate
+        ));
+
+        return assembleAgeingReport(
+            type,
+            asOfDate,
+            ageingBy,
+            rawBuckets,
+            filterLedgerId,
+            filterGroupId,
+            includeOptional,
+            includePostDated,
+            roundingScale,
+            allowedGroupIds,
+            groupsById,
+            rows,
+            divisor,
+            outScale
         );
+    }
+
+    static ReportingDtos.AgeingReportDto assembleAgeingReport(
+        String type,
+        LocalDate asOfDate,
+        String ageingBy,
+        String rawBuckets,
+        UUID filterLedgerId,
+        UUID filterGroupId,
+        boolean includeOptional,
+        boolean includePostDated,
+        String roundingScale,
+        Set<UUID> allowedGroupIds,
+        Map<UUID, GroupRow> groupsById,
+        List<RawBillAllocRow> rows,
+        BigDecimal divisor,
+        int outScale
+    ) {
+        boolean receivables = !"PAYABLES".equalsIgnoreCase(type);
+        boolean includeBothSides = "ALL".equalsIgnoreCase(type);
+        List<ReportingDtos.AgeingBucketDefinitionDto> bucketDefs = parseAgeingBuckets(rawBuckets);
+        String normalizedBucketsSpec = bucketDefs.stream()
+            .map(ReportingDtos.AgeingBucketDefinitionDto::label)
+            .reduce((a, b) -> a + "," + b)
+            .orElse("0-30,31-60,61-90,90+");
 
         Map<String, BillAcc> billMap = new LinkedHashMap<>();
+        Map<UUID, OnAccountAcc> onAccountMap = new LinkedHashMap<>();
+
         for (RawBillAllocRow r : rows) {
+            if (filterLedgerId != null && !filterLedgerId.equals(r.partyLedgerId())) {
+                continue;
+            }
+            if (filterGroupId != null && (r.groupId() == null || !allowedGroupIds.contains(r.groupId()))) {
+                continue;
+            }
+            if (!includeBothSides && filterLedgerId == null) {
+                boolean isDebtorSide = isUnderNamedBranch(r.groupId(), "Sundry Debtors", groupsById);
+                boolean isCreditorSide = isUnderNamedBranch(r.groupId(), "Sundry Creditors", groupsById);
+                if (receivables && isCreditorSide && !isDebtorSide) {
+                    continue;
+                }
+                if (!receivables && isDebtorSide && !isCreditorSide) {
+                    continue;
+                }
+            }
+
+            if ("ON_ACCOUNT".equals(r.allocationType())) {
+                OnAccountAcc oa = onAccountMap.computeIfAbsent(
+                    r.partyLedgerId(),
+                    k -> new OnAccountAcc(r.partyLedgerId(), r.partyName(), r.partyGstin())
+                );
+                if ("DR".equals(r.side())) {
+                    oa.drTotal = oa.drTotal.add(r.amount());
+                } else {
+                    oa.crTotal = oa.crTotal.add(r.amount());
+                }
+                continue;
+            }
+
             if (r.billName() == null || r.billName().isBlank()) {
                 continue;
             }
-            boolean isDebtorSide = isUnderNamedBranch(r.groupId(), "Sundry Debtors", groupsById);
-            boolean isCreditorSide = isUnderNamedBranch(r.groupId(), "Sundry Creditors", groupsById);
-            if (receivables && isCreditorSide && !isDebtorSide) {
-                continue;
-            }
-            if (!receivables && isDebtorSide && !isCreditorSide) {
-                continue;
-            }
-
             String key = r.partyLedgerId() + "::" + r.billName().trim().toLowerCase(Locale.ROOT);
             BillAcc acc = billMap.computeIfAbsent(key, k -> new BillAcc(
                 r.id(),
@@ -1529,40 +2962,64 @@ public class FinancialStatementService {
         BigDecimal total31To60 = BigDecimal.ZERO;
         BigDecimal total61To90 = BigDecimal.ZERO;
         BigDecimal totalOver90 = BigDecimal.ZERO;
+        Map<String, BigDecimal> dynamicTotals = new LinkedHashMap<>();
+        for (ReportingDtos.AgeingBucketDefinitionDto def : bucketDefs) {
+            dynamicTotals.put(def.code(), BigDecimal.ZERO);
+        }
 
         for (BillAcc acc : billMap.values()) {
-            BigDecimal pending = receivables
-                ? acc.drTotal.subtract(acc.crTotal)
-                : acc.crTotal.subtract(acc.drTotal);
+            BigDecimal pending;
+            BigDecimal origAmt;
+            if (includeBothSides) {
+                BigDecimal drMinusCr = acc.drTotal.subtract(acc.crTotal);
+                pending = drMinusCr.abs();
+                origAmt = drMinusCr.signum() >= 0 ? acc.drTotal : acc.crTotal;
+            } else {
+                pending = receivables
+                    ? acc.drTotal.subtract(acc.crTotal)
+                    : acc.crTotal.subtract(acc.drTotal);
+                origAmt = receivables ? acc.drTotal : acc.crTotal;
+            }
             if (pending.signum() <= 0) {
                 continue;
             }
-            BigDecimal origAmt = receivables ? acc.drTotal : acc.crTotal;
             LocalDate effDueDate = acc.dueDate != null ? acc.dueDate : acc.billDate;
             long ageDays = Math.max(0L, ChronoUnit.DAYS.between(acc.billDate, asOfDate));
             long overdueDays = Math.max(0L, ChronoUnit.DAYS.between(effDueDate, asOfDate));
+            long basisDays = "BILL_DATE".equals(ageingBy) ? ageDays : overdueDays;
 
+            // Standard 4 legacy buckets for backward compatibility
             BigDecimal b0 = BigDecimal.ZERO;
             BigDecimal b31 = BigDecimal.ZERO;
             BigDecimal b61 = BigDecimal.ZERO;
             BigDecimal b90 = BigDecimal.ZERO;
-            String bucketCode;
-            if (overdueDays <= 30L) {
-                bucketCode = "0_30";
+            if (basisDays <= 30L) {
                 b0 = pending;
                 total0To30 = total0To30.add(pending);
-            } else if (overdueDays <= 60L) {
-                bucketCode = "31_60";
+            } else if (basisDays <= 60L) {
                 b31 = pending;
                 total31To60 = total31To60.add(pending);
-            } else if (overdueDays <= 90L) {
-                bucketCode = "61_90";
+            } else if (basisDays <= 90L) {
                 b61 = pending;
                 total61To90 = total61To90.add(pending);
             } else {
-                bucketCode = "GT_90";
                 b90 = pending;
                 totalOver90 = totalOver90.add(pending);
+            }
+
+            // Dynamic configured buckets
+            String matchedBucketCode = bucketDefs.getLast().code();
+            Map<String, String> rowDynamicMap = new LinkedHashMap<>();
+            for (ReportingDtos.AgeingBucketDefinitionDto def : bucketDefs) {
+                boolean matches = basisDays >= def.minDays()
+                    && (def.maxDaysInclusive() == null || basisDays <= def.maxDaysInclusive());
+                if (matches) {
+                    matchedBucketCode = def.code();
+                    rowDynamicMap.put(def.code(), fmtScaled(pending, divisor, outScale));
+                    dynamicTotals.merge(def.code(), pending, BigDecimal::add);
+                } else {
+                    rowDynamicMap.put(def.code(), fmtScaled(BigDecimal.ZERO, divisor, outScale));
+                }
             }
 
             billDtos.add(new ReportingDtos.AgeingBillRowDto(
@@ -1576,18 +3033,19 @@ public class FinancialStatementService {
                 effDueDate,
                 ageDays,
                 overdueDays,
-                bucketCode,
-                fmt(origAmt, scale),
-                fmt(pending, scale),
-                fmt(b0, scale),
-                fmt(b31, scale),
-                fmt(b61, scale),
-                fmt(b90, scale)
+                matchedBucketCode,
+                fmtScaled(origAmt, divisor, outScale),
+                fmtScaled(pending, divisor, outScale),
+                fmtScaled(b0, divisor, outScale),
+                fmtScaled(b31, divisor, outScale),
+                fmtScaled(b61, divisor, outScale),
+                fmtScaled(b90, divisor, outScale),
+                rowDynamicMap
             ));
 
             PartyAgeingAcc pAcc = partyMap.computeIfAbsent(
                 acc.partyLedgerId,
-                k -> new PartyAgeingAcc(acc.partyLedgerId, acc.partyName, acc.partyGstin)
+                k -> new PartyAgeingAcc(acc.partyLedgerId, acc.partyName, acc.partyGstin, bucketDefs)
             );
             pAcc.billCount++;
             pAcc.b0 = pAcc.b0.add(b0);
@@ -1595,56 +3053,298 @@ public class FinancialStatementService {
             pAcc.b61 = pAcc.b61.add(b61);
             pAcc.b90 = pAcc.b90.add(b90);
             pAcc.total = pAcc.total.add(pending);
+            pAcc.dynamicBuckets.merge(matchedBucketCode, pending, BigDecimal::add);
+        }
+
+        // On-Account balance rows
+        List<ReportingDtos.AgeingOnAccountRowDto> onAccountRows = new ArrayList<>();
+        BigDecimal totalOnAccount = BigDecimal.ZERO;
+        for (OnAccountAcc oa : onAccountMap.values()) {
+            BigDecimal net = receivables
+                ? oa.crTotal.subtract(oa.drTotal)
+                : oa.drTotal.subtract(oa.crTotal);
+            if (net.signum() == 0) {
+                continue;
+            }
+            totalOnAccount = totalOnAccount.add(net);
+            String side = oa.drTotal.compareTo(oa.crTotal) >= 0 ? "DR" : "CR";
+            onAccountRows.add(new ReportingDtos.AgeingOnAccountRowDto(
+                oa.ledgerId,
+                oa.partyName,
+                oa.partyGstin,
+                fmtScaled(net.abs(), divisor, outScale),
+                side
+            ));
+            PartyAgeingAcc pAcc = partyMap.computeIfAbsent(
+                oa.ledgerId,
+                k -> new PartyAgeingAcc(oa.ledgerId, oa.partyName, oa.partyGstin, bucketDefs)
+            );
+            pAcc.onAccount = pAcc.onAccount.add(net);
         }
 
         billDtos.sort(Comparator.comparing(ReportingDtos.AgeingBillRowDto::billDate)
             .thenComparing(ReportingDtos.AgeingBillRowDto::billName));
 
         List<ReportingDtos.AgeingPartySummaryDto> partySummaries = partyMap.values().stream()
-            .map(p -> new ReportingDtos.AgeingPartySummaryDto(
-                p.ledgerId,
-                p.partyName,
-                p.partyGstin,
-                p.billCount,
-                fmt(p.b0, scale),
-                fmt(p.b31, scale),
-                fmt(p.b61, scale),
-                fmt(p.b90, scale),
-                fmt(p.total, scale)
-            ))
+            .map(p -> {
+                Map<String, String> pDyn = new LinkedHashMap<>();
+                for (ReportingDtos.AgeingBucketDefinitionDto def : bucketDefs) {
+                    pDyn.put(def.code(), fmtScaled(p.dynamicBuckets.getOrDefault(def.code(), BigDecimal.ZERO), divisor, outScale));
+                }
+                return new ReportingDtos.AgeingPartySummaryDto(
+                    p.ledgerId,
+                    p.partyName,
+                    p.partyGstin,
+                    p.billCount,
+                    fmtScaled(p.b0, divisor, outScale),
+                    fmtScaled(p.b31, divisor, outScale),
+                    fmtScaled(p.b61, divisor, outScale),
+                    fmtScaled(p.b90, divisor, outScale),
+                    fmtScaled(p.total, divisor, outScale),
+                    fmtScaled(p.onAccount, divisor, outScale),
+                    pDyn
+                );
+            })
             .toList();
 
         BigDecimal totalPending = total0To30.add(total31To60).add(total61To90).add(totalOver90);
+        BigDecimal netAfterOnAccount = totalPending.subtract(totalOnAccount);
+
         ReportingDtos.AgeingBucketTotalsDto bucketTotals = new ReportingDtos.AgeingBucketTotalsDto(
-            fmt(total0To30, scale),
-            fmt(total31To60, scale),
-            fmt(total61To90, scale),
-            fmt(totalOver90, scale),
-            fmt(totalPending, scale)
+            fmtScaled(total0To30, divisor, outScale),
+            fmtScaled(total31To60, divisor, outScale),
+            fmtScaled(total61To90, divisor, outScale),
+            fmtScaled(totalOver90, divisor, outScale),
+            fmtScaled(totalPending, divisor, outScale)
         );
+        Map<String, String> dynamicBucketTotalsStr = new LinkedHashMap<>();
+        for (ReportingDtos.AgeingBucketDefinitionDto def : bucketDefs) {
+            dynamicBucketTotalsStr.put(
+                def.code(),
+                fmtScaled(dynamicTotals.getOrDefault(def.code(), BigDecimal.ZERO), divisor, outScale)
+            );
+        }
 
         return new ReportingDtos.AgeingReportDto(
             type,
             asOfDate,
-            fmt(total0To30, scale),
-            fmt(total31To60, scale),
-            fmt(total61To90, scale),
-            fmt(totalOver90, scale),
-            fmt(totalPending, scale),
+            ageingBy,
+            normalizedBucketsSpec,
+            filterLedgerId,
+            filterGroupId,
+            includeOptional,
+            includePostDated,
+            roundingScale,
+            fmtScaled(total0To30, divisor, outScale),
+            fmtScaled(total31To60, divisor, outScale),
+            fmtScaled(total61To90, divisor, outScale),
+            fmtScaled(totalOver90, divisor, outScale),
+            fmtScaled(totalPending, divisor, outScale),
+            fmtScaled(totalOnAccount, divisor, outScale),
+            fmtScaled(netAfterOnAccount, divisor, outScale),
             bucketTotals,
+            bucketDefs,
+            dynamicBucketTotalsStr,
             partySummaries,
-            billDtos
+            billDtos,
+            onAccountRows
         );
     }
 
-    private LedgerComputationSnapshot computeLedgers(
-        UUID companyId,
-        LocalDate fromDate,
-        LocalDate toDate,
-        boolean includeOptional
-    ) {
-        return computeLedgers(companyId, fromDate, toDate, includeOptional, false);
+    /**
+     * Parses custom ageing bucket specs supporting BOTH range syntax ("0-30,31-60,61-90,90+")
+     * AND comma-separated numeric boundaries ("0,15,45,90" or "15,45,90").
+     */
+    public static List<ReportingDtos.AgeingBucketDefinitionDto> parseAgeingBuckets(String rawBuckets) {
+        if (rawBuckets == null || rawBuckets.isBlank()) {
+            return List.of(
+                new ReportingDtos.AgeingBucketDefinitionDto("0_30", "0-30", 0L, 30L),
+                new ReportingDtos.AgeingBucketDefinitionDto("31_60", "31-60", 31L, 60L),
+                new ReportingDtos.AgeingBucketDefinitionDto("61_90", "61-90", 61L, 90L),
+                new ReportingDtos.AgeingBucketDefinitionDto("GT_90", "90+", 91L, null)
+            );
+        }
+        String[] parts = rawBuckets.split(",");
+        boolean rangeMode = rawBuckets.contains("-") || rawBuckets.contains("+") || rawBuckets.contains(">");
+        List<ReportingDtos.AgeingBucketDefinitionDto> defs = new ArrayList<>();
+
+        if (rangeMode) {
+            for (String rawPart : parts) {
+                String p = rawPart.trim();
+                if (p.isEmpty()) {
+                    continue;
+                }
+                if (p.endsWith("+")) {
+                    long base = parseNonNegLong(p.substring(0, p.length() - 1).trim(), rawBuckets);
+                    defs.add(new ReportingDtos.AgeingBucketDefinitionDto("GT_" + base, base + "+", base + 1L, null));
+                } else if (p.startsWith(">")) {
+                    long base = parseNonNegLong(p.substring(1).trim(), rawBuckets);
+                    defs.add(new ReportingDtos.AgeingBucketDefinitionDto("GT_" + base, ">" + base, base + 1L, null));
+                } else if (p.contains("-")) {
+                    String[] bounds = p.split("-", 2);
+                    long min = parseNonNegLong(bounds[0].trim(), rawBuckets);
+                    long max = parseNonNegLong(bounds[1].trim(), rawBuckets);
+                    if (max < min) {
+                        throw invalidBucketSpec(rawBuckets);
+                    }
+                    defs.add(new ReportingDtos.AgeingBucketDefinitionDto(min + "_" + max, min + "-" + max, min, max));
+                } else {
+                    throw invalidBucketSpec(rawBuckets);
+                }
+            }
+            if (defs.isEmpty()) {
+                throw invalidBucketSpec(rawBuckets);
+            }
+            return List.copyOf(defs);
+        }
+
+        List<Long> cuts = new ArrayList<>();
+        for (String rawPart : parts) {
+            String p = rawPart.trim();
+            if (p.isEmpty()) {
+                continue;
+            }
+            long v = parseNonNegLong(p, rawBuckets);
+            if (v > 0L) {
+                cuts.add(v);
+            }
+        }
+        if (cuts.isEmpty()) {
+            throw invalidBucketSpec(rawBuckets);
+        }
+        cuts.sort(Long::compareTo);
+        long prevStart = 0L;
+        for (Long cut : cuts) {
+            if (cut < prevStart) {
+                continue;
+            }
+            defs.add(new ReportingDtos.AgeingBucketDefinitionDto(
+                prevStart + "_" + cut, prevStart + "-" + cut, prevStart, cut
+            ));
+            prevStart = cut + 1L;
+        }
+        long lastCut = cuts.getLast();
+        defs.add(new ReportingDtos.AgeingBucketDefinitionDto("GT_" + lastCut, lastCut + "+", lastCut + 1L, null));
+        return List.copyOf(defs);
     }
+
+    private static long parseNonNegLong(String token, String rawSpec) {
+        try {
+            long val = Long.parseLong(token);
+            if (val < 0L || val > 36500L) {
+                throw invalidBucketSpec(rawSpec);
+            }
+            return val;
+        } catch (NumberFormatException ex) {
+            throw invalidBucketSpec(rawSpec);
+        }
+    }
+
+    private static MoneyCraftException invalidBucketSpec(String rawSpec) {
+        return new MoneyCraftException(
+            HttpStatus.UNPROCESSABLE_ENTITY,
+            "MC-RPT-INVALID-AGEING-BUCKETS",
+            "Invalid Ageing Buckets Specification",
+            "Could not parse ageing buckets '" + rawSpec + "'. Use e.g. '0-30,31-60,61-90,90+' or '0,15,45,90'."
+        );
+    }
+
+    private DueTillTodayTotals computeDueTillDateTotals(
+        UUID companyId,
+        LocalDate asOfDate,
+        Map<UUID, GroupRow> groupsById,
+        boolean includePostDated
+    ) {
+        List<RawBillAllocRow> rows = businessJdbcTemplate.query(
+            """
+            SELECT ba.id, ba.journal_id, ba.ledger_id AS party_ledger_id, l.name AS party_name,
+                   l.gstin AS party_gstin, l.group_id, ba.allocation_type, ba.bill_name,
+                   COALESCE(j.effective_date, j.voucher_date) AS eff_date, ba.due_date, ba.side, ba.amount
+              FROM mc_bill_allocation ba
+              JOIN mc_journal j
+                ON j.company_id = ba.company_id
+               AND j.id = ba.journal_id
+              JOIN mc_ledger l
+                ON l.company_id = ba.company_id
+               AND l.id = ba.ledger_id
+             WHERE ba.company_id = ?
+               AND j.status = 'POSTED'
+               AND j.posting_nature = 'NORMAL'
+               AND (? OR j.is_post_dated = false)
+               AND COALESCE(j.effective_date, j.voucher_date) <= ?
+               AND ba.allocation_type IN ('NEW_REF', 'ADVANCE', 'AGST_REF')
+             ORDER BY eff_date ASC, ba.created_at ASC, ba.id ASC
+            """,
+            (rs, rowNum) -> new RawBillAllocRow(
+                rs.getObject("id", UUID.class),
+                rs.getObject("journal_id", UUID.class),
+                rs.getObject("party_ledger_id", UUID.class),
+                rs.getString("party_name"),
+                rs.getString("party_gstin"),
+                rs.getObject("group_id", UUID.class),
+                rs.getString("allocation_type"),
+                rs.getString("bill_name"),
+                rs.getObject("eff_date", LocalDate.class),
+                rs.getObject("due_date", LocalDate.class),
+                rs.getString("side"),
+                rs.getBigDecimal("amount")
+            ),
+            companyId,
+            includePostDated,
+            asOfDate
+        );
+
+        Map<String, BillAcc> recMap = new LinkedHashMap<>();
+        Map<String, BillAcc> payMap = new LinkedHashMap<>();
+        for (RawBillAllocRow r : rows) {
+            if (r.billName() == null || r.billName().isBlank()) {
+                continue;
+            }
+            boolean isDebtor = isUnderNamedBranch(r.groupId(), "Sundry Debtors", groupsById);
+            boolean isCreditor = isUnderNamedBranch(r.groupId(), "Sundry Creditors", groupsById);
+            Map<String, BillAcc> target = isDebtor ? recMap : (isCreditor ? payMap : null);
+            if (target == null) {
+                continue;
+            }
+            String key = r.partyLedgerId() + "::" + r.billName().trim().toLowerCase(Locale.ROOT);
+            BillAcc acc = target.computeIfAbsent(key, k -> new BillAcc(
+                r.id(), r.journalId(), r.partyLedgerId(), r.partyName(), r.partyGstin(),
+                r.billName().trim(), r.voucherDate(), r.dueDate()
+            ));
+            if ("NEW_REF".equals(r.allocationType()) || "ADVANCE".equals(r.allocationType())) {
+                if (r.dueDate() != null && (acc.dueDate == null || r.dueDate().isBefore(acc.dueDate))) {
+                    acc.dueDate = r.dueDate();
+                }
+            }
+            if ("DR".equals(r.side())) {
+                acc.drTotal = acc.drTotal.add(r.amount());
+            } else {
+                acc.crTotal = acc.crTotal.add(r.amount());
+            }
+        }
+
+        BigDecimal debtorsDue = BigDecimal.ZERO;
+        for (BillAcc acc : recMap.values()) {
+            BigDecimal pending = acc.drTotal.subtract(acc.crTotal);
+            LocalDate effDue = acc.dueDate != null ? acc.dueDate : acc.billDate;
+            if (pending.signum() > 0 && !effDue.isAfter(asOfDate)) {
+                debtorsDue = debtorsDue.add(pending);
+            }
+        }
+        BigDecimal creditorsDue = BigDecimal.ZERO;
+        for (BillAcc acc : payMap.values()) {
+            BigDecimal pending = acc.crTotal.subtract(acc.drTotal);
+            LocalDate effDue = acc.dueDate != null ? acc.dueDate : acc.billDate;
+            if (pending.signum() > 0 && !effDue.isAfter(asOfDate)) {
+                creditorsDue = creditorsDue.add(pending);
+            }
+        }
+        return new DueTillTodayTotals(debtorsDue, creditorsDue);
+    }
+
+    // =========================================================================
+    // Ledger Snapshot, Forex Reclassification & TB Group Tree
+    // =========================================================================
 
     private LedgerComputationSnapshot computeLedgers(
         UUID companyId,
@@ -1684,11 +3384,15 @@ public class FinancialStatementService {
         businessJdbcTemplate.query(
             """
             SELECT e.ledger_id,
-                   COALESCE(SUM(CASE WHEN j.effective_date < ? AND e.side = 'DR' THEN e.amount ELSE 0 END), 0) AS pre_dr,
-                   COALESCE(SUM(CASE WHEN j.effective_date < ? AND e.side = 'CR' THEN e.amount ELSE 0 END), 0) AS pre_cr,
-                   COALESCE(SUM(CASE WHEN j.effective_date >= ? AND j.effective_date <= ? AND e.side = 'DR'
+                   COALESCE(SUM(CASE WHEN COALESCE(j.effective_date, j.voucher_date) < ? AND e.side = 'DR'
+                                     THEN e.amount ELSE 0 END), 0) AS pre_dr,
+                   COALESCE(SUM(CASE WHEN COALESCE(j.effective_date, j.voucher_date) < ? AND e.side = 'CR'
+                                     THEN e.amount ELSE 0 END), 0) AS pre_cr,
+                   COALESCE(SUM(CASE WHEN COALESCE(j.effective_date, j.voucher_date) >= ?
+                                      AND COALESCE(j.effective_date, j.voucher_date) <= ? AND e.side = 'DR'
                                      THEN e.amount ELSE 0 END), 0) AS per_dr,
-                   COALESCE(SUM(CASE WHEN j.effective_date >= ? AND j.effective_date <= ? AND e.side = 'CR'
+                   COALESCE(SUM(CASE WHEN COALESCE(j.effective_date, j.voucher_date) >= ?
+                                      AND COALESCE(j.effective_date, j.voucher_date) <= ? AND e.side = 'CR'
                                      THEN e.amount ELSE 0 END), 0) AS per_cr
               FROM mc_entry e
               JOIN mc_journal j
@@ -1700,7 +3404,7 @@ public class FinancialStatementService {
                AND j.is_post_dated = false
                AND e.posting_batch_no = j.current_posting_batch_no
                AND e.is_reversal = false
-               AND j.effective_date <= ?
+               AND COALESCE(j.effective_date, j.voucher_date) <= ?
              GROUP BY e.ledger_id
             """,
             rs -> {
@@ -1728,13 +3432,15 @@ public class FinancialStatementService {
             businessJdbcTemplate.query(
                 """
                 SELECT jl.ledger_id,
-                       COALESCE(SUM(CASE WHEN j.effective_date < ? AND jl.side = 'DR'
+                       COALESCE(SUM(CASE WHEN COALESCE(j.effective_date, j.voucher_date) < ? AND jl.side = 'DR'
                                          THEN jl.amount ELSE 0 END), 0) AS pre_dr,
-                       COALESCE(SUM(CASE WHEN j.effective_date < ? AND jl.side = 'CR'
+                       COALESCE(SUM(CASE WHEN COALESCE(j.effective_date, j.voucher_date) < ? AND jl.side = 'CR'
                                          THEN jl.amount ELSE 0 END), 0) AS pre_cr,
-                       COALESCE(SUM(CASE WHEN j.effective_date >= ? AND j.effective_date <= ? AND jl.side = 'DR'
+                       COALESCE(SUM(CASE WHEN COALESCE(j.effective_date, j.voucher_date) >= ?
+                                          AND COALESCE(j.effective_date, j.voucher_date) <= ? AND jl.side = 'DR'
                                          THEN jl.amount ELSE 0 END), 0) AS per_dr,
-                       COALESCE(SUM(CASE WHEN j.effective_date >= ? AND j.effective_date <= ? AND jl.side = 'CR'
+                       COALESCE(SUM(CASE WHEN COALESCE(j.effective_date, j.voucher_date) >= ?
+                                          AND COALESCE(j.effective_date, j.voucher_date) <= ? AND jl.side = 'CR'
                                          THEN jl.amount ELSE 0 END), 0) AS per_cr
                   FROM mc_journal_line jl
                   JOIN mc_journal j
@@ -1744,7 +3450,7 @@ public class FinancialStatementService {
                    AND j.posting_nature = 'OPTIONAL'
                    AND j.is_post_dated = false
                    AND j.status IN ('POSTED', 'DRAFT')
-                   AND j.effective_date <= ?
+                   AND COALESCE(j.effective_date, j.voucher_date) <= ?
                  GROUP BY jl.ledger_id
                 """,
                 rs -> {
@@ -1773,13 +3479,15 @@ public class FinancialStatementService {
             businessJdbcTemplate.query(
                 """
                 SELECT jl.ledger_id,
-                       COALESCE(SUM(CASE WHEN j.effective_date < ? AND jl.side = 'DR'
+                       COALESCE(SUM(CASE WHEN COALESCE(j.effective_date, j.voucher_date) < ? AND jl.side = 'DR'
                                          THEN jl.amount ELSE 0 END), 0) AS pre_dr,
-                       COALESCE(SUM(CASE WHEN j.effective_date < ? AND jl.side = 'CR'
+                       COALESCE(SUM(CASE WHEN COALESCE(j.effective_date, j.voucher_date) < ? AND jl.side = 'CR'
                                          THEN jl.amount ELSE 0 END), 0) AS pre_cr,
-                       COALESCE(SUM(CASE WHEN j.effective_date >= ? AND j.effective_date <= ? AND jl.side = 'DR'
+                       COALESCE(SUM(CASE WHEN COALESCE(j.effective_date, j.voucher_date) >= ?
+                                          AND COALESCE(j.effective_date, j.voucher_date) <= ? AND jl.side = 'DR'
                                          THEN jl.amount ELSE 0 END), 0) AS per_dr,
-                       COALESCE(SUM(CASE WHEN j.effective_date >= ? AND j.effective_date <= ? AND jl.side = 'CR'
+                       COALESCE(SUM(CASE WHEN COALESCE(j.effective_date, j.voucher_date) >= ?
+                                          AND COALESCE(j.effective_date, j.voucher_date) <= ? AND jl.side = 'CR'
                                          THEN jl.amount ELSE 0 END), 0) AS per_cr
                   FROM mc_journal_line jl
                   JOIN mc_journal j
@@ -1789,7 +3497,7 @@ public class FinancialStatementService {
                    AND j.is_post_dated = true
                    AND j.posting_nature = 'NORMAL'
                    AND j.status IN ('POSTED', 'DRAFT', 'APPROVED')
-                   AND j.effective_date <= ?
+                   AND COALESCE(j.effective_date, j.voucher_date) <= ?
                  GROUP BY jl.ledger_id
                 """,
                 rs -> {
@@ -1814,8 +3522,23 @@ public class FinancialStatementService {
             );
         }
 
+        // Per-ledger Unadjusted Forex deltas (positive = Gain Cr, negative = Loss Dr)
+        Map<UUID, BigDecimal[]> forexMap = queryUnadjustedForexByLedger(companyId, fromDate, toDate, includePostDated);
+
+        return buildLedgerSnapshot(groupsById, childGroupsByParent, ledgerMasters, movementMap, forexMap);
+    }
+
+    static LedgerComputationSnapshot buildLedgerSnapshot(
+        Map<UUID, GroupRow> groupsById,
+        Map<UUID, List<GroupRow>> childGroupsByParent,
+        List<LedgerMasterRow> ledgerMasters,
+        Map<UUID, BigDecimal[]> movementMap,
+        Map<UUID, BigDecimal[]> forexMap
+    ) {
         List<ComputedLedger> computed = new ArrayList<>(ledgerMasters.size());
         Map<UUID, List<ComputedLedger>> ledgersByGroup = new LinkedHashMap<>();
+        BigDecimal totalPreForex = BigDecimal.ZERO;
+        BigDecimal totalClosingForex = BigDecimal.ZERO;
 
         for (LedgerMasterRow lm : ledgerMasters) {
             BigDecimal initDr = "DR".equals(lm.openingSide()) ? lm.openingBalance() : BigDecimal.ZERO;
@@ -1826,11 +3549,20 @@ public class FinancialStatementService {
             BigDecimal perDr = mv != null ? mv[2] : BigDecimal.ZERO;
             BigDecimal perCr = mv != null ? mv[3] : BigDecimal.ZERO;
 
-            BigDecimal openNetDrMinusCr = initDr.subtract(initCr).add(preDr).subtract(preCr);
+            BigDecimal[] fx = forexMap != null ? forexMap.get(lm.id()) : null;
+            BigDecimal preFx = fx != null ? fx[0] : BigDecimal.ZERO;
+            BigDecimal perFx = fx != null ? fx[1] : BigDecimal.ZERO;
+            BigDecimal closeFx = preFx.add(perFx);
+            totalPreForex = totalPreForex.add(preFx);
+            totalClosingForex = totalClosingForex.add(closeFx);
+
+            // Reclassify unadjusted forex residual out of party ledger so cleared forex party shows 0.00
+            BigDecimal openNetDrMinusCr = initDr.subtract(initCr).add(preDr).subtract(preCr).add(preFx);
             BigDecimal openDr = openNetDrMinusCr.signum() > 0 ? openNetDrMinusCr : BigDecimal.ZERO;
             BigDecimal openCr = openNetDrMinusCr.signum() < 0 ? openNetDrMinusCr.negate() : BigDecimal.ZERO;
 
-            BigDecimal closeNetDrMinusCr = openNetDrMinusCr.add(perDr).subtract(perCr);
+            BigDecimal closeNetDrMinusCr = initDr.subtract(initCr).add(preDr).subtract(preCr)
+                .add(perDr).subtract(perCr).add(closeFx);
             BigDecimal closeDr = closeNetDrMinusCr.signum() > 0 ? closeNetDrMinusCr : BigDecimal.ZERO;
             BigDecimal closeCr = closeNetDrMinusCr.signum() < 0 ? closeNetDrMinusCr.negate() : BigDecimal.ZERO;
 
@@ -1854,33 +3586,169 @@ public class FinancialStatementService {
             }
         }
 
-        return new LedgerComputationSnapshot(groupsById, childGroupsByParent, computed, ledgersByGroup);
+        return new LedgerComputationSnapshot(
+            groupsById,
+            childGroupsByParent,
+            computed,
+            ledgersByGroup,
+            totalPreForex,
+            totalClosingForex
+        );
     }
 
-    private List<ReportingDtos.TrialBalanceRowDto> buildTrialBalanceGroupTree(
+    private Map<UUID, BigDecimal[]> queryUnadjustedForexByLedger(
+        UUID companyId,
+        LocalDate fromDate,
+        LocalDate toDate,
+        boolean includePostDated
+    ) {
+        Map<UUID, BigDecimal[]> map = new HashMap<>();
+        businessJdbcTemplate.query(
+            """
+            SELECT ba.ledger_id,
+                   COALESCE(SUM(CASE WHEN COALESCE(j.effective_date, j.voucher_date) < ?
+                                     THEN ba.unadjusted_forex_delta ELSE 0 END), 0) AS pre_fx,
+                   COALESCE(SUM(CASE WHEN COALESCE(j.effective_date, j.voucher_date) >= ?
+                                      AND COALESCE(j.effective_date, j.voucher_date) <= ?
+                                     THEN ba.unadjusted_forex_delta ELSE 0 END), 0) AS per_fx
+              FROM mc_bill_allocation ba
+              JOIN mc_journal j
+                ON j.company_id = ba.company_id
+               AND j.id = ba.journal_id
+             WHERE ba.company_id = ?
+               AND ba.forex_swept_journal_id IS NULL
+               AND j.status = 'POSTED'
+               AND j.posting_nature = 'NORMAL'
+               AND (? OR j.is_post_dated = false)
+               AND COALESCE(j.effective_date, j.voucher_date) <= ?
+             GROUP BY ba.ledger_id
+            """,
+            rs -> {
+                map.put(
+                    rs.getObject("ledger_id", UUID.class),
+                    new BigDecimal[]{
+                        rs.getBigDecimal("pre_fx"),
+                        rs.getBigDecimal("per_fx")
+                    }
+                );
+            },
+            fromDate,
+            fromDate,
+            toDate,
+            companyId,
+            includePostDated,
+            toDate
+        );
+        return map;
+    }
+
+    private static List<ReportingDtos.TrialBalanceRowDto> buildTrialBalanceGroupTree(
         LedgerComputationSnapshot snap,
-        int scale
+        boolean inventoryIntegrated,
+        BigDecimal openingStockVal,
+        BigDecimal openForexDr,
+        BigDecimal openForexCr,
+        BigDecimal unadjForexDr,
+        BigDecimal unadjForexCr,
+        BigDecimal divisor,
+        int outScale
     ) {
         List<GroupRow> roots = snap.groupsById().values().stream()
             .filter(g -> g.parentGroupId() == null)
             .sorted(Comparator.comparingInt(GroupRow::sortOrder).thenComparing(GroupRow::name))
             .toList();
 
+        boolean hasStockInHandSubGroup = findGroupByName(snap.groupsById(), "Stock-in-Hand") != null;
         List<ReportingDtos.TrialBalanceRowDto> result = new ArrayList<>();
         for (GroupRow root : roots) {
-            TbGroupBuild built = buildTbGroupNode(root, snap, 0, scale);
+            TbGroupBuild built = buildTbGroupNode(
+                root,
+                snap,
+                0,
+                inventoryIntegrated,
+                openingStockVal,
+                hasStockInHandSubGroup,
+                divisor,
+                outScale
+            );
             if (built.nonZero()) {
                 result.add(built.row());
             }
         }
+
+        // Include orphan system ledgers (group_id IS NULL, e.g. Profit & Loss A/c opening balance)
+        // so SUM(depth-0 groupRows) ALWAYS equals grand totals
+        for (ComputedLedger cl : snap.ledgers()) {
+            if (cl.groupId() != null) {
+                continue;
+            }
+            boolean nz = cl.openDr().signum() != 0
+                || cl.openCr().signum() != 0
+                || cl.periodDr().signum() != 0
+                || cl.periodCr().signum() != 0
+                || cl.closeDr().signum() != 0
+                || cl.closeCr().signum() != 0;
+            if (!nz) {
+                continue;
+            }
+            result.add(new ReportingDtos.TrialBalanceRowDto(
+                cl.id(),
+                null,
+                "Primary",
+                cl.id(),
+                cl.name(),
+                null,
+                cl.aliasCode(),
+                cl.name(),
+                "LIABILITIES",
+                "PROFIT_LOSS",
+                0,
+                fmtScaled(cl.openDr(), divisor, outScale),
+                fmtScaled(cl.openCr(), divisor, outScale),
+                fmtScaled(cl.periodDr(), divisor, outScale),
+                fmtScaled(cl.periodCr(), divisor, outScale),
+                fmtScaled(cl.closeDr(), divisor, outScale),
+                fmtScaled(cl.closeCr(), divisor, outScale),
+                List.of()
+            ));
+        }
+
+        if (openForexDr.signum() != 0 || openForexCr.signum() != 0
+            || unadjForexDr.signum() != 0 || unadjForexCr.signum() != 0) {
+            result.add(new ReportingDtos.TrialBalanceRowDto(
+                null,
+                null,
+                "Unadjusted Forex Gain/Loss",
+                null,
+                "Unadjusted Forex Gain/Loss",
+                null,
+                "UNADJUSTED_FOREX",
+                "Unadjusted Forex Gain/Loss",
+                unadjForexCr.signum() >= unadjForexDr.signum() ? "LIABILITIES" : "ASSETS",
+                "FOREX",
+                0,
+                fmtScaled(openForexDr, divisor, outScale),
+                fmtScaled(openForexCr, divisor, outScale),
+                fmtScaled(BigDecimal.ZERO, divisor, outScale),
+                fmtScaled(BigDecimal.ZERO, divisor, outScale),
+                fmtScaled(unadjForexDr, divisor, outScale),
+                fmtScaled(unadjForexCr, divisor, outScale),
+                List.of()
+            ));
+        }
+
         return result;
     }
 
-    private TbGroupBuild buildTbGroupNode(
+    private static TbGroupBuild buildTbGroupNode(
         GroupRow group,
         LedgerComputationSnapshot snap,
         int depth,
-        int scale
+        boolean inventoryIntegrated,
+        BigDecimal openingStockVal,
+        boolean hasStockInHandSubGroup,
+        BigDecimal divisor,
+        int outScale
     ) {
         BigDecimal openDr = BigDecimal.ZERO;
         BigDecimal openCr = BigDecimal.ZERO;
@@ -1891,7 +3759,9 @@ public class FinancialStatementService {
         List<ReportingDtos.TrialBalanceRowDto> children = new ArrayList<>();
 
         for (GroupRow sub : snap.childGroupsByParent().getOrDefault(group.id(), List.of())) {
-            TbGroupBuild childBuilt = buildTbGroupNode(sub, snap, depth + 1, scale);
+            TbGroupBuild childBuilt = buildTbGroupNode(
+                sub, snap, depth + 1, inventoryIntegrated, openingStockVal, hasStockInHandSubGroup, divisor, outScale
+            );
             if (childBuilt.nonZero()) {
                 openDr = openDr.add(childBuilt.openDr());
                 openCr = openCr.add(childBuilt.openCr());
@@ -1903,43 +3773,74 @@ public class FinancialStatementService {
             }
         }
 
-        for (ComputedLedger cl : snap.ledgersByGroup().getOrDefault(group.id(), List.of())) {
-            boolean nz = cl.openDr().signum() != 0
-                || cl.openCr().signum() != 0
-                || cl.periodDr().signum() != 0
-                || cl.periodCr().signum() != 0
-                || cl.closeDr().signum() != 0
-                || cl.closeCr().signum() != 0;
-            if (!nz) {
-                continue;
-            }
-            openDr = openDr.add(cl.openDr());
-            openCr = openCr.add(cl.openCr());
-            perDr = perDr.add(cl.periodDr());
-            perCr = perCr.add(cl.periodCr());
-            closeDr = closeDr.add(cl.closeDr());
-            closeCr = closeCr.add(cl.closeCr());
-
+        boolean injectOpeningStockHere = inventoryIntegrated
+            && openingStockVal.signum() > 0
+            && (("Stock-in-Hand".equalsIgnoreCase(group.name()))
+                || (!hasStockInHandSubGroup && "Current Assets".equalsIgnoreCase(group.name())));
+        if (injectOpeningStockHere) {
+            openDr = openDr.add(openingStockVal);
+            closeDr = closeDr.add(openingStockVal);
             children.add(new ReportingDtos.TrialBalanceRowDto(
-                cl.id(),
+                null,
                 group.id(),
                 group.name(),
-                cl.id(),
-                cl.name(),
+                null,
+                "Opening Stock",
                 group.id(),
-                cl.aliasCode(),
-                cl.name(),
-                group.nature(),
-                "LEDGER",
+                "OPENING_STOCK",
+                "Opening Stock",
+                "ASSETS",
+                "STOCK",
                 depth + 1,
-                fmt(cl.openDr(), scale),
-                fmt(cl.openCr(), scale),
-                fmt(cl.periodDr(), scale),
-                fmt(cl.periodCr(), scale),
-                fmt(cl.closeDr(), scale),
-                fmt(cl.closeCr(), scale),
+                fmtScaled(openingStockVal, divisor, outScale),
+                fmtScaled(BigDecimal.ZERO, divisor, outScale),
+                fmtScaled(BigDecimal.ZERO, divisor, outScale),
+                fmtScaled(BigDecimal.ZERO, divisor, outScale),
+                fmtScaled(openingStockVal, divisor, outScale),
+                fmtScaled(BigDecimal.ZERO, divisor, outScale),
                 List.of()
             ));
+        }
+
+        if (!inventoryIntegrated || !isUnderNamedBranch(group.id(), "Stock-in-Hand", snap.groupsById())) {
+            for (ComputedLedger cl : snap.ledgersByGroup().getOrDefault(group.id(), List.of())) {
+                boolean nz = cl.openDr().signum() != 0
+                    || cl.openCr().signum() != 0
+                    || cl.periodDr().signum() != 0
+                    || cl.periodCr().signum() != 0
+                    || cl.closeDr().signum() != 0
+                    || cl.closeCr().signum() != 0;
+                if (!nz) {
+                    continue;
+                }
+                openDr = openDr.add(cl.openDr());
+                openCr = openCr.add(cl.openCr());
+                perDr = perDr.add(cl.periodDr());
+                perCr = perCr.add(cl.periodCr());
+                closeDr = closeDr.add(cl.closeDr());
+                closeCr = closeCr.add(cl.closeCr());
+
+                children.add(new ReportingDtos.TrialBalanceRowDto(
+                    cl.id(),
+                    group.id(),
+                    group.name(),
+                    cl.id(),
+                    cl.name(),
+                    group.id(),
+                    cl.aliasCode(),
+                    cl.name(),
+                    group.nature(),
+                    "LEDGER",
+                    depth + 1,
+                    fmtScaled(cl.openDr(), divisor, outScale),
+                    fmtScaled(cl.openCr(), divisor, outScale),
+                    fmtScaled(cl.periodDr(), divisor, outScale),
+                    fmtScaled(cl.periodCr(), divisor, outScale),
+                    fmtScaled(cl.closeDr(), divisor, outScale),
+                    fmtScaled(cl.closeCr(), divisor, outScale),
+                    List.of()
+                ));
+            }
         }
 
         boolean nonZero = openDr.signum() != 0
@@ -1961,17 +3862,21 @@ public class FinancialStatementService {
             group.nature(),
             "GROUP",
             depth,
-            fmt(openDr, scale),
-            fmt(openCr, scale),
-            fmt(perDr, scale),
-            fmt(perCr, scale),
-            fmt(closeDr, scale),
-            fmt(closeCr, scale),
+            fmtScaled(openDr, divisor, outScale),
+            fmtScaled(openCr, divisor, outScale),
+            fmtScaled(perDr, divisor, outScale),
+            fmtScaled(perCr, divisor, outScale),
+            fmtScaled(closeDr, divisor, outScale),
+            fmtScaled(closeCr, divisor, outScale),
             children
         );
 
         return new TbGroupBuild(row, openDr, openCr, perDr, perCr, closeDr, closeCr, nonZero);
     }
+
+    // =========================================================================
+    // Metadata & Utility Helpers
+    // =========================================================================
 
     private Map<UUID, GroupRow> loadCompanyGroups(UUID companyId) {
         Map<UUID, GroupRow> map = new LinkedHashMap<>();
@@ -2004,14 +3909,16 @@ public class FinancialStatementService {
     private CompanyMeta loadCompanyMeta(UUID companyId) {
         List<CompanyMeta> list = businessJdbcTemplate.query(
             """
-            SELECT financial_year_from, books_beginning_from, currency_scale
+            SELECT legal_name, financial_year_from, books_beginning_from, currency_scale, inventory_integrated
               FROM mc_company
              WHERE id = ?
             """,
             (rs, rowNum) -> new CompanyMeta(
+                rs.getString("legal_name"),
                 rs.getObject("financial_year_from", LocalDate.class),
                 rs.getObject("books_beginning_from", LocalDate.class),
-                rs.getInt("currency_scale")
+                rs.getInt("currency_scale"),
+                rs.getBoolean("inventory_integrated")
             ),
             companyId
         );
@@ -2047,7 +3954,7 @@ public class FinancialStatementService {
     private LocalDate earliestValuationStart(UUID companyId, CompanyMeta company) {
         LocalDate minVchDate = businessJdbcTemplate.queryForObject(
             """
-            SELECT MIN(effective_date)
+            SELECT MIN(COALESCE(effective_date, voucher_date))
               FROM mc_journal
              WHERE company_id = ?
                AND status = 'POSTED'
@@ -2066,29 +3973,7 @@ public class FinancialStatementService {
         return base;
     }
 
-    private BigDecimal queryUnadjustedForexDelta(UUID companyId, LocalDate asOfDate) {
-        BigDecimal delta = businessJdbcTemplate.queryForObject(
-            """
-            SELECT COALESCE(SUM(ba.unadjusted_forex_delta), 0)
-              FROM mc_bill_allocation ba
-              JOIN mc_journal j
-                ON j.company_id = ba.company_id
-               AND j.id = ba.journal_id
-             WHERE ba.company_id = ?
-               AND ba.forex_swept_journal_id IS NULL
-               AND j.status = 'POSTED'
-               AND j.posting_nature = 'NORMAL'
-               AND j.is_post_dated = false
-               AND j.effective_date <= ?
-            """,
-            BigDecimal.class,
-            companyId,
-            asOfDate
-        );
-        return delta != null ? delta : BigDecimal.ZERO;
-    }
-
-    private BigDecimal sumGroupNetDrMinusCr(
+    private static BigDecimal sumGroupNetDrMinusCr(
         LedgerComputationSnapshot snap,
         String targetGroupName,
         boolean excludeStockInHand
@@ -2106,6 +3991,71 @@ public class FinancialStatementService {
             }
         }
         return sum;
+    }
+
+    private static BigDecimal sumGroupOpeningDrMinusCr(
+        LedgerComputationSnapshot snap,
+        UUID rootGroupId,
+        boolean excludeStockInHand
+    ) {
+        Set<UUID> subIds = new HashSet<>();
+        collectSubtreeGroups(rootGroupId, snap.groupsById(), subIds);
+        BigDecimal sum = BigDecimal.ZERO;
+        for (ComputedLedger cl : snap.ledgers()) {
+            if (cl.groupId() == null || !subIds.contains(cl.groupId())) {
+                continue;
+            }
+            if (excludeStockInHand && isUnderNamedBranch(cl.groupId(), "Stock-in-Hand", snap.groupsById())) {
+                continue;
+            }
+            sum = sum.add(cl.openDr().subtract(cl.openCr()));
+        }
+        return sum;
+    }
+
+    private static BigDecimal sumGroupClosingDrMinusCr(
+        LedgerComputationSnapshot snap,
+        UUID rootGroupId,
+        boolean excludeStockInHand
+    ) {
+        Set<UUID> subIds = new HashSet<>();
+        collectSubtreeGroups(rootGroupId, snap.groupsById(), subIds);
+        BigDecimal sum = BigDecimal.ZERO;
+        for (ComputedLedger cl : snap.ledgers()) {
+            if (cl.groupId() == null || !subIds.contains(cl.groupId())) {
+                continue;
+            }
+            if (excludeStockInHand && isUnderNamedBranch(cl.groupId(), "Stock-in-Hand", snap.groupsById())) {
+                continue;
+            }
+            sum = sum.add(cl.closeDr().subtract(cl.closeCr()));
+        }
+        return sum;
+    }
+
+    private static void collectSubtreeGroups(UUID rootGroupId, Map<UUID, GroupRow> groupsById, Set<UUID> out) {
+        if (rootGroupId == null || !out.add(rootGroupId)) {
+            return;
+        }
+        for (GroupRow g : groupsById.values()) {
+            if (rootGroupId.equals(g.parentGroupId())) {
+                collectSubtreeGroups(g.id(), groupsById, out);
+            }
+        }
+    }
+
+    private static GroupRow findGroupByName(Map<UUID, GroupRow> groupsById, String name) {
+        for (GroupRow g : groupsById.values()) {
+            if (name.equalsIgnoreCase(g.name())) {
+                return g;
+            }
+        }
+        return null;
+    }
+
+    private static UUID groupIdByName(Map<UUID, GroupRow> groupsById, String name) {
+        GroupRow g = findGroupByName(groupsById, name);
+        return g != null ? g.id() : null;
     }
 
     private static GroupRow resolveTopGroup(UUID groupId, Map<UUID, GroupRow> groupsById) {
@@ -2173,11 +4123,12 @@ public class FinancialStatementService {
         Map<String, CashFlowHeadAcc> map,
         String category,
         String particulars,
+        UUID groupId,
         boolean isInflow,
         BigDecimal amount
     ) {
         String key = category + "::" + particulars;
-        CashFlowHeadAcc acc = map.computeIfAbsent(key, k -> new CashFlowHeadAcc(category, particulars));
+        CashFlowHeadAcc acc = map.computeIfAbsent(key, k -> new CashFlowHeadAcc(category, particulars, groupId));
         if (isInflow) {
             acc.inflow = acc.inflow.add(amount);
         } else {
@@ -2191,29 +4142,46 @@ public class FinancialStatementService {
         String code,
         String id,
         String name,
-        BigDecimal amount
+        BigDecimal amount,
+        String entityType,
+        UUID ledgerId,
+        UUID groupId
     ) {
         totals.merge(code, amount, BigDecimal::add);
-        items.computeIfAbsent(code, k -> new ArrayList<>()).add(new NoteEntry(id, name, amount));
+        items.computeIfAbsent(code, k -> new ArrayList<>())
+            .add(new NoteEntry(id, name, amount, entityType, ledgerId, groupId));
     }
 
     private static boolean isAssetLineCode(String code) {
         return code.startsWith("NCA_") || code.startsWith("CA_");
     }
 
-    private static String normalizeRoundingScale(String raw) {
-        if (raw == null || raw.isBlank()) {
-            return "ACTUAL";
+    private static String normalizeAgeingType(String rawType) {
+        if ("PAYABLES".equalsIgnoreCase(rawType)) {
+            return "PAYABLES";
         }
-        String up = raw.trim().toUpperCase(Locale.ROOT);
-        if (Set.of("ACTUAL", "HUNDREDS", "THOUSANDS", "LAKHS", "CRORES").contains(up)) {
-            return up;
+        if ("ALL".equalsIgnoreCase(rawType)) {
+            return "ALL";
         }
-        return "ACTUAL";
+        return "RECEIVABLES";
     }
 
-    private static BigDecimal roundingDivisor(String scale) {
-        return switch (scale) {
+    public static String normalizeRoundingScale(String raw, String defaultScale) {
+        if (raw == null || raw.isBlank()) {
+            return defaultScale;
+        }
+        String up = raw.trim().toUpperCase(Locale.ROOT);
+        if (Set.of("UNITS", "ACTUAL", "HUNDREDS", "THOUSANDS", "LAKHS", "CRORES").contains(up)) {
+            return up;
+        }
+        return defaultScale;
+    }
+
+    public static BigDecimal roundingDivisor(String scale) {
+        if (scale == null) {
+            return BigDecimal.ONE;
+        }
+        return switch (scale.toUpperCase(Locale.ROOT)) {
             case "HUNDREDS" -> new BigDecimal("100");
             case "THOUSANDS" -> new BigDecimal("1000");
             case "LAKHS" -> new BigDecimal("100000");
@@ -2222,7 +4190,13 @@ public class FinancialStatementService {
         };
     }
 
-    private static BigDecimal scaleDiv(BigDecimal val, BigDecimal divisor, int outScale) {
+    public static int outputScale(String roundingScale, int currencyScale) {
+        return ("UNITS".equalsIgnoreCase(roundingScale) || "ACTUAL".equalsIgnoreCase(roundingScale))
+            ? currencyScale
+            : 2;
+    }
+
+    public static BigDecimal scaleDiv(BigDecimal val, BigDecimal divisor, int outScale) {
         if (val == null || val.signum() == 0) {
             return BigDecimal.ZERO.setScale(outScale, RoundingMode.HALF_UP);
         }
@@ -2232,10 +4206,19 @@ public class FinancialStatementService {
         return val.divide(divisor, outScale, RoundingMode.HALF_UP);
     }
 
+    private static String fmtScaled(BigDecimal val, BigDecimal divisor, int outScale) {
+        return fmt(scaleDiv(val == null ? BigDecimal.ZERO : val, divisor, outScale), outScale);
+    }
+
+    private static String pctOfSales(BigDecimal amount, BigDecimal salesTotal) {
+        return fmt(safeDivide((amount == null ? BigDecimal.ZERO : amount).multiply(HUNDRED), salesTotal, 2), 2);
+    }
+
     private static ReportingDtos.ScheduleIiiLineDto pnlSchedLine(
         String code,
         String label,
         String section,
+        String noteNo,
         boolean subtotal,
         BigDecimal curAmt,
         BigDecimal compAmt,
@@ -2246,29 +4229,11 @@ public class FinancialStatementService {
             label,
             label,
             section,
-            null,
+            noteNo,
             subtotal ? 0 : 1,
             subtotal,
             fmt(curAmt, outScale),
             fmt(compAmt, outScale)
-        );
-    }
-
-    private static ReportingDtos.FinancialStatementLineDto ledgerStmtLine(
-        ComputedLedger cl,
-        BigDecimal amount,
-        int scale
-    ) {
-        return new ReportingDtos.FinancialStatementLineDto(
-            cl.id().toString(),
-            "LEDGER",
-            cl.aliasCode(),
-            cl.name(),
-            fmt(amount, scale),
-            null,
-            cl.id(),
-            cl.groupId(),
-            List.of()
         );
     }
 
@@ -2307,10 +4272,20 @@ public class FinancialStatementService {
         return ExactMoneyValidator.formatExactScale(val == null ? BigDecimal.ZERO : val, scale);
     }
 
-    private record CompanyMeta(LocalDate financialYearFrom, LocalDate booksBeginningFrom, int currencyScale) {
+    // =========================================================================
+    // Package-Visible Pure Calculation Records (for deterministic unit testing)
+    // =========================================================================
+
+    record CompanyMeta(
+        String legalName,
+        LocalDate financialYearFrom,
+        LocalDate booksBeginningFrom,
+        int currencyScale,
+        boolean inventoryIntegrated
+    ) {
     }
 
-    private record GroupRow(
+    record GroupRow(
         UUID id,
         String name,
         String aliasCode,
@@ -2322,7 +4297,7 @@ public class FinancialStatementService {
     ) {
     }
 
-    private record LedgerMasterRow(
+    record LedgerMasterRow(
         UUID id,
         String name,
         String aliasCode,
@@ -2332,7 +4307,7 @@ public class FinancialStatementService {
     ) {
     }
 
-    private record ComputedLedger(
+    record ComputedLedger(
         UUID id,
         String name,
         String aliasCode,
@@ -2348,11 +4323,13 @@ public class FinancialStatementService {
     ) {
     }
 
-    private record LedgerComputationSnapshot(
+    record LedgerComputationSnapshot(
         Map<UUID, GroupRow> groupsById,
         Map<UUID, List<GroupRow>> childGroupsByParent,
         List<ComputedLedger> ledgers,
-        Map<UUID, List<ComputedLedger>> ledgersByGroup
+        Map<UUID, List<ComputedLedger>> ledgersByGroup,
+        BigDecimal totalPreForexGainMinusLoss,
+        BigDecimal totalClosingForexGainMinusLoss
     ) {
     }
 
@@ -2368,25 +4345,47 @@ public class FinancialStatementService {
     ) {
     }
 
+    private record PnlGroupNode(
+        String id,
+        String lineType,
+        String code,
+        String name,
+        BigDecimal amount,
+        UUID ledgerId,
+        UUID groupId,
+        List<PnlGroupNode> children
+    ) {
+    }
+
     private record BsNodeResult(
         BigDecimal signedDrMinusCr,
         List<ReportingDtos.FinancialStatementLineDto> children
     ) {
     }
 
-    private record NoteEntry(String id, String name, BigDecimal amount) {
+    record NoteEntry(
+        String id,
+        String name,
+        BigDecimal amount,
+        String entityType,
+        UUID ledgerId,
+        UUID groupId
+    ) {
     }
 
     private record ScheduleLineSpec(String code, String label, String section) {
     }
 
-    private record ScheduleIiiRawBucket(
+    record ScheduleIiiRawBucket(
         Map<String, BigDecimal> lineTotals,
         Map<String, List<NoteEntry>> lineItems,
+        Map<String, BigDecimal> pnlTotals,
+        Map<String, List<NoteEntry>> pnlItems,
+        List<ReportingDtos.ScheduleIiiUnmappedLedgerDto> unmappedLedgers,
         ReportingDtos.ProfitAndLossReportDto pnl
     ) {
         static ScheduleIiiRawBucket empty() {
-            return new ScheduleIiiRawBucket(Map.of(), Map.of(), null);
+            return new ScheduleIiiRawBucket(Map.of(), Map.of(), Map.of(), Map.of(), List.of(), null);
         }
     }
 
@@ -2402,12 +4401,14 @@ public class FinancialStatementService {
     private static final class CashFlowHeadAcc {
         private final String category;
         private final String particulars;
+        private final UUID groupId;
         private BigDecimal inflow = BigDecimal.ZERO;
         private BigDecimal outflow = BigDecimal.ZERO;
 
-        CashFlowHeadAcc(String category, String particulars) {
+        CashFlowHeadAcc(String category, String particulars, UUID groupId) {
             this.category = category;
             this.particulars = particulars;
+            this.groupId = groupId;
         }
     }
 
@@ -2416,7 +4417,10 @@ public class FinancialStatementService {
         private BigDecimal outflow = BigDecimal.ZERO;
     }
 
-    private record RawBillAllocRow(
+    private record DueTillTodayTotals(BigDecimal debtorsDueTillToday, BigDecimal creditorsDueTillToday) {
+    }
+
+    record RawBillAllocRow(
         UUID id,
         UUID journalId,
         UUID partyLedgerId,
@@ -2465,6 +4469,20 @@ public class FinancialStatementService {
         }
     }
 
+    private static final class OnAccountAcc {
+        private final UUID ledgerId;
+        private final String partyName;
+        private final String partyGstin;
+        private BigDecimal drTotal = BigDecimal.ZERO;
+        private BigDecimal crTotal = BigDecimal.ZERO;
+
+        OnAccountAcc(UUID ledgerId, String partyName, String partyGstin) {
+            this.ledgerId = ledgerId;
+            this.partyName = partyName;
+            this.partyGstin = partyGstin;
+        }
+    }
+
     private static final class PartyAgeingAcc {
         private final UUID ledgerId;
         private final String partyName;
@@ -2475,11 +4493,21 @@ public class FinancialStatementService {
         private BigDecimal b61 = BigDecimal.ZERO;
         private BigDecimal b90 = BigDecimal.ZERO;
         private BigDecimal total = BigDecimal.ZERO;
+        private BigDecimal onAccount = BigDecimal.ZERO;
+        private final Map<String, BigDecimal> dynamicBuckets = new LinkedHashMap<>();
 
-        PartyAgeingAcc(UUID ledgerId, String partyName, String partyGstin) {
+        PartyAgeingAcc(
+            UUID ledgerId,
+            String partyName,
+            String partyGstin,
+            List<ReportingDtos.AgeingBucketDefinitionDto> bucketDefs
+        ) {
             this.ledgerId = ledgerId;
             this.partyName = partyName;
             this.partyGstin = partyGstin;
+            for (ReportingDtos.AgeingBucketDefinitionDto def : bucketDefs) {
+                this.dynamicBuckets.put(def.code(), BigDecimal.ZERO);
+            }
         }
     }
 }

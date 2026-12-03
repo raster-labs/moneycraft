@@ -352,6 +352,13 @@ describe('Phase 5 Statutory Returns, Rel 7.2 IMS, TDS 26Q & Alt+Q MCA Edit Log',
     const gstr9Fixture = TestBed.createComponent(Gstr9DashboardComponent);
     gstr9Fixture.detectChanges();
 
+    const gstr9FyReq = httpMock.match((req) =>
+      req.url.includes('/api/v1/companies/comp-tn-01/fiscal-years'),
+    );
+    for (const r of gstr9FyReq) {
+      r.flush([]);
+    }
+
     const gstr9Get = httpMock.expectOne((req) =>
       req.url.includes('/api/v1/companies/comp-tn-01/gst/gstr9'),
     );
@@ -553,11 +560,17 @@ describe('Phase 5 Statutory Returns, Rel 7.2 IMS, TDS 26Q & Alt+Q MCA Edit Log',
     await rejectPromise;
     fixture.detectChanges();
 
-    // 3. Focus row 2 (`ims-inv-3`): first mark Pending via Alt+P, then Accept with partial ITC reduction
+    // 3. Focus row 2 (`ims-inv-3`): first mark Pending via Alt+Shift+P (ims.pending — never hijacking global Alt+P Print!), then Accept with partial ITC reduction
     fixture.componentInstance.focusRow(2);
     fixture.detectChanges();
     shortcutRegistry.dispatchKeyboardEvent(
-      new KeyboardEvent('keydown', { key: 'p', code: 'KeyP', altKey: true, cancelable: true }),
+      new KeyboardEvent('keydown', {
+        key: 'P',
+        code: 'KeyP',
+        altKey: true,
+        shiftKey: true,
+        cancelable: true,
+      }),
     );
     const pendingReq = httpMock.expectOne((req) =>
       req.url.includes('/api/v1/companies/comp-tn-01/gst/ims/actions'),
@@ -653,6 +666,13 @@ describe('Phase 5 Statutory Returns, Rel 7.2 IMS, TDS 26Q & Alt+Q MCA Edit Log',
 
     const fixture = TestBed.createComponent(Tds26qWorkbenchComponent);
     fixture.detectChanges();
+
+    const tdsFyReqs = httpMock.match((req) =>
+      req.url.includes('/api/v1/companies/comp-tn-01/fiscal-years'),
+    );
+    for (const r of tdsFyReqs) {
+      r.flush([]);
+    }
 
     const q1Req = httpMock.expectOne(
       (req) =>
@@ -982,6 +1002,13 @@ describe('Phase 5 Statutory Returns, Rel 7.2 IMS, TDS 26Q & Alt+Q MCA Edit Log',
     // 2. e-Invoice IRN (.mc-code) + Offline Bulk JSON export
     const einvFixture = TestBed.createComponent(EinvoiceWorkbenchComponent);
     einvFixture.detectChanges();
+
+    const einvRegReqs = httpMock.match((req) =>
+      req.url.includes('/api/v1/companies/comp-tn-01/gst/einvoice') && req.method === 'GET',
+    );
+    for (const r of einvRegReqs) {
+      r.flush([]);
+    }
 
     einvFixture.componentInstance.voucherId.set('vch-s-1');
     einvFixture.detectChanges();

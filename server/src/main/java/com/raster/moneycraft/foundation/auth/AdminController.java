@@ -3,12 +3,20 @@ package com.raster.moneycraft.foundation.auth;
 import com.raster.moneycraft.foundation.audit.AuditChainService;
 import com.raster.moneycraft.foundation.audit.AuditVerifyResult;
 import com.raster.moneycraft.foundation.authority.AuthorityGuard;
+import com.raster.moneycraft.foundation.authority.InstallationSecurityState;
 import com.raster.moneycraft.foundation.config.MoneyCraftProperties;
+import com.raster.moneycraft.foundation.security.CompanyGrantInfo;
+import com.raster.moneycraft.foundation.security.CompanyRole;
 import com.raster.moneycraft.foundation.security.MoneyCraftPrincipal;
 import com.raster.moneycraft.foundation.security.RbacAuthorizationService;
+import com.raster.moneycraft.foundation.security.SystemRole;
+import java.time.Instant;
 import java.util.List;
+import java.util.Set;
 import java.util.UUID;
+import java.util.stream.Collectors;
 import org.springframework.boot.autoconfigure.condition.ConditionalOnWebApplication;
+import org.springframework.format.annotation.DateTimeFormat;
 import org.springframework.http.HttpStatus;
 import org.springframework.http.ResponseEntity;
 import org.springframework.web.bind.annotation.DeleteMapping;
@@ -18,6 +26,7 @@ import org.springframework.web.bind.annotation.PostMapping;
 import org.springframework.web.bind.annotation.PutMapping;
 import org.springframework.web.bind.annotation.RequestBody;
 import org.springframework.web.bind.annotation.RequestMapping;
+import org.springframework.web.bind.annotation.RequestParam;
 import org.springframework.web.bind.annotation.RestController;
 
 /**
@@ -125,14 +134,92 @@ public class AdminController {
 
     @GetMapping("/audit/verify")
     public AuthDtos.AuditChainVerifyResponseDto verifyMcAudit2Chain() {
-        rbacGuard.requireAdminOrAuditorRead();
+        rbacGuard.requireForensicAuditRead(null);
         AuditVerifyResult verified = mcAuditChainService.verifyAllStreams();
+        AuthorityGuard.GuardSnapshot snap = authorityGuard.cachedSnapshot();
+        if (!verified.verified()
+            && (snap == null || snap.securityState() != InstallationSecurityState.QUARANTINED)) {
+            snap = authorityGuard.enterQuarantine(
+                null,
+                "MC-AUDIT-2 hash chain tamper detected: " + verified.failureDetail()
+            );
+        }
+        boolean quarantined = snap != null && snap.securityState() == InstallationSecurityState.QUARANTINED;
+        String quarantineReason = snap != null ? snap.quarantineReason() : null;
         return new AuthDtos.AuditChainVerifyResponseDto(
             verified.verified(),
             verified.checkedEventCount(),
             verified.tailHashSha256(),
             verified.verifiedAt().toString(),
-            verified.failureDetail()
+            verified.failureDetail(),
+            verified.failureSequenceNo(),
+            quarantined,
+            quarantineReason
+        );
+    }
+
+    @GetMapping("/audit/events")
+    public AuthDtos.AuditForensicEventsResponseDto listForensicAuditEvents(
+        @RequestParam(name = "companyId", required = false) UUID companyId,
+        @RequestParam(name = "eventType", required = false) String eventType,
+        @RequestParam(name = "fromTs", required = false)
+        @DateTimeFormat(iso = DateTimeFormat.ISO.DATE_TIME) Instant fromTs,
+        @RequestParam(name = "toTs", required = false)
+        @DateTimeFormat(iso = DateTimeFormat.ISO.DATE_TIME) Instant toTs,
+        @RequestParam(name = "aroundSequence", required = false) Long aroundSequence,
+        @RequestParam(name = "limit", required = false, defaultValue = "100") int limit
+    ) {
+        MoneyCraftPrincipal principal = rbacGuard.requireForensicAuditRead(companyId);
+        Set<UUID> restrictedCompanyIds = null;
+        boolean globalAuditRole = principal.hasSystemRole(SystemRole.INSTALLATION_OWNER)
+            || principal.hasSystemRole(SystemRole.SECURITY_AUDITOR)
+            || principal.hasSystemRole(SystemRole.SYSTEM_OPERATOR);
+        if (!globalAuditRole) {
+            restrictedCompanyIds = principal.companyGrants().stream()
+                .filter(g -> g.roleCode() == CompanyRole.AUDITOR_APPROVER)
+                .map(CompanyGrantInfo::companyId)
+                .collect(Collectors.toSet());
+        }
+
+        List<AuditChainService.ForensicAuditEventRecord> records = mcAuditChainService.listForensicEvents(
+            companyId,
+            restrictedCompanyIds,
+            eventType,
+            fromTs,
+            toTs,
+            aroundSequence,
+            limit
+        );
+        List<AuthDtos.AuditForensicEventDto> events = records.stream()
+            .map(r -> new AuthDtos.AuditForensicEventDto(
+                r.id(),
+                r.scopeType(),
+                r.scopeId(),
+                r.companyId(),
+                r.seqNo(),
+                r.eventType(),
+                r.actorPrincipalId(),
+                r.actorKind(),
+                r.entityType(),
+                r.entityId(),
+                r.outcome(),
+                r.errorCode(),
+                r.prevHash(),
+                r.eventHash(),
+                r.createdAt().toString(),
+                r.redactedPayload(),
+                r.chainStatus()
+            ))
+            .toList();
+
+        AuthorityGuard.GuardSnapshot snap = authorityGuard.cachedSnapshot();
+        boolean quarantined = snap != null && snap.securityState() == InstallationSecurityState.QUARANTINED;
+        String quarantineReason = snap != null ? snap.quarantineReason() : null;
+        return new AuthDtos.AuditForensicEventsResponseDto(
+            quarantined,
+            quarantineReason,
+            events.size(),
+            events
         );
     }
 

@@ -1381,6 +1381,185 @@ public final class DesktopCommandRegistry {
             "mc.icon.export", false, KeyStroke.getKeyStroke("alt shift E"),
             null, "Export > Schedule III Excel (.xlsx)", List.of("KEY-RPT-031")
         ));
+
+        // Wave 6 Statutory Compliance & MCA Edit Log / MC-AUDIT-2 Admitted Commands (GAP-W6-SWG-001..013)
+        registerCommand(new DesktopCommandDefinition(
+            "statutory.gstr1", "Open GSTR-1 Outward Supplies", "report.read", StateTokenRole.ACTION_SECONDARY,
+            null, false, null, null, "Statutory > GSTR-1", List.of("MENU-STAT-015")
+        ));
+        registerCommand(new DesktopCommandDefinition(
+            "statutory.gstr2b", "Open GSTR-2B Reconciliation", "report.read", StateTokenRole.ACTION_SECONDARY,
+            null, false, null, null, "Statutory > GSTR-2B", List.of("MENU-STAT-016")
+        ));
+        registerCommand(new DesktopCommandDefinition(
+            "statutory.gstr3b", "Open GSTR-3B Monthly Summary", "report.read", StateTokenRole.ACTION_SECONDARY,
+            null, false, null, null, "Statutory > GSTR-3B", List.of("MENU-STAT-017")
+        ));
+        registerCommand(new DesktopCommandDefinition(
+            "statutory.gstr9", "Open One-Click GSTR-9 Annual Return", "report.read", StateTokenRole.ACTION_SECONDARY,
+            null, false, null, null, "Statutory > GSTR-9", List.of("MENU-STAT-018")
+        ));
+        registerCommand(new DesktopCommandDefinition(
+            "statutory.ims", "Open Rel 7.2 IMS Inward Workbench", "report.read", StateTokenRole.ACTION_SECONDARY,
+            null, false, null, null, "Statutory > IMS", List.of("MENU-STAT-019")
+        ));
+        registerCommand(new DesktopCommandDefinition(
+            "statutory.einvoice", "Open e-Invoice Register", "report.read", StateTokenRole.ACTION_SECONDARY,
+            null, false, null, null, "Statutory > e-Invoice", List.of("MENU-STAT-020")
+        ));
+        registerCommand(new DesktopCommandDefinition(
+            "statutory.ewayBill", "Open e-Way Bill Register", "report.read", StateTokenRole.ACTION_SECONDARY,
+            null, false, null, null, "Statutory > e-Way Bill", List.of("MENU-STAT-021")
+        ));
+        registerCommand(new DesktopCommandDefinition(
+            "statutory.tds26q", "Open TDS Form 26Q Workbench", "report.read", StateTokenRole.ACTION_SECONDARY,
+            null, false, null, null, "Statutory > TDS Form 26Q", List.of("MENU-STAT-024")
+        ));
+        registerCommand(new DesktopCommandDefinition(
+            "statutory.tcs27eq", "Open TCS Form 27EQ Workbench", "report.read", StateTokenRole.ACTION_SECONDARY,
+            null, false, null, null, "Statutory > TCS Form 27EQ", List.of("MENU-STAT-027")
+        ));
+        registerCommand(new DesktopCommandDefinition(
+            "statutory.editLogExplorer", "Open 18-Entity MCA Edit Log Explorer", "report.read", StateTokenRole.ACTION_SECONDARY,
+            null, false, null, null, "Audit > MCA Edit Log Explorer", List.of("MENU-STAT-029")
+        ));
+        registerCommand(new DesktopCommandDefinition(
+            "statutory.auditChain", "Open MC-AUDIT-2 Hash-Chain & Quarantine Console", "report.read", StateTokenRole.ACTION_SECONDARY,
+            null, false, null, null, "Audit > MC-AUDIT-2 Hash-Chain", List.of("MENU-STAT-030")
+        ));
+        registerCommand(new DesktopCommandDefinition(
+            "ims.defaultView", "IMS Default View (Section Grouped)", "report.read", StateTokenRole.ACTION_SECONDARY,
+            null, false, KeyStroke.getKeyStroke(KeyEvent.VK_F6, 0), null, "IMS > Default View", List.of("KEY-STAT-015")
+        ));
+        registerCommand(new DesktopCommandDefinition(
+            "ims.reconView", "IMS Reconciliation View", "report.read", StateTokenRole.ACTION_SECONDARY,
+            null, false, KeyStroke.getKeyStroke(KeyEvent.VK_F7, 0), null, "IMS > Reconciliation View", List.of("KEY-STAT-016")
+        ));
+        registerCommand(new DesktopCommandDefinition(
+            "ims.actionView", "IMS Action Status View", "report.read", StateTokenRole.ACTION_SECONDARY,
+            null, false, KeyStroke.getKeyStroke(KeyEvent.VK_F8, 0), null, "IMS > Action View", List.of("KEY-STAT-017")
+        ));
+        registerCommand(new DesktopCommandDefinition(
+            "ims.booksView", "IMS Books View (Only in Books)", "report.read", StateTokenRole.ACTION_SECONDARY,
+            null, false, KeyStroke.getKeyStroke(KeyEvent.VK_F9, 0), null, "IMS > Books View", List.of("KEY-STAT-018")
+        ));
+        registerCommand(new DesktopCommandDefinition(
+            "ims.gstinLookup", "Fetch Party Name by GSTIN/UIN (SPI)", "report.read", StateTokenRole.ACTION_SECONDARY,
+            "mc.icon.search", false, KeyStroke.getKeyStroke(KeyEvent.VK_F9, InputEvent.SHIFT_DOWN_MASK),
+            null, "IMS > GSTIN Lookup", List.of("KEY-STAT-019")
+        ));
+        registerCommand(new DesktopCommandDefinition(
+            "ims.setAction", "Set IMS Action Status Modal", "statutory.gst.write", StateTokenRole.ACTION_PRIMARY,
+            null, false, KeyStroke.getKeyStroke(KeyEvent.VK_F10, 0), null, "IMS > Set Action Status", List.of("KEY-STAT-022")
+        ));
+        registerCommand(new DesktopCommandDefinition(
+            "ims.remarks", "Add / Edit IMS Remarks", "statutory.gst.write", StateTokenRole.ACTION_SECONDARY,
+            null, false, null, null, "IMS > Remarks", List.of("KEY-STAT-023")
+        ));
+        registerCommand(new DesktopCommandDefinition(
+            "ims.batchAction", "Apply IMS Batch Action", "statutory.gst.write", StateTokenRole.ACTION_PRIMARY,
+            null, true, null, null, "IMS > Batch Action", List.of("WF-STAT-006")
+        ));
+        registerCommand(new DesktopCommandDefinition(
+            "ims.accept", "Accept IMS Invoice(s)", "statutory.gst.write", StateTokenRole.ACTION_PRIMARY,
+            null, false, null, null, "IMS > Accept", List.of("WF-STAT-006")
+        ));
+        registerCommand(new DesktopCommandDefinition(
+            "ims.reject", "Reject IMS Invoice(s)", "statutory.gst.write", StateTokenRole.ACTION_DANGER,
+            null, false, null, null, "IMS > Reject", List.of("WF-STAT-006")
+        ));
+        registerCommand(new DesktopCommandDefinition(
+            "ims.pending", "Mark IMS Invoice(s) Pending", "statutory.gst.write", StateTokenRole.ACTION_SECONDARY,
+            null, false, null, null, "IMS > Pending", List.of("WF-STAT-006")
+        ));
+        registerCommand(new DesktopCommandDefinition(
+            "ims.noAction", "Reset IMS Action to No Action", "statutory.gst.write", StateTokenRole.ACTION_SECONDARY,
+            null, false, null, null, "IMS > No Action", List.of("WF-STAT-006")
+        ));
+        registerCommand(new DesktopCommandDefinition(
+            "ims.itcReduction", "Set Rel 7.2 Partial ITC Reduction", "statutory.gst.write", StateTokenRole.ACTION_SECONDARY,
+            null, false, null, null, "IMS > ITC Reduction", List.of("WF-STAT-006")
+        ));
+        registerCommand(new DesktopCommandDefinition(
+            "gst.resolveUncertain", "Resolve GST Uncertain Transaction", "statutory.gst.write", StateTokenRole.ACTION_PRIMARY,
+            null, false, null, null, "GST > Resolve Uncertain", List.of("KEY-STAT-013")
+        ));
+        registerCommand(new DesktopCommandDefinition(
+            "gst.acceptConflict", "Accept GST Conflict As Is", "statutory.gst.write", StateTokenRole.ACTION_SECONDARY,
+            null, false, null, null, "GST > Accept Conflict", List.of("KEY-STAT-014")
+        ));
+        registerCommand(new DesktopCommandDefinition(
+            "gst.exportJson", "Export Statutory Return JSON / Excel", "export", StateTokenRole.ACTION_PRIMARY,
+            "mc.icon.export", false, null, null, "Statutory > Export", List.of("KEY-STAT-009")
+        ));
+        registerCommand(new DesktopCommandDefinition(
+            "gst.importJson", "Import Statutory Portal JSON", "statutory.gst.write", StateTokenRole.ACTION_SECONDARY,
+            null, false, null, null, "Statutory > Import JSON", List.of("KEY-STAT-010")
+        ));
+        registerCommand(new DesktopCommandDefinition(
+            "gst.gstr2bReconcile", "Re-run GSTR-2B Reconciliation", "report.read", StateTokenRole.ACTION_SECONDARY,
+            "mc.icon.refresh", false, null, null, "GSTR-2B > Reconcile", List.of("KEY-STAT-026")
+        ));
+        registerCommand(new DesktopCommandDefinition(
+            "gst.gstr2bManualMatch", "Manual Match GSTR-2B Entry", "statutory.gst.write", StateTokenRole.ACTION_PRIMARY,
+            null, false, null, null, "GSTR-2B > Manual Match", List.of("KEY-STAT-026")
+        ));
+        registerCommand(new DesktopCommandDefinition(
+            "gst.einvoiceGenerate", "Generate IRN / e-Way Bill", "statutory.gst.write", StateTokenRole.ACTION_PRIMARY,
+            null, false, KeyStroke.getKeyStroke("ctrl shift E"), null, "e-Invoice > Generate", List.of("KEY-STAT-027")
+        ));
+        registerCommand(new DesktopCommandDefinition(
+            "gst.einvoiceCancel", "Cancel IRN / e-Way Bill (24h Guard)", "statutory.gst.write", StateTokenRole.ACTION_DANGER,
+            null, false, KeyStroke.getKeyStroke("alt X"), null, "e-Invoice > Cancel", List.of("KEY-STAT-028")
+        ));
+        registerCommand(new DesktopCommandDefinition(
+            "gst.einvoiceImportOffline", "Import Offline NIC e-Invoice / EWB JSON", "statutory.gst.write", StateTokenRole.ACTION_SECONDARY,
+            null, false, null, null, "e-Invoice > Import Offline JSON", List.of("WF-STAT-009")
+        ));
+        registerCommand(new DesktopCommandDefinition(
+            "gst.ewbPartB", "Update e-Way Bill Part-B Vehicle", "statutory.gst.write", StateTokenRole.ACTION_SECONDARY,
+            null, false, KeyStroke.getKeyStroke("alt B"), null, "e-Way Bill > Update Part-B", List.of("KEY-STAT-029")
+        ));
+        registerCommand(new DesktopCommandDefinition(
+            "gst.ewbExtend", "Extend e-Way Bill Validity", "statutory.gst.write", StateTokenRole.ACTION_SECONDARY,
+            null, false, null, null, "e-Way Bill > Extend Validity", List.of("KEY-STAT-030")
+        ));
+        registerCommand(new DesktopCommandDefinition(
+            "gst.ewbCancel", "Cancel e-Way Bill", "statutory.gst.write", StateTokenRole.ACTION_DANGER,
+            null, false, null, null, "e-Way Bill > Cancel", List.of("KEY-STAT-028")
+        ));
+        registerCommand(new DesktopCommandDefinition(
+            "tds.validateFvu", "Validate Protean FVU 1.2 / Extend EWB", "report.read", StateTokenRole.ACTION_SECONDARY,
+            null, false, KeyStroke.getKeyStroke("alt V"), null, "TDS > Validate FVU 1.2", List.of("KEY-STAT-032")
+        ));
+        registerCommand(new DesktopCommandDefinition(
+            "tds.exportFvu", "Export Protean FVU 1.2 File", "export", StateTokenRole.ACTION_PRIMARY,
+            "mc.icon.export", false, null, null, "TDS > Export FVU 1.2", List.of("WF-STAT-012")
+        ));
+        registerCommand(new DesktopCommandDefinition(
+            "tds.recordChallan", "Record Challan ITNS 281", "statutory.tds.write", StateTokenRole.ACTION_PRIMARY,
+            null, false, null, null, "TDS > Record Challan", List.of("KEY-STAT-031")
+        ));
+        registerCommand(new DesktopCommandDefinition(
+            "tds.mapChallan", "Map Deductions to Challan ITNS 281", "statutory.tds.write", StateTokenRole.ACTION_PRIMARY,
+            null, false, null, null, "TDS > Map Challan", List.of("WF-STAT-012")
+        ));
+        registerCommand(new DesktopCommandDefinition(
+            "audit.verifyChain", "Verify MC-AUDIT-2 Cryptographic Hash Chain", "admin.audit.read", StateTokenRole.ACTION_PRIMARY,
+            "mc.icon.refresh", false, null, null, "Audit > Verify Hash Chain", List.of("KEY-STAT-033")
+        ));
+        registerCommand(new DesktopCommandDefinition(
+            "audit.toggleAlteredOnly", "Toggle Show Altered Values Only [F12]", "report.read", StateTokenRole.ACTION_SECONDARY,
+            "mc.icon.details", false, KeyStroke.getKeyStroke(KeyEvent.VK_F12, 0), null, "Edit Log > Toggle Altered Only", List.of("KEY-STAT-005")
+        ));
+        registerCommand(new DesktopCommandDefinition(
+            "audit.quarantineEnter", "Enter Fail-Closed System Quarantine", "admin.owner", StateTokenRole.ACTION_DANGER,
+            null, false, null, null, "Audit > Enter Quarantine", List.of("WF-STAT-014")
+        ));
+        registerCommand(new DesktopCommandDefinition(
+            "audit.quarantineRecover", "Recover from Fail-Closed Quarantine", "admin.owner", StateTokenRole.ACTION_PRIMARY,
+            null, false, null, null, "Audit > Recover Quarantine", List.of("WF-STAT-014")
+        ));
     }
 
     private record ActiveModalContext(

@@ -895,7 +895,7 @@ paths:
     get:
       operationId: verifyMcAudit2Chain
       tags: [Administration]
-      summary: Verify cryptographic integrity of all MC-AUDIT-2 SHA-256 hash chain streams
+      summary: Verify cryptographic integrity of all MC-AUDIT-2 SHA-256 hash chain streams (read-only allowed during QUARANTINE)
       responses:
         '200':
           description: Audit chain verification report
@@ -903,6 +903,50 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/AuditChainVerifyResponseDto'
+
+  /admin/audit/events:
+    get:
+      operationId: listMcAudit2ForensicEvents
+      tags: [Administration]
+      summary: Read-only MC-AUDIT-2 hash-chain forensic event browser (remains accessible during QUARANTINE for owners & auditors)
+      parameters:
+        - name: companyId
+          in: query
+          schema:
+            type: string
+            format: uuid
+        - name: eventType
+          in: query
+          schema:
+            type: string
+        - name: fromTs
+          in: query
+          schema:
+            type: string
+            format: date-time
+        - name: toTs
+          in: query
+          schema:
+            type: string
+            format: date-time
+        - name: aroundSequence
+          in: query
+          schema:
+            type: integer
+            format: int64
+        - name: limit
+          in: query
+          schema:
+            type: integer
+            default: 100
+            maximum: 500
+      responses:
+        '200':
+          description: Redacted MC-AUDIT-2 forensic events with chain link status
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/AuditForensicEventsResponseDto'
 
   /admin/quarantine/enter:
     post:
@@ -3863,7 +3907,7 @@ paths:
     post:
       operationId: acceptUncertainGstConflict
       tags: [StatutoryGst]
-      summary: Accept GST rate/amount conflict with audit reason
+      summary: Accept non-fatal GST rate/amount conflict with audit reason (sets conflict_accepted_at; rejects portal-fatal GSTIN checksum errors)
       requestBody:
         required: false
         content:
@@ -3878,13 +3922,40 @@ paths:
               schema:
                 $ref: '#/components/schemas/UncertainTransactionDto'
 
+  /companies/{companyId}/gst/uncertain-transactions/{voucherId}/resolve:
+    parameters:
+      - $ref: '#/components/parameters/CompanyIdParam'
+      - name: voucherId
+        in: path
+        required: true
+        schema:
+          type: string
+          format: uuid
+    post:
+      operationId: resolveUncertainGstTransaction
+      tags: [StatutoryGst]
+      summary: Inline-resolve GSTIN, Place of Supply, HSN/SAC, or GST rate/cess override and recompute mc_tax_allocation atomically
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/ResolveUncertainTransactionRequest'
+      responses:
+        '200':
+          description: Uncertain transaction resolved
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/UncertainTransactionDto'
+
   /companies/{companyId}/gst/gstr1:
     parameters:
       - $ref: '#/components/parameters/CompanyIdParam'
     get:
       operationId: getGstr1Report
       tags: [StatutoryGst]
-      summary: GSTR-1 return report with Phase III bifurcated HSN B2B/B2C & Table 13 Document Summary
+      summary: GSTR-1 return report covering all 12 GSTN tables (B2B, B2CL, B2CS, CDNR, CDNUR, EXP, AT, ATADJ, Exempt, HSN B2B/B2C, Natural Table 13)
       parameters:
         - name: fromDate
           in: query
@@ -3915,7 +3986,23 @@ paths:
     post:
       operationId: exportGstr1Json
       tags: [StatutoryGst]
-      summary: Export GSTN portal-ready GSTR-1 JSON
+      summary: Export canonical GSTN portal-ready GSTR-1 offline JSON with RFC 8785 JCS SHA-256 hash
+      parameters:
+        - name: fromDate
+          in: query
+          schema:
+            type: string
+            format: date
+        - name: toDate
+          in: query
+          schema:
+            type: string
+            format: date
+        - name: gstRegistrationId
+          in: query
+          schema:
+            type: string
+            format: uuid
       responses:
         '200':
           description: GSTR-1 JSON attachment
@@ -3925,13 +4012,96 @@ paths:
                 type: string
                 format: binary
 
+  /companies/{companyId}/gst/gstr2b/import:
+    parameters:
+      - $ref: '#/components/parameters/CompanyIdParam'
+    post:
+      operationId: importGstr2b
+      tags: [StatutoryGst]
+      summary: Import GSTN GSTR-2B JSON (nested data.docdata or structured entries) and auto-reconcile against posted purchase/CDNR books
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/Gstr2bImportRequest'
+      responses:
+        '200':
+          description: GSTR-2B import & reconciliation summary
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Gstr2bImportResultDto'
+
+  /companies/{companyId}/gst/gstr2b/reconciliation:
+    parameters:
+      - $ref: '#/components/parameters/CompanyIdParam'
+    get:
+      operationId: getGstr2bReconciliation
+      tags: [StatutoryGst]
+      summary: GSTR-2B 4-status reconciliation report (MATCHED, MISMATCHED, AVAILABLE_ONLY_IN_2B, AVAILABLE_ONLY_IN_BOOKS)
+      parameters:
+        - name: gstRegistrationId
+          in: query
+          schema:
+            type: string
+            format: uuid
+        - name: returnPeriod
+          in: query
+          schema:
+            type: string
+        - name: status
+          in: query
+          schema:
+            type: string
+            enum: [MATCHED, MISMATCHED, AVAILABLE_ONLY_IN_2B, AVAILABLE_ONLY_IN_BOOKS]
+        - name: tolerance
+          in: query
+          schema:
+            type: string
+            default: '1.00'
+      responses:
+        '200':
+          description: GSTR-2B reconciliation result
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Gstr2bReconciliationResponseDto'
+
+  /companies/{companyId}/gst/gstr2b/{entryId}/match:
+    parameters:
+      - $ref: '#/components/parameters/CompanyIdParam'
+      - name: entryId
+        in: path
+        required: true
+        schema:
+          type: string
+          format: uuid
+    post:
+      operationId: matchGstr2bEntry
+      tags: [StatutoryGst]
+      summary: Manually link, unmatch, or override match status for a GSTR-2B entry
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/Gstr2bMatchRequest'
+      responses:
+        '200':
+          description: Updated GSTR-2B reconciliation row
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Gstr2bReconciliationRowDto'
+
   /companies/{companyId}/gst/ims/import-json:
     parameters:
       - $ref: '#/components/parameters/CompanyIdParam'
     post:
       operationId: importImsJson
       tags: [StatutoryIms]
-      summary: Import GSTR-2B / IMS JSON and reconcile against Purchase books
+      summary: Import Rel 7.2 GSTN IMS JSON (flat or nested b2b/b2ba/b2bcn/b2bdn/cdnr/impg/impgsez) and reconcile against Purchase books
       requestBody:
         required: true
         content:
@@ -3975,13 +4145,38 @@ paths:
                 items:
                   $ref: '#/components/schemas/ImsInvoiceDto'
 
+  /companies/{companyId}/gst/ims/books-view:
+    parameters:
+      - $ref: '#/components/parameters/CompanyIdParam'
+    get:
+      operationId: getImsBooksView
+      tags: [StatutoryIms]
+      summary: Rel 7.1/7.2 IMS Books View matching posted inward books vs GSTN IMS portal records
+      parameters:
+        - name: returnPeriod
+          in: query
+          schema:
+            type: string
+        - name: gstRegistrationId
+          in: query
+          schema:
+            type: string
+            format: uuid
+      responses:
+        '200':
+          description: IMS Books View rows and summary counts
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ImsBooksViewResponseDto'
+
   /companies/{companyId}/gst/ims/actions:
     parameters:
       - $ref: '#/components/parameters/CompanyIdParam'
     post:
       operationId: applyImsAction
       tags: [StatutoryIms]
-      summary: Apply Rel 7.2 IMS action (ACCEPT, REJECT, PENDING, NO_ACTION, partial ITC reduction & remarks)
+      summary: Apply Rel 7.2 IMS action (ACCEPT, REJECT, PENDING, NO_ACTION, partial ITC reduction, remarks, excludeFromGstr3b)
       requestBody:
         required: true
         content:
@@ -3996,13 +4191,86 @@ paths:
               schema:
                 $ref: '#/components/schemas/ImsInvoiceDto'
 
+  /companies/{companyId}/gst/ims/actions/batch:
+    parameters:
+      - $ref: '#/components/parameters/CompanyIdParam'
+      - $ref: '#/components/parameters/RequiredIdempotencyKey'
+    post:
+      operationId: applyImsBatchAction
+      tags: [StatutoryIms]
+      summary: Batch-apply Rel 7.2 IMS action across multiple IMS inward records atomically
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/ImsBatchActionRequest'
+      responses:
+        '200':
+          description: Batch IMS action outcome
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ImsBatchActionResponse'
+
+  /companies/{companyId}/gst/ims/export-json:
+    parameters:
+      - $ref: '#/components/parameters/CompanyIdParam'
+    post:
+      operationId: exportImsOfflineJson
+      tags: [StatutoryIms]
+      summary: Export offline GSTN IMS action JSON payload
+      parameters:
+        - name: returnPeriod
+          in: query
+          schema:
+            type: string
+        - name: gstRegistrationId
+          in: query
+          schema:
+            type: string
+            format: uuid
+      responses:
+        '200':
+          description: Offline GSTN IMS JSON attachment
+          content:
+            application/json:
+              schema:
+                type: string
+                format: binary
+
+  /companies/{companyId}/gst/gstin-lookup:
+    parameters:
+      - $ref: '#/components/parameters/CompanyIdParam'
+    post:
+      operationId: lookupGstinViaConnector
+      tags: [StatutoryConnector]
+      summary: Lookup GSTIN taxpayer details strictly behind disabled-by-default GSTIN_LOOKUP Outbound Connector SPI (422 Mod-36 / 503 air-gapped)
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/GstinLookupRequest'
+      responses:
+        '200':
+          description: Taxpayer details from enabled connector
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/GstinLookupResponse'
+        '422':
+          description: Invalid 15-character GSTIN or Mod-36 checksum
+        '503':
+          description: Air-gapped default (MC-CONNECTOR-DISABLED)
+
   /companies/{companyId}/gst/gstr3b:
     parameters:
       - $ref: '#/components/parameters/CompanyIdParam'
     get:
       operationId: getGstr3bReport
       tags: [StatutoryGst]
-      summary: GSTR-3B return with Books + IMS synthesis & Rule 88A cross-utilization
+      summary: Complete GSTR-3B return (Tables 3.1, 3.2, 4, 5, 6.1 Rule 88A ITC cross-utilization & Cash-only RCM)
       parameters:
         - name: fromDate
           in: query
@@ -4031,19 +4299,66 @@ paths:
               schema:
                 $ref: '#/components/schemas/Gstr3bReportDto'
 
+  /companies/{companyId}/gst/gstr3b/export:
+    parameters:
+      - $ref: '#/components/parameters/CompanyIdParam'
+    post:
+      operationId: exportGstr3bJson
+      tags: [StatutoryGst]
+      summary: Export canonical GSTN offline GSTR-3B JSON with RFC 8785 JCS SHA-256 hash
+      parameters:
+        - name: fromDate
+          in: query
+          schema:
+            type: string
+            format: date
+        - name: toDate
+          in: query
+          schema:
+            type: string
+            format: date
+        - name: returnPeriod
+          in: query
+          schema:
+            type: string
+        - name: gstRegistrationId
+          in: query
+          schema:
+            type: string
+            format: uuid
+      responses:
+        '200':
+          description: Offline GSTR-3B JSON attachment
+          content:
+            application/json:
+              schema:
+                type: string
+                format: binary
+
   /companies/{companyId}/gst/gstr9:
     parameters:
       - $ref: '#/components/parameters/CompanyIdParam'
     get:
       operationId: getGstr9Report
       tags: [StatutoryGst]
-      summary: Rel 7.2 One-Click GSTR-9 Annual Return preview
+      summary: Rel 7.2 Multi-GSTIN One-Click GSTR-9 Annual Return preview (Tables 4–18 + Books vs GSTR-1 vs GSTR-3B variance)
       parameters:
         - name: fiscalYearId
           in: query
           schema:
             type: string
             format: uuid
+        - name: gstRegistrationId
+          in: query
+          schema:
+            type: string
+            format: uuid
+        - name: sections
+          in: query
+          schema:
+            type: string
+            enum: [ALL_SECTIONS, HSN_ONLY]
+            default: ALL_SECTIONS
       responses:
         '200':
           description: GSTR-9 annual return report
@@ -4058,13 +4373,24 @@ paths:
     post:
       operationId: exportGstr9
       tags: [StatutoryGst]
-      summary: One-Click GSTR-9 export (.xlsx or .json)
+      summary: One-Click Multi-GSTIN GSTR-9 export (.xlsx or .json; ALL_SECTIONS or HSN_ONLY)
       parameters:
         - name: fiscalYearId
           in: query
           schema:
             type: string
             format: uuid
+        - name: gstRegistrationId
+          in: query
+          schema:
+            type: string
+            format: uuid
+        - name: sections
+          in: query
+          schema:
+            type: string
+            enum: [ALL_SECTIONS, HSN_ONLY]
+            default: ALL_SECTIONS
         - name: format
           in: query
           schema:
@@ -4083,6 +4409,43 @@ paths:
                 type: string
                 format: binary
 
+  /companies/{companyId}/gst/einvoice:
+    parameters:
+      - $ref: '#/components/parameters/CompanyIdParam'
+    get:
+      operationId: listEinvoiceRegister
+      tags: [StatutoryConnector]
+      summary: List e-Invoice register with 30-day NIC IRP reporting window flags and IRN lifecycle status
+      parameters:
+        - name: fromDate
+          in: query
+          schema:
+            type: string
+            format: date
+        - name: toDate
+          in: query
+          schema:
+            type: string
+            format: date
+        - name: status
+          in: query
+          schema:
+            type: string
+        - name: gstRegistrationId
+          in: query
+          schema:
+            type: string
+            format: uuid
+      responses:
+        '200':
+          description: e-Invoice register rows
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  $ref: '#/components/schemas/EinvoiceRegisterRowDto'
+
   /companies/{companyId}/gst/einvoice/{voucherId}/generate:
     parameters:
       - $ref: '#/components/parameters/CompanyIdParam'
@@ -4095,7 +4458,13 @@ paths:
     post:
       operationId: generateEinvoice
       tags: [StatutoryConnector]
-      summary: Generate NIC e-Invoice IRN via 30-day Tink-encrypted Outbound Connector SPI
+      summary: Generate NIC e-Invoice IRN via 30-day Tink-encrypted Outbound Connector SPI (enforces 30-day window)
+      parameters:
+        - name: enforce30DayWindow
+          in: query
+          schema:
+            type: boolean
+            default: true
       responses:
         '200':
           description: Generated e-Invoice IRN
@@ -4116,7 +4485,7 @@ paths:
     post:
       operationId: cancelEinvoice
       tags: [StatutoryConnector]
-      summary: Cancel NIC e-Invoice IRN within statutory window
+      summary: Cancel NIC e-Invoice IRN within 24-hour statutory window (422 MC-EINV-CANCEL-WINDOW-EXPIRED after 24h)
       requestBody:
         required: true
         content:
@@ -4137,7 +4506,7 @@ paths:
     post:
       operationId: exportEinvoiceOfflineJson
       tags: [StatutoryConnector]
-      summary: Air-gapped offline NIC e-Invoice v1.1 bulk JSON export
+      summary: Air-gapped offline NIC e-Invoice v1.1 bulk JSON export (full SellerDtls/BuyerDtls/ItemList/ValDtls schema)
       responses:
         '200':
           description: Offline e-Invoice JSON
@@ -4146,6 +4515,64 @@ paths:
               schema:
                 type: string
                 format: binary
+
+  /companies/{companyId}/gst/einvoice/import-offline:
+    parameters:
+      - $ref: '#/components/parameters/CompanyIdParam'
+    post:
+      operationId: importEinvoiceOfflineAck
+      tags: [StatutoryConnector]
+      summary: Import offline NIC IRP acknowledgement JSON (IRN, AckNo, AckDt, SignedQRCode) into mc_einvoice_irn
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/EinvoiceOfflineImportRequest'
+      responses:
+        '200':
+          description: Offline e-Invoice import outcome
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/EinvoiceOfflineImportResponse'
+
+  /companies/{companyId}/gst/eway-bill:
+    parameters:
+      - $ref: '#/components/parameters/CompanyIdParam'
+    get:
+      operationId: listEwayBillRegister
+      tags: [StatutoryConnector]
+      summary: List e-Way Bill register with persisted Part-B transport metadata and validity status
+      parameters:
+        - name: fromDate
+          in: query
+          schema:
+            type: string
+            format: date
+        - name: toDate
+          in: query
+          schema:
+            type: string
+            format: date
+        - name: status
+          in: query
+          schema:
+            type: string
+        - name: gstRegistrationId
+          in: query
+          schema:
+            type: string
+            format: uuid
+      responses:
+        '200':
+          description: e-Way Bill register rows
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  $ref: '#/components/schemas/EwayBillRegisterRowDto'
 
   /companies/{companyId}/gst/ewaybill/{voucherId}/generate:
     parameters:
@@ -4174,13 +4601,94 @@ paths:
               schema:
                 $ref: '#/components/schemas/EwayBillGenerateResponse'
 
+  /companies/{companyId}/gst/eway-bill/{voucherId}/cancel:
+    parameters:
+      - $ref: '#/components/parameters/CompanyIdParam'
+      - name: voucherId
+        in: path
+        required: true
+        schema:
+          type: string
+          format: uuid
+    post:
+      operationId: cancelEwayBill
+      tags: [StatutoryConnector]
+      summary: Cancel NIC e-Way Bill within 24-hour window (422 MC-EWB-CANCEL-WINDOW-EXPIRED after 24h)
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/EwayBillCancelRequest'
+      responses:
+        '200':
+          description: Cancelled e-Way Bill register row
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/EwayBillRegisterRowDto'
+
+  /companies/{companyId}/gst/eway-bill/{voucherId}/part-b:
+    parameters:
+      - $ref: '#/components/parameters/CompanyIdParam'
+      - name: voucherId
+        in: path
+        required: true
+        schema:
+          type: string
+          format: uuid
+    put:
+      operationId: updateEwayBillPartB
+      tags: [StatutoryConnector]
+      summary: Update e-Way Bill Part-B vehicle, transporter, transport mode, place, and reason
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/EwayBillPartBUpdateRequest'
+      responses:
+        '200':
+          description: Updated e-Way Bill register row
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/EwayBillRegisterRowDto'
+
+  /companies/{companyId}/gst/eway-bill/{voucherId}/extend:
+    parameters:
+      - $ref: '#/components/parameters/CompanyIdParam'
+      - name: voucherId
+        in: path
+        required: true
+        schema:
+          type: string
+          format: uuid
+    post:
+      operationId: extendEwayBillValidity
+      tags: [StatutoryConnector]
+      summary: Extend e-Way Bill validity within statutory ±8h window with remaining distance
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/EwayBillExtendRequest'
+      responses:
+        '200':
+          description: Extended e-Way Bill register row
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/EwayBillRegisterRowDto'
+
   /companies/{companyId}/gst/ewaybill/export-offline-json:
     parameters:
       - $ref: '#/components/parameters/CompanyIdParam'
     post:
       operationId: exportEwayBillOfflineJson
       tags: [StatutoryConnector]
-      summary: Air-gapped offline NIC e-Way Bill bulk JSON export
+      summary: Air-gapped offline NIC e-Way Bill bulk JSON export emitting real persisted Part-B transport metadata
       responses:
         '200':
           description: Offline e-Way Bill JSON
@@ -4189,6 +4697,27 @@ paths:
               schema:
                 type: string
                 format: binary
+
+  /companies/{companyId}/gst/eway-bill/import-offline:
+    parameters:
+      - $ref: '#/components/parameters/CompanyIdParam'
+    post:
+      operationId: importEwayBillOfflineAck
+      tags: [StatutoryConnector]
+      summary: Import offline NIC e-Way Bill acknowledgement JSON into mc_eway_bill
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/EwayBillOfflineImportRequest'
+      responses:
+        '200':
+          description: Offline e-Way Bill import outcome
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/EwayBillOfflineImportResponse'
 
   /companies/{companyId}/tds/natures:
     parameters:
@@ -4281,13 +4810,79 @@ paths:
         '204':
           description: Deleted
 
+  /companies/{companyId}/tds/deductions:
+    parameters:
+      - $ref: '#/components/parameters/CompanyIdParam'
+    get:
+      operationId: listTdsDeductions
+      tags: [StatutoryTds]
+      summary: List TDS/TCS deductions register filterable by quarter, mapping status, sectionCode, and isTcs
+      parameters:
+        - name: fiscalYearId
+          in: query
+          schema:
+            type: string
+            format: uuid
+        - name: quarter
+          in: query
+          schema:
+            type: string
+            enum: [Q1, Q2, Q3, Q4]
+        - name: status
+          in: query
+          schema:
+            type: string
+            enum: [ALL, MAPPED, UNMAPPED]
+            default: ALL
+        - name: sectionCode
+          in: query
+          schema:
+            type: string
+        - name: isTcs
+          in: query
+          schema:
+            type: boolean
+      responses:
+        '200':
+          description: TDS/TCS deduction rows
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  $ref: '#/components/schemas/TdsDeductionRowDto'
+
   /companies/{companyId}/tds/challans:
     parameters:
       - $ref: '#/components/parameters/CompanyIdParam'
+    get:
+      operationId: listTdsChallans
+      tags: [StatutoryTds]
+      summary: List ITNS 281 challans with allocated amount and unallocated balance
+      parameters:
+        - name: fiscalYearId
+          in: query
+          schema:
+            type: string
+            format: uuid
+        - name: quarter
+          in: query
+          schema:
+            type: string
+            enum: [Q1, Q2, Q3, Q4]
+      responses:
+        '200':
+          description: ITNS 281 challans
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  $ref: '#/components/schemas/TdsChallanDto'
     post:
       operationId: createTdsChallan
       tags: [StatutoryTds]
-      summary: Record ITNS 281 TDS payment challan and link deductions
+      summary: Record ITNS 281 TDS/TCS payment challan and link deductions
       requestBody:
         required: true
         content:
@@ -4302,13 +4897,40 @@ paths:
               schema:
                 $ref: '#/components/schemas/TdsChallanDto'
 
+  /companies/{companyId}/tds/challans/{challanId}/map:
+    parameters:
+      - $ref: '#/components/parameters/CompanyIdParam'
+      - name: challanId
+        in: path
+        required: true
+        schema:
+          type: string
+          format: uuid
+    post:
+      operationId: mapTdsDeductionsToChallan
+      tags: [StatutoryTds]
+      summary: Link deductions to an ITNS 281 challan with over-allocation validation
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/MapChallanDeductionsRequest'
+      responses:
+        '200':
+          description: Updated ITNS 281 challan with refreshed allocation balances
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/TdsChallanDto'
+
   /companies/{companyId}/tds/form26q:
     parameters:
       - $ref: '#/components/parameters/CompanyIdParam'
     get:
       operationId: getTdsForm26q
       tags: [StatutoryTds]
-      summary: Quarterly Form 26Q return preview
+      summary: Quarterly Form 26Q TDS return preview
       parameters:
         - name: quarter
           in: query
@@ -4328,13 +4950,13 @@ paths:
               schema:
                 $ref: '#/components/schemas/TdsForm26qReportDto'
 
-  /companies/{companyId}/tds/export-fvu:
+  /companies/{companyId}/tds/form-27eq:
     parameters:
       - $ref: '#/components/parameters/CompanyIdParam'
-    post:
-      operationId: exportTdsFvu
+    get:
+      operationId: getTcsForm27eq
       tags: [StatutoryTds]
-      summary: Export Protean (NSDL) FVU 1.2 caret-delimited Form 26Q file
+      summary: Quarterly Form 27EQ TCS return preview
       parameters:
         - name: quarter
           in: query
@@ -4348,11 +4970,135 @@ paths:
             format: uuid
       responses:
         '200':
+          description: Form 27EQ TCS report
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/TdsForm27eqReportDto'
+
+  /companies/{companyId}/tds/validate-fvu:
+    parameters:
+      - $ref: '#/components/parameters/CompanyIdParam'
+    post:
+      operationId: validateTdsFvu
+      tags: [StatutoryTds]
+      summary: Validate real Company TAN, BSR codes, and ITNS 281 challan linkages before Protean FVU 1.2 export
+      parameters:
+        - name: quarter
+          in: query
+          schema:
+            type: string
+            enum: [Q1, Q2, Q3, Q4]
+        - name: fiscalYearId
+          in: query
+          schema:
+            type: string
+            format: uuid
+        - name: formType
+          in: query
+          schema:
+            type: string
+            enum: [26Q, 27EQ]
+            default: 26Q
+      responses:
+        '200':
+          description: Structured Protean FVU 1.2 pre-export validation report
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/TdsFvuValidationResponseDto'
+
+  /companies/{companyId}/tds/export-fvu:
+    parameters:
+      - $ref: '#/components/parameters/CompanyIdParam'
+    post:
+      operationId: exportTdsFvu
+      tags: [StatutoryTds]
+      summary: Export Protean (NSDL) FVU 1.2 caret-delimited Form 26Q / 27EQ file (rejects missing TAN or unmapped deductions with 422)
+      parameters:
+        - name: quarter
+          in: query
+          schema:
+            type: string
+            enum: [Q1, Q2, Q3, Q4]
+        - name: fiscalYearId
+          in: query
+          schema:
+            type: string
+            format: uuid
+        - name: formType
+          in: query
+          schema:
+            type: string
+            enum: [26Q, 27EQ]
+            default: 26Q
+        - name: fileFormat
+          in: query
+          schema:
+            type: string
+            enum: [FVU, TXT]
+            default: FVU
+      responses:
+        '200':
           description: Protean FVU 1.2 text file
           content:
             text/plain:
               schema:
                 type: string
+
+  /companies/{companyId}/edit-log/explorer:
+    parameters:
+      - $ref: '#/components/parameters/CompanyIdParam'
+    get:
+      operationId: exploreEditLog
+      tags: [StatutoryAudit]
+      summary: Complete 18-entity MCA Rule 3(1) Edit Log Explorer querying mc_edit_log_version directly including DELETEd records
+      parameters:
+        - name: entityType
+          in: query
+          schema:
+            type: string
+        - name: operation
+          in: query
+          schema:
+            type: string
+            enum: [CREATE, ALTER, CANCEL, DELETE, APPROVE, REJECT, MIGRATE_IN]
+        - name: actorId
+          in: query
+          schema:
+            type: string
+            format: uuid
+        - name: fromDate
+          in: query
+          schema:
+            type: string
+            format: date
+        - name: toDate
+          in: query
+          schema:
+            type: string
+            format: date
+        - name: search
+          in: query
+          schema:
+            type: string
+        - name: cursor
+          in: query
+          schema:
+            type: string
+        - name: limit
+          in: query
+          schema:
+            type: integer
+            default: 50
+            maximum: 200
+      responses:
+        '200':
+          description: Paginated Edit Log Explorer rows across all 18 MCA entity types
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/EditLogExplorerResponseDto'
 
   /companies/{companyId}/edit-log/{entityType}/{entityId}/versions:
     parameters:
@@ -4380,6 +5126,7 @@ paths:
             - COMPANY
             - GST_REGISTRATION
             - TDS_NATURE
+            - EMPLOYEE
       - name: entityId
         in: path
         required: true
@@ -5311,6 +6058,42 @@ paths:
               schema:
                 $ref: '#/components/schemas/ImportJobProofDto'
 
+  /companies/{companyId}/exchange/edit-log-summary:
+    get:
+      operationId: getExchangeEditLogSummary
+      tags: [DataExchange]
+      summary: MCA Edit Log Summary across all 18 entity types querying mc_edit_log_version directly (including deleted records)
+      parameters:
+        - $ref: '#/components/parameters/CompanyIdPath'
+        - name: entityType
+          in: query
+          schema:
+            type: string
+        - name: fromDate
+          in: query
+          schema:
+            type: string
+            format: date
+        - name: toDate
+          in: query
+          schema:
+            type: string
+            format: date
+        - name: limit
+          in: query
+          schema:
+            type: integer
+            default: 100
+      responses:
+        '200':
+          description: Edit Log Summary rows
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  type: object
+
   /companies/{companyId}/exchange/templates:
     get:
       operationId: listExchangeMappingTemplates
@@ -5568,7 +6351,7 @@ paths:
     post:
       operationId: printReportPdf
       tags: [PrintPdf]
-      summary: Render deterministic Brand v0.2.0 Financial / Analytical / Supply-Chain statement PDF hydrated with Company Print Config
+      summary: Render deterministic Brand v0.2.0 Financial / Analytical / Supply-Chain / Statutory statement PDF hydrated with Company Print Config
       parameters:
         - $ref: '#/components/parameters/CompanyIdPath'
         - name: reportType
@@ -5602,6 +6385,33 @@ paths:
               - batch-ageing
               - movement-analysis
               - bills-pending
+              - gstr-1
+              - gstr-2b
+              - gstr-3b
+              - gstr-9
+              - ims
+              - einvoice-register
+              - eway-bill-register
+              - tds-26q
+              - tcs-27eq
+              - edit-log
+        - name: sections
+          in: query
+          required: false
+          schema:
+            type: string
+            enum: [ALL_SECTIONS, HSN_ONLY]
+        - name: tolerance
+          in: query
+          required: false
+          schema:
+            type: string
+        - name: operation
+          in: query
+          required: false
+          schema:
+            type: string
+            enum: [CREATE, ALTER, CANCEL, DELETE, APPROVE, REJECT, MIGRATE_IN]
         - $ref: '#/components/parameters/RequiredIdempotencyKey'
       requestBody:
         required: false
@@ -6351,6 +7161,13 @@ components:
 
   parameters:
     CompanyIdPath:
+      name: companyId
+      in: path
+      required: true
+      schema:
+        type: string
+        format: uuid
+    CompanyIdParam:
       name: companyId
       in: path
       required: true
@@ -7154,7 +7971,7 @@ components:
 
     AuditChainVerifyResponseDto:
       type: object
-      required: [verified, checkedEventCount, tailHashSha256, verifiedAt]
+      required: [verified, checkedEventCount, tailHashSha256, verifiedAt, quarantined]
       properties:
         verified:
           type: boolean
@@ -7167,6 +7984,75 @@ components:
           type: string
         failureDetail:
           type: [string, 'null']
+        failureSequenceNo:
+          type: [integer, 'null']
+          format: int64
+        quarantined:
+          type: boolean
+        quarantineReason:
+          type: [string, 'null']
+
+    AuditForensicEventDto:
+      type: object
+      required: [id, scopeKind, scopeId, seqNo, eventType, actorUsername, prevHashHex, payloadHashHex, eventHashHex, occurredAt, chainStatus]
+      properties:
+        id:
+          type: string
+          format: uuid
+        scopeKind:
+          type: string
+        scopeId:
+          type: string
+          format: uuid
+        seqNo:
+          type: integer
+          format: int64
+        eventType:
+          type: string
+        actorPrincipalId:
+          type: [string, 'null']
+          format: uuid
+        actorUsername:
+          type: string
+        entityType:
+          type: [string, 'null']
+        entityId:
+          type: [string, 'null']
+          format: uuid
+        redactedPayload:
+          type: object
+        prevHashHex:
+          type: string
+        payloadHashHex:
+          type: string
+        eventHashHex:
+          type: string
+        occurredAt:
+          type: string
+          format: date-time
+        chainStatus:
+          type: string
+          enum: [VALID, SEQUENCE_GAP, BROKEN_LINK, HASH_MISMATCH]
+
+    AuditForensicEventsResponseDto:
+      type: object
+      required: [quarantined, totalReturned, chainHealthy, events]
+      properties:
+        quarantined:
+          type: boolean
+        quarantineReason:
+          type: [string, 'null']
+        totalReturned:
+          type: integer
+        chainHealthy:
+          type: boolean
+        firstBrokenSequenceNo:
+          type: [integer, 'null']
+          format: int64
+        events:
+          type: array
+          items:
+            $ref: '#/components/schemas/AuditForensicEventDto'
 
     CompanyFeaturesDto:
       type: object
@@ -7381,6 +8267,10 @@ components:
         cin:
           type: [string, 'null']
           maxLength: 25
+        tan:
+          type: [string, 'null']
+          pattern: '^[A-Z]{4}[0-9]{5}[A-Z]$'
+          description: 10-character Income Tax TAN (e.g. CHEN12345A) required for Protean FVU 1.2 Form 26Q/27EQ export; omitted (null) preserves existing persisted TAN on PUT
         baseCurrencyCode:
           type: string
         currencySymbol:
@@ -7461,6 +8351,9 @@ components:
           description: Masked PAN mirror (never exposes plaintext PAN)
         cin:
           type: [string, 'null']
+        tan:
+          type: [string, 'null']
+          description: 10-character Income Tax TAN persisted on mc_company.tan
         baseCurrencyCode:
           type: string
         currencySymbol:
@@ -11328,9 +12221,45 @@ components:
         reason:
           type: string
 
+    ResolveUncertainTransactionRequest:
+      type: object
+      properties:
+        partyGstin:
+          type: [string, 'null']
+        placeOfSupplyState:
+          type: [string, 'null']
+        hsnSacCode:
+          type: [string, 'null']
+        gstRatePct:
+          type: [string, 'null']
+        cessRatePct:
+          type: [string, 'null']
+        cessPerUnit:
+          type: [string, 'null']
+        isReverseCharge:
+          type: [boolean, 'null']
+        exportType:
+          type: [string, 'null']
+        shippingBillNo:
+          type: [string, 'null']
+        shippingBillDate:
+          type: [string, 'null']
+          format: date
+        shippingPortCode:
+          type: [string, 'null']
+        originalInvoiceNo:
+          type: [string, 'null']
+        originalInvoiceDate:
+          type: [string, 'null']
+          format: date
+        cdnReasonCode:
+          type: [string, 'null']
+        reason:
+          type: [string, 'null']
+
     Gstr1ReportDto:
       type: object
-      required: [b2b, b2cl, b2cs, cdnr, exp, hsnB2b, hsnB2c, documentSummary, totalTaxableValue, totalIgst, totalCgst, totalSgst, totalCess, totalTax]
+      required: [b2b, b2cl, b2cs, cdnr, cdnur, exp, hsnB2b, hsnB2c, documentSummary, totalTaxableValue, totalIgst, totalCgst, totalSgst, totalCess, totalTax, at, atadj, exempt]
       properties:
         fromDate:
           type: string
@@ -11353,6 +12282,10 @@ components:
           items:
             type: object
         cdnr:
+          type: array
+          items:
+            type: object
+        cdnur:
           type: array
           items:
             type: object
@@ -11384,10 +12317,177 @@ components:
           type: string
         totalTax:
           type: string
+        uncertainCount:
+          type: integer
+        at:
+          type: array
+          items:
+            type: object
+        atadj:
+          type: array
+          items:
+            type: object
+        exempt:
+          type: array
+          items:
+            type: object
+
+    Gstr2bImportRequest:
+      type: object
+      properties:
+        gstRegistrationId:
+          type: [string, 'null']
+          format: uuid
+        returnPeriod:
+          type: [string, 'null']
+        sourceFilename:
+          type: [string, 'null']
+        toleranceAmount:
+          type: [string, 'null']
+          default: '1.00'
+        entries:
+          type: [array, 'null']
+          items:
+            type: object
+        rawPayload:
+          type: [object, 'null']
+        data:
+          type: [object, 'null']
+
+    Gstr2bImportResultDto:
+      type: object
+      required: [batchId, gstRegistrationId, gstin, returnPeriod, importedCount, matchedCount, mismatchedCount, availableOnlyIn2bCount, availableOnlyInBooksCount, rows]
+      properties:
+        batchId:
+          type: string
+          format: uuid
+        gstRegistrationId:
+          type: string
+          format: uuid
+        gstin:
+          type: string
+        returnPeriod:
+          type: string
+        importedCount:
+          type: integer
+        matchedCount:
+          type: integer
+        mismatchedCount:
+          type: integer
+        availableOnlyIn2bCount:
+          type: integer
+        availableOnlyInBooksCount:
+          type: integer
+        rows:
+          type: array
+          items:
+            $ref: '#/components/schemas/Gstr2bReconciliationRowDto'
+
+    Gstr2bReconciliationRowDto:
+      type: object
+      properties:
+        entryId:
+          type: [string, 'null']
+          format: uuid
+        batchId:
+          type: [string, 'null']
+          format: uuid
+        sectionCode:
+          type: string
+        supplierGstin:
+          type: [string, 'null']
+        supplierName:
+          type: [string, 'null']
+        docType:
+          type: string
+        invoiceNumber:
+          type: [string, 'null']
+        invoiceDate:
+          type: [string, 'null']
+          format: date
+        placeOfSupply:
+          type: [string, 'null']
+        reverseCharge:
+          type: boolean
+        itcAvailability:
+          type: [string, 'null']
+        portalTaxableValue:
+          type: string
+        portalIgstAmount:
+          type: string
+        portalCgstAmount:
+          type: string
+        portalSgstAmount:
+          type: string
+        portalCessAmount:
+          type: string
+        portalTotalTax:
+          type: string
+        booksTaxableValue:
+          type: string
+        booksIgstAmount:
+          type: string
+        booksCgstAmount:
+          type: string
+        booksSgstAmount:
+          type: string
+        booksCessAmount:
+          type: string
+        booksTotalTax:
+          type: string
+        taxVarianceAmount:
+          type: string
+        matchStatus:
+          type: string
+          enum: [MATCHED, MISMATCHED, AVAILABLE_ONLY_IN_2B, AVAILABLE_ONLY_IN_BOOKS]
+        matchedVoucherId:
+          type: [string, 'null']
+          format: uuid
+        matchedVoucherNumber:
+          type: [string, 'null']
+        mismatchReason:
+          type: [string, 'null']
+
+    Gstr2bReconciliationResponseDto:
+      type: object
+      required: [gstRegistrationId, gstin, returnPeriod, toleranceAmount, summary, rows]
+      properties:
+        batchId:
+          type: [string, 'null']
+          format: uuid
+        gstRegistrationId:
+          type: string
+          format: uuid
+        gstin:
+          type: string
+        returnPeriod:
+          type: string
+        toleranceAmount:
+          type: string
+        summary:
+          type: object
+        rows:
+          type: array
+          items:
+            $ref: '#/components/schemas/Gstr2bReconciliationRowDto'
+
+    Gstr2bMatchRequest:
+      type: object
+      properties:
+        matchedVoucherId:
+          type: [string, 'null']
+          format: uuid
+        matchStatus:
+          type: [string, 'null']
+          enum: [MATCHED, MISMATCHED, AVAILABLE_ONLY_IN_2B]
+        mismatchReason:
+          type: [string, 'null']
+        unmatch:
+          type: [boolean, 'null']
 
     Gstr3bReportDto:
       type: object
-      required: [outwardTaxable, inwardRcm, eligibleItc, itcReversed, netTaxPayable]
+      required: [outwardTaxable, inwardRcm, eligibleItc, itcReversed, netTaxPayable, table32InterStateUnregistered, table5ExemptNilNonGst, table61PaymentOfTax]
       properties:
         fromDate:
           type: string
@@ -11397,20 +12497,40 @@ components:
           format: date
         returnPeriod:
           type: string
+        gstin:
+          type: string
         outwardTaxable:
           type: object
+        outwardZeroRated:
+          type: object
+        outwardNilExempt:
+          type: object
         inwardRcm:
+          type: object
+        outwardNonGst:
           type: object
         eligibleItc:
           type: object
         itcReversed:
           type: object
+        netItcAvailable:
+          type: object
         netTaxPayable:
           type: object
+        table32InterStateUnregistered:
+          type: array
+          items:
+            type: object
+        table5ExemptNilNonGst:
+          type: object
+        table61PaymentOfTax:
+          type: array
+          items:
+            type: object
 
     Gstr9ReportDto:
       type: object
-      required: [table4Outward, table6ItcAvailed, table17HsnOutward, totalOutwardTaxable, totalOutwardTax, totalItcAvailed, netTaxPayable]
+      required: [table4Outward, table6ItcAvailed, table8ItcRecon, table17HsnOutward, totalOutwardTaxable, totalOutwardTax, totalItcAvailed, netTaxPayable, sections, reconciliationVariance]
       properties:
         fiscalYearId:
           type: string
@@ -11419,6 +12539,12 @@ components:
           type: string
         gstin:
           type: string
+        gstRegistrationId:
+          type: [string, 'null']
+          format: uuid
+        sections:
+          type: string
+          enum: [ALL_SECTIONS, HSN_ONLY]
         table4Outward:
           type: array
           items:
@@ -11427,7 +12553,15 @@ components:
           type: array
           items:
             type: object
+        table8ItcRecon:
+          type: array
+          items:
+            type: object
         table17HsnOutward:
+          type: array
+          items:
+            type: object
+        table18HsnInward:
           type: array
           items:
             type: object
@@ -11443,10 +12577,29 @@ components:
           type: string
         reconciliationDifference:
           type: string
+        table10To13PriorFyAmendments:
+          type: array
+          items:
+            type: object
+        table14DifferentialTax:
+          type: array
+          items:
+            type: object
+        table15DemandsRefunds:
+          type: array
+          items:
+            type: object
+        table16CompositionDeemedSupply:
+          type: array
+          items:
+            type: object
+        reconciliationVariance:
+          type: array
+          items:
+            type: object
 
     ImsImportRequest:
       type: object
-      required: [invoices]
       properties:
         returnPeriod:
           type: string
@@ -11457,10 +12610,14 @@ components:
           type: array
           items:
             type: object
+        rawPayload:
+          type: [object, 'null']
+        data:
+          type: [object, 'null']
 
     ImsInvoiceDto:
       type: object
-      required: [id, supplierGstin, invoiceNumber, invoiceDate, matchStatus, imsStatus, portalItcAmount, itcReductionAmount]
+      required: [id, supplierGstin, invoiceNumber, invoiceDate, docType, matchStatus, imsStatus, portalItcAmount, itcReductionAmount, excludeFromGstr3b]
       properties:
         id:
           type: string
@@ -11474,6 +12631,10 @@ components:
         invoiceDate:
           type: string
           format: date
+        docType:
+          type: string
+        imsSection:
+          type: string
         returnPeriod:
           type: string
         effectiveFilingPeriod:
@@ -11487,9 +12648,20 @@ components:
         imsStatus:
           type: string
         remarks:
-          type: string
+          type: [string, 'null']
         matchStatus:
           type: string
+        excludeFromGstr3b:
+          type: boolean
+        effectiveGstr2bPeriod:
+          type: [string, 'null']
+        effectiveGstr3bPeriod:
+          type: [string, 'null']
+        amendmentOriginalInvoiceNo:
+          type: [string, 'null']
+        amendmentOriginalInvoiceDate:
+          type: [string, 'null']
+          format: date
 
     ImsActionRequest:
       type: object
@@ -11502,10 +12674,108 @@ components:
           type: string
           enum: [NO_ACTION, ACCEPT, REJECT, PENDING]
         itcReductionAmount:
-          type: string
+          type: [string, 'null']
         remarks:
-          type: string
+          type: [string, 'null']
         effectiveFilingPeriod:
+          type: [string, 'null']
+        excludeFromGstr3b:
+          type: [boolean, 'null']
+        effectiveGstr2bPeriod:
+          type: [string, 'null']
+        effectiveGstr3bPeriod:
+          type: [string, 'null']
+
+    ImsBatchActionRequest:
+      type: object
+      required: [imsInvoiceIds, action]
+      properties:
+        imsInvoiceIds:
+          type: array
+          items:
+            type: string
+            format: uuid
+        action:
+          type: string
+          enum: [NO_ACTION, ACCEPT, REJECT, PENDING]
+        itcReductionAmount:
+          type: [string, 'null']
+        remarks:
+          type: [string, 'null']
+        effectiveFilingPeriod:
+          type: [string, 'null']
+        excludeFromGstr3b:
+          type: [boolean, 'null']
+        effectiveGstr2bPeriod:
+          type: [string, 'null']
+        effectiveGstr3bPeriod:
+          type: [string, 'null']
+
+    ImsBatchActionResponse:
+      type: object
+      required: [processedCount, action, effectiveItcDelta, updatedInvoices]
+      properties:
+        processedCount:
+          type: integer
+        action:
+          type: string
+        effectiveItcDelta:
+          type: string
+        updatedInvoices:
+          type: array
+          items:
+            $ref: '#/components/schemas/ImsInvoiceDto'
+
+    ImsBooksViewResponseDto:
+      type: object
+      required: [returnPeriod, matchedCount, mismatchedCount, portalOnlyCount, booksOnlyCount, rows]
+      properties:
+        gstRegistrationId:
+          type: [string, 'null']
+          format: uuid
+        gstin:
+          type: [string, 'null']
+        returnPeriod:
+          type: string
+        matchedCount:
+          type: integer
+        mismatchedCount:
+          type: integer
+        portalOnlyCount:
+          type: integer
+        booksOnlyCount:
+          type: integer
+        rows:
+          type: array
+          items:
+            type: object
+
+    GstinLookupRequest:
+      type: object
+      required: [gstin]
+      properties:
+        gstin:
+          type: string
+
+    GstinLookupResponse:
+      type: object
+      required: [gstin, validChecksum, stateCode, sourceChannel]
+      properties:
+        gstin:
+          type: string
+        validChecksum:
+          type: boolean
+        stateCode:
+          type: string
+        legalName:
+          type: [string, 'null']
+        tradeName:
+          type: [string, 'null']
+        taxpayerType:
+          type: [string, 'null']
+        registrationStatus:
+          type: [string, 'null']
+        sourceChannel:
           type: string
 
     EinvoiceGenerateResponse:
@@ -11530,6 +12800,96 @@ components:
           type: string
           format: date-time
 
+    EinvoiceRegisterRowDto:
+      type: object
+      required: [voucherId, voucherNumber, voucherDate, irnStatus, within30DayWindow, windowStatus, ageDays, daysRemainingIn30DayWindow]
+      properties:
+        voucherId:
+          type: string
+          format: uuid
+        voucherNumber:
+          type: string
+        voucherDate:
+          type: string
+          format: date
+        partyName:
+          type: [string, 'null']
+        partyGstin:
+          type: [string, 'null']
+        invoiceTotal:
+          type: string
+        gstRegistrationId:
+          type: [string, 'null']
+          format: uuid
+        sellerGstin:
+          type: [string, 'null']
+        irnStatus:
+          type: string
+        irn:
+          type: [string, 'null']
+        ackNo:
+          type: [string, 'null']
+        ackDate:
+          type: [string, 'null']
+          format: date-time
+        sourceChannel:
+          type: [string, 'null']
+        within30DayWindow:
+          type: boolean
+        windowStatus:
+          type: string
+        ageDays:
+          type: integer
+        daysRemainingIn30DayWindow:
+          type: integer
+        cancelReasonCode:
+          type: [string, 'null']
+        cancelRemarks:
+          type: [string, 'null']
+        cancelledAt:
+          type: [string, 'null']
+          format: date-time
+
+    EinvoiceOfflineImportRequest:
+      type: object
+      properties:
+        sourceFilename:
+          type: [string, 'null']
+        records:
+          type: [array, 'null']
+          items:
+            type: object
+        voucherId:
+          type: [string, 'null']
+          format: uuid
+        voucherNumber:
+          type: [string, 'null']
+        irn:
+          type: [string, 'null']
+        ackNo:
+          type: [string, 'null']
+        ackDate:
+          type: [string, 'null']
+        signedInvoice:
+          type: [string, 'null']
+        signedQrCode:
+          type: [string, 'null']
+        ewbNo:
+          type: [string, 'null']
+
+    EinvoiceOfflineImportResponse:
+      type: object
+      required: [importedCount, skippedCount, records]
+      properties:
+        importedCount:
+          type: integer
+        skippedCount:
+          type: integer
+        records:
+          type: array
+          items:
+            $ref: '#/components/schemas/EinvoiceRegisterRowDto'
+
     EinvoiceCancelRequest:
       type: object
       required: [cancelReasonCode, cancelRemarks]
@@ -11552,6 +12912,8 @@ components:
           type: integer
         vehicleNo:
           type: string
+        vehicleType:
+          type: string
         transportDocNo:
           type: string
         transportDocDate:
@@ -11573,8 +12935,164 @@ components:
         ewbValidUpto:
           type: string
           format: date-time
+        transportMode:
+          type: string
+        distanceKm:
+          type: integer
+        vehicleNo:
+          type: [string, 'null']
         status:
           type: string
+
+    EwayBillRegisterRowDto:
+      type: object
+      required: [voucherId, voucherNumber, voucherDate, consignmentValue, distanceKm, status, extendedCount]
+      properties:
+        voucherId:
+          type: string
+          format: uuid
+        voucherNumber:
+          type: string
+        voucherDate:
+          type: string
+          format: date
+        partyName:
+          type: [string, 'null']
+        partyGstin:
+          type: [string, 'null']
+        consignmentValue:
+          type: string
+        gstRegistrationId:
+          type: [string, 'null']
+          format: uuid
+        sellerGstin:
+          type: [string, 'null']
+        ewayBillId:
+          type: [string, 'null']
+          format: uuid
+        ewbNo:
+          type: [string, 'null']
+        ewbDate:
+          type: [string, 'null']
+          format: date-time
+        validUpto:
+          type: [string, 'null']
+          format: date-time
+        transportMode:
+          type: [string, 'null']
+        distanceKm:
+          type: integer
+        vehicleNo:
+          type: [string, 'null']
+        vehicleType:
+          type: [string, 'null']
+        transporterId:
+          type: [string, 'null']
+        transporterName:
+          type: [string, 'null']
+        transportDocNo:
+          type: [string, 'null']
+        transportDocDate:
+          type: [string, 'null']
+          format: date
+        status:
+          type: string
+        extendedCount:
+          type: integer
+        sourceChannel:
+          type: [string, 'null']
+        partBFromPlace:
+          type: [string, 'null']
+        partBFromState:
+          type: [string, 'null']
+        cancelReasonCode:
+          type: [string, 'null']
+        cancelRemarks:
+          type: [string, 'null']
+        cancelledAt:
+          type: [string, 'null']
+          format: date-time
+
+    EwayBillCancelRequest:
+      type: object
+      required: [cancelReasonCode, cancelRemarks]
+      properties:
+        cancelReasonCode:
+          type: string
+        cancelRemarks:
+          type: string
+
+    EwayBillPartBUpdateRequest:
+      type: object
+      properties:
+        transportMode:
+          type: [string, 'null']
+        vehicleNo:
+          type: [string, 'null']
+        vehicleType:
+          type: [string, 'null']
+        transporterId:
+          type: [string, 'null']
+        transporterName:
+          type: [string, 'null']
+        transportDocNo:
+          type: [string, 'null']
+        transportDocDate:
+          type: [string, 'null']
+          format: date
+        fromPlace:
+          type: [string, 'null']
+        fromState:
+          type: [string, 'null']
+        reasonCode:
+          type: [string, 'null']
+        remarks:
+          type: [string, 'null']
+
+    EwayBillExtendRequest:
+      type: object
+      required: [remainingDistanceKm, reasonCode]
+      properties:
+        remainingDistanceKm:
+          type: integer
+        transportMode:
+          type: [string, 'null']
+        vehicleNo:
+          type: [string, 'null']
+        fromPlace:
+          type: [string, 'null']
+        fromState:
+          type: [string, 'null']
+        reasonCode:
+          type: string
+        remarks:
+          type: [string, 'null']
+        enforce8HourWindow:
+          type: [boolean, 'null']
+          default: true
+
+    EwayBillOfflineImportRequest:
+      type: object
+      properties:
+        sourceFilename:
+          type: [string, 'null']
+        records:
+          type: array
+          items:
+            type: object
+
+    EwayBillOfflineImportResponse:
+      type: object
+      required: [importedCount, skippedCount, records]
+      properties:
+        importedCount:
+          type: integer
+        skippedCount:
+          type: integer
+        records:
+          type: array
+          items:
+            $ref: '#/components/schemas/EwayBillRegisterRowDto'
 
     TdsNatureDto:
       type: object
@@ -11686,12 +13204,14 @@ components:
 
     TdsChallanDto:
       type: object
-      required: [id, quarter, sectionCode, bsrCode, challanSerialNo, depositDate, tdsAmount, totalAmount]
+      required: [id, quarter, sectionCode, bsrCode, challanSerialNo, depositDate, tdsAmount, totalAmount, linkedDeductionCount, allocatedAmount, unallocatedBalance]
       properties:
         id:
           type: string
           format: uuid
         quarter:
+          type: string
+        assessmentYear:
           type: string
         sectionCode:
           type: string
@@ -11706,6 +13226,78 @@ components:
           type: string
         totalAmount:
           type: string
+        minorHeadCode:
+          type: string
+        linkedDeductionCount:
+          type: integer
+        allocatedAmount:
+          type: string
+        unallocatedBalance:
+          type: string
+
+    MapChallanDeductionsRequest:
+      type: object
+      required: [deductionIds]
+      properties:
+        deductionIds:
+          type: array
+          items:
+            type: string
+            format: uuid
+        replaceExisting:
+          type: [boolean, 'null']
+
+    TdsDeductionRowDto:
+      type: object
+      required: [id, voucherId, voucherNumber, deductionDate, sectionCode, partyLedgerId, deducteeName, hasValidPan, higherRate206aaApplied, grossAmount, tdsRatePct, tdsAmount, totalTaxDeducted, isTcs]
+      properties:
+        id:
+          type: string
+          format: uuid
+        voucherId:
+          type: string
+          format: uuid
+        voucherNumber:
+          type: string
+        deductionDate:
+          type: string
+          format: date
+        sectionCode:
+          type: string
+        paymentCode:
+          type: string
+        partyLedgerId:
+          type: string
+          format: uuid
+        deducteeName:
+          type: string
+        deducteePan:
+          type: [string, 'null']
+        deducteePanMasked:
+          type: [string, 'null']
+        hasValidPan:
+          type: boolean
+        higherRate206aaApplied:
+          type: boolean
+        lowerCertNumber:
+          type: [string, 'null']
+        grossAmount:
+          type: string
+        tdsRatePct:
+          type: string
+        tdsAmount:
+          type: string
+        totalTaxDeducted:
+          type: string
+        challanId:
+          type: [string, 'null']
+          format: uuid
+        challanSerialNo:
+          type: [string, 'null']
+        deductionReasonCode:
+          type: [string, 'null']
+        isTcs:
+          type: boolean
 
     TdsForm26qReportDto:
       type: object
@@ -11721,11 +13313,11 @@ components:
         deductions:
           type: array
           items:
-            type: object
+            $ref: '#/components/schemas/TdsDeductionRowDto'
         challans:
           type: array
           items:
-            type: object
+            $ref: '#/components/schemas/TdsChallanDto'
         totalGrossAmount:
           type: string
         totalTdsDeducted:
@@ -11734,6 +13326,142 @@ components:
           type: string
         unpaidTdsAmount:
           type: string
+
+    TdsForm27eqReportDto:
+      type: object
+      required: [quarter, assessmentYear, collections, challans, totalGrossAmount, totalTcsCollected, totalTcsDeposited, unpaidTcsAmount]
+      properties:
+        quarter:
+          type: string
+        fiscalYearId:
+          type: string
+          format: uuid
+        assessmentYear:
+          type: string
+        companyTan:
+          type: [string, 'null']
+        collections:
+          type: array
+          items:
+            $ref: '#/components/schemas/TdsDeductionRowDto'
+        challans:
+          type: array
+          items:
+            $ref: '#/components/schemas/TdsChallanDto'
+        totalGrossAmount:
+          type: string
+        totalTcsCollected:
+          type: string
+        totalTcsDeposited:
+          type: string
+        unpaidTcsAmount:
+          type: string
+
+    TdsFvuValidationErrorDto:
+      type: object
+      required: [code, field, message]
+      properties:
+        code:
+          type: string
+        field:
+          type: string
+        voucherId:
+          type: [string, 'null']
+          format: uuid
+        voucherNumber:
+          type: [string, 'null']
+        message:
+          type: string
+
+    TdsFvuValidationResponseDto:
+      type: object
+      required: [valid, errorCount, errors, warnings, fvuVersion, formType, quarter, deductionCount, mappedDeductionCount, unmappedDeductionCount, readyForExport]
+      properties:
+        valid:
+          type: boolean
+        errorCount:
+          type: integer
+        errors:
+          type: array
+          items:
+            $ref: '#/components/schemas/TdsFvuValidationErrorDto'
+        warnings:
+          type: array
+          items:
+            type: string
+        fvuVersion:
+          type: string
+        formType:
+          type: string
+        quarter:
+          type: string
+        companyTan:
+          type: [string, 'null']
+        deductionCount:
+          type: integer
+        mappedDeductionCount:
+          type: integer
+        unmappedDeductionCount:
+          type: integer
+        readyForExport:
+          type: boolean
+
+    EditLogExplorerItemDto:
+      type: object
+      required: [entityType, entityId, entityLabel, versionCount, latestVersionNo, latestAlterId, lastOperation, lastActorUsername, lastOccurredAt, deleted, cancelled]
+      properties:
+        entityType:
+          type: string
+        entityId:
+          type: string
+          format: uuid
+        entityLabel:
+          type: string
+        versionCount:
+          type: integer
+        latestVersionNo:
+          type: integer
+          format: int64
+        latestAlterId:
+          type: integer
+          format: int64
+        lastOperation:
+          type: string
+        lastActorPrincipalId:
+          type: [string, 'null']
+          format: uuid
+        lastActorUsername:
+          type: string
+        lastOccurredAt:
+          type: string
+          format: date-time
+        latestChangedFieldCount:
+          type: integer
+        voucherDateSnapshot:
+          type: [string, 'null']
+          format: date
+        deleted:
+          type: boolean
+        cancelled:
+          type: boolean
+
+    EditLogExplorerResponseDto:
+      type: object
+      required: [companyId, totalReturned, hasMore, items]
+      properties:
+        companyId:
+          type: string
+          format: uuid
+        totalReturned:
+          type: integer
+        hasMore:
+          type: boolean
+        nextCursor:
+          type: [string, 'null']
+        items:
+          type: array
+          items:
+            $ref: '#/components/schemas/EditLogExplorerItemDto'
 
     EditLogVersionDto:
       type: object
@@ -12486,6 +14214,30 @@ components:
         buckets:
           type: string
         view:
+          type: string
+        gstRegistrationId:
+          type: string
+          format: uuid
+        returnPeriod:
+          type: string
+        fiscalYearId:
+          type: string
+          format: uuid
+        quarter:
+          type: string
+          enum: [Q1, Q2, Q3, Q4]
+        sections:
+          type: string
+          enum: [ALL_SECTIONS, HSN_ONLY]
+        status:
+          type: string
+        tolerance:
+          type: string
+        entityType:
+          type: string
+        operation:
+          type: string
+        search:
           type: string
         duplicateWatermark:
           type: boolean

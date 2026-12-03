@@ -32,7 +32,17 @@ export type PrintableReportType =
   | 'godown-summary'
   | 'batch-ageing'
   | 'movement-analysis'
-  | 'bills-pending';
+  | 'bills-pending'
+  | 'gstr-1'
+  | 'gstr-2b'
+  | 'gstr-3b'
+  | 'gstr-9'
+  | 'ims'
+  | 'einvoice-register'
+  | 'eway-bill-register'
+  | 'tds-26q'
+  | 'tcs-27eq'
+  | 'edit-log';
 
 export type BalanceSheetFormat = 'HORIZONTAL' | 'VERTICAL';
 export type ScheduleIiiEntityFormat = 'DIVISION_I' | 'NCE';

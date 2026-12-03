@@ -24,7 +24,9 @@ import com.raster.moneycraft.desktop.client.dto.GstComputePreviewDto;
 import com.raster.moneycraft.desktop.client.dto.LedgerDto;
 import com.raster.moneycraft.desktop.client.dto.MasterDtos;
 import com.raster.moneycraft.desktop.client.dto.ProfitAndLossReportDto;
+import com.raster.moneycraft.desktop.client.dto.StatutoryDtos;
 import com.raster.moneycraft.desktop.client.dto.SupplyChainDtos;
+import com.raster.moneycraft.desktop.client.dto.SystemStatusDto;
 import com.raster.moneycraft.desktop.client.dto.TrialBalanceReportDto;
 import com.raster.moneycraft.desktop.client.dto.TrialBalanceRowDto;
 import com.raster.moneycraft.desktop.client.dto.UnusedVoucherNumberDto;
@@ -55,6 +57,7 @@ import com.raster.moneycraft.desktop.preferences.UiPreferencesV2Dto;
 import com.raster.moneycraft.desktop.security.EnrolledHostTrustManager;
 import java.awt.BorderLayout;
 import java.awt.CardLayout;
+import java.awt.Color;
 import java.awt.Component;
 import java.awt.Dimension;
 import java.awt.FlowLayout;
@@ -99,6 +102,7 @@ import java.util.function.BooleanSupplier;
 import java.util.function.Consumer;
 import java.util.function.Function;
 import javax.swing.BorderFactory;
+import javax.swing.BoxLayout;
 import javax.swing.DefaultListModel;
 import javax.swing.JButton;
 import javax.swing.JCheckBox;
@@ -235,11 +239,16 @@ public final class MoneyCraftDesktopFrame {
     private final JTextField createCompanyEmailField;
     private final JTextField createCompanyWebsiteField;
     private final JTextField createCompanyPanField;
+    private final JTextField createCompanyTanField;
     private final JTextField createCompanyCinField;
     private final JTextField createCompanyFyFromField;
     private final JTextField createCompanyBooksFromField;
     private boolean companyFormAlterMode;
     private CompanyDto companyBeingAltered;
+
+    private final JPanel quarantineBannerPanel;
+    private final JLabel quarantineBannerLabel;
+    private boolean systemQuarantined;
 
     private final JCheckBox f11MaintainAccountsCheckBox = new JCheckBox("Maintain Accounts", true);
     private final JCheckBox f11BillWiseCheckBox = new JCheckBox("Enable Bill-wise Entry", true);
@@ -404,6 +413,7 @@ public final class MoneyCraftDesktopFrame {
     private final List<JButton> currentModalButtons = new ArrayList<>();
     private SecondaryMasterModalPanel activeSecondaryMasterPanel;
     private EditLogRedlinePanel activeEditLogRedlinePanel;
+    private JPanel activeStatutoryDialogPanel;
     private StrictMasterComboBox.SpellingErrorEvent activeSpellingErrorEvent;
     private VoucherEntryPanel.OtherVouchersPickerWidget activeOtherVouchersPickerWidget;
     private BillWiseAllocationDialog activeBillWiseDialog;
@@ -563,6 +573,8 @@ public final class MoneyCraftDesktopFrame {
         this.createCompanyEmailField = new JTextField("", 24);
         this.createCompanyWebsiteField = new JTextField("", 24);
         this.createCompanyPanField = new JTextField("", 14);
+        this.createCompanyTanField = new JTextField("", 12);
+        this.createCompanyTanField.setFont(theme.identifierMonoFont(12));
         this.createCompanyCinField = new JTextField("", 22);
         this.createCompanyFyFromField = new JTextField("2026-04-01", 12);
         this.createCompanyBooksFromField = new JTextField("2026-04-01", 12);
@@ -701,10 +713,36 @@ public final class MoneyCraftDesktopFrame {
         this.topMenuBar = buildTopMenuBar();
         rootPane.setJMenuBar(topMenuBar);
 
+        this.quarantineBannerLabel = new JLabel(
+            "SYSTEM QUARANTINED — Write Operations Disabled (Read-Only Forensic Audit Active)"
+        );
+        this.quarantineBannerLabel.setFont(theme.headingFont(13));
+        this.quarantineBannerLabel.setForeground(Color.WHITE);
+        JButton quarantineInspectBtn = theme.createStyledActionButton(
+            "Inspect Forensic Audit & Recover",
+            StateTokenRole.ACTION_SECONDARY
+        );
+        quarantineInspectBtn.addActionListener(e -> {
+            reportsExplorerPanel.activateRoute("AUDIT:HASH_CHAIN", this::loadTrialBalanceFromServerIfConnected);
+            showView(VIEW_REPORTS_EXPLORER);
+        });
+        this.quarantineBannerPanel = new JPanel(new BorderLayout(8, 0));
+        this.quarantineBannerPanel.setBackground(BrandSwingTheme.ERROR);
+        this.quarantineBannerPanel.setBorder(BorderFactory.createEmptyBorder(6, 12, 6, 12));
+        this.quarantineBannerPanel.add(quarantineBannerLabel, BorderLayout.CENTER);
+        this.quarantineBannerPanel.add(quarantineInspectBtn, BorderLayout.EAST);
+        this.quarantineBannerPanel.setVisible(false);
+
+        JPanel northHeaderStack = new JPanel();
+        northHeaderStack.setLayout(new BoxLayout(northHeaderStack, BoxLayout.Y_AXIS));
+        northHeaderStack.setBackground(BrandSwingTheme.PAPER);
+        northHeaderStack.add(buildTopHeader());
+        northHeaderStack.add(quarantineBannerPanel);
+
         this.shellContentPanel = new JPanel(new BorderLayout(8, 8));
         shellContentPanel.setBackground(BrandSwingTheme.PAPER);
         shellContentPanel.setBorder(BorderFactory.createEmptyBorder(10, 10, 10, 10));
-        shellContentPanel.add(buildTopHeader(), BorderLayout.NORTH);
+        shellContentPanel.add(northHeaderStack, BorderLayout.NORTH);
         shellContentPanel.add(cardHost, BorderLayout.CENTER);
         shellContentPanel.add(buildRightFunctionRail(), BorderLayout.EAST);
         shellContentPanel.add(buildStatusFooter(), BorderLayout.SOUTH);
@@ -1097,8 +1135,64 @@ public final class MoneyCraftDesktopFrame {
         this.sessionCoordinator = coordinator;
         invalidateVoucherMastersCache();
         if (coordinator != null && coordinator.apiClient() != null) {
-            syncBackendApiFieldsFromOrigin(coordinator.apiClient().config().baseApiUri());
+            DesktopApiClient api = coordinator.apiClient();
+            syncBackendApiFieldsFromOrigin(api.config().baseApiUri());
+            api.setQuarantineListener(ex -> updateSystemQuarantineState(
+                true,
+                ex != null && ex.detail() != null ? ex.detail() : "503 MC-SYSTEM-QUARANTINED",
+                null
+            ));
+            ContextEpochGuard.EpochSnapshot snap = epochGuard.captureSnapshot();
+            DesktopApiClient.deliverOnEdtIfCurrent(
+                epochGuard,
+                snap,
+                api.getSystemStatus(),
+                (SystemStatusDto status) -> {
+                    if (status != null && "QUARANTINED".equalsIgnoreCase(status.securityState())) {
+                        updateSystemQuarantineState(
+                            true,
+                            status.quarantineReason() != null ? status.quarantineReason() : "Authority securityState=QUARANTINED",
+                            null
+                        );
+                    }
+                },
+                err -> { },
+                null
+            );
         }
+    }
+
+    public void updateSystemQuarantineState(boolean quarantined, String reason, Long failureSequenceNo) {
+        this.systemQuarantined = quarantined;
+        if (quarantined) {
+            String seqSuffix = failureSequenceNo != null ? " (Failure at seq #" + failureSequenceNo + ")" : "";
+            String reasonSuffix = reason != null && !reason.isBlank() ? " — " + reason : "";
+            quarantineBannerLabel.setText(
+                "\u26A0 SYSTEM QUARANTINED — Read-Only Forensic Mode" + seqSuffix + reasonSuffix
+            );
+            quarantineBannerPanel.setVisible(true);
+            companyFormAcceptButton.setEnabled(false);
+        } else {
+            quarantineBannerPanel.setVisible(false);
+            companyFormAcceptButton.setEnabled(true);
+        }
+        if (reportsExplorerPanel != null) {
+            reportsExplorerPanel.setSystemQuarantined(quarantined);
+        }
+        quarantineBannerPanel.revalidate();
+        quarantineBannerPanel.repaint();
+    }
+
+    public boolean isSystemQuarantined() {
+        return systemQuarantined;
+    }
+
+    public JPanel quarantineBannerPanel() {
+        return quarantineBannerPanel;
+    }
+
+    public JLabel quarantineBannerLabel() {
+        return quarantineBannerLabel;
     }
 
     public void invalidateVoucherMastersCache() {
@@ -1405,6 +1499,7 @@ public final class MoneyCraftDesktopFrame {
         this.companyFormHeadingLabel.setText("Create Company — TallyPrime Classic Master Setup");
         this.companyFormAcceptButton.setText("Accept [Ctrl+A]");
         this.companyFormErrorLabel.setText(" ");
+        this.createCompanyTanField.setText("");
         showView(VIEW_COMPANY_CREATE);
     }
 
@@ -1468,6 +1563,7 @@ public final class MoneyCraftDesktopFrame {
         createCompanyEmailField.setText(nonNull(dto.email()));
         createCompanyWebsiteField.setText(nonNull(dto.website()));
         createCompanyPanField.setText(nonNull(dto.panMasked()));
+        createCompanyTanField.setText(nonNull(dto.tan()));
         createCompanyCinField.setText(nonNull(dto.cin()));
         createCompanyFyFromField.setText(
             dto.financialYearFrom() != null ? dto.financialYearFrom().toString() : "2026-04-01"
@@ -1540,6 +1636,15 @@ public final class MoneyCraftDesktopFrame {
         String email = blankToNull(createCompanyEmailField.getText());
         String website = blankToNull(createCompanyWebsiteField.getText());
         String pan = blankToNull(createCompanyPanField.getText());
+        String tan = blankToNull(createCompanyTanField.getText());
+        if (tan != null) {
+            tan = tan.toUpperCase(Locale.ROOT);
+            if (!tan.matches("^[A-Z]{4}[0-9]{5}[A-Z]$")) {
+                throw new IllegalArgumentException(
+                    "Invalid TAN format '" + tan + "'. Expected 10-character NSDL TAN (e.g. BLRM12345A)."
+                );
+            }
+        }
         String cin = blankToNull(createCompanyCinField.getText());
 
         LocalDate fyFrom = parseFlexibleLocalDate(createCompanyFyFromField.getText());
@@ -1573,7 +1678,8 @@ public final class MoneyCraftDesktopFrame {
             versionNoOrNull,
             effectiveFeatures.tcsEnabled(),
             effectiveFeatures.payrollEnabled(),
-            effectiveFeatures
+            effectiveFeatures,
+            tan
         );
     }
 
@@ -1647,7 +1753,8 @@ public final class MoneyCraftDesktopFrame {
             1L,
             Boolean.TRUE.equals(cmd.tcsEnabled()),
             Boolean.TRUE.equals(cmd.payrollEnabled()),
-            cmd.features()
+            cmd.features(),
+            cmd.tan()
         );
         return applyConfirmedCreatedCompany(offlineDto, "\"v1\"");
     }
@@ -1726,7 +1833,8 @@ public final class MoneyCraftDesktopFrame {
             existing.versionNo() + 1L,
             Boolean.TRUE.equals(cmd.tcsEnabled()),
             Boolean.TRUE.equals(cmd.payrollEnabled()),
-            cmd.features()
+            cmd.features(),
+            cmd.tan()
         );
         applyConfirmedAlteredCompany(alteredOffline, "\"v" + alteredOffline.versionNo() + "\"");
         return true;
@@ -2608,6 +2716,14 @@ public final class MoneyCraftDesktopFrame {
                 reportsExplorerPanel.activateRoute("STAT_REPORT:GSTR_1", this::loadTrialBalanceFromServerIfConnected);
                 showView(VIEW_REPORTS_EXPLORER);
             }),
+            new GoToDestination("gst-uncertain", "Statutory", "GST Uncertain Transactions", "gst uncertain conflict resolve", () -> {
+                reportsExplorerPanel.activateRoute("STAT_REPORT:GST_UNCERTAIN", this::loadTrialBalanceFromServerIfConnected);
+                showView(VIEW_REPORTS_EXPLORER);
+            }),
+            new GoToDestination("hsn-summary", "Statutory", "HSN / SAC Summary (Phase III)", "gst hsn sac b2b b2c", () -> {
+                reportsExplorerPanel.activateRoute("STAT_REPORT:HSN_SUMMARY", this::loadTrialBalanceFromServerIfConnected);
+                showView(VIEW_REPORTS_EXPLORER);
+            }),
             new GoToDestination("gstr-2b", "Statutory", "GSTR-2B Reconciliation", "gst inward itc", () -> {
                 reportsExplorerPanel.activateRoute("STAT_REPORT:GSTR_2B", this::loadTrialBalanceFromServerIfConnected);
                 showView(VIEW_REPORTS_EXPLORER);
@@ -2624,12 +2740,28 @@ public final class MoneyCraftDesktopFrame {
                 reportsExplorerPanel.activateRoute("STAT_REPORT:GSTR_9", this::loadTrialBalanceFromServerIfConnected);
                 showView(VIEW_REPORTS_EXPLORER);
             }),
-            new GoToDestination("einvoice", "Statutory", "e-Invoice & e-Way Bill Register", "irn nic ewb", () -> {
+            new GoToDestination("einvoice", "Statutory", "e-Invoice Register (30-Day NIC)", "irn nic einvoice", () -> {
                 reportsExplorerPanel.activateRoute("STAT_REPORT:EINVOICE", this::loadTrialBalanceFromServerIfConnected);
                 showView(VIEW_REPORTS_EXPLORER);
             }),
-            new GoToDestination("tds-26q", "Statutory", "TDS Form 26Q Quarterly", "tds fvu protean", () -> {
+            new GoToDestination("eway-bill", "Statutory", "e-Way Bill Register & Part-B", "ewb eway bill vehicle part-b", () -> {
+                reportsExplorerPanel.activateRoute("STAT_REPORT:EWAY_BILL", this::loadTrialBalanceFromServerIfConnected);
+                showView(VIEW_REPORTS_EXPLORER);
+            }),
+            new GoToDestination("tds-26q", "Statutory", "TDS Form 26Q Quarterly", "tds fvu protean 26q", () -> {
                 reportsExplorerPanel.activateRoute("STAT_REPORT:TDS_26Q", this::loadTrialBalanceFromServerIfConnected);
+                showView(VIEW_REPORTS_EXPLORER);
+            }),
+            new GoToDestination("tds-challan", "Statutory", "TDS Challan ITNS 281 & Mapping", "tds challan itns 281 bsr", () -> {
+                reportsExplorerPanel.activateRoute("STAT_REPORT:TDS_CHALLAN", this::loadTrialBalanceFromServerIfConnected);
+                showView(VIEW_REPORTS_EXPLORER);
+            }),
+            new GoToDestination("tds-outstandings", "Statutory", "TDS Outstandings (Unpaid)", "tds payable unpaid outstandings", () -> {
+                reportsExplorerPanel.activateRoute("STAT_REPORT:TDS_OUTSTANDINGS", this::loadTrialBalanceFromServerIfConnected);
+                showView(VIEW_REPORTS_EXPLORER);
+            }),
+            new GoToDestination("tcs-27eq", "Statutory", "TCS Form 27EQ Quarterly", "tcs 27eq fvu protean", () -> {
+                reportsExplorerPanel.activateRoute("STAT_REPORT:TCS_27EQ", this::loadTrialBalanceFromServerIfConnected);
                 showView(VIEW_REPORTS_EXPLORER);
             }),
             new GoToDestination("negative-stock", "Exception", "Exception Reports (Negative Stock)", "exceptions overdue optional", () -> {
@@ -2640,8 +2772,12 @@ public final class MoneyCraftDesktopFrame {
                 reportsExplorerPanel.activateRoute("EXCEPTION:POST_DATED_VOUCHERS", this::loadTrialBalanceFromServerIfConnected);
                 showView(VIEW_REPORTS_EXPLORER);
             }),
-            new GoToDestination("edit-log", "Audit", "MCA Edit Log Explorer", "audit redline versions", () -> {
+            new GoToDestination("edit-log", "Audit", "MCA Edit Log Explorer (18 Entities)", "audit redline versions mca", () -> {
                 reportsExplorerPanel.activateRoute("AUDIT:EDIT_LOG", this::loadTrialBalanceFromServerIfConnected);
+                showView(VIEW_REPORTS_EXPLORER);
+            }),
+            new GoToDestination("audit-hash-chain", "Audit", "MC-AUDIT-2 Cryptographic Hash-Chain & Quarantine Console", "audit hash chain tamper quarantine forensic", () -> {
+                reportsExplorerPanel.activateRoute("AUDIT:HASH_CHAIN", this::loadTrialBalanceFromServerIfConnected);
                 showView(VIEW_REPORTS_EXPLORER);
             }),
             new GoToDestination("brs", "Banking", "Bank Reconciliation (BRS)", "banking cheque statement", () -> {
@@ -3864,6 +4000,17 @@ public final class MoneyCraftDesktopFrame {
         return openModal(contextId, title, null, actions);
     }
 
+    public long openModal(
+        String contextId,
+        String title,
+        Component bodyOrNull,
+        List<ModalActionSpec> actions,
+        Runnable acceptHandler
+    ) {
+        this.activeModalAcceptHandler = acceptHandler;
+        return openModal(contextId, title, bodyOrNull, actions);
+    }
+
     public long openModal(String contextId, String title, Component bodyOrNull, List<ModalActionSpec> actions) {
         if (commandRegistry.activeModalContextId().isEmpty()) {
             this.modalReturnFocusComponent = KeyboardFocusManager.getCurrentKeyboardFocusManager().getFocusOwner();
@@ -3952,7 +4099,9 @@ public final class MoneyCraftDesktopFrame {
         if (safeIndex >= 0
             && ("journal.postConfirm".equals(contextId)
                 || "journal.approveConfirm".equals(contextId)
-                || "editor.dirty".equals(contextId))) {
+                || "editor.dirty".equals(contextId)
+                || "audit.quarantineConfirm".equals(contextId)
+                || "gst.einvoiceCancel".equals(contextId))) {
             JButton safeBtn = currentModalButtons.get(safeIndex);
             this.lastInitialFocusedModalButton = safeBtn;
             safeBtn.requestFocusInWindow();
@@ -3975,6 +4124,7 @@ public final class MoneyCraftDesktopFrame {
         activeModalAcceptHandler = null;
         activeSecondaryMasterPanel = null;
         activeEditLogRedlinePanel = null;
+        activeStatutoryDialogPanel = null;
         activeSpellingErrorEvent = null;
         activeOtherVouchersPickerWidget = null;
         activeBillWiseDialog = null;
@@ -4688,10 +4838,23 @@ public final class MoneyCraftDesktopFrame {
                 showView(VIEW_REPORTS_EXPLORER);
                 statusBannerLabel.setText("Data verification view");
             }),
+            menuItem("MC-AUDIT-2 Cryptographic Hash-Chain & Quarantine Console", () -> {
+                reportsExplorerPanel.activateRoute("AUDIT:HASH_CHAIN", this::loadTrialBalanceFromServerIfConnected);
+                showView(VIEW_REPORTS_EXPLORER);
+            }),
             menuItem("Data Path & Integrity Status", () -> showView(VIEW_PREFERENCES_AND_HELP))
         )));
 
         bar.add(registerTopMenu("EXCHANGE", "Z: Exchange", KeyEvent.VK_Z, List.of(
+            menuItem("Send for e-Invoice / e-Way Bill (NIC Console)", () -> {
+                reportsExplorerPanel.activateRoute("STAT_REPORT:EINVOICE", this::loadTrialBalanceFromServerIfConnected);
+                showView(VIEW_REPORTS_EXPLORER);
+            }),
+            menuItem("Rel 7.2 IMS Inward Workbench", () -> {
+                reportsExplorerPanel.activateRoute("STAT_REPORT:IMS", this::loadTrialBalanceFromServerIfConnected);
+                showView(VIEW_REPORTS_EXPLORER);
+            }),
+            menuItem("GSTIN Lookup (Sandbox / Air-Gap Safe) [Shift+F9]", () -> openGstinLookupModal("")),
             menuItem("Data Synchronisation & Profiles", () -> {
                 reportsExplorerPanel.activateRoute("EXCHANGE:XML_JSONEX", this::loadTrialBalanceFromServerIfConnected);
                 showView(VIEW_REPORTS_EXPLORER);
@@ -4713,6 +4876,21 @@ public final class MoneyCraftDesktopFrame {
         )));
 
         bar.add(registerTopMenu("IMPORT", "O: Import", KeyEvent.VK_O, List.of(
+            menuItem("Import GSTR-2B Portal JSON", () -> {
+                reportsExplorerPanel.activateRoute("STAT_REPORT:GSTR_2B", this::loadTrialBalanceFromServerIfConnected);
+                showView(VIEW_REPORTS_EXPLORER);
+                openGstr2bImportModal();
+            }),
+            menuItem("Import Rel 7.2 IMS Portal JSON", () -> {
+                reportsExplorerPanel.activateRoute("STAT_REPORT:IMS", this::loadTrialBalanceFromServerIfConnected);
+                showView(VIEW_REPORTS_EXPLORER);
+                openImsImportModal();
+            }),
+            menuItem("Import Offline NIC e-Invoice / e-Way Bill JSON", () -> {
+                reportsExplorerPanel.activateRoute("STAT_REPORT:EINVOICE", this::loadTrialBalanceFromServerIfConnected);
+                showView(VIEW_REPORTS_EXPLORER);
+                openNicOfflineImportModal(false);
+            }),
             menuItem("Import Masters (XML / JSON)", () -> {
                 reportsExplorerPanel.activateRoute("EXCHANGE:XML_JSONEX", this::loadTrialBalanceFromServerIfConnected);
                 showView(VIEW_REPORTS_EXPLORER);
@@ -4757,6 +4935,10 @@ public final class MoneyCraftDesktopFrame {
             }),
             menuItem("Export GST Returns (GSTR-1 / 3B / 9)", () -> {
                 reportsExplorerPanel.activateRoute("STAT_REPORT:GSTR_1", this::loadTrialBalanceFromServerIfConnected);
+                showView(VIEW_REPORTS_EXPLORER);
+            }),
+            menuItem("Export TDS 26Q / TCS 27EQ Protean FVU 1.2", () -> {
+                reportsExplorerPanel.activateRoute("STAT_REPORT:TDS_26Q", this::loadTrialBalanceFromServerIfConnected);
                 showView(VIEW_REPORTS_EXPLORER);
             }),
             menuItem("Export Configuration", this::openF12ConfigureModal)
@@ -5166,7 +5348,7 @@ public final class MoneyCraftDesktopFrame {
         header.add(companyFormErrorLabel, BorderLayout.SOUTH);
         panel.add(header, BorderLayout.NORTH);
 
-        JPanel form = new JPanel(new GridLayout(15, 2, 8, 6));
+        JPanel form = new JPanel(new GridLayout(16, 2, 8, 6));
         form.setBackground(BrandSwingTheme.WHITE);
         form.add(new JLabel("Company Data Code:"));
         form.add(createCompanyCodeField);
@@ -5190,6 +5372,8 @@ public final class MoneyCraftDesktopFrame {
         form.add(createCompanyWebsiteField);
         form.add(new JLabel("PAN:"));
         form.add(createCompanyPanField);
+        form.add(new JLabel("TAN (10-char NSDL):"));
+        form.add(createCompanyTanField);
         form.add(new JLabel("CIN:"));
         form.add(createCompanyCinField);
         form.add(new JLabel("Financial Year Begins From (YYYY-MM-DD):"));
@@ -5409,6 +5593,33 @@ public final class MoneyCraftDesktopFrame {
         panel.setOnRequestSwitchTargetModal(this::openReportSwitchTargetModal);
         panel.setOnRequestScheduleIiiExcelExport(this::executeScheduleIiiExcelExport);
         panel.setOnRequestAutoColumnModal(this::openAutoColumnModal);
+        panel.setOnRequestUncertainResolveModal(this::openGstUncertainResolveModal);
+        panel.setOnRequestGstr2bImportModal(this::openGstr2bImportModal);
+        panel.setOnRequestGstr2bManualMatchModal(this::openGstr2bManualMatchModal);
+        panel.setOnRequestImsActionModal(this::openImsActionModal);
+        panel.setOnRequestImsImportModal(this::openImsImportModal);
+        panel.setOnRequestImsRemarksModal(this::openImsRemarksModal);
+        panel.setOnRequestGstinLookupModal(this::openGstinLookupModal);
+        panel.setOnRequestNicCancelModal(this::openNicCancelModal);
+        panel.setOnRequestNicOfflineImportModal(this::openNicOfflineImportModal);
+        panel.setOnRequestEwbPartBModal(this::openEwbPartBModal);
+        panel.setOnRequestEwbExtendModal(this::openEwbExtendModal);
+        panel.setOnRequestTdsChallanModal(this::openTdsChallanModal);
+        panel.setOnRequestEnterQuarantineModal(this::openQuarantineEnterModal);
+        panel.setOnRequestRecoverQuarantineModal(this::openQuarantineRecoverModal);
+        panel.setOnAuditChainVerified(verify -> {
+            if (verify != null) {
+                boolean brokenOrQuarantined = !verify.verified() || verify.quarantined();
+                String reason = !verify.verified()
+                    ? (verify.failureDetail() != null ? verify.failureDetail() : "Hash-chain mismatch detected")
+                    : verify.quarantineReason();
+                updateSystemQuarantineState(brokenOrQuarantined, reason, verify.failureSequenceNo());
+            }
+        });
+        panel.setOnOpenEntityEditLog(this::openEditLogRedlineModal);
+        panel.setOnSaveExportedBytes((fileName, bytes, summary) ->
+            saveExportedBytesAndNotify(fileName, bytes, fileName != null && fileName.endsWith(".xlsx"), summary)
+        );
         return panel;
     }
 
@@ -6037,8 +6248,8 @@ public final class MoneyCraftDesktopFrame {
         EditLogRedlinePanel panel = new EditLogRedlinePanel(theme, entityType, entityId, displayName);
         List<ModalActionSpec> specs = List.of(
             new ModalActionSpec(
-                "message.details", "en-GB", "company.configure", "Show Altered Only [F12]", 'f', 'F',
-                KeyStroke.getKeyStroke("ctrl shift F"), StateTokenRole.ACTION_SECONDARY,
+                "message.details", "en-GB", "audit.toggleAlteredOnly", "Show Altered Only [F12]", 'f', 'F',
+                KeyStroke.getKeyStroke(KeyEvent.VK_F12, 0), StateTokenRole.ACTION_SECONDARY,
                 "mc.icon.details", "authenticated", () -> true,
                 () -> {
                     panel.toggleShowAlteredOnly();
@@ -6047,6 +6258,15 @@ public final class MoneyCraftDesktopFrame {
                             ? "MCA Edit Log [F12]: Show Altered Values Only"
                             : "MCA Edit Log [F12]: Showing All Snapshot Fields"
                     );
+                }
+            ),
+            new ModalActionSpec(
+                "message.details", "en-GB", "report.print", "Print PDF", 'p', 'P',
+                KeyStroke.getKeyStroke("ctrl P"), StateTokenRole.ACTION_SECONDARY,
+                "mc.icon.print", "authenticated", () -> true,
+                () -> {
+                    reportsExplorerPanel.setEditLogTarget(entityType, entityId);
+                    executeDefaultPdfExportDispatch();
                 }
             ),
             new ModalActionSpec(
@@ -6073,6 +6293,864 @@ public final class MoneyCraftDesktopFrame {
             panel.populateVersions(List.of());
         }
         return gen;
+    }
+
+    public JPanel activeStatutoryDialogPanel() {
+        return activeStatutoryDialogPanel;
+    }
+
+    // =========================================================================
+    // Wave 6 Statutory Compliance & Cryptographic Audit Interactive Modals
+    // (GAP-W6-SWG-002..010) — Strictly Admitted UiPreferencesService IDs Only!
+    // =========================================================================
+
+    public long openGstUncertainResolveModal(StatutoryDtos.UncertainTransactionDto item) {
+        Objects.requireNonNull(item, "item must not be null");
+        StatutoryActionDialogs.UncertainResolvePanel panel =
+            new StatutoryActionDialogs.UncertainResolvePanel(theme, item);
+        this.activeStatutoryDialogPanel = panel;
+        Runnable doResolve = () -> {
+            if (sessionCoordinator == null || epochGuard.activeCompanyId() == null) {
+                closeModal("gst.uncertainResolve");
+                return;
+            }
+            UUID cid = epochGuard.activeCompanyId();
+            ContextEpochGuard.EpochSnapshot snap = epochGuard.captureSnapshot();
+            DesktopApiClient.deliverOnEdtIfCurrent(
+                epochGuard, snap,
+                sessionCoordinator.apiClient().resolveGstUncertainTransaction(
+                    cid, item.voucherId(), panel.buildResolveRequest(), UUID.randomUUID()
+                ),
+                resp -> {
+                    closeModal("gst.uncertainResolve");
+                    statusBannerLabel.setText("Resolved GST Uncertain Transaction #" + item.voucherNumber());
+                    reportsExplorerPanel.loadRouteFromServerIfConnected(
+                        reportsExplorerPanel.currentRoute(), this::loadTrialBalanceFromServerIfConnected
+                    );
+                },
+                err -> statusBannerLabel.setText("Resolve failed: " + extractErrorMessage(err)),
+                null
+            );
+        };
+        Runnable doAcceptConflict = () -> {
+            if (sessionCoordinator == null || epochGuard.activeCompanyId() == null) {
+                closeModal("gst.uncertainResolve");
+                return;
+            }
+            UUID cid = epochGuard.activeCompanyId();
+            ContextEpochGuard.EpochSnapshot snap = epochGuard.captureSnapshot();
+            DesktopApiClient.deliverOnEdtIfCurrent(
+                epochGuard, snap,
+                sessionCoordinator.apiClient().acceptGstConflictTyped(
+                    cid, item.voucherId(), panel.acceptReason(), UUID.randomUUID()
+                ),
+                resp -> {
+                    closeModal("gst.uncertainResolve");
+                    statusBannerLabel.setText("Accepted GST conflict as-is for #" + item.voucherNumber());
+                    reportsExplorerPanel.loadRouteFromServerIfConnected(
+                        reportsExplorerPanel.currentRoute(), this::loadTrialBalanceFromServerIfConnected
+                    );
+                },
+                err -> statusBannerLabel.setText("Accept conflict failed: " + extractErrorMessage(err)),
+                null
+            );
+        };
+        List<ModalActionSpec> specs = List.of(
+            new ModalActionSpec(
+                "gst.uncertainResolve", "en-GB", "gst.resolveUncertain", "Save & Resolve", 's', 'S',
+                KeyStroke.getKeyStroke("ctrl shift S"), StateTokenRole.ACTION_PRIMARY,
+                "mc.icon.save-document", "statutory.write", () -> !systemQuarantined, doResolve
+            ),
+            new ModalActionSpec(
+                "gst.uncertainResolve", "en-GB", "gst.acceptConflict", "Accept As-Is", 'a', 'A',
+                KeyStroke.getKeyStroke("ctrl shift A"), StateTokenRole.ACTION_SECONDARY,
+                "mc.icon.post-ledger", "statutory.write", () -> !systemQuarantined, doAcceptConflict
+            ),
+            new ModalActionSpec(
+                "gst.uncertainResolve", "en-GB", "editor.close", "Cancel", 'c', 'C',
+                KeyStroke.getKeyStroke("ctrl shift C"), StateTokenRole.ACTION_SECONDARY,
+                "mc.icon.close", "authenticated", () -> true, () -> closeModal("gst.uncertainResolve")
+            )
+        );
+        return openModal("gst.uncertainResolve", "Resolve GST Uncertain Transaction", panel, specs, doResolve);
+    }
+
+    public long openGstr2bImportModal() {
+        StatutoryActionDialogs.Gstr2bImportPanel panel = new StatutoryActionDialogs.Gstr2bImportPanel(
+            theme, reportsExplorerPanel.activeReturnPeriod(), reportsExplorerPanel.activeGstr2bTolerance()
+        );
+        this.activeStatutoryDialogPanel = panel;
+        Runnable doImport = () -> {
+            if (sessionCoordinator == null || epochGuard.activeCompanyId() == null) {
+                closeModal("gst.gstr2bImport");
+                return;
+            }
+            StatutoryDtos.Gstr2bImportRequest req;
+            try {
+                req = panel.buildRequest(reportsExplorerPanel.selectedGstRegistrationId(), null);
+            } catch (IllegalArgumentException ex) {
+                statusBannerLabel.setText("GSTR-2B import error: " + ex.getMessage());
+                return;
+            }
+            UUID cid = epochGuard.activeCompanyId();
+            ContextEpochGuard.EpochSnapshot snap = epochGuard.captureSnapshot();
+            DesktopApiClient.deliverOnEdtIfCurrent(
+                epochGuard, snap,
+                sessionCoordinator.apiClient().importGstr2b(cid, req, UUID.randomUUID()),
+                resp -> {
+                    closeModal("gst.gstr2bImport");
+                    reportsExplorerPanel.returnPeriodField().setText(req.returnPeriod());
+                    statusBannerLabel.setText("Imported GSTR-2B JSON for period " + req.returnPeriod());
+                    reportsExplorerPanel.loadRouteFromServerIfConnected("STAT_REPORT:GSTR_2B", null);
+                },
+                err -> statusBannerLabel.setText("GSTR-2B import failed: " + extractErrorMessage(err)),
+                null
+            );
+        };
+        List<ModalActionSpec> specs = List.of(
+            new ModalActionSpec(
+                "gst.gstr2bImport", "en-GB", "gst.importJson", "Import GSTR-2B JSON", 'i', 'I',
+                KeyStroke.getKeyStroke("ctrl shift I"), StateTokenRole.ACTION_PRIMARY,
+                "mc.icon.import", "statutory.write", () -> !systemQuarantined, doImport
+            ),
+            new ModalActionSpec(
+                "gst.gstr2bImport", "en-GB", "editor.close", "Cancel", 'c', 'C',
+                KeyStroke.getKeyStroke("ctrl shift C"), StateTokenRole.ACTION_SECONDARY,
+                "mc.icon.close", "authenticated", () -> true, () -> closeModal("gst.gstr2bImport")
+            )
+        );
+        return openModal("gst.gstr2bImport", "Import GSTR-2B Portal JSON", panel, specs, doImport);
+    }
+
+    public long openGstr2bManualMatchModal(StatutoryDtos.Gstr2bReconciliationRowDto row) {
+        Objects.requireNonNull(row, "row must not be null");
+        StatutoryActionDialogs.Gstr2bManualMatchPanel panel =
+            new StatutoryActionDialogs.Gstr2bManualMatchPanel(theme, row);
+        this.activeStatutoryDialogPanel = panel;
+        Runnable doMatch = () -> {
+            if (sessionCoordinator == null || epochGuard.activeCompanyId() == null) {
+                closeModal("statutory.gstr2b");
+                return;
+            }
+            StatutoryDtos.Gstr2bMatchRequest req;
+            try {
+                req = panel.buildRequest(row.id());
+            } catch (IllegalArgumentException ex) {
+                statusBannerLabel.setText("GSTR-2B match error: " + ex.getMessage());
+                return;
+            }
+            UUID cid = epochGuard.activeCompanyId();
+            ContextEpochGuard.EpochSnapshot snap = epochGuard.captureSnapshot();
+            DesktopApiClient.deliverOnEdtIfCurrent(
+                epochGuard, snap,
+                sessionCoordinator.apiClient().matchGstr2bEntry(cid, row.id(), req, UUID.randomUUID()),
+                resp -> {
+                    closeModal("statutory.gstr2b");
+                    statusBannerLabel.setText("Updated GSTR-2B manual match for " + row.invoiceNumber());
+                    reportsExplorerPanel.loadRouteFromServerIfConnected("STAT_REPORT:GSTR_2B", null);
+                },
+                err -> statusBannerLabel.setText("GSTR-2B match failed: " + extractErrorMessage(err)),
+                null
+            );
+        };
+        List<ModalActionSpec> specs = List.of(
+            new ModalActionSpec(
+                "statutory.gstr2b", "en-GB", "gst.gstr2bManualMatch", "Match Voucher", 'm', 'M',
+                KeyStroke.getKeyStroke("ctrl shift M"), StateTokenRole.ACTION_PRIMARY,
+                "mc.icon.post-ledger", "statutory.write", () -> !systemQuarantined, doMatch
+            ),
+            new ModalActionSpec(
+                "statutory.gstr2b", "en-GB", "editor.close", "Cancel", 'c', 'C',
+                KeyStroke.getKeyStroke("ctrl shift C"), StateTokenRole.ACTION_SECONDARY,
+                "mc.icon.close", "authenticated", () -> true, () -> closeModal("statutory.gstr2b")
+            )
+        );
+        return openModal("statutory.gstr2b", "Manual Match GSTR-2B Entry", panel, specs, doMatch);
+    }
+
+    public long openImsActionModal(List<UUID> imsInvoiceIds, StatutoryDtos.ImsInvoiceDto sample) {
+        List<UUID> targets = imsInvoiceIds == null ? List.of() : List.copyOf(imsInvoiceIds);
+        StatutoryActionDialogs.ImsActionPanel panel =
+            new StatutoryActionDialogs.ImsActionPanel(theme, targets.size(), sample);
+        this.activeStatutoryDialogPanel = panel;
+        Runnable doSubmit = () -> {
+            if (sessionCoordinator == null || epochGuard.activeCompanyId() == null || targets.isEmpty()) {
+                closeModal("ims.setAction");
+                return;
+            }
+            UUID cid = epochGuard.activeCompanyId();
+            ContextEpochGuard.EpochSnapshot snap = epochGuard.captureSnapshot();
+            if (targets.size() == 1) {
+                StatutoryDtos.ImsActionRequest req;
+                try {
+                    req = panel.buildSingleRequest(targets.get(0));
+                } catch (IllegalArgumentException ex) {
+                    statusBannerLabel.setText("IMS action error: " + ex.getMessage());
+                    return;
+                }
+                DesktopApiClient.deliverOnEdtIfCurrent(
+                    epochGuard, snap,
+                    sessionCoordinator.apiClient().applyImsActionTyped(cid, req, UUID.randomUUID()),
+                    resp -> {
+                        closeModal("ims.setAction");
+                        statusBannerLabel.setText("Applied IMS action " + req.action() + " to 1 invoice");
+                        reportsExplorerPanel.loadRouteFromServerIfConnected("STAT_REPORT:IMS", null);
+                    },
+                    err -> statusBannerLabel.setText("IMS action failed: " + extractErrorMessage(err)),
+                    null
+                );
+            } else {
+                StatutoryDtos.ImsBatchActionRequest req;
+                try {
+                    req = panel.buildBatchRequest(targets);
+                } catch (IllegalArgumentException ex) {
+                    statusBannerLabel.setText("IMS batch error: " + ex.getMessage());
+                    return;
+                }
+                DesktopApiClient.deliverOnEdtIfCurrent(
+                    epochGuard, snap,
+                    sessionCoordinator.apiClient().applyImsBatchAction(cid, req, UUID.randomUUID()),
+                    resp -> {
+                        closeModal("ims.setAction");
+                        int count = resp.body() != null ? resp.body().processedCount() : targets.size();
+                        statusBannerLabel.setText("Applied IMS batch action " + req.action() + " to " + count + " invoice(s)");
+                        reportsExplorerPanel.loadRouteFromServerIfConnected("STAT_REPORT:IMS", null);
+                    },
+                    err -> statusBannerLabel.setText("IMS batch action failed: " + extractErrorMessage(err)),
+                    null
+                );
+            }
+        };
+        List<ModalActionSpec> specs = List.of(
+            new ModalActionSpec(
+                "ims.setAction", "en-GB", "ims.accept", "Accept", 'a', 'A',
+                KeyStroke.getKeyStroke("ctrl shift A"), StateTokenRole.ACTION_PRIMARY,
+                "mc.icon.post-ledger", "statutory.write", () -> !systemQuarantined,
+                () -> {
+                    panel.selectAction("ACCEPT");
+                    doSubmit.run();
+                }
+            ),
+            new ModalActionSpec(
+                "ims.setAction", "en-GB", "ims.reject", "Reject", 'r', 'R',
+                KeyStroke.getKeyStroke("ctrl shift R"), StateTokenRole.ACTION_DANGER,
+                "mc.icon.close", "statutory.write", () -> !systemQuarantined,
+                () -> {
+                    panel.selectAction("REJECT");
+                    doSubmit.run();
+                }
+            ),
+            new ModalActionSpec(
+                "ims.setAction", "en-GB", "ims.pending", "Pending", 'p', 'P',
+                KeyStroke.getKeyStroke("ctrl shift P"), StateTokenRole.ACTION_SECONDARY,
+                "mc.icon.filter", "statutory.write", () -> !systemQuarantined,
+                () -> {
+                    panel.selectAction("PENDING");
+                    doSubmit.run();
+                }
+            ),
+            new ModalActionSpec(
+                "ims.setAction", "en-GB", "ims.noAction", "No Action", 'n', 'N',
+                KeyStroke.getKeyStroke("ctrl shift N"), StateTokenRole.ACTION_SECONDARY,
+                "mc.icon.refresh", "statutory.write", () -> !systemQuarantined,
+                () -> {
+                    panel.selectAction("NO_ACTION");
+                    doSubmit.run();
+                }
+            ),
+            new ModalActionSpec(
+                "ims.setAction", "en-GB", "ims.batchAction", "Save Selected Action", 's', 'S',
+                KeyStroke.getKeyStroke("ctrl shift S"), StateTokenRole.ACTION_PRIMARY,
+                "mc.icon.save-document", "statutory.write", () -> !systemQuarantined, doSubmit
+            ),
+            new ModalActionSpec(
+                "ims.setAction", "en-GB", "editor.close", "Cancel", 'c', 'C',
+                KeyStroke.getKeyStroke("ctrl shift C"), StateTokenRole.ACTION_SECONDARY,
+                "mc.icon.close", "authenticated", () -> true, () -> closeModal("ims.setAction")
+            )
+        );
+        return openModal(
+            "ims.setAction",
+            "Rel 7.2 IMS Action (" + targets.size() + " invoice(s))",
+            panel, specs, doSubmit
+        );
+    }
+
+    public long openImsRemarksModal(List<UUID> imsInvoiceIds, StatutoryDtos.ImsInvoiceDto sample) {
+        List<UUID> targets = imsInvoiceIds == null ? List.of() : List.copyOf(imsInvoiceIds);
+        StatutoryActionDialogs.ImsActionPanel panel =
+            new StatutoryActionDialogs.ImsActionPanel(theme, targets.size(), sample);
+        this.activeStatutoryDialogPanel = panel;
+        Runnable doSave = () -> {
+            if (sessionCoordinator == null || epochGuard.activeCompanyId() == null || targets.isEmpty()) {
+                closeModal("ims.remarks");
+                return;
+            }
+            UUID cid = epochGuard.activeCompanyId();
+            ContextEpochGuard.EpochSnapshot snap = epochGuard.captureSnapshot();
+            DesktopApiClient.deliverOnEdtIfCurrent(
+                epochGuard, snap,
+                targets.size() == 1
+                    ? sessionCoordinator.apiClient().applyImsActionTyped(cid, panel.buildSingleRequest(targets.get(0)), UUID.randomUUID())
+                        .thenApply(r -> 1)
+                    : sessionCoordinator.apiClient().applyImsBatchAction(cid, panel.buildBatchRequest(targets), UUID.randomUUID())
+                        .thenApply(r -> r.body() != null ? r.body().processedCount() : targets.size()),
+                cnt -> {
+                    closeModal("ims.remarks");
+                    statusBannerLabel.setText("Saved IMS Remarks & ITC Reduction for " + cnt + " invoice(s)");
+                    reportsExplorerPanel.loadRouteFromServerIfConnected("STAT_REPORT:IMS", null);
+                },
+                err -> statusBannerLabel.setText("IMS remarks save failed: " + extractErrorMessage(err)),
+                null
+            );
+        };
+        List<ModalActionSpec> specs = List.of(
+            new ModalActionSpec(
+                "ims.remarks", "en-GB", "ims.remarks", "Save Remarks", 's', 'S',
+                KeyStroke.getKeyStroke("ctrl shift S"), StateTokenRole.ACTION_PRIMARY,
+                "mc.icon.save-document", "statutory.write", () -> !systemQuarantined, doSave
+            ),
+            new ModalActionSpec(
+                "ims.remarks", "en-GB", "editor.close", "Cancel", 'c', 'C',
+                KeyStroke.getKeyStroke("ctrl shift C"), StateTokenRole.ACTION_SECONDARY,
+                "mc.icon.close", "authenticated", () -> true, () -> closeModal("ims.remarks")
+            )
+        );
+        return openModal("ims.remarks", "IMS Remarks & ITC Reduction [Alt+W]", panel, specs, doSave);
+    }
+
+    public long openImsImportModal() {
+        StatutoryActionDialogs.ImsImportPanel panel =
+            new StatutoryActionDialogs.ImsImportPanel(theme, reportsExplorerPanel.activeReturnPeriod());
+        this.activeStatutoryDialogPanel = panel;
+        Runnable doImport = () -> {
+            if (sessionCoordinator == null || epochGuard.activeCompanyId() == null) {
+                closeModal("statutory.ims");
+                return;
+            }
+            StatutoryDtos.ImsImportRequest req;
+            try {
+                req = panel.buildRequest(reportsExplorerPanel.selectedGstRegistrationId());
+            } catch (IllegalArgumentException ex) {
+                statusBannerLabel.setText("IMS import error: " + ex.getMessage());
+                return;
+            }
+            UUID cid = epochGuard.activeCompanyId();
+            ContextEpochGuard.EpochSnapshot snap = epochGuard.captureSnapshot();
+            DesktopApiClient.deliverOnEdtIfCurrent(
+                epochGuard, snap,
+                sessionCoordinator.apiClient().importImsJsonTyped(cid, req, UUID.randomUUID()),
+                resp -> {
+                    closeModal("statutory.ims");
+                    statusBannerLabel.setText("Imported IMS JSON (" + (resp.body() != null ? resp.body().size() : 0) + " invoices)");
+                    reportsExplorerPanel.loadRouteFromServerIfConnected("STAT_REPORT:IMS", null);
+                },
+                err -> statusBannerLabel.setText("IMS import failed: " + extractErrorMessage(err)),
+                null
+            );
+        };
+        List<ModalActionSpec> specs = List.of(
+            new ModalActionSpec(
+                "statutory.ims", "en-GB", "gst.importJson", "Import IMS JSON", 'i', 'I',
+                KeyStroke.getKeyStroke("ctrl shift I"), StateTokenRole.ACTION_PRIMARY,
+                "mc.icon.import", "statutory.write", () -> !systemQuarantined, doImport
+            ),
+            new ModalActionSpec(
+                "statutory.ims", "en-GB", "editor.close", "Cancel", 'c', 'C',
+                KeyStroke.getKeyStroke("ctrl shift C"), StateTokenRole.ACTION_SECONDARY,
+                "mc.icon.close", "authenticated", () -> true, () -> closeModal("statutory.ims")
+            )
+        );
+        return openModal("statutory.ims", "Import Rel 7.2 IMS JSON", panel, specs, doImport);
+    }
+
+    public long openGstinLookupModal(String initialGstin) {
+        StatutoryActionDialogs.GstinLookupPanel panel =
+            new StatutoryActionDialogs.GstinLookupPanel(theme, initialGstin);
+        this.activeStatutoryDialogPanel = panel;
+        Runnable doLookup = () -> {
+            if (sessionCoordinator == null || epochGuard.activeCompanyId() == null) {
+                panel.showError("Connect to MoneyCraft server for GSTIN Lookup.");
+                return;
+            }
+            StatutoryDtos.GstinLookupRequest req;
+            try {
+                req = panel.buildRequest();
+            } catch (IllegalArgumentException ex) {
+                panel.showError(ex.getMessage());
+                return;
+            }
+            UUID cid = epochGuard.activeCompanyId();
+            ContextEpochGuard.EpochSnapshot snap = epochGuard.captureSnapshot();
+            DesktopApiClient.deliverOnEdtIfCurrent(
+                epochGuard, snap,
+                sessionCoordinator.apiClient().lookupGstin(cid, req, UUID.randomUUID()),
+                resp -> {
+                    panel.showLookupResult(resp.body());
+                    statusBannerLabel.setText("GSTIN Lookup complete for " + req.gstin());
+                },
+                err -> {
+                    Throwable cause = err.getCause() instanceof ApiProblemException ? err.getCause() : err;
+                    if (cause instanceof ApiProblemException ape && ape.isConnectorDisabled()) {
+                        String msg = "Air-Gapped / Offline Mode (503 MC-CONNECTOR-DISABLED): " + ape.detail();
+                        panel.showError(msg);
+                        statusBannerLabel.setText(msg);
+                    } else {
+                        String msg = "GSTIN Lookup error: " + extractErrorMessage(err);
+                        panel.showError(msg);
+                        statusBannerLabel.setText(msg);
+                    }
+                },
+                null
+            );
+        };
+        List<ModalActionSpec> specs = List.of(
+            new ModalActionSpec(
+                "statutory.ims", "en-GB", "ims.gstinLookup", "Lookup GSTIN", 'l', 'L',
+                KeyStroke.getKeyStroke("ctrl shift L"), StateTokenRole.ACTION_PRIMARY,
+                "mc.icon.search", "statutory.read", () -> true, doLookup
+            ),
+            new ModalActionSpec(
+                "statutory.ims", "en-GB", "editor.close", "Close", 'c', 'C',
+                KeyStroke.getKeyStroke("ctrl shift C"), StateTokenRole.ACTION_SECONDARY,
+                "mc.icon.close", "authenticated", () -> true, () -> closeModal("statutory.ims")
+            )
+        );
+        return openModal("statutory.ims", "GSTIN Master Verification Lookup [Shift+F9]", panel, specs, doLookup);
+    }
+
+    public long openNicCancelModal(boolean isEwayBill, StatutoryReportRenderer.StatutoryRow row) {
+        Objects.requireNonNull(row, "row must not be null");
+        String targetLabel = (isEwayBill ? "e-Way Bill" : "e-Invoice IRN") + " for " + row.cells()[0];
+        StatutoryActionDialogs.CancelReasonPanel panel =
+            new StatutoryActionDialogs.CancelReasonPanel(theme, targetLabel);
+        this.activeStatutoryDialogPanel = panel;
+        Runnable doCancel = () -> {
+            if (sessionCoordinator == null || epochGuard.activeCompanyId() == null || row.voucherId() == null) {
+                closeModal("gst.einvoiceCancel");
+                return;
+            }
+            UUID cid = epochGuard.activeCompanyId();
+            ContextEpochGuard.EpochSnapshot snap = epochGuard.captureSnapshot();
+            if (isEwayBill) {
+                DesktopApiClient.deliverOnEdtIfCurrent(
+                    epochGuard, snap,
+                    sessionCoordinator.apiClient().cancelEwayBill(
+                        cid, row.voucherId(), panel.buildEwayBillCancelRequest(), UUID.randomUUID()
+                    ),
+                    resp -> {
+                        closeModal("gst.einvoiceCancel");
+                        statusBannerLabel.setText("Cancelled e-Way Bill for " + row.cells()[0]);
+                        reportsExplorerPanel.loadRouteFromServerIfConnected("STAT_REPORT:EWAY_BILL", null);
+                    },
+                    err -> statusBannerLabel.setText("e-Way Bill cancel blocked: " + extractErrorMessage(err)),
+                    null
+                );
+            } else {
+                DesktopApiClient.deliverOnEdtIfCurrent(
+                    epochGuard, snap,
+                    sessionCoordinator.apiClient().cancelEinvoice(
+                        cid, row.voucherId(), panel.buildEinvoiceCancelRequest(), UUID.randomUUID()
+                    ),
+                    resp -> {
+                        closeModal("gst.einvoiceCancel");
+                        statusBannerLabel.setText("Cancelled e-Invoice IRN for " + row.cells()[0]);
+                        reportsExplorerPanel.loadRouteFromServerIfConnected("STAT_REPORT:EINVOICE", null);
+                    },
+                    err -> statusBannerLabel.setText("e-Invoice cancel blocked: " + extractErrorMessage(err)),
+                    null
+                );
+            }
+        };
+        List<ModalActionSpec> specs = List.of(
+            new ModalActionSpec(
+                "gst.einvoiceCancel", "en-GB", isEwayBill ? "gst.ewbCancel" : "gst.einvoiceCancel",
+                "Confirm Cancel", 'x', 'X',
+                KeyStroke.getKeyStroke("ctrl shift X"), StateTokenRole.ACTION_DANGER,
+                "mc.icon.delete", "statutory.write", () -> !systemQuarantined, doCancel
+            ),
+            new ModalActionSpec(
+                "gst.einvoiceCancel", "en-GB", "editor.close", "Close", 'c', 'C',
+                KeyStroke.getKeyStroke("ctrl shift C"), StateTokenRole.ACTION_SECONDARY,
+                "mc.icon.close", "authenticated", () -> true, () -> closeModal("gst.einvoiceCancel")
+            )
+        );
+        return openModal("gst.einvoiceCancel", "Cancel " + targetLabel, panel, specs, doCancel);
+    }
+
+    public long openNicOfflineImportModal(boolean isEwayBill) {
+        UUID selectedVoucherId = reportsExplorerPanel.highlightedStatutoryRow()
+            .map(StatutoryReportRenderer.StatutoryRow::voucherId).orElse(null);
+        String vchNo = reportsExplorerPanel.highlightedStatutoryRow()
+            .map(r -> r.einvoiceRef() != null ? r.einvoiceRef().voucherNumber()
+                : (r.ewayBillRef() != null ? r.ewayBillRef().voucherNumber() : ""))
+            .orElse("");
+        StatutoryActionDialogs.OfflineNicImportPanel panel =
+            new StatutoryActionDialogs.OfflineNicImportPanel(theme, isEwayBill, vchNo);
+        this.activeStatutoryDialogPanel = panel;
+        Runnable doImport = () -> {
+            if (sessionCoordinator == null || epochGuard.activeCompanyId() == null) {
+                closeModal("statutory.einvoice");
+                return;
+            }
+            UUID cid = epochGuard.activeCompanyId();
+            ContextEpochGuard.EpochSnapshot snap = epochGuard.captureSnapshot();
+            if (isEwayBill) {
+                DesktopApiClient.deliverOnEdtIfCurrent(
+                    epochGuard, snap,
+                    sessionCoordinator.apiClient().importEwayBillOffline(
+                        cid, panel.buildEwayBillRequest(selectedVoucherId), UUID.randomUUID()
+                    ),
+                    resp -> {
+                        closeModal("statutory.einvoice");
+                        statusBannerLabel.setText("Imported NIC Offline e-Way Bill Response");
+                        reportsExplorerPanel.loadRouteFromServerIfConnected("STAT_REPORT:EWAY_BILL", null);
+                    },
+                    err -> statusBannerLabel.setText("Offline EWB import failed: " + extractErrorMessage(err)),
+                    null
+                );
+            } else {
+                DesktopApiClient.deliverOnEdtIfCurrent(
+                    epochGuard, snap,
+                    sessionCoordinator.apiClient().importEinvoiceOffline(
+                        cid, panel.buildEinvoiceRequest(selectedVoucherId), UUID.randomUUID()
+                    ),
+                    resp -> {
+                        closeModal("statutory.einvoice");
+                        statusBannerLabel.setText("Imported NIC Offline e-Invoice IRN Response");
+                        reportsExplorerPanel.loadRouteFromServerIfConnected("STAT_REPORT:EINVOICE", null);
+                    },
+                    err -> statusBannerLabel.setText("Offline e-Invoice import failed: " + extractErrorMessage(err)),
+                    null
+                );
+            }
+        };
+        List<ModalActionSpec> specs = List.of(
+            new ModalActionSpec(
+                "statutory.einvoice", "en-GB", "gst.einvoiceImportOffline", "Import NIC Response", 'i', 'I',
+                KeyStroke.getKeyStroke("ctrl shift I"), StateTokenRole.ACTION_PRIMARY,
+                "mc.icon.import", "statutory.write", () -> !systemQuarantined, doImport
+            ),
+            new ModalActionSpec(
+                "statutory.einvoice", "en-GB", "editor.close", "Cancel", 'c', 'C',
+                KeyStroke.getKeyStroke("ctrl shift C"), StateTokenRole.ACTION_SECONDARY,
+                "mc.icon.close", "authenticated", () -> true, () -> closeModal("statutory.einvoice")
+            )
+        );
+        return openModal(
+            "statutory.einvoice",
+            isEwayBill ? "Import Offline NIC e-Way Bill JSON" : "Import Offline NIC e-Invoice IRN JSON",
+            panel, specs, doImport
+        );
+    }
+
+    public long openEwbPartBModal(boolean isGenerate, StatutoryReportRenderer.StatutoryRow row) {
+        Objects.requireNonNull(row, "row must not be null");
+        StatutoryActionDialogs.EwayBillPartBPanel panel =
+            new StatutoryActionDialogs.EwayBillPartBPanel(theme, row.ewayBillRef());
+        this.activeStatutoryDialogPanel = panel;
+        Runnable doSubmit = () -> {
+            if (sessionCoordinator == null || epochGuard.activeCompanyId() == null || row.voucherId() == null) {
+                closeModal("gst.ewbPartB");
+                return;
+            }
+            UUID cid = epochGuard.activeCompanyId();
+            ContextEpochGuard.EpochSnapshot snap = epochGuard.captureSnapshot();
+            if (isGenerate) {
+                DesktopApiClient.deliverOnEdtIfCurrent(
+                    epochGuard, snap,
+                    sessionCoordinator.apiClient().generateEwayBill(
+                        cid, row.voucherId(), panel.buildGenerateRequest(), UUID.randomUUID()
+                    ),
+                    resp -> {
+                        closeModal("gst.ewbPartB");
+                        statusBannerLabel.setText(
+                            "Generated e-Way Bill #" + (resp.body() != null ? resp.body().ewbNo() : "")
+                        );
+                        reportsExplorerPanel.loadRouteFromServerIfConnected("STAT_REPORT:EWAY_BILL", null);
+                    },
+                    err -> statusBannerLabel.setText("e-Way Bill generate blocked: " + extractErrorMessage(err)),
+                    null
+                );
+            } else {
+                DesktopApiClient.deliverOnEdtIfCurrent(
+                    epochGuard, snap,
+                    sessionCoordinator.apiClient().updateEwayBillPartB(
+                        cid, row.voucherId(), panel.buildPartBUpdateRequest(), UUID.randomUUID()
+                    ),
+                    resp -> {
+                        closeModal("gst.ewbPartB");
+                        statusBannerLabel.setText("Updated e-Way Bill Part-B vehicle details");
+                        reportsExplorerPanel.loadRouteFromServerIfConnected("STAT_REPORT:EWAY_BILL", null);
+                    },
+                    err -> statusBannerLabel.setText("Part-B update failed: " + extractErrorMessage(err)),
+                    null
+                );
+            }
+        };
+        List<ModalActionSpec> specs = List.of(
+            new ModalActionSpec(
+                "gst.ewbPartB", "en-GB", "gst.ewbPartB",
+                isGenerate ? "Generate e-Way Bill" : "Update Part-B", 'b', 'B',
+                KeyStroke.getKeyStroke("ctrl shift B"), StateTokenRole.ACTION_PRIMARY,
+                "mc.icon.save-document", "statutory.write", () -> !systemQuarantined, doSubmit
+            ),
+            new ModalActionSpec(
+                "gst.ewbPartB", "en-GB", "editor.close", "Cancel", 'c', 'C',
+                KeyStroke.getKeyStroke("ctrl shift C"), StateTokenRole.ACTION_SECONDARY,
+                "mc.icon.close", "authenticated", () -> true, () -> closeModal("gst.ewbPartB")
+            )
+        );
+        return openModal(
+            "gst.ewbPartB",
+            isGenerate ? "Generate e-Way Bill (Part-A & Part-B)" : "Update e-Way Bill Part-B [Alt+B]",
+            panel, specs, doSubmit
+        );
+    }
+
+    public long openEwbExtendModal(StatutoryReportRenderer.StatutoryRow row) {
+        Objects.requireNonNull(row, "row must not be null");
+        StatutoryActionDialogs.EwayBillExtendPanel panel =
+            new StatutoryActionDialogs.EwayBillExtendPanel(theme, row.ewayBillRef());
+        this.activeStatutoryDialogPanel = panel;
+        Runnable doExtend = () -> {
+            if (sessionCoordinator == null || epochGuard.activeCompanyId() == null || row.voucherId() == null) {
+                closeModal("gst.ewbExtend");
+                return;
+            }
+            UUID cid = epochGuard.activeCompanyId();
+            ContextEpochGuard.EpochSnapshot snap = epochGuard.captureSnapshot();
+            DesktopApiClient.deliverOnEdtIfCurrent(
+                epochGuard, snap,
+                sessionCoordinator.apiClient().extendEwayBill(
+                    cid, row.voucherId(), panel.buildRequest(), UUID.randomUUID()
+                ),
+                resp -> {
+                    closeModal("gst.ewbExtend");
+                    statusBannerLabel.setText("Extended e-Way Bill validity");
+                    reportsExplorerPanel.loadRouteFromServerIfConnected("STAT_REPORT:EWAY_BILL", null);
+                },
+                err -> statusBannerLabel.setText("e-Way Bill extend failed: " + extractErrorMessage(err)),
+                null
+            );
+        };
+        List<ModalActionSpec> specs = List.of(
+            new ModalActionSpec(
+                "gst.ewbExtend", "en-GB", "gst.ewbExtend", "Extend Validity", 'e', 'E',
+                KeyStroke.getKeyStroke("ctrl shift E"), StateTokenRole.ACTION_PRIMARY,
+                "mc.icon.save-document", "statutory.write", () -> !systemQuarantined, doExtend
+            ),
+            new ModalActionSpec(
+                "gst.ewbExtend", "en-GB", "editor.close", "Cancel", 'c', 'C',
+                KeyStroke.getKeyStroke("ctrl shift C"), StateTokenRole.ACTION_SECONDARY,
+                "mc.icon.close", "authenticated", () -> true, () -> closeModal("gst.ewbExtend")
+            )
+        );
+        return openModal("gst.ewbExtend", "Extend e-Way Bill Validity [Alt+V]", panel, specs, doExtend);
+    }
+
+    public long openTdsChallanModal() {
+        List<UUID> preselected = reportsExplorerPanel.selectedOrHighlightedTdsDeductionIds();
+        StatutoryActionDialogs.TdsChallanPanel panel = new StatutoryActionDialogs.TdsChallanPanel(
+            theme,
+            reportsExplorerPanel.selectedQuarter(),
+            reportsExplorerPanel.lastTdsDeductions(),
+            preselected
+        );
+        this.activeStatutoryDialogPanel = panel;
+        UUID highlightedChallanId = reportsExplorerPanel.highlightedStatutoryRow()
+            .map(StatutoryReportRenderer.StatutoryRow::tdsChallanId)
+            .orElse(null);
+
+        Runnable doRecordAndMap = () -> {
+            if (sessionCoordinator == null || epochGuard.activeCompanyId() == null) {
+                closeModal("tds.challanMap");
+                return;
+            }
+            UUID cid = epochGuard.activeCompanyId();
+            ContextEpochGuard.EpochSnapshot snap = epochGuard.captureSnapshot();
+            StatutoryDtos.CreateTdsChallanRequest req;
+            try {
+                req = panel.buildCreateRequest(reportsExplorerPanel.selectedFiscalYearId());
+            } catch (IllegalArgumentException ex) {
+                statusBannerLabel.setText("Challan validation error: " + ex.getMessage());
+                return;
+            }
+            List<UUID> dedIds = panel.selectedDeductionIds();
+            DesktopApiClient.deliverOnEdtIfCurrent(
+                epochGuard, snap,
+                sessionCoordinator.apiClient().recordTdsChallanTyped(cid, req, UUID.randomUUID()),
+                resp -> {
+                    StatutoryDtos.TdsChallanDto created = resp.body();
+                    if (created != null && created.id() != null && !dedIds.isEmpty()) {
+                        DesktopApiClient.deliverOnEdtIfCurrent(
+                            epochGuard, snap,
+                            sessionCoordinator.apiClient().mapTdsChallanDeductions(
+                                cid, created.id(), new StatutoryDtos.MapChallanDeductionsRequest(dedIds, false), UUID.randomUUID()
+                            ),
+                            mapResp -> {
+                                closeModal("tds.challanMap");
+                                statusBannerLabel.setText(
+                                    "Recorded Challan ITNS 281 #" + created.challanSerialNo()
+                                        + " & mapped " + dedIds.size() + " deduction(s)"
+                                );
+                                reportsExplorerPanel.loadRouteFromServerIfConnected(reportsExplorerPanel.currentRoute(), null);
+                            },
+                            err -> statusBannerLabel.setText("Challan recorded but map failed: " + extractErrorMessage(err)),
+                            null
+                        );
+                    } else {
+                        closeModal("tds.challanMap");
+                        statusBannerLabel.setText("Recorded TDS Challan ITNS 281 #" + req.challanSerialNo());
+                        reportsExplorerPanel.loadRouteFromServerIfConnected(reportsExplorerPanel.currentRoute(), null);
+                    }
+                },
+                err -> statusBannerLabel.setText("Challan record failed: " + extractErrorMessage(err)),
+                null
+            );
+        };
+
+        Runnable doMapExisting = () -> {
+            if (sessionCoordinator == null || epochGuard.activeCompanyId() == null || highlightedChallanId == null) {
+                statusBannerLabel.setText("Highlight an existing Challan row to map deductions directly.");
+                return;
+            }
+            List<UUID> dedIds = panel.selectedDeductionIds();
+            if (dedIds.isEmpty()) {
+                statusBannerLabel.setText("Check at least one unmapped TDS deduction to map.");
+                return;
+            }
+            UUID cid = epochGuard.activeCompanyId();
+            ContextEpochGuard.EpochSnapshot snap = epochGuard.captureSnapshot();
+            DesktopApiClient.deliverOnEdtIfCurrent(
+                epochGuard, snap,
+                sessionCoordinator.apiClient().mapTdsChallanDeductions(
+                    cid, highlightedChallanId, new StatutoryDtos.MapChallanDeductionsRequest(dedIds, false), UUID.randomUUID()
+                ),
+                resp -> {
+                    closeModal("tds.challanMap");
+                    statusBannerLabel.setText("Mapped " + dedIds.size() + " deduction(s) to existing Challan");
+                    reportsExplorerPanel.loadRouteFromServerIfConnected(reportsExplorerPanel.currentRoute(), null);
+                },
+                err -> statusBannerLabel.setText("Challan mapping failed: " + extractErrorMessage(err)),
+                null
+            );
+        };
+
+        List<ModalActionSpec> specs = new ArrayList<>();
+        specs.add(new ModalActionSpec(
+            "tds.challanMap", "en-GB", "tds.recordChallan", "Record Challan & Map", 's', 'S',
+            KeyStroke.getKeyStroke("ctrl shift S"), StateTokenRole.ACTION_PRIMARY,
+            "mc.icon.save-document", "statutory.write", () -> !systemQuarantined, doRecordAndMap
+        ));
+        if (highlightedChallanId != null) {
+            specs.add(new ModalActionSpec(
+                "tds.challanMap", "en-GB", "tds.mapChallan", "Map to Highlighted Challan", 'm', 'M',
+                KeyStroke.getKeyStroke("ctrl shift M"), StateTokenRole.ACTION_SECONDARY,
+                "mc.icon.post-ledger", "statutory.write", () -> !systemQuarantined, doMapExisting
+            ));
+        }
+        specs.add(new ModalActionSpec(
+            "tds.challanMap", "en-GB", "editor.close", "Cancel", 'c', 'C',
+            KeyStroke.getKeyStroke("ctrl shift C"), StateTokenRole.ACTION_SECONDARY,
+            "mc.icon.close", "authenticated", () -> true, () -> closeModal("tds.challanMap")
+        ));
+        return openModal("tds.challanMap", "TDS Challan ITNS 281 & Deduction Mapping [Alt+C]", panel, specs, doRecordAndMap);
+    }
+
+    public long openQuarantineEnterModal() {
+        StatutoryActionDialogs.QuarantineActionPanel panel =
+            new StatutoryActionDialogs.QuarantineActionPanel(theme, false, null);
+        this.activeStatutoryDialogPanel = panel;
+        Runnable doEnter = () -> {
+            String reason;
+            try {
+                reason = panel.validatedText();
+            } catch (IllegalArgumentException ex) {
+                statusBannerLabel.setText(ex.getMessage());
+                return;
+            }
+            if (sessionCoordinator == null) {
+                closeModal("audit.quarantineConfirm");
+                updateSystemQuarantineState(true, reason, null);
+                return;
+            }
+            ContextEpochGuard.EpochSnapshot snap = epochGuard.captureSnapshot();
+            DesktopApiClient.deliverOnEdtIfCurrent(
+                epochGuard, snap,
+                sessionCoordinator.apiClient().enterQuarantine(reason, UUID.randomUUID()),
+                resp -> {
+                    closeModal("audit.quarantineConfirm");
+                    updateSystemQuarantineState(true, reason, null);
+                    statusBannerLabel.setText("System entered QUARANTINE mode (read-only forensic audit active)");
+                    reportsExplorerPanel.loadRouteFromServerIfConnected("AUDIT:HASH_CHAIN", null);
+                },
+                err -> statusBannerLabel.setText("Enter Quarantine failed: " + extractErrorMessage(err)),
+                null
+            );
+        };
+        List<ModalActionSpec> specs = List.of(
+            new ModalActionSpec(
+                "audit.quarantineConfirm", "en-GB", "audit.quarantineEnter", "Enter Quarantine", 'q', 'Q',
+                KeyStroke.getKeyStroke("ctrl shift Q"), StateTokenRole.ACTION_DANGER,
+                "mc.icon.warning", "admin.quarantine", () -> !systemQuarantined, doEnter
+            ),
+            new ModalActionSpec(
+                "audit.quarantineConfirm", "en-GB", "editor.close", "Cancel", 'c', 'C',
+                KeyStroke.getKeyStroke("ctrl shift C"), StateTokenRole.ACTION_SECONDARY,
+                "mc.icon.close", "authenticated", () -> true, () -> closeModal("audit.quarantineConfirm")
+            )
+        );
+        return openModal("audit.quarantineConfirm", "Confirm System Quarantine (MC-AUDIT-2)", panel, specs, doEnter);
+    }
+
+    public long openQuarantineRecoverModal() {
+        String existingReason = reportsExplorerPanel.lastAuditVerify() != null
+            ? reportsExplorerPanel.lastAuditVerify().quarantineReason()
+            : null;
+        StatutoryActionDialogs.QuarantineActionPanel panel =
+            new StatutoryActionDialogs.QuarantineActionPanel(theme, true, existingReason);
+        this.activeStatutoryDialogPanel = panel;
+        Runnable doRecover = () -> {
+            String receipt;
+            try {
+                receipt = panel.validatedText();
+            } catch (IllegalArgumentException ex) {
+                statusBannerLabel.setText(ex.getMessage());
+                return;
+            }
+            if (sessionCoordinator == null) {
+                closeModal("admin.quarantineRecover");
+                updateSystemQuarantineState(false, null, null);
+                return;
+            }
+            ContextEpochGuard.EpochSnapshot snap = epochGuard.captureSnapshot();
+            DesktopApiClient.deliverOnEdtIfCurrent(
+                epochGuard, snap,
+                sessionCoordinator.apiClient().recoverQuarantine(receipt, UUID.randomUUID()),
+                resp -> {
+                    closeModal("admin.quarantineRecover");
+                    updateSystemQuarantineState(false, null, null);
+                    statusBannerLabel.setText("System recovered from QUARANTINE via receipt " + receipt);
+                    reportsExplorerPanel.loadRouteFromServerIfConnected("AUDIT:HASH_CHAIN", null);
+                },
+                err -> statusBannerLabel.setText("Quarantine recovery failed: " + extractErrorMessage(err)),
+                null
+            );
+        };
+        List<ModalActionSpec> specs = List.of(
+            new ModalActionSpec(
+                "admin.quarantineRecover", "en-GB", "audit.quarantineRecover", "Recover System", 'r', 'R',
+                KeyStroke.getKeyStroke("ctrl shift R"), StateTokenRole.ACTION_PRIMARY,
+                "mc.icon.post-ledger", "admin.quarantine", () -> true, doRecover
+            ),
+            new ModalActionSpec(
+                "admin.quarantineRecover", "en-GB", "editor.close", "Cancel", 'c', 'C',
+                KeyStroke.getKeyStroke("ctrl shift C"), StateTokenRole.ACTION_SECONDARY,
+                "mc.icon.close", "authenticated", () -> true, () -> closeModal("admin.quarantineRecover")
+            )
+        );
+        return openModal("admin.quarantineRecover", "Recover From Quarantine (Admin Receipt)", panel, specs, doRecover);
     }
 
     public long openSpellingErrorModal(StrictMasterComboBox.SpellingErrorEvent event) {
@@ -8381,8 +9459,50 @@ public final class MoneyCraftDesktopFrame {
         } else if (route.contains("daybook") || route.contains("day-book")) {
             showView(VIEW_DAY_BOOK);
             loadDayBookFromServerIfConnected();
+        } else if ("GST_REGISTRATION".equals(type) || route.contains("gst-registration")) {
+            mastersPanel.activateRoute("STATUTORY_ALTER:GST_REGISTRATIONS");
+            showView(VIEW_MASTERS);
+        } else if ("TDS_NATURE".equals(type) || route.contains("tds-nature")) {
+            mastersPanel.activateRoute("STATUTORY_ALTER:TDS_NATURE");
+            showView(VIEW_MASTERS);
         } else if (route.contains("voucher") || "VOUCHER".equals(type)) {
             showView(VIEW_VOUCHER_ENTRY);
+        } else if (route.contains("gstr-2b") || route.contains("gstr2b")) {
+            reportsExplorerPanel.activateRoute("STAT_REPORT:GSTR_2B", this::loadTrialBalanceFromServerIfConnected);
+            showView(VIEW_REPORTS_EXPLORER);
+        } else if (route.contains("gstr-3b") || route.contains("gstr3b")) {
+            reportsExplorerPanel.activateRoute("STAT_REPORT:GSTR_3B", this::loadTrialBalanceFromServerIfConnected);
+            showView(VIEW_REPORTS_EXPLORER);
+        } else if (route.contains("gstr-9") || route.contains("gstr9")) {
+            reportsExplorerPanel.activateRoute("STAT_REPORT:GSTR_9", this::loadTrialBalanceFromServerIfConnected);
+            showView(VIEW_REPORTS_EXPLORER);
+        } else if (route.contains("/ims") || route.contains("ims")) {
+            reportsExplorerPanel.activateRoute("STAT_REPORT:IMS", this::loadTrialBalanceFromServerIfConnected);
+            showView(VIEW_REPORTS_EXPLORER);
+        } else if (route.contains("eway") || route.contains("e-way")) {
+            reportsExplorerPanel.activateRoute("STAT_REPORT:EWAY_BILL", this::loadTrialBalanceFromServerIfConnected);
+            showView(VIEW_REPORTS_EXPLORER);
+        } else if (route.contains("einvoice") || route.contains("e-invoice")) {
+            reportsExplorerPanel.activateRoute("STAT_REPORT:EINVOICE", this::loadTrialBalanceFromServerIfConnected);
+            showView(VIEW_REPORTS_EXPLORER);
+        } else if (route.contains("uncertain")) {
+            reportsExplorerPanel.activateRoute("STAT_REPORT:GST_UNCERTAIN", this::loadTrialBalanceFromServerIfConnected);
+            showView(VIEW_REPORTS_EXPLORER);
+        } else if (route.contains("hsn")) {
+            reportsExplorerPanel.activateRoute("STAT_REPORT:HSN_SUMMARY", this::loadTrialBalanceFromServerIfConnected);
+            showView(VIEW_REPORTS_EXPLORER);
+        } else if (route.contains("27eq") || route.contains("tcs")) {
+            reportsExplorerPanel.activateRoute("STAT_REPORT:TCS_27EQ", this::loadTrialBalanceFromServerIfConnected);
+            showView(VIEW_REPORTS_EXPLORER);
+        } else if (route.contains("26q") || route.contains("tds")) {
+            reportsExplorerPanel.activateRoute("STAT_REPORT:TDS_26Q", this::loadTrialBalanceFromServerIfConnected);
+            showView(VIEW_REPORTS_EXPLORER);
+        } else if (route.contains("edit-log") || route.contains("editlog")) {
+            reportsExplorerPanel.activateRoute("AUDIT:EDIT_LOG", this::loadTrialBalanceFromServerIfConnected);
+            showView(VIEW_REPORTS_EXPLORER);
+        } else if (route.contains("quarantine") || route.contains("hash-chain") || route.contains("audit")) {
+            reportsExplorerPanel.activateRoute("AUDIT:HASH_CHAIN", this::loadTrialBalanceFromServerIfConnected);
+            showView(VIEW_REPORTS_EXPLORER);
         } else if (route.contains("gst") || "STATUTORY".equals(type)) {
             reportsExplorerPanel.activateRoute("STAT_REPORT:GSTR_1", this::loadTrialBalanceFromServerIfConnected);
             showView(VIEW_REPORTS_EXPLORER);
@@ -8585,8 +9705,27 @@ public final class MoneyCraftDesktopFrame {
         h.put("menu.company", () -> openTopMenuDropdown("COMPANY"));
         h.put("menu.data", () -> openTopMenuDropdown("DATA"));
         h.put("menu.exchange", () -> openTopMenuDropdown("EXCHANGE"));
-        h.put("menu.import", () -> openTopMenuDropdown("IMPORT"));
-        h.put("menu.export", () -> openTopMenuDropdown("EXPORT"));
+        h.put("menu.import", () -> {
+            if (VIEW_REPORTS_EXPLORER.equals(activeViewName)) {
+                String route = reportsExplorerPanel.currentRoute();
+                if ("STAT_REPORT:GSTR_2B".equals(route) || "STAT_REPORT:IMS".equals(route)
+                    || "STAT_REPORT:EINVOICE".equals(route) || "STAT_REPORT:EWAY_BILL".equals(route)) {
+                    reportsExplorerPanel.triggerStatutoryImport();
+                    return;
+                }
+            }
+            openTopMenuDropdown("IMPORT");
+        });
+        h.put("menu.export", () -> {
+            if (VIEW_REPORTS_EXPLORER.equals(activeViewName)
+                && reportsExplorerPanel.currentRoute().startsWith("STAT_REPORT:")
+                && !"STAT_REPORT:GST_UNCERTAIN".equals(reportsExplorerPanel.currentRoute())
+                && !"STAT_REPORT:GSTR_2B".equals(reportsExplorerPanel.currentRoute())) {
+                reportsExplorerPanel.triggerExportActiveStatutory();
+                return;
+            }
+            openTopMenuDropdown("EXPORT");
+        });
         h.put("menu.share", () -> openTopMenuDropdown("SHARE"));
         h.put("menu.print", () -> {
             if (VIEW_REPORTS_EXPLORER.equals(activeViewName)
@@ -8615,6 +9754,9 @@ public final class MoneyCraftDesktopFrame {
         h.put("report.refresh", this::handleF5ShortcutOrPayment);
         h.put("voucher.receipt", () -> {
             if (VIEW_REPORTS_EXPLORER.equals(activeViewName)
+                && "STAT_REPORT:IMS".equals(reportsExplorerPanel.currentRoute())) {
+                reportsExplorerPanel.setImsViewMode("DEFAULT");
+            } else if (VIEW_REPORTS_EXPLORER.equals(activeViewName)
                 && reportsExplorerPanel.isAnalyticalReportRouteActive()) {
                 reportsExplorerPanel.triggerF6MonthlyOrAgeing();
             } else if (VIEW_TRIAL_BALANCE.equals(activeViewName)) {
@@ -8625,6 +9767,9 @@ public final class MoneyCraftDesktopFrame {
         });
         h.put("voucher.journal", () -> {
             if (VIEW_REPORTS_EXPLORER.equals(activeViewName)
+                && "STAT_REPORT:IMS".equals(reportsExplorerPanel.currentRoute())) {
+                reportsExplorerPanel.setImsViewMode("RECON");
+            } else if (VIEW_REPORTS_EXPLORER.equals(activeViewName)
                 && reportsExplorerPanel.isAnalyticalReportRouteActive()) {
                 reportsExplorerPanel.toggleShowProfit();
             } else if (VIEW_TRIAL_BALANCE.equals(activeViewName)) {
@@ -8635,6 +9780,13 @@ public final class MoneyCraftDesktopFrame {
         });
         h.put("voucher.sales", () -> {
             if (VIEW_REPORTS_EXPLORER.equals(activeViewName)
+                && "STAT_REPORT:IMS".equals(reportsExplorerPanel.currentRoute())) {
+                reportsExplorerPanel.setImsViewMode("ACTION");
+            } else if (VIEW_REPORTS_EXPLORER.equals(activeViewName)
+                && ("STAT_REPORT:EINVOICE".equals(reportsExplorerPanel.currentRoute())
+                    || "STAT_REPORT:EWAY_BILL".equals(reportsExplorerPanel.currentRoute()))) {
+                reportsExplorerPanel.triggerNicGenerate();
+            } else if (VIEW_REPORTS_EXPLORER.equals(activeViewName)
                 && ("INV_BOOK:SALES_ORDERS".equals(reportsExplorerPanel.currentRoute())
                     || "INV_BOOK:PURCHASE_ORDERS".equals(reportsExplorerPanel.currentRoute()))) {
                 reportsExplorerPanel.toggleAllOrdersMode();
@@ -8647,9 +9799,19 @@ public final class MoneyCraftDesktopFrame {
                 selectVoucherType("Sales");
             }
         });
-        h.put("voucher.purchase", () -> selectVoucherType("Purchase"));
+        h.put("voucher.purchase", () -> {
+            if (VIEW_REPORTS_EXPLORER.equals(activeViewName)
+                && "STAT_REPORT:IMS".equals(reportsExplorerPanel.currentRoute())) {
+                reportsExplorerPanel.setImsViewMode("BOOKS");
+            } else {
+                selectVoucherType("Purchase");
+            }
+        });
         h.put("voucher.other", () -> {
-            if (VIEW_MASTERS.equals(activeViewName) && "MASTER:COA_TREE".equals(mastersPanel.currentRoute())) {
+            if (VIEW_REPORTS_EXPLORER.equals(activeViewName)
+                && "STAT_REPORT:IMS".equals(reportsExplorerPanel.currentRoute())) {
+                reportsExplorerPanel.triggerImsSetAction();
+            } else if (VIEW_MASTERS.equals(activeViewName) && "MASTER:COA_TREE".equals(mastersPanel.currentRoute())) {
                 mastersPanel.cycleCoaMasterViewOnF10();
             } else {
                 openOtherVouchersPickerModal();
@@ -9036,6 +10198,12 @@ public final class MoneyCraftDesktopFrame {
             }
         });
         h.put("report.exceptions", () -> {
+            if (VIEW_REPORTS_EXPLORER.equals(activeViewName) && reportsExplorerPanel.isGstReturnRouteActive()) {
+                reportsExplorerPanel.activateRoute("STAT_REPORT:GST_UNCERTAIN", this::loadTrialBalanceFromServerIfConnected);
+                showView(VIEW_REPORTS_EXPLORER);
+                statusBannerLabel.setText("Opened GST Uncertain Transactions [Ctrl+J]");
+                return;
+            }
             reportsExplorerPanel.activateRoute("EXCEPTION:NEGATIVE_STOCK", this::loadTrialBalanceFromServerIfConnected);
             showView(VIEW_REPORTS_EXPLORER);
             statusBannerLabel.setText("Opened Exception Reports [Ctrl+J]");
@@ -9047,6 +10215,19 @@ public final class MoneyCraftDesktopFrame {
             commandRegistry.markMutationCompleted("banking.autoMatch");
         });
         h.put("audit.editLog", () -> {
+            if (VIEW_COMPANY_SELECTOR.equals(activeViewName)
+                || VIEW_COMPANY_CREATE.equals(activeViewName)
+                || VIEW_COMPANY_ALTER.equals(activeViewName)) {
+                CompanyDto target = companyBeingAltered != null
+                    ? companyBeingAltered
+                    : resolveSelectedOrActiveCompany().orElse(null);
+                if (target != null && target.id() != null) {
+                    openEditLogRedlineModal("COMPANY", target.id(), target.legalName());
+                } else {
+                    statusBannerLabel.setText("MCA Edit Log [Alt+Q]: select a company first");
+                }
+                return;
+            }
             if (VIEW_MASTERS.equals(activeViewName)) {
                 mastersPanel.openEditLogForSelectedMaster();
                 return;
@@ -9072,17 +10253,14 @@ public final class MoneyCraftDesktopFrame {
                 return;
             }
             if (VIEW_REPORTS_EXPLORER.equals(activeViewName)
-                && "EXCEPTION:APPROVAL_QUEUE".equals(reportsExplorerPanel.currentRoute())
+                && ("EXCEPTION:APPROVAL_QUEUE".equals(reportsExplorerPanel.currentRoute())
+                    || "AUDIT:EDIT_LOG".equals(reportsExplorerPanel.currentRoute()))
                 && reportsExplorerPanel.openEditLogForHighlightedRow()) {
                 return;
             }
-            UUID activeVoucherId = sessionCoordinator != null
-                ? sessionCoordinator.activeVoucherId().orElse(null)
-                : null;
-            reportsExplorerPanel.setEditLogTarget("VOUCHER", activeVoucherId);
             reportsExplorerPanel.activateRoute("AUDIT:EDIT_LOG", this::loadTrialBalanceFromServerIfConnected);
             showView(VIEW_REPORTS_EXPLORER);
-            statusBannerLabel.setText("MCA Edit Log Redline Viewer [Alt+Q / Ctrl+O]");
+            statusBannerLabel.setText("18-Entity MCA Edit Log Explorer [Alt+Q / Ctrl+O]");
         });
 
         Runnable dayBookFilterHandler = () -> {
@@ -9117,18 +10295,79 @@ public final class MoneyCraftDesktopFrame {
         Map<String, Runnable> reportPanelHandlers = new LinkedHashMap<>();
         reportPanelHandlers.put("approval.reject", approvalRejectHandler);
         reportPanelHandlers.put("approval.post", approvalPostHandler);
-        reportPanelHandlers.put("report.addColumn", () -> openComparativeColumnModal(false));
+        reportPanelHandlers.put("report.addColumn", () -> {
+            if (ReportsWorkbenchPanel.isTdsOrTcsRoute(reportsExplorerPanel.currentRoute())) {
+                reportsExplorerPanel.triggerTdsChallanModal();
+            } else {
+                openComparativeColumnModal(false);
+            }
+        });
         reportPanelHandlers.put("report.alterColumn", () -> openComparativeColumnModal(true));
         reportPanelHandlers.put("report.deleteColumn", () -> reportsExplorerPanel.deleteLastComparativeColumn());
         reportPanelHandlers.put("report.switchGroup", () -> reportsExplorerPanel.cycleSwitchGroupOrItem());
-        reportPanelHandlers.put("report.toggleItemWise", () -> reportsExplorerPanel.toggleItemWiseMode());
-        reportPanelHandlers.put("report.monthlySummary", () -> reportsExplorerPanel.triggerF6MonthlyOrAgeing());
-        reportPanelHandlers.put("report.toggleProfit", () -> reportsExplorerPanel.toggleShowProfit());
-        reportPanelHandlers.put("order.toggleAllOrders", () -> reportsExplorerPanel.toggleAllOrdersMode());
-        reportPanelHandlers.put("order.preclose", () -> reportsExplorerPanel.triggerPrecloseHighlightedOrder());
-        reportPanelHandlers.put("inventory.stockQuery", () -> reportsExplorerPanel.triggerStockQueryForHighlightedRow());
+        reportPanelHandlers.put("report.toggleItemWise", () -> {
+            if (reportsExplorerPanel.isStatutoryOrAuditRouteActive()) {
+                reportsExplorerPanel.loadRouteFromServerIfConnected(
+                    reportsExplorerPanel.currentRoute(), this::loadTrialBalanceFromServerIfConnected
+                );
+            } else {
+                reportsExplorerPanel.toggleItemWiseMode();
+            }
+        });
+        reportPanelHandlers.put("report.monthlySummary", () -> {
+            if ("STAT_REPORT:IMS".equals(reportsExplorerPanel.currentRoute())) {
+                reportsExplorerPanel.setImsViewMode("DEFAULT");
+            } else {
+                reportsExplorerPanel.triggerF6MonthlyOrAgeing();
+            }
+        });
+        reportPanelHandlers.put("report.toggleProfit", () -> {
+            if ("STAT_REPORT:IMS".equals(reportsExplorerPanel.currentRoute())) {
+                reportsExplorerPanel.setImsViewMode("RECON");
+            } else {
+                reportsExplorerPanel.toggleShowProfit();
+            }
+        });
+        reportPanelHandlers.put("order.toggleAllOrders", () -> {
+            String rt = reportsExplorerPanel.currentRoute();
+            if ("STAT_REPORT:IMS".equals(rt)) {
+                reportsExplorerPanel.setImsViewMode("ACTION");
+            } else if ("STAT_REPORT:EINVOICE".equals(rt) || "STAT_REPORT:EWAY_BILL".equals(rt)) {
+                reportsExplorerPanel.triggerNicGenerate();
+            } else {
+                reportsExplorerPanel.toggleAllOrdersMode();
+            }
+        });
+        reportPanelHandlers.put("order.preclose", () -> {
+            if ("STAT_REPORT:IMS".equals(reportsExplorerPanel.currentRoute())) {
+                reportsExplorerPanel.triggerImsRemarks();
+            } else {
+                reportsExplorerPanel.triggerPrecloseHighlightedOrder();
+            }
+        });
+        reportPanelHandlers.put("inventory.stockQuery", () -> {
+            String rt = reportsExplorerPanel.currentRoute();
+            if ("STAT_REPORT:GST_UNCERTAIN".equals(rt) || "STAT_REPORT:GSTR_2B".equals(rt)) {
+                reportsExplorerPanel.triggerStatutoryResolveOrMatch();
+            } else {
+                reportsExplorerPanel.triggerStockQueryForHighlightedRow();
+            }
+        });
         reportPanelHandlers.put("report.drillDown", () -> reportsExplorerPanel.drillIntoSelectedRowVoucher());
         reportPanelHandlers.put("report.stepUp", () -> reportsExplorerPanel.stepUpDrillDown());
+        reportPanelHandlers.put("ims.booksView", () -> reportsExplorerPanel.setImsViewMode("BOOKS"));
+        reportPanelHandlers.put("ims.gstinLookup", () -> reportsExplorerPanel.triggerGstinLookup());
+        reportPanelHandlers.put("ims.setAction", () -> reportsExplorerPanel.triggerImsSetAction());
+        reportPanelHandlers.put("gst.einvoiceGenerate", () -> reportsExplorerPanel.triggerNicGenerate());
+        reportPanelHandlers.put("gst.einvoiceCancel", () -> reportsExplorerPanel.triggerNicCancel());
+        reportPanelHandlers.put("gst.ewbPartB", () -> reportsExplorerPanel.triggerEwbPartB());
+        reportPanelHandlers.put("tds.validateFvu", () -> {
+            if ("STAT_REPORT:EWAY_BILL".equals(reportsExplorerPanel.currentRoute())) {
+                reportsExplorerPanel.triggerEwbExtend();
+            } else {
+                reportsExplorerPanel.triggerValidateTdsFvu();
+            }
+        });
 
         Map<String, java.util.function.BooleanSupplier> reportPanelPredicates = new LinkedHashMap<>();
         reportPanelPredicates.put("approval.reject", () -> VIEW_REPORTS_EXPLORER.equals(activeViewName)
@@ -9136,7 +10375,8 @@ public final class MoneyCraftDesktopFrame {
         reportPanelPredicates.put("approval.post", () -> VIEW_REPORTS_EXPLORER.equals(activeViewName)
             && "EXCEPTION:APPROVAL_QUEUE".equals(reportsExplorerPanel.currentRoute()));
         reportPanelPredicates.put("report.addColumn", () -> VIEW_REPORTS_EXPLORER.equals(activeViewName)
-            && reportsExplorerPanel.isAnalyticalReportRouteActive());
+            && (reportsExplorerPanel.isAnalyticalReportRouteActive()
+                || ReportsWorkbenchPanel.isTdsOrTcsRoute(reportsExplorerPanel.currentRoute())));
         reportPanelPredicates.put("report.alterColumn", () -> VIEW_REPORTS_EXPLORER.equals(activeViewName)
             && reportsExplorerPanel.isAnalyticalReportRouteActive());
         reportPanelPredicates.put("report.deleteColumn", () -> VIEW_REPORTS_EXPLORER.equals(activeViewName)
@@ -9144,23 +10384,49 @@ public final class MoneyCraftDesktopFrame {
         reportPanelPredicates.put("report.switchGroup", () -> VIEW_REPORTS_EXPLORER.equals(activeViewName)
             && reportsExplorerPanel.isAnalyticalReportRouteActive());
         reportPanelPredicates.put("report.toggleItemWise", () -> VIEW_REPORTS_EXPLORER.equals(activeViewName)
-            && reportsExplorerPanel.isAnalyticalReportRouteActive());
+            && (reportsExplorerPanel.isAnalyticalReportRouteActive()
+                || reportsExplorerPanel.isStatutoryOrAuditRouteActive()));
         reportPanelPredicates.put("report.monthlySummary", () -> VIEW_REPORTS_EXPLORER.equals(activeViewName)
-            && reportsExplorerPanel.isAnalyticalReportRouteActive());
+            && (reportsExplorerPanel.isAnalyticalReportRouteActive()
+                || "STAT_REPORT:IMS".equals(reportsExplorerPanel.currentRoute())));
         reportPanelPredicates.put("report.toggleProfit", () -> VIEW_REPORTS_EXPLORER.equals(activeViewName)
-            && reportsExplorerPanel.isAnalyticalReportRouteActive());
+            && (reportsExplorerPanel.isAnalyticalReportRouteActive()
+                || "STAT_REPORT:IMS".equals(reportsExplorerPanel.currentRoute())));
         reportPanelPredicates.put("order.toggleAllOrders", () -> VIEW_REPORTS_EXPLORER.equals(activeViewName)
             && ("INV_BOOK:SALES_ORDERS".equals(reportsExplorerPanel.currentRoute())
                 || "INV_BOOK:PURCHASE_ORDERS".equals(reportsExplorerPanel.currentRoute())
-                || reportsExplorerPanel.isFinancialReportRouteActive()));
+                || reportsExplorerPanel.isFinancialReportRouteActive()
+                || "STAT_REPORT:IMS".equals(reportsExplorerPanel.currentRoute())
+                || "STAT_REPORT:EINVOICE".equals(reportsExplorerPanel.currentRoute())
+                || "STAT_REPORT:EWAY_BILL".equals(reportsExplorerPanel.currentRoute())));
         reportPanelPredicates.put("order.preclose", () -> VIEW_REPORTS_EXPLORER.equals(activeViewName)
             && ("INV_BOOK:SALES_ORDERS".equals(reportsExplorerPanel.currentRoute())
-                || "INV_BOOK:PURCHASE_ORDERS".equals(reportsExplorerPanel.currentRoute())));
+                || "INV_BOOK:PURCHASE_ORDERS".equals(reportsExplorerPanel.currentRoute())
+                || "STAT_REPORT:IMS".equals(reportsExplorerPanel.currentRoute())));
         reportPanelPredicates.put("inventory.stockQuery", () -> VIEW_REPORTS_EXPLORER.equals(activeViewName)
-            && reportsExplorerPanel.isInventoryRouteActive());
+            && (reportsExplorerPanel.isInventoryRouteActive()
+                || "STAT_REPORT:GST_UNCERTAIN".equals(reportsExplorerPanel.currentRoute())
+                || "STAT_REPORT:GSTR_2B".equals(reportsExplorerPanel.currentRoute())));
         reportPanelPredicates.put("report.drillDown", () -> VIEW_REPORTS_EXPLORER.equals(activeViewName));
         reportPanelPredicates.put("report.stepUp", () -> VIEW_REPORTS_EXPLORER.equals(activeViewName)
             && (reportsExplorerPanel.drillStackDepth() > 0 || reportsExplorerPanel.financialDrillStackDepth() > 0));
+        reportPanelPredicates.put("ims.booksView", () -> VIEW_REPORTS_EXPLORER.equals(activeViewName)
+            && "STAT_REPORT:IMS".equals(reportsExplorerPanel.currentRoute()));
+        reportPanelPredicates.put("ims.gstinLookup", () -> VIEW_REPORTS_EXPLORER.equals(activeViewName)
+            && reportsExplorerPanel.isGstReturnRouteActive());
+        reportPanelPredicates.put("ims.setAction", () -> VIEW_REPORTS_EXPLORER.equals(activeViewName)
+            && "STAT_REPORT:IMS".equals(reportsExplorerPanel.currentRoute()));
+        reportPanelPredicates.put("gst.einvoiceGenerate", () -> VIEW_REPORTS_EXPLORER.equals(activeViewName)
+            && ("STAT_REPORT:EINVOICE".equals(reportsExplorerPanel.currentRoute())
+                || "STAT_REPORT:EWAY_BILL".equals(reportsExplorerPanel.currentRoute())));
+        reportPanelPredicates.put("gst.einvoiceCancel", () -> VIEW_REPORTS_EXPLORER.equals(activeViewName)
+            && ("STAT_REPORT:EINVOICE".equals(reportsExplorerPanel.currentRoute())
+                || "STAT_REPORT:EWAY_BILL".equals(reportsExplorerPanel.currentRoute())));
+        reportPanelPredicates.put("gst.ewbPartB", () -> VIEW_REPORTS_EXPLORER.equals(activeViewName)
+            && "STAT_REPORT:EWAY_BILL".equals(reportsExplorerPanel.currentRoute()));
+        reportPanelPredicates.put("tds.validateFvu", () -> VIEW_REPORTS_EXPLORER.equals(activeViewName)
+            && (ReportsWorkbenchPanel.isTdsOrTcsRoute(reportsExplorerPanel.currentRoute())
+                || "STAT_REPORT:EWAY_BILL".equals(reportsExplorerPanel.currentRoute())));
 
         commandRegistry.bindScopedCommands(reportsExplorerPanel, reportPanelHandlers, reportPanelPredicates);
     }
@@ -9621,7 +10887,7 @@ public final class MoneyCraftDesktopFrame {
         AgeingBucketsDialog.AgeingConfig ageing = reportsExplorerPanel != null
             ? reportsExplorerPanel.ageingConfig()
             : AgeingBucketsDialog.AgeingConfig.defaults();
-        return DesktopPrintCoordinator.buildStandardReportFilterBody(
+        Map<String, Object> body = new LinkedHashMap<>(DesktopPrintCoordinator.buildStandardReportFilterBody(
             slug,
             activeRoute,
             from,
@@ -9639,7 +10905,23 @@ public final class MoneyCraftDesktopFrame {
             duplicateWatermark,
             printPaperSize,
             printOrientation
-        );
+        ));
+        if (reportsExplorerPanel != null && reportsExplorerPanel.isStatutoryOrAuditRouteActive()) {
+            if (reportsExplorerPanel.selectedGstRegistrationId() != null) {
+                body.put("gstRegistrationId", reportsExplorerPanel.selectedGstRegistrationId().toString());
+            }
+            if (reportsExplorerPanel.selectedFiscalYearId() != null) {
+                body.put("fiscalYearId", reportsExplorerPanel.selectedFiscalYearId().toString());
+            }
+            body.put("quarter", reportsExplorerPanel.selectedQuarter());
+            body.put("returnPeriod", reportsExplorerPanel.activeReturnPeriod());
+            body.put("sections", reportsExplorerPanel.activeGstr9Sections());
+            if ("edit-log".equals(slug) && reportsExplorerPanel.editLogEntityId() != null) {
+                body.put("entityType", reportsExplorerPanel.editLogEntityType());
+                body.put("entityId", reportsExplorerPanel.editLogEntityId().toString());
+            }
+        }
+        return body;
     }
 
     private PrintableDocumentModel buildActivePrintableModel(
@@ -9867,6 +11149,10 @@ public final class MoneyCraftDesktopFrame {
 
     public JTextField createCompanyPanField() {
         return createCompanyPanField;
+    }
+
+    public JTextField createCompanyTanField() {
+        return createCompanyTanField;
     }
 
     public JTextField createCompanyCinField() {

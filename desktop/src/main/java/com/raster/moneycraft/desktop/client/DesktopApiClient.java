@@ -18,6 +18,7 @@ import com.raster.moneycraft.desktop.client.dto.NextVoucherNumberDto;
 import com.raster.moneycraft.desktop.client.dto.OpenBillDto;
 import com.raster.moneycraft.desktop.client.dto.ProfitAndLossReportDto;
 import com.raster.moneycraft.desktop.client.dto.RejectVoucherCommand;
+import com.raster.moneycraft.desktop.client.dto.StatutoryDtos;
 import com.raster.moneycraft.desktop.client.dto.StockBatchDto;
 import com.raster.moneycraft.desktop.client.dto.SupplyChainDtos;
 import com.raster.moneycraft.desktop.client.dto.SystemStatusDto;
@@ -76,6 +77,7 @@ public final class DesktopApiClient implements AutoCloseable {
     private final HttpClient httpClient;
     private final Map<UUID, MutationIntention> unresolvedMutations = new ConcurrentHashMap<>();
     private final AtomicBoolean lastCallExecutedOffEdt = new AtomicBoolean(false);
+    private volatile Consumer<ApiProblemException> quarantineListener;
 
     public DesktopApiClient(
         DesktopClientConfig config,
@@ -127,6 +129,14 @@ public final class DesktopApiClient implements AutoCloseable {
 
     public void clearTransientStateOnLogout() {
         unresolvedMutations.clear();
+    }
+
+    /**
+     * Registers a UI callback notified on the EDT whenever any backend endpoint rejects a call
+     * with HTTP {@code 503 MC-SYSTEM-QUARANTINED} ({@code GAP-W6-SWG-002}).
+     */
+    public void setQuarantineListener(Consumer<ApiProblemException> listener) {
+        this.quarantineListener = listener;
     }
 
     /**
@@ -1149,6 +1159,12 @@ public final class DesktopApiClient implements AutoCloseable {
     }
 
     public CompletableFuture<List<Map<String, Object>>> listFiscalYears(UUID companyId) {
+        Objects.requireNonNull(companyId, "companyId must not be null");
+        return sendGetJson("/api/v1/companies/" + companyId + "/fiscal-years", true, new TypeReference<>() {
+        });
+    }
+
+    public CompletableFuture<List<StatutoryDtos.FiscalYearDto>> listFiscalYearsTyped(UUID companyId) {
         Objects.requireNonNull(companyId, "companyId must not be null");
         return sendGetJson("/api/v1/companies/" + companyId + "/fiscal-years", true, new TypeReference<>() {
         });
@@ -3721,6 +3737,51 @@ public final class DesktopApiClient implements AutoCloseable {
         );
     }
 
+    public CompletableFuture<StatutoryDtos.EditLogExplorerResponseDto> exploreEditLog(
+        UUID companyId,
+        String entityType,
+        String operation,
+        UUID actorId,
+        LocalDate fromDate,
+        LocalDate toDate,
+        String search,
+        String cursor,
+        Integer limit
+    ) {
+        Objects.requireNonNull(companyId, "companyId must not be null");
+        Map<String, String> params = new LinkedHashMap<>();
+        if (entityType != null && !entityType.isBlank() && !"ALL".equalsIgnoreCase(entityType)) {
+            params.put("entityType", entityType.trim());
+        }
+        if (operation != null && !operation.isBlank() && !"ALL".equalsIgnoreCase(operation)) {
+            params.put("operation", operation.trim());
+        }
+        if (actorId != null) {
+            params.put("actorId", actorId.toString());
+        }
+        if (fromDate != null) {
+            params.put("fromDate", fromDate.toString());
+        }
+        if (toDate != null) {
+            params.put("toDate", toDate.toString());
+        }
+        if (search != null && !search.isBlank()) {
+            params.put("search", search.trim());
+        }
+        if (cursor != null && !cursor.isBlank()) {
+            params.put("cursor", cursor.trim());
+        }
+        if (limit != null && limit > 0) {
+            params.put("limit", limit.toString());
+        }
+        return sendGetJson(
+            buildPathWithQuery("/api/v1/companies/" + companyId + "/edit-log/explorer", params),
+            true,
+            new TypeReference<>() {
+            }
+        );
+    }
+
     // =========================================================================
     // Domain 8: Statutory GST (Multi-GSTIN, GSTR-1/2B/3B/9, IMS, e-Inv) & TDS
     // =========================================================================
@@ -3882,6 +3943,49 @@ public final class DesktopApiClient implements AutoCloseable {
         );
     }
 
+    public CompletableFuture<List<StatutoryDtos.UncertainTransactionDto>> listGstUncertainTransactionsTyped(
+        UUID companyId,
+        LocalDate fromDate,
+        LocalDate toDate,
+        UUID gstRegistrationId
+    ) {
+        Objects.requireNonNull(companyId, "companyId must not be null");
+        Map<String, String> params = new LinkedHashMap<>();
+        if (fromDate != null) {
+            params.put("fromDate", fromDate.toString());
+        }
+        if (toDate != null) {
+            params.put("toDate", toDate.toString());
+        }
+        if (gstRegistrationId != null) {
+            params.put("gstRegistrationId", gstRegistrationId.toString());
+        }
+        return sendGetJson(
+            buildPathWithQuery("/api/v1/companies/" + companyId + "/gst/uncertain-transactions", params),
+            true,
+            new TypeReference<>() {
+            }
+        );
+    }
+
+    public CompletableFuture<VersionedResponse<StatutoryDtos.UncertainTransactionDto>> resolveGstUncertainTransaction(
+        UUID companyId,
+        UUID voucherId,
+        StatutoryDtos.ResolveGstUncertainRequest command,
+        UUID intentionId
+    ) {
+        Objects.requireNonNull(companyId, "companyId must not be null");
+        Objects.requireNonNull(voucherId, "voucherId must not be null");
+        Objects.requireNonNull(command, "command must not be null");
+        UUID resolved = intentionId == null ? UUID.randomUUID() : intentionId;
+        String key = canonicalizer.deriveIdempotencyKey("gst.uncertain.resolve", resolved, command);
+        return sendMutationJson(
+            resolved, "gst.uncertain.resolve", "POST",
+            "/api/v1/companies/" + companyId + "/gst/uncertain-transactions/" + voucherId + "/resolve",
+            command, key, null, StatutoryDtos.UncertainTransactionDto.class
+        );
+    }
+
     public CompletableFuture<VersionedResponse<JsonNode>> acceptGstConflict(
         UUID companyId,
         UUID voucherId,
@@ -3897,6 +4001,24 @@ public final class DesktopApiClient implements AutoCloseable {
             resolved, "gst.acceptConflict", "POST",
             "/api/v1/companies/" + companyId + "/gst/uncertain-transactions/" + voucherId + "/accept-conflict",
             safeBody, key, null, JsonNode.class
+        );
+    }
+
+    public CompletableFuture<VersionedResponse<StatutoryDtos.UncertainTransactionDto>> acceptGstConflictTyped(
+        UUID companyId,
+        UUID voucherId,
+        String reason,
+        UUID intentionId
+    ) {
+        Objects.requireNonNull(companyId, "companyId must not be null");
+        Objects.requireNonNull(voucherId, "voucherId must not be null");
+        StatutoryDtos.AcceptGstConflictRequest req = new StatutoryDtos.AcceptGstConflictRequest(reason);
+        UUID resolved = intentionId == null ? UUID.randomUUID() : intentionId;
+        String key = canonicalizer.deriveIdempotencyKey("gst.acceptConflict", resolved, req);
+        return sendMutationJson(
+            resolved, "gst.acceptConflict", "POST",
+            "/api/v1/companies/" + companyId + "/gst/uncertain-transactions/" + voucherId + "/accept-conflict",
+            req, key, null, StatutoryDtos.UncertainTransactionDto.class
         );
     }
 
@@ -3921,19 +4043,124 @@ public final class DesktopApiClient implements AutoCloseable {
         );
     }
 
-    public CompletableFuture<VersionedResponse<JsonNode>> exportGstr1(
+    public CompletableFuture<StatutoryDtos.Gstr1ReportDto> getGstr1ReportTyped(
         UUID companyId,
-        Map<String, Object> command,
+        LocalDate fromDate,
+        LocalDate toDate,
+        UUID gstRegistrationId
+    ) {
+        Objects.requireNonNull(companyId, "companyId must not be null");
+        Map<String, String> params = new LinkedHashMap<>();
+        if (fromDate != null) {
+            params.put("fromDate", fromDate.toString());
+        }
+        if (toDate != null) {
+            params.put("toDate", toDate.toString());
+        }
+        if (gstRegistrationId != null) {
+            params.put("gstRegistrationId", gstRegistrationId.toString());
+        }
+        return sendGetJson(
+            buildPathWithQuery("/api/v1/companies/" + companyId + "/gst/gstr1", params),
+            true,
+            new TypeReference<>() {
+            }
+        );
+    }
+
+    public CompletableFuture<byte[]> exportGstr1Bytes(
+        UUID companyId,
+        LocalDate fromDate,
+        LocalDate toDate,
+        UUID gstRegistrationId,
         UUID intentionId
     ) {
         Objects.requireNonNull(companyId, "companyId must not be null");
-        Map<String, Object> safeBody = command == null ? Map.of() : command;
+        Map<String, String> params = new LinkedHashMap<>();
+        Map<String, Object> body = new LinkedHashMap<>();
+        if (fromDate != null) {
+            params.put("fromDate", fromDate.toString());
+            body.put("fromDate", fromDate.toString());
+        }
+        if (toDate != null) {
+            params.put("toDate", toDate.toString());
+            body.put("toDate", toDate.toString());
+        }
+        if (gstRegistrationId != null) {
+            params.put("gstRegistrationId", gstRegistrationId.toString());
+            body.put("gstRegistrationId", gstRegistrationId.toString());
+        }
         UUID resolved = intentionId == null ? UUID.randomUUID() : intentionId;
-        String key = canonicalizer.deriveIdempotencyKey("gst.gstr1.export", resolved, safeBody);
+        String key = canonicalizer.deriveIdempotencyKey("gst.gstr1.export", resolved, body);
+        return sendMutationBytes(
+            "POST",
+            buildPathWithQuery("/api/v1/companies/" + companyId + "/gst/gstr1/export", params),
+            body,
+            key,
+            "application/json, application/problem+json"
+        );
+    }
+
+    public CompletableFuture<VersionedResponse<StatutoryDtos.Gstr2bReconciliationResponseDto>> importGstr2b(
+        UUID companyId,
+        StatutoryDtos.Gstr2bImportRequest command,
+        UUID intentionId
+    ) {
+        Objects.requireNonNull(companyId, "companyId must not be null");
+        Objects.requireNonNull(command, "command must not be null");
+        UUID resolved = intentionId == null ? UUID.randomUUID() : intentionId;
+        String key = canonicalizer.deriveIdempotencyKey("gst.gstr2b.import", resolved, command);
         return sendMutationJson(
-            resolved, "gst.gstr1.export", "POST",
-            "/api/v1/companies/" + companyId + "/gst/gstr1/export",
-            safeBody, key, null, JsonNode.class
+            resolved, "gst.gstr2b.import", "POST",
+            "/api/v1/companies/" + companyId + "/gst/gstr2b/import",
+            command, key, null, StatutoryDtos.Gstr2bReconciliationResponseDto.class
+        );
+    }
+
+    public CompletableFuture<StatutoryDtos.Gstr2bReconciliationResponseDto> getGstr2bReconciliation(
+        UUID companyId,
+        UUID gstRegistrationId,
+        String returnPeriod,
+        String status,
+        String tolerance
+    ) {
+        Objects.requireNonNull(companyId, "companyId must not be null");
+        Map<String, String> params = new LinkedHashMap<>();
+        if (gstRegistrationId != null) {
+            params.put("gstRegistrationId", gstRegistrationId.toString());
+        }
+        if (returnPeriod != null && !returnPeriod.isBlank()) {
+            params.put("returnPeriod", returnPeriod.trim());
+        }
+        if (status != null && !status.isBlank() && !"ALL".equalsIgnoreCase(status)) {
+            params.put("status", status.trim());
+        }
+        if (tolerance != null && !tolerance.isBlank()) {
+            params.put("tolerance", tolerance.trim());
+        }
+        return sendGetJson(
+            buildPathWithQuery("/api/v1/companies/" + companyId + "/gst/gstr2b/reconciliation", params),
+            true,
+            new TypeReference<>() {
+            }
+        );
+    }
+
+    public CompletableFuture<VersionedResponse<StatutoryDtos.Gstr2bReconciliationRowDto>> matchGstr2bEntry(
+        UUID companyId,
+        UUID entryId,
+        StatutoryDtos.Gstr2bMatchRequest command,
+        UUID intentionId
+    ) {
+        Objects.requireNonNull(companyId, "companyId must not be null");
+        Objects.requireNonNull(entryId, "entryId must not be null");
+        Objects.requireNonNull(command, "command must not be null");
+        UUID resolved = intentionId == null ? UUID.randomUUID() : intentionId;
+        String key = canonicalizer.deriveIdempotencyKey("gst.gstr2b.match", resolved, command);
+        return sendMutationJson(
+            resolved, "gst.gstr2b.match", "POST",
+            "/api/v1/companies/" + companyId + "/gst/gstr2b/" + entryId + "/match",
+            command, key, null, StatutoryDtos.Gstr2bReconciliationRowDto.class
         );
     }
 
@@ -3958,11 +4185,78 @@ public final class DesktopApiClient implements AutoCloseable {
         );
     }
 
+    public CompletableFuture<StatutoryDtos.Gstr3bReportDto> getGstr3bReportTyped(
+        UUID companyId,
+        LocalDate fromDate,
+        LocalDate toDate,
+        String returnPeriod,
+        UUID gstRegistrationId
+    ) {
+        Objects.requireNonNull(companyId, "companyId must not be null");
+        Map<String, String> params = new LinkedHashMap<>();
+        if (fromDate != null) {
+            params.put("fromDate", fromDate.toString());
+        }
+        if (toDate != null) {
+            params.put("toDate", toDate.toString());
+        }
+        if (returnPeriod != null && !returnPeriod.isBlank()) {
+            params.put("returnPeriod", returnPeriod.trim());
+        }
+        if (gstRegistrationId != null) {
+            params.put("gstRegistrationId", gstRegistrationId.toString());
+        }
+        return sendGetJson(
+            buildPathWithQuery("/api/v1/companies/" + companyId + "/gst/gstr3b", params),
+            true,
+            new TypeReference<>() {
+            }
+        );
+    }
+
+    public CompletableFuture<byte[]> exportGstr3bBytes(
+        UUID companyId,
+        LocalDate fromDate,
+        LocalDate toDate,
+        String returnPeriod,
+        UUID gstRegistrationId,
+        UUID intentionId
+    ) {
+        Objects.requireNonNull(companyId, "companyId must not be null");
+        Map<String, String> params = new LinkedHashMap<>();
+        Map<String, Object> body = new LinkedHashMap<>();
+        if (fromDate != null) {
+            params.put("fromDate", fromDate.toString());
+            body.put("fromDate", fromDate.toString());
+        }
+        if (toDate != null) {
+            params.put("toDate", toDate.toString());
+            body.put("toDate", toDate.toString());
+        }
+        if (returnPeriod != null && !returnPeriod.isBlank()) {
+            params.put("returnPeriod", returnPeriod.trim());
+            body.put("returnPeriod", returnPeriod.trim());
+        }
+        if (gstRegistrationId != null) {
+            params.put("gstRegistrationId", gstRegistrationId.toString());
+            body.put("gstRegistrationId", gstRegistrationId.toString());
+        }
+        UUID resolved = intentionId == null ? UUID.randomUUID() : intentionId;
+        String key = canonicalizer.deriveIdempotencyKey("gst.gstr3b.export", resolved, body);
+        return sendMutationBytes(
+            "POST",
+            buildPathWithQuery("/api/v1/companies/" + companyId + "/gst/gstr3b/export", params),
+            body,
+            key,
+            "application/json, application/problem+json"
+        );
+    }
+
     public CompletableFuture<JsonNode> getGstr9Report(UUID companyId, String financialYear) {
         Objects.requireNonNull(companyId, "companyId must not be null");
         Map<String, String> params = new LinkedHashMap<>();
         if (financialYear != null && !financialYear.isBlank()) {
-            params.put("financialYear", financialYear);
+            params.put("fiscalYearId", financialYear);
         }
         return sendGetJson(
             buildPathWithQuery("/api/v1/companies/" + companyId + "/gst/gstr9", params),
@@ -3972,19 +4266,71 @@ public final class DesktopApiClient implements AutoCloseable {
         );
     }
 
-    public CompletableFuture<VersionedResponse<JsonNode>> exportGstr9(
+    public CompletableFuture<StatutoryDtos.Gstr9ReportDto> getGstr9ReportTyped(
         UUID companyId,
-        Map<String, Object> command,
+        UUID fiscalYearId,
+        UUID gstRegistrationId,
+        String sections
+    ) {
+        Objects.requireNonNull(companyId, "companyId must not be null");
+        Map<String, String> params = new LinkedHashMap<>();
+        if (fiscalYearId != null) {
+            params.put("fiscalYearId", fiscalYearId.toString());
+        }
+        if (gstRegistrationId != null) {
+            params.put("gstRegistrationId", gstRegistrationId.toString());
+        }
+        if (sections != null && !sections.isBlank()) {
+            params.put("sections", sections.trim());
+        }
+        return sendGetJson(
+            buildPathWithQuery("/api/v1/companies/" + companyId + "/gst/gstr9", params),
+            true,
+            new TypeReference<>() {
+            }
+        );
+    }
+
+    /**
+     * Streams binary {@code .xlsx} or {@code .json} GSTR-9 export bytes directly without attempting
+     * Jackson JSON deserialization on binary Excel content ({@code GAP-W6-SWG-007}, {@code GAP-W6-SWG-014}).
+     */
+    public CompletableFuture<byte[]> exportGstr9(
+        UUID companyId,
+        UUID fiscalYearId,
+        UUID gstRegistrationId,
+        String sections,
+        String format,
         UUID intentionId
     ) {
         Objects.requireNonNull(companyId, "companyId must not be null");
-        Map<String, Object> safeBody = command == null ? Map.of() : command;
+        String resolvedFormat = format == null || format.isBlank() ? "XLSX" : format.trim().toUpperCase(java.util.Locale.ROOT);
+        String resolvedSections = sections == null || sections.isBlank() ? "ALL_SECTIONS" : sections.trim();
+        Map<String, String> params = new LinkedHashMap<>();
+        Map<String, Object> body = new LinkedHashMap<>();
+        if (fiscalYearId != null) {
+            params.put("fiscalYearId", fiscalYearId.toString());
+            body.put("fiscalYearId", fiscalYearId.toString());
+        }
+        if (gstRegistrationId != null) {
+            params.put("gstRegistrationId", gstRegistrationId.toString());
+            body.put("gstRegistrationId", gstRegistrationId.toString());
+        }
+        params.put("sections", resolvedSections);
+        body.put("sections", resolvedSections);
+        params.put("format", resolvedFormat);
+        body.put("format", resolvedFormat);
         UUID resolved = intentionId == null ? UUID.randomUUID() : intentionId;
-        String key = canonicalizer.deriveIdempotencyKey("gst.gstr9.export", resolved, safeBody);
-        return sendMutationJson(
-            resolved, "gst.gstr9.export", "POST",
-            "/api/v1/companies/" + companyId + "/gst/gstr9/export",
-            safeBody, key, null, JsonNode.class
+        String key = canonicalizer.deriveIdempotencyKey("gst.gstr9.export", resolved, body);
+        String accept = "JSON".equals(resolvedFormat)
+            ? "application/json, application/problem+json"
+            : "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet, application/problem+json";
+        return sendMutationBytes(
+            "POST",
+            buildPathWithQuery("/api/v1/companies/" + companyId + "/gst/gstr9/export", params),
+            body,
+            key,
+            accept
         );
     }
 
@@ -3992,6 +4338,74 @@ public final class DesktopApiClient implements AutoCloseable {
         Objects.requireNonNull(companyId, "companyId must not be null");
         return sendGetJson("/api/v1/companies/" + companyId + "/gst/ims/invoices", true, new TypeReference<>() {
         });
+    }
+
+    public CompletableFuture<List<StatutoryDtos.ImsInvoiceDto>> listImsInvoicesTyped(
+        UUID companyId,
+        String returnPeriod,
+        UUID gstRegistrationId,
+        String docType,
+        String imsSection
+    ) {
+        Objects.requireNonNull(companyId, "companyId must not be null");
+        Map<String, String> params = new LinkedHashMap<>();
+        if (returnPeriod != null && !returnPeriod.isBlank()) {
+            params.put("returnPeriod", returnPeriod.trim());
+        }
+        if (gstRegistrationId != null) {
+            params.put("gstRegistrationId", gstRegistrationId.toString());
+        }
+        if (docType != null && !docType.isBlank() && !"ALL".equalsIgnoreCase(docType)) {
+            params.put("docType", docType.trim());
+        }
+        if (imsSection != null && !imsSection.isBlank() && !"ALL".equalsIgnoreCase(imsSection)) {
+            params.put("imsSection", imsSection.trim());
+        }
+        return sendGetJson(
+            buildPathWithQuery("/api/v1/companies/" + companyId + "/gst/ims/invoices", params),
+            true,
+            new TypeReference<>() {
+            }
+        );
+    }
+
+    public CompletableFuture<List<StatutoryDtos.ImsBooksViewRowDto>> listImsBooksView(
+        UUID companyId,
+        UUID gstRegistrationId,
+        String returnPeriod
+    ) {
+        Objects.requireNonNull(companyId, "companyId must not be null");
+        Map<String, String> params = new LinkedHashMap<>();
+        if (gstRegistrationId != null) {
+            params.put("gstRegistrationId", gstRegistrationId.toString());
+        }
+        if (returnPeriod != null && !returnPeriod.isBlank()) {
+            params.put("returnPeriod", returnPeriod.trim());
+        }
+        return sendGetJson(
+            buildPathWithQuery("/api/v1/companies/" + companyId + "/gst/ims/books-view", params),
+            true,
+            new TypeReference<>() {
+            }
+        );
+    }
+
+    public CompletableFuture<VersionedResponse<List<StatutoryDtos.ImsInvoiceDto>>> importImsJsonTyped(
+        UUID companyId,
+        StatutoryDtos.ImsImportRequest command,
+        UUID intentionId
+    ) {
+        Objects.requireNonNull(companyId, "companyId must not be null");
+        Objects.requireNonNull(command, "command must not be null");
+        UUID resolved = intentionId == null ? UUID.randomUUID() : intentionId;
+        String key = canonicalizer.deriveIdempotencyKey("gst.ims.import", resolved, command);
+        return sendMutationJsonTypeRef(
+            resolved, "gst.ims.import", "POST",
+            "/api/v1/companies/" + companyId + "/gst/ims/import-json",
+            command, key, null,
+            new TypeReference<>() {
+            }
+        );
     }
 
     public CompletableFuture<VersionedResponse<JsonNode>> importImsJson(
@@ -4010,9 +4424,9 @@ public final class DesktopApiClient implements AutoCloseable {
         );
     }
 
-    public CompletableFuture<VersionedResponse<JsonNode>> applyImsAction(
+    public CompletableFuture<VersionedResponse<StatutoryDtos.ImsInvoiceDto>> applyImsActionTyped(
         UUID companyId,
-        Map<String, Object> command,
+        StatutoryDtos.ImsActionRequest command,
         UUID intentionId
     ) {
         Objects.requireNonNull(companyId, "companyId must not be null");
@@ -4022,7 +4436,312 @@ public final class DesktopApiClient implements AutoCloseable {
         return sendMutationJson(
             resolved, "gst.ims.action", "POST",
             "/api/v1/companies/" + companyId + "/gst/ims/actions",
-            command, key, null, JsonNode.class
+            command, key, null, StatutoryDtos.ImsInvoiceDto.class
+        );
+    }
+
+    public CompletableFuture<VersionedResponse<StatutoryDtos.ImsBatchActionResponse>> applyImsBatchAction(
+        UUID companyId,
+        StatutoryDtos.ImsBatchActionRequest command,
+        UUID intentionId
+    ) {
+        Objects.requireNonNull(companyId, "companyId must not be null");
+        Objects.requireNonNull(command, "command must not be null");
+        UUID resolved = intentionId == null ? UUID.randomUUID() : intentionId;
+        String key = canonicalizer.deriveIdempotencyKey("gst.ims.batchAction", resolved, command);
+        return sendMutationJson(
+            resolved, "gst.ims.batchAction", "POST",
+            "/api/v1/companies/" + companyId + "/gst/ims/actions/batch",
+            command, key, null, StatutoryDtos.ImsBatchActionResponse.class
+        );
+    }
+
+    public CompletableFuture<byte[]> exportImsOfflineJsonBytes(
+        UUID companyId,
+        String returnPeriod,
+        UUID gstRegistrationId,
+        UUID intentionId
+    ) {
+        Objects.requireNonNull(companyId, "companyId must not be null");
+        Map<String, String> params = new LinkedHashMap<>();
+        Map<String, Object> body = new LinkedHashMap<>();
+        if (returnPeriod != null && !returnPeriod.isBlank()) {
+            params.put("returnPeriod", returnPeriod.trim());
+            body.put("returnPeriod", returnPeriod.trim());
+        }
+        if (gstRegistrationId != null) {
+            params.put("gstRegistrationId", gstRegistrationId.toString());
+            body.put("gstRegistrationId", gstRegistrationId.toString());
+        }
+        UUID resolved = intentionId == null ? UUID.randomUUID() : intentionId;
+        String key = canonicalizer.deriveIdempotencyKey("gst.ims.exportJson", resolved, body);
+        return sendMutationBytes(
+            "POST",
+            buildPathWithQuery("/api/v1/companies/" + companyId + "/gst/ims/export-json", params),
+            body,
+            key,
+            "application/json, application/problem+json"
+        );
+    }
+
+    public CompletableFuture<VersionedResponse<StatutoryDtos.GstinLookupResponse>> lookupGstin(
+        UUID companyId,
+        StatutoryDtos.GstinLookupRequest command,
+        UUID intentionId
+    ) {
+        Objects.requireNonNull(companyId, "companyId must not be null");
+        Objects.requireNonNull(command, "command must not be null");
+        UUID resolved = intentionId == null ? UUID.randomUUID() : intentionId;
+        String key = canonicalizer.deriveIdempotencyKey("gst.gstinLookup", resolved, command);
+        return sendMutationJson(
+            resolved, "gst.gstinLookup", "POST",
+            "/api/v1/companies/" + companyId + "/gst/gstin-lookup",
+            command, key, null, StatutoryDtos.GstinLookupResponse.class
+        );
+    }
+
+    // --- e-Invoice & e-Way Bill Registers & Lifecycle Operations (GAP-W6-SWG-008) ---
+
+    public CompletableFuture<List<StatutoryDtos.EinvoiceRegisterRowDto>> listEinvoiceRegister(
+        UUID companyId,
+        LocalDate fromDate,
+        LocalDate toDate,
+        String status,
+        UUID gstRegistrationId
+    ) {
+        Objects.requireNonNull(companyId, "companyId must not be null");
+        Map<String, String> params = new LinkedHashMap<>();
+        if (fromDate != null) {
+            params.put("fromDate", fromDate.toString());
+        }
+        if (toDate != null) {
+            params.put("toDate", toDate.toString());
+        }
+        if (status != null && !status.isBlank() && !"ALL".equalsIgnoreCase(status)) {
+            params.put("status", status.trim());
+        }
+        if (gstRegistrationId != null) {
+            params.put("gstRegistrationId", gstRegistrationId.toString());
+        }
+        return sendGetJson(
+            buildPathWithQuery("/api/v1/companies/" + companyId + "/gst/einvoice", params),
+            true,
+            new TypeReference<>() {
+            }
+        );
+    }
+
+    public CompletableFuture<VersionedResponse<StatutoryDtos.EinvoiceGenerateResponse>> generateEinvoice(
+        UUID companyId,
+        UUID voucherId,
+        boolean enforce30DayWindow,
+        UUID intentionId
+    ) {
+        Objects.requireNonNull(companyId, "companyId must not be null");
+        Objects.requireNonNull(voucherId, "voucherId must not be null");
+        Map<String, Object> body = Map.of("enforce30DayWindow", enforce30DayWindow);
+        UUID resolved = intentionId == null ? UUID.randomUUID() : intentionId;
+        String key = canonicalizer.deriveIdempotencyKey("gst.einvoice.generate", resolved, voucherId.toString());
+        return sendMutationJson(
+            resolved, "gst.einvoice.generate", "POST",
+            "/api/v1/companies/" + companyId + "/gst/einvoice/" + voucherId
+                + "/generate?enforce30DayWindow=" + enforce30DayWindow,
+            body, key, null, StatutoryDtos.EinvoiceGenerateResponse.class
+        );
+    }
+
+    public CompletableFuture<VersionedResponse<StatutoryDtos.EinvoiceGenerateResponse>> cancelEinvoice(
+        UUID companyId,
+        UUID voucherId,
+        StatutoryDtos.EinvoiceCancelRequest command,
+        UUID intentionId
+    ) {
+        Objects.requireNonNull(companyId, "companyId must not be null");
+        Objects.requireNonNull(voucherId, "voucherId must not be null");
+        Objects.requireNonNull(command, "command must not be null");
+        UUID resolved = intentionId == null ? UUID.randomUUID() : intentionId;
+        String key = canonicalizer.deriveIdempotencyKey("gst.einvoice.cancel", resolved, command);
+        return sendMutationJson(
+            resolved, "gst.einvoice.cancel", "POST",
+            "/api/v1/companies/" + companyId + "/gst/einvoice/" + voucherId + "/cancel",
+            command, key, null, StatutoryDtos.EinvoiceGenerateResponse.class
+        );
+    }
+
+    public CompletableFuture<byte[]> exportEinvoiceOfflineJsonBytes(
+        UUID companyId,
+        List<UUID> voucherIds,
+        UUID intentionId
+    ) {
+        Objects.requireNonNull(companyId, "companyId must not be null");
+        StatutoryDtos.OfflineBulkExportRequest req = new StatutoryDtos.OfflineBulkExportRequest(
+            voucherIds == null ? List.of() : List.copyOf(voucherIds)
+        );
+        UUID resolved = intentionId == null ? UUID.randomUUID() : intentionId;
+        String key = canonicalizer.deriveIdempotencyKey("gst.einvoice.exportOffline", resolved, req);
+        return sendMutationBytes(
+            "POST",
+            "/api/v1/companies/" + companyId + "/gst/einvoice/export-offline-json",
+            req,
+            key,
+            "application/json, application/problem+json"
+        );
+    }
+
+    public CompletableFuture<VersionedResponse<List<StatutoryDtos.EinvoiceGenerateResponse>>> importEinvoiceOffline(
+        UUID companyId,
+        StatutoryDtos.EinvoiceOfflineImportRequest command,
+        UUID intentionId
+    ) {
+        Objects.requireNonNull(companyId, "companyId must not be null");
+        Objects.requireNonNull(command, "command must not be null");
+        UUID resolved = intentionId == null ? UUID.randomUUID() : intentionId;
+        String key = canonicalizer.deriveIdempotencyKey("gst.einvoice.importOffline", resolved, command);
+        return sendMutationJsonTypeRef(
+            resolved, "gst.einvoice.importOffline", "POST",
+            "/api/v1/companies/" + companyId + "/gst/einvoice/import-offline",
+            command, key, null,
+            new TypeReference<>() {
+            }
+        );
+    }
+
+    public CompletableFuture<List<StatutoryDtos.EwayBillRegisterRowDto>> listEwayBillRegister(
+        UUID companyId,
+        LocalDate fromDate,
+        LocalDate toDate,
+        String status,
+        UUID gstRegistrationId
+    ) {
+        Objects.requireNonNull(companyId, "companyId must not be null");
+        Map<String, String> params = new LinkedHashMap<>();
+        if (fromDate != null) {
+            params.put("fromDate", fromDate.toString());
+        }
+        if (toDate != null) {
+            params.put("toDate", toDate.toString());
+        }
+        if (status != null && !status.isBlank() && !"ALL".equalsIgnoreCase(status)) {
+            params.put("status", status.trim());
+        }
+        if (gstRegistrationId != null) {
+            params.put("gstRegistrationId", gstRegistrationId.toString());
+        }
+        return sendGetJson(
+            buildPathWithQuery("/api/v1/companies/" + companyId + "/gst/eway-bill", params),
+            true,
+            new TypeReference<>() {
+            }
+        );
+    }
+
+    public CompletableFuture<VersionedResponse<StatutoryDtos.EwayBillGenerateResponse>> generateEwayBill(
+        UUID companyId,
+        UUID voucherId,
+        StatutoryDtos.EwayBillGenerateRequest command,
+        UUID intentionId
+    ) {
+        Objects.requireNonNull(companyId, "companyId must not be null");
+        Objects.requireNonNull(voucherId, "voucherId must not be null");
+        Object body = command == null ? Map.of() : command;
+        UUID resolved = intentionId == null ? UUID.randomUUID() : intentionId;
+        String key = canonicalizer.deriveIdempotencyKey("gst.ewb.generate", resolved, body);
+        return sendMutationJson(
+            resolved, "gst.ewb.generate", "POST",
+            "/api/v1/companies/" + companyId + "/gst/eway-bill/" + voucherId + "/generate",
+            body, key, null, StatutoryDtos.EwayBillGenerateResponse.class
+        );
+    }
+
+    public CompletableFuture<VersionedResponse<StatutoryDtos.EwayBillGenerateResponse>> cancelEwayBill(
+        UUID companyId,
+        UUID voucherId,
+        StatutoryDtos.EwayBillCancelRequest command,
+        UUID intentionId
+    ) {
+        Objects.requireNonNull(companyId, "companyId must not be null");
+        Objects.requireNonNull(voucherId, "voucherId must not be null");
+        Objects.requireNonNull(command, "command must not be null");
+        UUID resolved = intentionId == null ? UUID.randomUUID() : intentionId;
+        String key = canonicalizer.deriveIdempotencyKey("gst.ewb.cancel", resolved, command);
+        return sendMutationJson(
+            resolved, "gst.ewb.cancel", "POST",
+            "/api/v1/companies/" + companyId + "/gst/eway-bill/" + voucherId + "/cancel",
+            command, key, null, StatutoryDtos.EwayBillGenerateResponse.class
+        );
+    }
+
+    public CompletableFuture<VersionedResponse<StatutoryDtos.EwayBillGenerateResponse>> updateEwayBillPartB(
+        UUID companyId,
+        UUID voucherId,
+        StatutoryDtos.EwayBillPartBUpdateRequest command,
+        UUID intentionId
+    ) {
+        Objects.requireNonNull(companyId, "companyId must not be null");
+        Objects.requireNonNull(voucherId, "voucherId must not be null");
+        Objects.requireNonNull(command, "command must not be null");
+        UUID resolved = intentionId == null ? UUID.randomUUID() : intentionId;
+        String key = canonicalizer.deriveIdempotencyKey("gst.ewb.partB", resolved, command);
+        return sendMutationJson(
+            resolved, "gst.ewb.partB", "PUT",
+            "/api/v1/companies/" + companyId + "/gst/eway-bill/" + voucherId + "/part-b",
+            command, key, null, StatutoryDtos.EwayBillGenerateResponse.class
+        );
+    }
+
+    public CompletableFuture<VersionedResponse<StatutoryDtos.EwayBillGenerateResponse>> extendEwayBill(
+        UUID companyId,
+        UUID voucherId,
+        StatutoryDtos.EwayBillExtendRequest command,
+        UUID intentionId
+    ) {
+        Objects.requireNonNull(companyId, "companyId must not be null");
+        Objects.requireNonNull(voucherId, "voucherId must not be null");
+        Objects.requireNonNull(command, "command must not be null");
+        UUID resolved = intentionId == null ? UUID.randomUUID() : intentionId;
+        String key = canonicalizer.deriveIdempotencyKey("gst.ewb.extend", resolved, command);
+        return sendMutationJson(
+            resolved, "gst.ewb.extend", "POST",
+            "/api/v1/companies/" + companyId + "/gst/eway-bill/" + voucherId + "/extend",
+            command, key, null, StatutoryDtos.EwayBillGenerateResponse.class
+        );
+    }
+
+    public CompletableFuture<byte[]> exportEwayBillOfflineJsonBytes(
+        UUID companyId,
+        List<UUID> voucherIds,
+        UUID intentionId
+    ) {
+        Objects.requireNonNull(companyId, "companyId must not be null");
+        StatutoryDtos.OfflineBulkExportRequest req = new StatutoryDtos.OfflineBulkExportRequest(
+            voucherIds == null ? List.of() : List.copyOf(voucherIds)
+        );
+        UUID resolved = intentionId == null ? UUID.randomUUID() : intentionId;
+        String key = canonicalizer.deriveIdempotencyKey("gst.ewb.exportOffline", resolved, req);
+        return sendMutationBytes(
+            "POST",
+            "/api/v1/companies/" + companyId + "/gst/eway-bill/export-offline-json",
+            req,
+            key,
+            "application/json, application/problem+json"
+        );
+    }
+
+    public CompletableFuture<VersionedResponse<List<StatutoryDtos.EwayBillGenerateResponse>>> importEwayBillOffline(
+        UUID companyId,
+        StatutoryDtos.EwayBillOfflineImportRequest command,
+        UUID intentionId
+    ) {
+        Objects.requireNonNull(companyId, "companyId must not be null");
+        Objects.requireNonNull(command, "command must not be null");
+        UUID resolved = intentionId == null ? UUID.randomUUID() : intentionId;
+        String key = canonicalizer.deriveIdempotencyKey("gst.ewb.importOffline", resolved, command);
+        return sendMutationJsonTypeRef(
+            resolved, "gst.ewb.importOffline", "POST",
+            "/api/v1/companies/" + companyId + "/gst/eway-bill/import-offline",
+            command, key, null,
+            new TypeReference<>() {
+            }
         );
     }
 
@@ -4124,6 +4843,98 @@ public final class DesktopApiClient implements AutoCloseable {
         );
     }
 
+    public CompletableFuture<VersionedResponse<StatutoryDtos.TdsChallanDto>> recordTdsChallanTyped(
+        UUID companyId,
+        StatutoryDtos.CreateTdsChallanRequest command,
+        UUID intentionId
+    ) {
+        Objects.requireNonNull(companyId, "companyId must not be null");
+        Objects.requireNonNull(command, "command must not be null");
+        UUID resolved = intentionId == null ? UUID.randomUUID() : intentionId;
+        String key = canonicalizer.deriveIdempotencyKey("tds.challan.create", resolved, command);
+        return sendMutationJson(
+            resolved, "tds.challan.create", "POST",
+            "/api/v1/companies/" + companyId + "/tds/challans",
+            command, key, null, StatutoryDtos.TdsChallanDto.class
+        );
+    }
+
+    public CompletableFuture<List<StatutoryDtos.TdsDeductionRowDto>> listTdsDeductions(
+        UUID companyId,
+        UUID fiscalYearId,
+        String quarter,
+        String sectionCode,
+        String status,
+        Boolean isTcs
+    ) {
+        Objects.requireNonNull(companyId, "companyId must not be null");
+        Map<String, String> params = new LinkedHashMap<>();
+        if (fiscalYearId != null) {
+            params.put("fiscalYearId", fiscalYearId.toString());
+        }
+        if (quarter != null && !quarter.isBlank()) {
+            params.put("quarter", quarter.trim());
+        }
+        if (sectionCode != null && !sectionCode.isBlank() && !"ALL".equalsIgnoreCase(sectionCode)) {
+            params.put("sectionCode", sectionCode.trim());
+        }
+        if (status != null && !status.isBlank() && !"ALL".equalsIgnoreCase(status)) {
+            params.put("status", status.trim());
+        }
+        if (isTcs != null) {
+            params.put("isTcs", isTcs.toString());
+        }
+        return sendGetJson(
+            buildPathWithQuery("/api/v1/companies/" + companyId + "/tds/deductions", params),
+            true,
+            new TypeReference<>() {
+            }
+        );
+    }
+
+    public CompletableFuture<List<StatutoryDtos.TdsChallanDto>> listTdsChallans(
+        UUID companyId,
+        UUID fiscalYearId,
+        String quarter,
+        String sectionCode
+    ) {
+        Objects.requireNonNull(companyId, "companyId must not be null");
+        Map<String, String> params = new LinkedHashMap<>();
+        if (fiscalYearId != null) {
+            params.put("fiscalYearId", fiscalYearId.toString());
+        }
+        if (quarter != null && !quarter.isBlank()) {
+            params.put("quarter", quarter.trim());
+        }
+        if (sectionCode != null && !sectionCode.isBlank() && !"ALL".equalsIgnoreCase(sectionCode)) {
+            params.put("sectionCode", sectionCode.trim());
+        }
+        return sendGetJson(
+            buildPathWithQuery("/api/v1/companies/" + companyId + "/tds/challans", params),
+            true,
+            new TypeReference<>() {
+            }
+        );
+    }
+
+    public CompletableFuture<VersionedResponse<StatutoryDtos.TdsChallanDto>> mapTdsChallanDeductions(
+        UUID companyId,
+        UUID challanId,
+        StatutoryDtos.MapChallanDeductionsRequest command,
+        UUID intentionId
+    ) {
+        Objects.requireNonNull(companyId, "companyId must not be null");
+        Objects.requireNonNull(challanId, "challanId must not be null");
+        Objects.requireNonNull(command, "command must not be null");
+        UUID resolved = intentionId == null ? UUID.randomUUID() : intentionId;
+        String key = canonicalizer.deriveIdempotencyKey("tds.challan.map", resolved, command);
+        return sendMutationJson(
+            resolved, "tds.challan.map", "POST",
+            "/api/v1/companies/" + companyId + "/tds/challans/" + challanId + "/map",
+            command, key, null, StatutoryDtos.TdsChallanDto.class
+        );
+    }
+
     public CompletableFuture<JsonNode> getForm26QReport(
         UUID companyId,
         String financialYear,
@@ -4132,32 +4943,126 @@ public final class DesktopApiClient implements AutoCloseable {
         Objects.requireNonNull(companyId, "companyId must not be null");
         Map<String, String> params = new LinkedHashMap<>();
         if (financialYear != null && !financialYear.isBlank()) {
-            params.put("financialYear", financialYear);
+            params.put("fiscalYearId", financialYear);
         }
         if (quarter != null && !quarter.isBlank()) {
             params.put("quarter", quarter);
         }
         return sendGetJson(
-            buildPathWithQuery("/api/v1/companies/" + companyId + "/tds/form26q", params),
+            buildPathWithQuery("/api/v1/companies/" + companyId + "/tds/form-26q", params),
             true,
             new TypeReference<>() {
             }
         );
     }
 
-    public CompletableFuture<VersionedResponse<JsonNode>> exportTdsFvu(
+    public CompletableFuture<StatutoryDtos.TdsForm26qReportDto> getForm26qTyped(
         UUID companyId,
-        Map<String, Object> command,
+        UUID fiscalYearId,
+        String quarter
+    ) {
+        Objects.requireNonNull(companyId, "companyId must not be null");
+        Map<String, String> params = new LinkedHashMap<>();
+        if (fiscalYearId != null) {
+            params.put("fiscalYearId", fiscalYearId.toString());
+        }
+        if (quarter != null && !quarter.isBlank()) {
+            params.put("quarter", quarter.trim());
+        }
+        return sendGetJson(
+            buildPathWithQuery("/api/v1/companies/" + companyId + "/tds/form-26q", params),
+            true,
+            new TypeReference<>() {
+            }
+        );
+    }
+
+    public CompletableFuture<StatutoryDtos.TdsForm26qReportDto> getForm27eqTyped(
+        UUID companyId,
+        UUID fiscalYearId,
+        String quarter
+    ) {
+        Objects.requireNonNull(companyId, "companyId must not be null");
+        Map<String, String> params = new LinkedHashMap<>();
+        if (fiscalYearId != null) {
+            params.put("fiscalYearId", fiscalYearId.toString());
+        }
+        if (quarter != null && !quarter.isBlank()) {
+            params.put("quarter", quarter.trim());
+        }
+        return sendGetJson(
+            buildPathWithQuery("/api/v1/companies/" + companyId + "/tds/form-27eq", params),
+            true,
+            new TypeReference<>() {
+            }
+        );
+    }
+
+    public CompletableFuture<VersionedResponse<StatutoryDtos.TdsFvuValidationResponseDto>> validateTdsFvu(
+        UUID companyId,
+        UUID fiscalYearId,
+        String quarter,
+        String formType,
         UUID intentionId
     ) {
         Objects.requireNonNull(companyId, "companyId must not be null");
-        Map<String, Object> safeBody = command == null ? Map.of() : command;
+        String resolvedQuarter = quarter == null || quarter.isBlank() ? "Q1" : quarter.trim();
+        String resolvedForm = formType == null || formType.isBlank() ? "26Q" : formType.trim().toUpperCase(java.util.Locale.ROOT);
+        Map<String, String> params = new LinkedHashMap<>();
+        Map<String, Object> body = new LinkedHashMap<>();
+        params.put("quarter", resolvedQuarter);
+        body.put("quarter", resolvedQuarter);
+        params.put("formType", resolvedForm);
+        body.put("formType", resolvedForm);
+        if (fiscalYearId != null) {
+            params.put("fiscalYearId", fiscalYearId.toString());
+            body.put("fiscalYearId", fiscalYearId.toString());
+        }
         UUID resolved = intentionId == null ? UUID.randomUUID() : intentionId;
-        String key = canonicalizer.deriveIdempotencyKey("tds.fvu.export", resolved, safeBody);
+        String key = canonicalizer.deriveIdempotencyKey("tds.fvu.validate", resolved, body);
         return sendMutationJson(
-            resolved, "tds.fvu.export", "POST",
-            "/api/v1/companies/" + companyId + "/tds/export-fvu",
-            safeBody, key, null, JsonNode.class
+            resolved, "tds.fvu.validate", "POST",
+            buildPathWithQuery("/api/v1/companies/" + companyId + "/tds/validate-fvu", params),
+            body, key, null, StatutoryDtos.TdsFvuValidationResponseDto.class
+        );
+    }
+
+    /**
+     * Streams raw Protean FVU 1.2 ({@code text/plain}) bytes directly without attempting Jackson JSON
+     * deserialization ({@code GAP-W6-SWG-009}, {@code GAP-W6-SWG-014}).
+     */
+    public CompletableFuture<byte[]> exportTdsFvu(
+        UUID companyId,
+        UUID fiscalYearId,
+        String quarter,
+        String formType,
+        String fileFormat,
+        UUID intentionId
+    ) {
+        Objects.requireNonNull(companyId, "companyId must not be null");
+        String resolvedQuarter = quarter == null || quarter.isBlank() ? "Q1" : quarter.trim();
+        String resolvedForm = formType == null || formType.isBlank() ? "26Q" : formType.trim().toUpperCase(java.util.Locale.ROOT);
+        String resolvedFormat = fileFormat == null || fileFormat.isBlank() ? "FVU" : fileFormat.trim().toUpperCase(java.util.Locale.ROOT);
+        Map<String, String> params = new LinkedHashMap<>();
+        Map<String, Object> body = new LinkedHashMap<>();
+        params.put("quarter", resolvedQuarter);
+        body.put("quarter", resolvedQuarter);
+        params.put("formType", resolvedForm);
+        body.put("formType", resolvedForm);
+        params.put("fileFormat", resolvedFormat);
+        body.put("fileFormat", resolvedFormat);
+        if (fiscalYearId != null) {
+            params.put("fiscalYearId", fiscalYearId.toString());
+            body.put("fiscalYearId", fiscalYearId.toString());
+        }
+        UUID resolved = intentionId == null ? UUID.randomUUID() : intentionId;
+        String key = canonicalizer.deriveIdempotencyKey("tds.fvu.export", resolved, body);
+        return sendMutationBytes(
+            "POST",
+            buildPathWithQuery("/api/v1/companies/" + companyId + "/tds/export-fvu", params),
+            body,
+            key,
+            "text/plain, application/problem+json"
         );
     }
 
@@ -4564,6 +5469,76 @@ public final class DesktopApiClient implements AutoCloseable {
         });
     }
 
+    public CompletableFuture<StatutoryDtos.AuditChainVerifyDto> verifyAuditHashChainTyped() {
+        return sendGetJson("/api/v1/admin/audit/verify", true, new TypeReference<>() {
+        });
+    }
+
+    public CompletableFuture<StatutoryDtos.AuditForensicEventsResponseDto> listForensicAuditEvents(
+        UUID companyId,
+        String eventType,
+        Instant fromTs,
+        Instant toTs,
+        Long aroundSequence,
+        Integer limit
+    ) {
+        Map<String, String> params = new LinkedHashMap<>();
+        if (companyId != null) {
+            params.put("companyId", companyId.toString());
+        }
+        if (eventType != null && !eventType.isBlank() && !"ALL".equalsIgnoreCase(eventType)) {
+            params.put("eventType", eventType.trim());
+        }
+        if (fromTs != null) {
+            params.put("fromTs", fromTs.toString());
+        }
+        if (toTs != null) {
+            params.put("toTs", toTs.toString());
+        }
+        if (aroundSequence != null && aroundSequence > 0L) {
+            params.put("aroundSequence", aroundSequence.toString());
+        }
+        if (limit != null && limit > 0) {
+            params.put("limit", limit.toString());
+        }
+        return sendGetJson(
+            buildPathWithQuery("/api/v1/admin/audit/events", params),
+            true,
+            new TypeReference<>() {
+            }
+        );
+    }
+
+    public CompletableFuture<VersionedResponse<SystemStatusDto>> enterQuarantine(
+        String reason,
+        UUID intentionId
+    ) {
+        StatutoryDtos.EnterQuarantineRequest req = new StatutoryDtos.EnterQuarantineRequest(reason);
+        UUID resolved = intentionId == null ? UUID.randomUUID() : intentionId;
+        String key = canonicalizer.deriveIdempotencyKey("admin.quarantine.enter", resolved, req);
+        return sendMutationJson(
+            resolved, "admin.quarantine.enter", "POST",
+            "/api/v1/admin/quarantine/enter",
+            req, key, null, SystemStatusDto.class
+        );
+    }
+
+    public CompletableFuture<VersionedResponse<SystemStatusDto>> recoverQuarantine(
+        String recoveryReceipt,
+        UUID intentionId
+    ) {
+        StatutoryDtos.RecoverQuarantineRequest req = new StatutoryDtos.RecoverQuarantineRequest(
+            recoveryReceipt, recoveryReceipt
+        );
+        UUID resolved = intentionId == null ? UUID.randomUUID() : intentionId;
+        String key = canonicalizer.deriveIdempotencyKey("admin.quarantine.recover", resolved, req);
+        return sendMutationJson(
+            resolved, "admin.quarantine.recover", "POST",
+            "/api/v1/admin/quarantine/recover",
+            req, key, null, SystemStatusDto.class
+        );
+    }
+
     public CompletableFuture<JsonNode> getGovernmentInterfaceInventory() {
         return sendGetJson("/api/v1/admin/government-interface-inventory", true, new TypeReference<>() {
         });
@@ -4587,6 +5562,119 @@ public final class DesktopApiClient implements AutoCloseable {
         unresolvedMutations.clear();
         httpClient.close();
         ioExecutor.close();
+    }
+
+    private CompletableFuture<byte[]> sendMutationBytes(
+        String method,
+        String path,
+        Object payload,
+        String idempotencyKey,
+        String acceptHeader
+    ) {
+        return CompletableFuture.supplyAsync(() -> {
+            recordOffEdtExecution();
+            URI uri = resolvePath(path);
+            String jsonBody = canonicalizer.writeWireJson(payload == null ? Map.of() : payload);
+            HttpRequest.Builder reqBuilder = baseRequest(uri, true)
+                .header("Accept", acceptHeader == null || acceptHeader.isBlank()
+                    ? "*/*, application/problem+json" : acceptHeader)
+                .header("Content-Type", "application/json");
+            if (idempotencyKey != null && !idempotencyKey.isBlank()) {
+                reqBuilder.header("Idempotency-Key", idempotencyKey);
+            }
+            HttpRequest request = reqBuilder.method(
+                method,
+                HttpRequest.BodyPublishers.ofString(jsonBody, StandardCharsets.UTF_8)
+            ).build();
+            try {
+                HttpResponse<InputStream> response = httpClient.send(request, HttpResponse.BodyHandlers.ofInputStream());
+                try (InputStream in = response.body()) {
+                    byte[] bytes = in.readAllBytes();
+                    if (response.statusCode() >= 400) {
+                        throw parseProblemException(
+                            response.statusCode(),
+                            new String(bytes, StandardCharsets.UTF_8),
+                            response.headers().firstValue("ETag").orElse(null)
+                        );
+                    }
+                    if (bytes.length == 0) {
+                        throw new IllegalStateException("Server binary export response was empty.");
+                    }
+                    return bytes;
+                }
+            } catch (InterruptedException ex) {
+                Thread.currentThread().interrupt();
+                throw new IllegalStateException("Interrupted while streaming binary export.", ex);
+            } catch (IOException ex) {
+                throw new IllegalStateException("Transport failure while streaming binary export: " + ex.getMessage(), ex);
+            }
+        }, ioExecutor);
+    }
+
+    private <T> CompletableFuture<VersionedResponse<T>> sendMutationJsonTypeRef(
+        UUID intentionId,
+        String operationCode,
+        String method,
+        String path,
+        Object payload,
+        String idempotencyKey,
+        String ifMatchEtag,
+        TypeReference<T> responseTypeRef
+    ) {
+        return CompletableFuture.supplyAsync(() -> {
+            recordOffEdtExecution();
+            URI uri = resolvePath(path);
+            String wireJson = canonicalizer.writeWireJson(payload);
+            String canonicalSha256 = canonicalizer.sha256Hex(canonicalizer.canonicalizeJson(wireJson));
+            MutationIntention intention = new MutationIntention(
+                intentionId,
+                operationCode,
+                method,
+                uri,
+                idempotencyKey,
+                ifMatchEtag,
+                wireJson,
+                canonicalSha256,
+                Instant.now()
+            );
+            HttpRequest.Builder reqBuilder = baseRequest(intention.requestUri(), true)
+                .header("Content-Type", "application/json")
+                .header("Idempotency-Key", intention.idempotencyKey());
+            if (intention.ifMatchEtag() != null && !intention.ifMatchEtag().isBlank()) {
+                reqBuilder.header("If-Match", intention.ifMatchEtag());
+            }
+            HttpRequest request = reqBuilder.method(
+                intention.httpMethod(),
+                HttpRequest.BodyPublishers.ofString(intention.wirePayloadJson(), StandardCharsets.UTF_8)
+            ).build();
+            try {
+                HttpResponse<String> response = httpClient.send(
+                    request,
+                    HttpResponse.BodyHandlers.ofString(StandardCharsets.UTF_8)
+                );
+                unresolvedMutations.remove(intention.intentionId());
+                if (response.statusCode() >= 400) {
+                    throw parseProblemException(
+                        response.statusCode(),
+                        response.body(),
+                        response.headers().firstValue("ETag").orElse(null)
+                    );
+                }
+                T parsed = canonicalizer.wireMapper().readValue(response.body(), responseTypeRef);
+                String etag = response.headers().firstValue("ETag").orElse(null);
+                return new VersionedResponse<>(parsed, etag, response.statusCode());
+            } catch (InterruptedException ex) {
+                Thread.currentThread().interrupt();
+                unresolvedMutations.put(intention.intentionId(), intention);
+                throw new UncertainTransportException(intention, ex);
+            } catch (JacksonException ex) {
+                unresolvedMutations.remove(intention.intentionId());
+                throw new IllegalStateException("Failed to deserialize mutation response.", ex);
+            } catch (IOException ex) {
+                unresolvedMutations.put(intention.intentionId(), intention);
+                throw new UncertainTransportException(intention, ex);
+            }
+        }, ioExecutor);
     }
 
     private CompletableFuture<byte[]> streamBinaryGet(String path, String acceptHeader) {
@@ -4920,7 +6008,7 @@ public final class DesktopApiClient implements AutoCloseable {
                     textOrNull(root, "subjectScope")
                 );
             }
-            return new ApiProblemException(
+            ApiProblemException ex = new ApiProblemException(
                 statusCode,
                 code,
                 errorCode,
@@ -4931,10 +6019,21 @@ public final class DesktopApiClient implements AutoCloseable {
                 conflictServerEtag,
                 conflictingFields
             );
+            notifyQuarantineIfApplicable(ex);
+            return ex;
         } catch (JacksonException ignored) {
-            return new ApiProblemException(
+            ApiProblemException ex = new ApiProblemException(
                 statusCode, null, null, "HTTP " + statusCode, rawBody, Map.of(), null, responseEtagHeader, List.of()
             );
+            notifyQuarantineIfApplicable(ex);
+            return ex;
+        }
+    }
+
+    private void notifyQuarantineIfApplicable(ApiProblemException ex) {
+        Consumer<ApiProblemException> listener = this.quarantineListener;
+        if (listener != null && ex != null && ex.isQuarantined()) {
+            SwingUtilities.invokeLater(() -> listener.accept(ex));
         }
     }
 

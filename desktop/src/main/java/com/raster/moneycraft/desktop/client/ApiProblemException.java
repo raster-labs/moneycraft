@@ -111,6 +111,18 @@ public final class ApiProblemException extends RuntimeException {
         return statusCode == 409;
     }
 
+    public boolean isQuarantined() {
+        return statusCode == 503
+            && ("MC-SYSTEM-QUARANTINED".equalsIgnoreCase(code)
+                || "MC-SYSTEM-QUARANTINED".equalsIgnoreCase(errorCode));
+    }
+
+    public boolean isConnectorDisabled() {
+        return statusCode == 503
+            && ("MC-CONNECTOR-DISABLED".equalsIgnoreCase(code)
+                || "MC-CONNECTOR-DISABLED".equalsIgnoreCase(errorCode));
+    }
+
     private static String formatMessage(int statusCode, String code, String title, String detail) {
         String effectiveCode = code == null ? "MC-HTTP-" + statusCode : code;
         String effectiveTitle = title == null ? "API Error" : title;

@@ -58,12 +58,19 @@ export function extractApiErrorMessage(err: unknown, fallback: string): string {
 export class ProblemFeedbackStore {
   readonly latestProblem = signal<McProblemDetails | null>(null);
   readonly quarantineDetected = signal<boolean>(false);
+  readonly quarantineReason = signal<string | null>(null);
 
   record(problem: McProblemDetails): void {
     this.latestProblem.set(problem);
     if (problem.status === 503 && problem.code === 'MC-SYSTEM-QUARANTINED') {
       this.quarantineDetected.set(true);
+      this.quarantineReason.set(problem.detail || problem.title || 'MC-SYSTEM-QUARANTINED');
     }
+  }
+
+  clearQuarantine(): void {
+    this.quarantineDetected.set(false);
+    this.quarantineReason.set(null);
   }
 
   dismiss(): void {

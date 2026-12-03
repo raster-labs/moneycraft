@@ -187,6 +187,8 @@ export interface VoucherInventoryItemHookDto {
   readonly discountAmount?: string | null;
   readonly amount: string;
   readonly gstRatePct?: string | null;
+  readonly cessRatePct?: string | null;
+  readonly cessPerUnit?: string | null;
   readonly batchAllocations?: readonly VoucherBatchAllocationDto[];
 }
 

@@ -1,13 +1,26 @@
 import { HttpClient } from '@angular/common/http';
-import { ChangeDetectionStrategy, Component, OnInit, inject, signal } from '@angular/core';
+import {
+  ChangeDetectionStrategy,
+  Component,
+  DestroyRef,
+  OnInit,
+  effect,
+  inject,
+  input,
+  signal,
+} from '@angular/core';
 import { FormsModule } from '@angular/forms';
-import { RouterLink } from '@angular/router';
+import { ActivatedRoute, ParamMap, RouterLink } from '@angular/router';
 import { firstValueFrom } from 'rxjs';
 import { AuthStore, CompanyRole, OidcIssuerInfo, SystemRole } from '../../core/auth/auth.store';
+import { extractApiErrorMessage } from '../../core/http/problem-details.interceptor';
 import { RuntimeConfigService } from '../../core/http/runtime-config.service';
+import { ShortcutCommandRegistry } from '../../core/keyboard/shortcut-command.registry';
 import { CodeBadgeComponent } from '../../shared/components/code-badge/code-badge.component';
 import { SemanticIconComponent } from '../../shared/components/semantic-icon/semantic-icon.component';
 import { CompanyContextStore } from '../../state/company-context.store';
+import { AuditForensicEventDto } from '../statutory/statutory.models';
+import { StatutoryService } from '../statutory/statutory.service';
 
 export interface AdminPrincipalRecord {
   readonly id: string;
@@ -30,6 +43,10 @@ export interface AuditChainVerifyResponse {
   readonly checkedEventCount: number;
   readonly tailHashSha256: string;
   readonly verifiedAt: string;
+  readonly failureSequenceNo?: number | null;
+  readonly failureDetail?: string | null;
+  readonly quarantined?: boolean;
+  readonly quarantineReason?: string | null;
 }
 
 @Component({
@@ -62,6 +79,36 @@ export interface AuditChainVerifyResponse {
             Govt / Banking Vault: SUPER_ADMIN Only
           </span>
         }
+      </div>
+
+      <div class="mc-admin-section-tabs" role="tablist" aria-label="Admin Console Focus Tabs">
+        <button
+          type="button"
+          class="mc-btn"
+          data-testid="admin-tab-all"
+          [class.mc-btn-primary]="activeSection() === 'all'"
+          (click)="activeSection.set('all')"
+        >
+          All Controls
+        </button>
+        <button
+          type="button"
+          class="mc-btn"
+          data-testid="admin-tab-audit"
+          [class.mc-btn-primary]="activeSection() === 'audit'"
+          (click)="focusSection('audit')"
+        >
+          MC-AUDIT-2 Chain &amp; Forensics (Alt+Shift+A)
+        </button>
+        <button
+          type="button"
+          class="mc-btn"
+          data-testid="admin-tab-quarantine"
+          [class.mc-btn-primary]="activeSection() === 'quarantine'"
+          (click)="focusSection('quarantine')"
+        >
+          Quarantine DR &amp; Recovery
+        </button>
       </div>
 
       @if (statusMessage(); as msg) {
@@ -355,19 +402,40 @@ export interface AuditChainVerifyResponse {
             }
           </section>
 
-          <section class="mc-card mc-admin-card" aria-label="MC-AUDIT-2 Cryptographic Chain">
+          <section
+            class="mc-card mc-admin-card"
+            [class.mc-card-highlighted]="activeSection() === 'audit'"
+            data-testid="admin-audit-section"
+            aria-label="MC-AUDIT-2 Cryptographic Chain"
+          >
             <h2>3. MC-AUDIT-2 Hash-Chain Verifier</h2>
             <p class="mc-card-note">
               Verifies continuous <code>SHA256(prev_hash || RFC8785_JCS(event))</code> integrity
               across installation and company audit streams.
             </p>
-            <button type="button" class="mc-btn mc-btn-primary" (click)="verifyAuditChain()">
-              <mc-icon name="approve-shield" [size]="16" />
-              <span>Verify MC-AUDIT-2 Chain Now</span>
-            </button>
+            <div class="mc-quarantine-btns">
+              <button
+                type="button"
+                class="mc-btn mc-btn-primary"
+                data-testid="admin-verify-audit-btn"
+                (click)="verifyAuditChain()"
+              >
+                <mc-icon name="approve-shield" [size]="16" />
+                <span>Verify MC-AUDIT-2 Chain Now (Alt+Shift+A)</span>
+              </button>
+              <button
+                type="button"
+                class="mc-btn mc-btn-secondary"
+                data-testid="forensic-load-btn"
+                [disabled]="forensicLoading()"
+                (click)="loadForensicEvents()"
+              >
+                <span>{{ forensicLoading() ? 'Loading Events...' : 'Inspect Forensic Events' }}</span>
+              </button>
+            </div>
 
             @if (auditVerification(); as res) {
-              <div class="mc-audit-result">
+              <div class="mc-audit-result" data-testid="admin-audit-result">
                 <div>
                   Status:
                   @if (res.verified) {
@@ -380,16 +448,47 @@ export interface AuditChainVerifyResponse {
                   <span>Tail SHA-256:</span>
                   <mc-code-badge [code]="res.tailHashSha256" />
                 </div>
+                @if (!res.verified) {
+                  @if (res.failureSequenceNo !== null && res.failureSequenceNo !== undefined) {
+                    <div class="mc-audit-failure-line" data-testid="audit-failure-seq">
+                      <span>Failure Sequence #:</span>
+                      <mc-code-badge [code]="String(res.failureSequenceNo)" />
+                      <button
+                        type="button"
+                        class="mc-btn mc-btn-secondary"
+                        data-testid="forensic-jump-failure-btn"
+                        (click)="jumpToFailureSequence(res.failureSequenceNo!)"
+                      >
+                        Inspect Around Seq #{{ res.failureSequenceNo }}
+                      </button>
+                    </div>
+                  }
+                  @if (res.failureDetail) {
+                    <div class="mc-audit-failure-detail" role="alert" data-testid="audit-failure-detail">
+                      {{ res.failureDetail }}
+                    </div>
+                  }
+                }
               </div>
             }
           </section>
 
-          <section class="mc-card mc-admin-card mc-quarantine-card" aria-label="Quarantine DR Controls">
+          <section
+            class="mc-card mc-admin-card mc-quarantine-card"
+            [class.mc-card-highlighted]="activeSection() === 'quarantine'"
+            data-testid="admin-quarantine-section"
+            aria-label="Quarantine DR Controls"
+          >
             <h2>4. Quarantine Disaster-Recovery Mode (FND-DR-01)</h2>
             <p class="mc-card-note">
               Current Security State:
               @if (companyContext.quarantined()) {
-                <span class="mc-badge mc-badge-danger">QUARANTINED</span>
+                <span class="mc-badge mc-badge-danger" data-testid="admin-quarantine-badge">QUARANTINED</span>
+                @if (companyContext.quarantineReason(); as qReason) {
+                  <span class="mc-quarantine-reason-inline" data-testid="admin-quarantine-reason">
+                    &mdash; {{ qReason }}
+                  </span>
+                }
               } @else {
                 <span class="mc-badge mc-badge-jade">{{ companyContext.systemStatus() }}</span>
               }
@@ -416,6 +515,117 @@ export interface AuditChainVerifyResponse {
           </section>
         </div>
       </div>
+
+      <!-- 6. Read-Only Forensic MC-AUDIT-2 Event Inspector -->
+      <section
+        class="mc-card mc-admin-card"
+        [class.mc-card-highlighted]="activeSection() === 'audit' || activeSection() === 'quarantine'"
+        data-testid="admin-forensic-events-card"
+        aria-label="Forensic MC-AUDIT-2 Event Inspector"
+      >
+        <div class="mc-oidc-header-row">
+          <div>
+            <h2>6. Read-Only Forensic MC-AUDIT-2 Event Inspector</h2>
+            <p class="mc-card-note">
+              Inspect hash-chained security and accounting audit events even while installation is
+              quarantined fail-closed. Tampered links (<code>BROKEN_LINK</code>, <code>HASH_MISMATCH</code>,
+              <code>SEQUENCE_GAP</code>) are highlighted automatically.
+            </p>
+          </div>
+          @if (forensicTotalCount() > 0) {
+            <span class="mc-badge mc-badge-slate" data-testid="forensic-total-badge">
+              {{ forensicEvents().length }} of {{ forensicTotalCount() }} events
+            </span>
+          }
+        </div>
+
+        <div class="mc-forensic-filter-row">
+          <div>
+            <label class="mc-field-label" for="forensic-event-type">Event Type Filter</label>
+            <input
+              id="forensic-event-type"
+              type="text"
+              class="mc-input mc-code"
+              data-testid="forensic-event-type-input"
+              [(ngModel)]="forensicEventTypeFilter"
+              placeholder="e.g. VOUCHER_POST, QUARANTINE_ENTER"
+            />
+          </div>
+          <div>
+            <label class="mc-field-label" for="forensic-around-seq">Around Sequence #</label>
+            <input
+              id="forensic-around-seq"
+              type="number"
+              min="1"
+              class="mc-input mc-code"
+              data-testid="forensic-around-seq-input"
+              [(ngModel)]="forensicAroundSeqInput"
+              placeholder="e.g. 42"
+            />
+          </div>
+          <div class="mc-forensic-filter-actions">
+            <button
+              type="button"
+              class="mc-btn mc-btn-primary"
+              data-testid="forensic-apply-btn"
+              [disabled]="forensicLoading()"
+              (click)="loadForensicEvents()"
+            >
+              {{ forensicLoading() ? 'Inspecting...' : 'Query Events' }}
+            </button>
+          </div>
+        </div>
+
+        @if (forensicEvents().length === 0) {
+          <div class="mc-empty-records" data-testid="forensic-events-empty">
+            No forensic audit events loaded yet. Click <strong>Inspect Forensic Events</strong> or verify the MC-AUDIT-2 chain.
+          </div>
+        } @else {
+          <div class="mc-forensic-table-wrap">
+            <table class="mc-table mc-table-dense" data-testid="admin-forensic-events-table">
+              <thead>
+                <tr>
+                  <th>Seq #</th>
+                  <th>Chain Status</th>
+                  <th>Event Type</th>
+                  <th>Entity / Actor</th>
+                  <th>Occurred At</th>
+                  <th>Prev Hash &rarr; Event SHA-256</th>
+                </tr>
+              </thead>
+              <tbody>
+                @for (ev of forensicEvents(); track ev.id) {
+                  <tr
+                    [class.mc-forensic-row-tampered]="ev.chainStatus !== 'VALID'"
+                    [attr.data-testid]="ev.chainStatus !== 'VALID' ? 'forensic-row-tampered' : 'forensic-row-' + ev.seqNo"
+                  >
+                    <td class="mc-code">#{{ ev.seqNo }}</td>
+                    <td>
+                      <span
+                        class="mc-badge"
+                        [class.mc-badge-jade]="ev.chainStatus === 'VALID'"
+                        [class.mc-badge-danger]="ev.chainStatus !== 'VALID'"
+                      >
+                        {{ ev.chainStatus }}
+                      </span>
+                    </td>
+                    <td class="mc-code">{{ ev.eventType }}</td>
+                    <td>
+                      <div>{{ ev.entityType || 'SYSTEM' }} <span class="mc-code">{{ ev.entityId || '' }}</span></div>
+                      <div class="mc-card-note">{{ ev.actorKind || 'USER' }} {{ ev.actorPrincipalId || '' }}</div>
+                    </td>
+                    <td class="mc-code">{{ ev.createdAt }}</td>
+                    <td class="mc-code mc-hash-cell">
+                      <div>prev: {{ (ev.prevHash || 'GENESIS').slice(0, 18) }}</div>
+                      <div>curr: {{ (ev.eventHash || '—').slice(0, 18) }}</div>
+                    </td>
+                  </tr>
+                }
+              </tbody>
+            </table>
+          </div>
+        }
+      </section>
     </div>
   `,
   styles: `
@@ -542,14 +752,82 @@ export interface AuditChainVerifyResponse {
     .mc-quarantine-btns {
       display: flex;
       gap: 6px;
+      flex-wrap: wrap;
+    }
+
+    .mc-admin-section-tabs {
+      display: flex;
+      gap: var(--mc-space-2);
+      flex-wrap: wrap;
+    }
+
+    .mc-card-highlighted {
+      border: 2px solid #008d87;
+      box-shadow: 0 0 0 3px rgba(0, 141, 135, 0.14);
+    }
+
+    .mc-audit-failure-line {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      flex-wrap: wrap;
+      color: #9b1c1c;
+    }
+
+    .mc-audit-failure-detail {
+      padding: 0.5rem 0.65rem;
+      background: #fdecec;
+      border: 1px solid #f5b8b8;
+      border-radius: 4px;
+      color: #8f1d1d;
+      font-size: 0.78rem;
+      font-weight: 600;
+    }
+
+    .mc-quarantine-reason-inline {
+      color: #9b1c1c;
+      font-weight: 600;
+      margin-left: 4px;
+    }
+
+    .mc-forensic-filter-row {
+      display: grid;
+      grid-template-columns: 1fr 200px auto;
+      gap: 0.65rem;
+      align-items: end;
+      margin-bottom: 0.75rem;
+    }
+
+    .mc-forensic-table-wrap {
+      overflow-x: auto;
+    }
+
+    .mc-forensic-row-tampered {
+      background: #fdecec;
+      color: #8f1d1d;
+      font-weight: 600;
+    }
+
+    .mc-hash-cell {
+      font-size: 0.72rem;
+      line-height: 1.35;
     }
   `,
 })
 export class AdminConsoleComponent implements OnInit {
   readonly companyContext = inject(CompanyContextStore);
-  private readonly authStore = inject(AuthStore);
+  readonly authStore = inject(AuthStore);
   private readonly http = inject(HttpClient);
   private readonly runtimeConfig = inject(RuntimeConfigService);
+  private readonly statutoryService = inject(StatutoryService);
+  private readonly shortcutRegistry = inject(ShortcutCommandRegistry);
+  private readonly route = inject(ActivatedRoute, { optional: true });
+  private readonly destroyRef = inject(DestroyRef);
+
+  readonly initialTab = input<string | null>(null);
+  readonly activeSection = signal<'all' | 'audit' | 'quarantine'>('all');
+
+  readonly String = String;
 
   readonly companyRoles: readonly CompanyRole[] = [
     'COMPANY_ADMIN',
@@ -577,6 +855,8 @@ export class AdminConsoleComponent implements OnInit {
   serviceKeyLabel = '';
   serviceKeyExpiry = '';
   quarantineReasonInput = '';
+  forensicEventTypeFilter = '';
+  forensicAroundSeqInput = '';
 
   readonly statusMessage = signal<string | null>(null);
   readonly errorMessage = signal<string | null>(null);
@@ -584,14 +864,76 @@ export class AdminConsoleComponent implements OnInit {
   readonly oidcIssuers = signal<readonly OidcIssuerInfo[]>([]);
   readonly issuedServiceKey = signal<CreatedServiceKeyResponse | null>(null);
   readonly auditVerification = signal<AuditChainVerifyResponse | null>(null);
+  readonly forensicEvents = signal<readonly AuditForensicEventDto[]>([]);
+  readonly forensicTotalCount = signal<number>(0);
+  readonly forensicLoading = signal<boolean>(false);
+
+  constructor() {
+    effect(() => {
+      const tab = this.initialTab();
+      if (tab) {
+        this.applyTabParam(tab);
+      }
+    });
+  }
 
   ngOnInit(): void {
     const active = this.companyContext.activeCompany();
     if (active) {
       this.grantCompanyId = active.id;
     }
+    if (this.route) {
+      if (this.route.queryParamMap) {
+        const qpSub = this.route.queryParamMap.subscribe((qp) => {
+          this.applyQueryParams(qp);
+        });
+        this.destroyRef.onDestroy(() => {
+          qpSub.unsubscribe();
+        });
+      } else {
+        this.applyQueryParams(this.route.snapshot.queryParamMap);
+      }
+    }
+    const unbindVerify = this.shortcutRegistry.bindHandler(
+      'audit.verifyChain',
+      'SCREEN',
+      () => {
+        void this.verifyAuditChain();
+        return true;
+      },
+    );
+    this.destroyRef.onDestroy(() => {
+      unbindVerify();
+    });
     void this.loadPrincipals();
     void this.loadOidcFederationStatus();
+  }
+
+  focusSection(section: 'all' | 'audit' | 'quarantine'): void {
+    this.activeSection.set(section);
+    if (section === 'audit' || section === 'quarantine') {
+      void this.loadForensicEvents();
+    }
+  }
+
+  private applyQueryParams(qp: ParamMap): void {
+    const tab = qp.get('tab') ?? this.initialTab();
+    if (tab) {
+      this.applyTabParam(tab);
+    }
+  }
+
+  private applyTabParam(rawTab: string): void {
+    const normalized = rawTab.trim().toLowerCase();
+    if (normalized === 'audit') {
+      this.activeSection.set('audit');
+      void this.loadForensicEvents();
+    } else if (normalized === 'quarantine') {
+      this.activeSection.set('quarantine');
+      void this.loadForensicEvents();
+    } else {
+      this.activeSection.set('all');
+    }
   }
 
   async loadPrincipals(): Promise<void> {
@@ -771,8 +1113,60 @@ export class AdminConsoleComponent implements OnInit {
         }),
       );
       this.auditVerification.set(result);
+      if (!result.verified || result.quarantined) {
+        const reason =
+          result.quarantineReason ||
+          result.failureDetail ||
+          'MC-AUDIT-2 hash chain tampering detected.';
+        this.companyContext.setQuarantined(true, reason);
+        if (result.failureSequenceNo != null) {
+          this.forensicAroundSeqInput = String(result.failureSequenceNo);
+          void this.loadForensicEvents(result.failureSequenceNo);
+        } else {
+          void this.loadForensicEvents();
+        }
+      } else {
+        this.companyContext.setQuarantined(false, null);
+      }
     } catch (err: unknown) {
-      this.errorMessage.set(err instanceof Error ? err.message : 'Audit chain verification failed.');
+      this.errorMessage.set(
+        extractApiErrorMessage(err, 'Audit chain verification failed.'),
+      );
+    }
+  }
+
+  jumpToFailureSequence(sequenceNo: number): void {
+    this.forensicAroundSeqInput = String(sequenceNo);
+    void this.loadForensicEvents(sequenceNo);
+  }
+
+  async loadForensicEvents(aroundSequenceOverride?: number): Promise<void> {
+    this.forensicLoading.set(true);
+    try {
+      const parsedSeq =
+        aroundSequenceOverride !== undefined
+          ? aroundSequenceOverride
+          : this.forensicAroundSeqInput.trim().length > 0
+            ? Number.parseInt(this.forensicAroundSeqInput.trim(), 10)
+            : null;
+      const resp = await this.statutoryService.listForensicAuditEvents({
+        companyId: this.companyContext.activeCompany()?.id ?? null,
+        eventType: this.forensicEventTypeFilter.trim() || null,
+        aroundSequence:
+          parsedSeq !== null && Number.isFinite(parsedSeq) && parsedSeq > 0 ? parsedSeq : null,
+        limit: 50,
+      });
+      this.forensicEvents.set(resp.events);
+      this.forensicTotalCount.set(resp.returnedCount);
+      if (resp.quarantined) {
+        this.companyContext.setQuarantined(true, resp.quarantineReason ?? null);
+      }
+    } catch (err: unknown) {
+      this.errorMessage.set(
+        extractApiErrorMessage(err, 'Unable to load forensic MC-AUDIT-2 events.'),
+      );
+    } finally {
+      this.forensicLoading.set(false);
     }
   }
 

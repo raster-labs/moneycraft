@@ -26,6 +26,7 @@ import org.springframework.web.bind.annotation.PutMapping;
 import org.springframework.web.bind.annotation.RequestBody;
 import org.springframework.web.bind.annotation.RequestHeader;
 import org.springframework.web.bind.annotation.RequestMapping;
+import org.springframework.web.bind.annotation.RequestMethod;
 import org.springframework.web.bind.annotation.RequestParam;
 import org.springframework.web.bind.annotation.RestController;
 
@@ -161,15 +162,27 @@ public class GstStatutoryController {
         @RequestParam(name = "fromDate", required = false)
         @DateTimeFormat(iso = DateTimeFormat.ISO.DATE) LocalDate fromDate,
         @RequestParam(name = "toDate", required = false)
-        @DateTimeFormat(iso = DateTimeFormat.ISO.DATE) LocalDate toDate
+        @DateTimeFormat(iso = DateTimeFormat.ISO.DATE) LocalDate toDate,
+        @RequestParam(name = "gstRegistrationId", required = false) UUID gstRegistrationId
     ) {
         MoneyCraftPrincipal principal = rbacAuthorizationService.requireAuthenticatedPrincipal();
         return gstComputationService.listUncertainTransactions(
             principal,
             companyId,
             fromDate,
-            toDate
+            toDate,
+            gstRegistrationId
         );
+    }
+
+    @PostMapping("/gst/uncertain-transactions/{voucherId:[0-9a-fA-F-]{36}}/resolve")
+    public StatutoryDtos.UncertainTransactionDto resolveUncertainTransaction(
+        @PathVariable UUID companyId,
+        @PathVariable UUID voucherId,
+        @RequestBody StatutoryDtos.ResolveGstUncertainRequest payload
+    ) {
+        MoneyCraftPrincipal actor = rbacAuthorizationService.requireAuthenticatedPrincipal();
+        return gstComputationService.resolveUncertainTransaction(actor, companyId, voucherId, payload);
     }
 
     @PostMapping("/gst/uncertain-transactions/{voucherId:[0-9a-fA-F-]{36}}/accept-conflict")
@@ -183,7 +196,7 @@ public class GstStatutoryController {
     }
 
     // -------------------------------------------------------------------------
-    // 3. GST Returns (`GSTR-1`, `GSTR-3B`, One-Click `GSTR-9`)
+    // 3. GST Returns (`GSTR-1`, `GSTR-2B`, `GSTR-3B`, One-Click `GSTR-9`)
     // -------------------------------------------------------------------------
 
     @GetMapping("/gst/gstr1")
@@ -236,6 +249,44 @@ public class GstStatutoryController {
             .body(jsonBytes);
     }
 
+    @PostMapping({"/gst/gstr2b/import", "/gst/gstr2b/import-json"})
+    public StatutoryDtos.Gstr2bReconciliationResponseDto importGstr2b(
+        @PathVariable UUID companyId,
+        @RequestBody StatutoryDtos.Gstr2bImportRequest payload
+    ) {
+        MoneyCraftPrincipal actor = rbacAuthorizationService.requireAuthenticatedPrincipal();
+        return gstReturnsAndImsService.importGstr2b(actor, companyId, payload);
+    }
+
+    @GetMapping({"/gst/gstr2b/reconciliation", "/gst/gstr2b"})
+    public StatutoryDtos.Gstr2bReconciliationResponseDto getGstr2bReconciliation(
+        @PathVariable UUID companyId,
+        @RequestParam(name = "gstRegistrationId", required = false) UUID gstRegistrationId,
+        @RequestParam(name = "returnPeriod", required = false) String returnPeriod,
+        @RequestParam(name = "status", required = false) String status,
+        @RequestParam(name = "tolerance", required = false) String tolerance
+    ) {
+        MoneyCraftPrincipal principal = rbacAuthorizationService.requireAuthenticatedPrincipal();
+        return gstReturnsAndImsService.getGstr2bReconciliation(
+            principal,
+            companyId,
+            gstRegistrationId,
+            returnPeriod,
+            status,
+            tolerance
+        );
+    }
+
+    @PostMapping("/gst/gstr2b/{entryId:[0-9a-fA-F-]{36}}/match")
+    public StatutoryDtos.Gstr2bReconciliationRowDto matchGstr2bEntry(
+        @PathVariable UUID companyId,
+        @PathVariable UUID entryId,
+        @RequestBody StatutoryDtos.Gstr2bMatchRequest payload
+    ) {
+        MoneyCraftPrincipal actor = rbacAuthorizationService.requireAuthenticatedPrincipal();
+        return gstReturnsAndImsService.matchGstr2bEntry(actor, companyId, entryId, payload);
+    }
+
     @GetMapping("/gst/gstr3b")
     public StatutoryDtos.Gstr3bReportDto getGstr3b(
         @PathVariable UUID companyId,
@@ -257,16 +308,56 @@ public class GstStatutoryController {
         );
     }
 
+    @PostMapping("/gst/gstr3b/export")
+    public ResponseEntity<byte[]> exportGstr3b(
+        @PathVariable UUID companyId,
+        @RequestParam(name = "fromDate", required = false)
+        @DateTimeFormat(iso = DateTimeFormat.ISO.DATE) LocalDate fromDateParam,
+        @RequestParam(name = "toDate", required = false)
+        @DateTimeFormat(iso = DateTimeFormat.ISO.DATE) LocalDate toDateParam,
+        @RequestParam(name = "returnPeriod", required = false) String returnPeriodParam,
+        @RequestParam(name = "gstRegistrationId", required = false) UUID gstRegistrationIdParam,
+        @RequestBody(required = false) Map<String, Object> body
+    ) {
+        MoneyCraftPrincipal principal = rbacAuthorizationService.requireAuthenticatedPrincipal();
+        LocalDate fromDate = fromDateParam != null ? fromDateParam : parseDateFromMap(body, "fromDate");
+        LocalDate toDate = toDateParam != null ? toDateParam : parseDateFromMap(body, "toDate");
+        String returnPeriod = returnPeriodParam != null && !returnPeriodParam.isBlank()
+            ? returnPeriodParam
+            : parseStringFromMap(body, "returnPeriod");
+        UUID gstRegId = gstRegistrationIdParam != null
+            ? gstRegistrationIdParam
+            : parseUuidFromMap(body, "gstRegistrationId");
+
+        byte[] jsonBytes = gstReturnsAndImsService.exportGstr3bJson(
+            principal,
+            companyId,
+            fromDate,
+            toDate,
+            returnPeriod,
+            gstRegId
+        );
+        String suffix = returnPeriod != null ? returnPeriod : (toDate != null ? toDate.toString() : "return");
+        return ResponseEntity.ok()
+            .contentType(MediaType.APPLICATION_JSON)
+            .header(HttpHeaders.CONTENT_DISPOSITION, "attachment; filename=\"GSTR3B_" + suffix + ".json\"")
+            .body(jsonBytes);
+    }
+
     @GetMapping("/gst/gstr9")
     public StatutoryDtos.Gstr9ReportDto getGstr9(
         @PathVariable UUID companyId,
-        @RequestParam(name = "fiscalYearId", required = false) String fiscalYearIdRaw
+        @RequestParam(name = "fiscalYearId", required = false) String fiscalYearIdRaw,
+        @RequestParam(name = "gstRegistrationId", required = false) UUID gstRegistrationId,
+        @RequestParam(name = "sections", required = false, defaultValue = "ALL_SECTIONS") String sections
     ) {
         MoneyCraftPrincipal principal = rbacAuthorizationService.requireAuthenticatedPrincipal();
         return gstReturnsAndImsService.getGstr9(
             principal,
             companyId,
-            parseOptionalUuid(fiscalYearIdRaw)
+            parseOptionalUuid(fiscalYearIdRaw),
+            gstRegistrationId,
+            sections
         );
     }
 
@@ -274,6 +365,8 @@ public class GstStatutoryController {
     public ResponseEntity<byte[]> exportGstr9(
         @PathVariable UUID companyId,
         @RequestParam(name = "fiscalYearId", required = false) String fiscalYearIdParam,
+        @RequestParam(name = "gstRegistrationId", required = false) UUID gstRegistrationIdParam,
+        @RequestParam(name = "sections", required = false) String sectionsParam,
         @RequestParam(name = "format", required = false) String formatParam,
         @RequestBody(required = false) Map<String, Object> body
     ) {
@@ -281,6 +374,12 @@ public class GstStatutoryController {
         UUID fiscalYearId = parseOptionalUuid(fiscalYearIdParam) != null
             ? parseOptionalUuid(fiscalYearIdParam)
             : parseUuidFromMap(body, "fiscalYearId");
+        UUID gstRegId = gstRegistrationIdParam != null
+            ? gstRegistrationIdParam
+            : parseUuidFromMap(body, "gstRegistrationId");
+        String rawSections = sectionsParam != null && !sectionsParam.isBlank()
+            ? sectionsParam
+            : parseStringFromMap(body, "sections");
         Object bodyFormat = body == null ? null : body.get("format");
         String rawFormat = formatParam != null && !formatParam.isBlank()
             ? formatParam
@@ -291,6 +390,8 @@ public class GstStatutoryController {
             principal,
             companyId,
             fiscalYearId,
+            gstRegId,
+            rawSections,
             normalizedFormat
         );
         boolean isJson = "JSON".equals(normalizedFormat);
@@ -303,7 +404,7 @@ public class GstStatutoryController {
     }
 
     // -------------------------------------------------------------------------
-    // 4. Rel 7.2 IMS (Invoice Management System) Reconciliation
+    // 4. Rel 7.2 IMS (Invoice Management System) Reconciliation & GSTIN Lookup
     // -------------------------------------------------------------------------
 
     @PostMapping("/gst/ims/import-json")
@@ -319,15 +420,29 @@ public class GstStatutoryController {
     public List<StatutoryDtos.ImsInvoiceDto> listImsInvoices(
         @PathVariable UUID companyId,
         @RequestParam(name = "returnPeriod", required = false) String returnPeriod,
-        @RequestParam(name = "gstRegistrationId", required = false) UUID gstRegistrationId
+        @RequestParam(name = "gstRegistrationId", required = false) UUID gstRegistrationId,
+        @RequestParam(name = "docType", required = false) String docType,
+        @RequestParam(name = "imsSection", required = false) String imsSection
     ) {
         MoneyCraftPrincipal principal = rbacAuthorizationService.requireAuthenticatedPrincipal();
         return gstReturnsAndImsService.listImsInvoices(
             principal,
             companyId,
             returnPeriod,
-            gstRegistrationId
+            gstRegistrationId,
+            docType,
+            imsSection
         );
+    }
+
+    @GetMapping("/gst/ims/books-view")
+    public List<StatutoryDtos.ImsBooksViewRowDto> listImsBooksView(
+        @PathVariable UUID companyId,
+        @RequestParam(name = "gstRegistrationId", required = false) UUID gstRegistrationId,
+        @RequestParam(name = "returnPeriod", required = false) String returnPeriod
+    ) {
+        MoneyCraftPrincipal principal = rbacAuthorizationService.requireAuthenticatedPrincipal();
+        return gstReturnsAndImsService.listImsBooksView(principal, companyId, gstRegistrationId, returnPeriod);
     }
 
     @PostMapping("/gst/ims/actions")
@@ -339,17 +454,77 @@ public class GstStatutoryController {
         return gstReturnsAndImsService.applyImsAction(actor, companyId, payload);
     }
 
+    @PostMapping("/gst/ims/actions/batch")
+    public StatutoryDtos.ImsBatchActionResponse applyImsBatchAction(
+        @PathVariable UUID companyId,
+        @RequestBody StatutoryDtos.ImsBatchActionRequest payload
+    ) {
+        MoneyCraftPrincipal actor = rbacAuthorizationService.requireAuthenticatedPrincipal();
+        return gstReturnsAndImsService.applyImsBatchAction(actor, companyId, payload);
+    }
+
+    @PostMapping("/gst/ims/export-json")
+    public ResponseEntity<byte[]> exportImsOfflineJson(
+        @PathVariable UUID companyId,
+        @RequestParam(name = "returnPeriod", required = false) String returnPeriodParam,
+        @RequestParam(name = "gstRegistrationId", required = false) UUID gstRegistrationIdParam,
+        @RequestBody(required = false) Map<String, Object> body
+    ) {
+        MoneyCraftPrincipal principal = rbacAuthorizationService.requireAuthenticatedPrincipal();
+        String returnPeriod = returnPeriodParam != null && !returnPeriodParam.isBlank()
+            ? returnPeriodParam
+            : parseStringFromMap(body, "returnPeriod");
+        UUID gstRegId = gstRegistrationIdParam != null
+            ? gstRegistrationIdParam
+            : parseUuidFromMap(body, "gstRegistrationId");
+        byte[] jsonBytes = gstReturnsAndImsService.exportImsOfflineJson(
+            principal, companyId, returnPeriod, gstRegId
+        );
+        String filename = "IMS_ACTIONS_" + (returnPeriod != null ? returnPeriod : "current") + ".json";
+        return ResponseEntity.ok()
+            .contentType(MediaType.APPLICATION_JSON)
+            .header(HttpHeaders.CONTENT_DISPOSITION, "attachment; filename=\"" + filename + "\"")
+            .body(jsonBytes);
+    }
+
+    @PostMapping("/gst/gstin-lookup")
+    public StatutoryDtos.GstinLookupResponse lookupGstin(
+        @PathVariable UUID companyId,
+        @RequestBody StatutoryDtos.GstinLookupRequest payload
+    ) {
+        MoneyCraftPrincipal principal = rbacAuthorizationService.requireAuthenticatedPrincipal();
+        return gstReturnsAndImsService.lookupGstin(principal, companyId, payload);
+    }
+
     // -------------------------------------------------------------------------
-    // 5. 30-Day Tink-Encrypted NIC e-Invoice & e-Way Bill Connector SPI
+    // 5. 30-Day Tink-Encrypted NIC e-Invoice & e-Way Bill Registers + SPI
     // -------------------------------------------------------------------------
+
+    @GetMapping("/gst/einvoice")
+    public List<StatutoryDtos.EinvoiceRegisterRowDto> listEinvoiceRegister(
+        @PathVariable UUID companyId,
+        @RequestParam(name = "fromDate", required = false)
+        @DateTimeFormat(iso = DateTimeFormat.ISO.DATE) LocalDate fromDate,
+        @RequestParam(name = "toDate", required = false)
+        @DateTimeFormat(iso = DateTimeFormat.ISO.DATE) LocalDate toDate,
+        @RequestParam(name = "status", required = false) String status,
+        @RequestParam(name = "gstRegistrationId", required = false) UUID gstRegistrationId
+    ) {
+        MoneyCraftPrincipal principal = rbacAuthorizationService.requireAuthenticatedPrincipal();
+        return einvoiceAndEwbService.listEinvoiceRegister(
+            principal, companyId, fromDate, toDate, status, gstRegistrationId
+        );
+    }
 
     @PostMapping("/gst/einvoice/{voucherId:[0-9a-fA-F-]{36}}/generate")
     public StatutoryDtos.EinvoiceGenerateResponse generateEinvoice(
         @PathVariable UUID companyId,
-        @PathVariable UUID voucherId
+        @PathVariable UUID voucherId,
+        @RequestParam(name = "enforce30DayWindow", required = false, defaultValue = "true")
+        boolean enforce30DayWindow
     ) {
         MoneyCraftPrincipal actor = rbacAuthorizationService.requireAuthenticatedPrincipal();
-        return einvoiceAndEwbService.generateEInvoice(actor, companyId, voucherId);
+        return einvoiceAndEwbService.generateEInvoice(actor, companyId, voucherId, enforce30DayWindow);
     }
 
     @PostMapping("/gst/einvoice/{voucherId:[0-9a-fA-F-]{36}}/cancel")
@@ -360,6 +535,15 @@ public class GstStatutoryController {
     ) {
         MoneyCraftPrincipal actor = rbacAuthorizationService.requireAuthenticatedPrincipal();
         return einvoiceAndEwbService.cancelEInvoice(actor, companyId, voucherId, payload);
+    }
+
+    @PostMapping("/gst/einvoice/import-offline")
+    public List<StatutoryDtos.EinvoiceGenerateResponse> importEinvoiceOffline(
+        @PathVariable UUID companyId,
+        @RequestBody StatutoryDtos.EinvoiceOfflineImportRequest payload
+    ) {
+        MoneyCraftPrincipal actor = rbacAuthorizationService.requireAuthenticatedPrincipal();
+        return einvoiceAndEwbService.importEinvoiceOffline(actor, companyId, payload);
     }
 
     @PostMapping("/gst/einvoice/export-offline-json")
@@ -379,7 +563,26 @@ public class GstStatutoryController {
             .body(jsonBytes);
     }
 
-    @PostMapping("/gst/ewaybill/{voucherId:[0-9a-fA-F-]{36}}/generate")
+    @GetMapping({"/gst/eway-bill", "/gst/ewaybill"})
+    public List<StatutoryDtos.EwayBillRegisterRowDto> listEwayBillRegister(
+        @PathVariable UUID companyId,
+        @RequestParam(name = "fromDate", required = false)
+        @DateTimeFormat(iso = DateTimeFormat.ISO.DATE) LocalDate fromDate,
+        @RequestParam(name = "toDate", required = false)
+        @DateTimeFormat(iso = DateTimeFormat.ISO.DATE) LocalDate toDate,
+        @RequestParam(name = "status", required = false) String status,
+        @RequestParam(name = "gstRegistrationId", required = false) UUID gstRegistrationId
+    ) {
+        MoneyCraftPrincipal principal = rbacAuthorizationService.requireAuthenticatedPrincipal();
+        return einvoiceAndEwbService.listEwayBillRegister(
+            principal, companyId, fromDate, toDate, status, gstRegistrationId
+        );
+    }
+
+    @PostMapping({
+        "/gst/eway-bill/{voucherId:[0-9a-fA-F-]{36}}/generate",
+        "/gst/ewaybill/{voucherId:[0-9a-fA-F-]{36}}/generate"
+    })
     public StatutoryDtos.EwayBillGenerateResponse generateEwayBill(
         @PathVariable UUID companyId,
         @PathVariable UUID voucherId,
@@ -389,7 +592,62 @@ public class GstStatutoryController {
         return einvoiceAndEwbService.generateEWayBill(actor, companyId, voucherId, payload);
     }
 
-    @PostMapping("/gst/ewaybill/export-offline-json")
+    @PostMapping({
+        "/gst/eway-bill/{voucherId:[0-9a-fA-F-]{36}}/cancel",
+        "/gst/ewaybill/{voucherId:[0-9a-fA-F-]{36}}/cancel"
+    })
+    public StatutoryDtos.EwayBillGenerateResponse cancelEwayBill(
+        @PathVariable UUID companyId,
+        @PathVariable UUID voucherId,
+        @RequestBody StatutoryDtos.EwayBillCancelRequest payload
+    ) {
+        MoneyCraftPrincipal actor = rbacAuthorizationService.requireAuthenticatedPrincipal();
+        return einvoiceAndEwbService.cancelEWayBill(actor, companyId, voucherId, payload);
+    }
+
+    @RequestMapping(
+        value = {
+            "/gst/eway-bill/{voucherId:[0-9a-fA-F-]{36}}/part-b",
+            "/gst/ewaybill/{voucherId:[0-9a-fA-F-]{36}}/part-b",
+            "/gst/eway-bill/{voucherId:[0-9a-fA-F-]{36}}/update-part-b",
+            "/gst/ewaybill/{voucherId:[0-9a-fA-F-]{36}}/update-part-b"
+        },
+        method = {RequestMethod.PUT, RequestMethod.POST}
+    )
+    public StatutoryDtos.EwayBillGenerateResponse updateEwayBillPartB(
+        @PathVariable UUID companyId,
+        @PathVariable UUID voucherId,
+        @RequestBody StatutoryDtos.EwayBillPartBUpdateRequest payload
+    ) {
+        MoneyCraftPrincipal actor = rbacAuthorizationService.requireAuthenticatedPrincipal();
+        return einvoiceAndEwbService.updateEWayBillPartB(actor, companyId, voucherId, payload);
+    }
+
+    @PostMapping({
+        "/gst/eway-bill/{voucherId:[0-9a-fA-F-]{36}}/extend",
+        "/gst/ewaybill/{voucherId:[0-9a-fA-F-]{36}}/extend",
+        "/gst/eway-bill/{voucherId:[0-9a-fA-F-]{36}}/extend-validity",
+        "/gst/ewaybill/{voucherId:[0-9a-fA-F-]{36}}/extend-validity"
+    })
+    public StatutoryDtos.EwayBillGenerateResponse extendEwayBillValidity(
+        @PathVariable UUID companyId,
+        @PathVariable UUID voucherId,
+        @RequestBody StatutoryDtos.EwayBillExtendRequest payload
+    ) {
+        MoneyCraftPrincipal actor = rbacAuthorizationService.requireAuthenticatedPrincipal();
+        return einvoiceAndEwbService.extendEWayBillValidity(actor, companyId, voucherId, payload);
+    }
+
+    @PostMapping({"/gst/eway-bill/import-offline", "/gst/ewaybill/import-offline"})
+    public List<StatutoryDtos.EwayBillGenerateResponse> importEwayBillOffline(
+        @PathVariable UUID companyId,
+        @RequestBody StatutoryDtos.EwayBillOfflineImportRequest payload
+    ) {
+        MoneyCraftPrincipal actor = rbacAuthorizationService.requireAuthenticatedPrincipal();
+        return einvoiceAndEwbService.importEWayBillOffline(actor, companyId, payload);
+    }
+
+    @PostMapping({"/gst/eway-bill/export-offline-json", "/gst/ewaybill/export-offline-json"})
     public ResponseEntity<byte[]> exportEwayBillOfflineJson(
         @PathVariable UUID companyId,
         @RequestBody(required = false) StatutoryDtos.OfflineBulkExportRequest payload
@@ -404,6 +662,17 @@ public class GstStatutoryController {
             .contentType(MediaType.APPLICATION_JSON)
             .header(HttpHeaders.CONTENT_DISPOSITION, "attachment; filename=\"ewaybill_bulk_offline.json\"")
             .body(jsonBytes);
+    }
+
+    private String parseStringFromMap(Map<String, Object> body, String key) {
+        if (body == null) {
+            return null;
+        }
+        Object raw = body.get(key);
+        if (raw instanceof String str && !str.isBlank()) {
+            return str.trim();
+        }
+        return null;
     }
 
     private LocalDate parseDateFromMap(Map<String, Object> body, String key) {

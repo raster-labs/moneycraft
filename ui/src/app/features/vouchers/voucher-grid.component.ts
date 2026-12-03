@@ -6075,10 +6075,19 @@ export class VoucherGridComponent implements OnInit {
 
       if (base.isPositive()) {
         const hundred = ExactDecimal.fromInt(100, 2);
-        const computed = base
+        let computedDec = base
           .mulScaled(pctDec, 6, 'HALF_UP')
-          .divHalfUp(hundred, scale)
-          .toWireString(scale);
+          .divHalfUp(hundred, scale);
+        if (this.persistedView() === 'ITEM_INVOICE' && row.lineRole === 'TAX') {
+          const led = this.coaStore.ledgers().find((l) => l.id === row.ledgerId);
+          const isCessLedger =
+            led?.dutyHead === 'CESS' ||
+            (row.ledgerName ?? led?.name ?? '').toLowerCase().includes('cess');
+          if (isCessLedger) {
+            computedDec = computedDec.add(this.computeItemLinesPerUnitCess(scale), scale);
+          }
+        }
+        const computed = computedDec.toWireString(scale);
         updated[idx] = {
           ...row,
           amount: computed,
@@ -6093,6 +6102,28 @@ export class VoucherGridComponent implements OnInit {
     }
   }
 
+  private computeItemLinesPerUnitCess(scale: number): ExactDecimal {
+    let total = ExactDecimal.zero(scale);
+    for (const item of this.itemHookRows()) {
+      if (!item.stockItemName.trim()) continue;
+      const master = item.stockItemId
+        ? this.inventoryStore.stockItems().find((i) => i.id === item.stockItemId)
+        : undefined;
+      const rawPerUnit = item.cessPerUnit ?? master?.cessPerUnit ?? null;
+      if (!rawPerUnit || !rawPerUnit.trim()) continue;
+      const perUnitDec = ExactDecimal.tryParse(rawPerUnit.trim(), 4, 'HALF_UP');
+      const qtyDec = ExactDecimal.tryParse(
+        (item.billedQty || item.quantity || '0').trim(),
+        4,
+        'HALF_UP',
+      );
+      if (perUnitDec && qtyDec && perUnitDec.isPositive() && qtyDec.isPositive()) {
+        total = total.add(qtyDec.mulScaled(perUnitDec, scale, 'HALF_UP'), scale);
+      }
+    }
+    return total;
+  }
+
   private computeItemLinesTaxableBase(scale: number): ExactDecimal {
     let base = ExactDecimal.zero(scale);
     const hundred = ExactDecimal.fromInt(100, 4);
@@ -6100,16 +6131,31 @@ export class VoucherGridComponent implements OnInit {
     for (const item of this.itemHookRows()) {
       if (!item.stockItemName.trim()) continue;
       // Rel 7.2 Tobacco / Retail Sale Price (MRP) Deemed Taxable Value:
-      // taxableBase = round((declaredMrp * billedQty * 100) / (100 + gstRatePct), scale)
+      // taxableBase = round((declaredMrp * billedQty * 100) / (100 + gstRatePct + cessRatePct), scale)
       if (item.isTobaccoMrpItem && item.declaredMrp && item.declaredMrp.trim()) {
+        const master = item.stockItemId
+          ? this.inventoryStore.stockItems().find((i) => i.id === item.stockItemId)
+          : undefined;
+        const grp = master?.stockGroupId
+          ? this.inventoryStore.stockGroups().find((g) => g.id === master.stockGroupId)
+          : undefined;
         const mrpDec = ExactDecimal.tryParse(item.declaredMrp.trim(), 4, 'HALF_UP');
-        const qtyDec = ExactDecimal.tryParse(item.quantity.trim(), 4, 'HALF_UP');
+        const qtyDec = ExactDecimal.tryParse(
+          (item.billedQty || item.quantity || '0').trim(),
+          4,
+          'HALF_UP',
+        );
+        const gstRateRaw = item.gstRatePct ?? master?.gstRatePct ?? grp?.gstRatePct ?? '28';
+        const cessRateRaw = item.cessRatePct ?? master?.cessRatePct ?? grp?.cessRatePct ?? '0';
         const gstRateDec =
-          ExactDecimal.tryParse((item.gstRatePct ?? '28').trim(), 4, 'HALF_UP') ??
+          ExactDecimal.tryParse(gstRateRaw.trim(), 4, 'HALF_UP') ??
           ExactDecimal.fromInt(28, 4);
+        const cessRateDec =
+          ExactDecimal.tryParse(cessRateRaw.trim(), 4, 'HALF_UP') ??
+          ExactDecimal.zero(4);
         if (mrpDec && qtyDec && mrpDec.isPositive() && qtyDec.isPositive()) {
           const mrpTotal = mrpDec.mulScaled(qtyDec, 6, 'HALF_UP');
-          const divisor = hundred.add(gstRateDec);
+          const divisor = hundred.add(gstRateDec, 4).add(cessRateDec, 4);
           const deemedTaxable = mrpTotal
             .mulScaled(hundred, 6, 'HALF_UP')
             .divHalfUp(divisor, scale);
@@ -6173,6 +6219,8 @@ export class VoucherGridComponent implements OnInit {
               isTobaccoMrpItem: Boolean(master?.isTobaccoMrpItem),
               declaredMrp: master?.mrpPerUnit ?? null,
               gstRatePct: master?.gstRatePct ?? null,
+              cessRatePct: master?.cessRatePct ?? null,
+              cessPerUnit: master?.cessPerUnit ?? null,
               rate: defaultRate,
               discountAmount: discAmt,
               amount: computedAmt,
@@ -8683,6 +8731,8 @@ export class VoucherGridComponent implements OnInit {
       isTobaccoMrpItem: Boolean(master?.isTobaccoMrpItem || inv.declaredMrp),
       declaredMrp: inv.declaredMrp ?? master?.mrpPerUnit ?? null,
       gstRatePct: master?.gstRatePct ?? null,
+      cessRatePct: master?.cessRatePct ?? null,
+      cessPerUnit: master?.cessPerUnit ?? null,
       actualQty: inv.actualQty,
       quantity: inv.billedQty,
       rate: inv.rate,
@@ -9145,21 +9195,29 @@ export class VoucherGridComponent implements OnInit {
           : undefined;
 
         const rateStr =
-          item?.gstRatePct ?? grp?.gstRatePct ?? accLedger?.gstRatePct ?? '0';
-        const cessStr = item?.cessRatePct ?? grp?.cessRatePct ?? '0';
+          row.gstRatePct ?? item?.gstRatePct ?? grp?.gstRatePct ?? accLedger?.gstRatePct ?? '0';
+        const cessStr = row.cessRatePct ?? item?.cessRatePct ?? grp?.cessRatePct ?? '0';
+        const cessPerUnitStr = row.cessPerUnit ?? item?.cessPerUnit ?? '0';
         const hsn = item?.hsnSacCode ?? grp?.hsnSacCode ?? accLedger?.hsnSacCode ?? null;
         const rateDec = ExactDecimal.tryParse(rateStr, 4, 'HALF_UP') ?? ExactDecimal.zero(4);
         const cessDec = ExactDecimal.tryParse(cessStr, 4, 'HALF_UP') ?? ExactDecimal.zero(4);
+        const cessPerUnitDec =
+          ExactDecimal.tryParse(cessPerUnitStr, 4, 'HALF_UP') ?? ExactDecimal.zero(4);
+        const billedQtyDec =
+          ExactDecimal.tryParse(row.billedQty || row.quantity || row.actualQty || '0', 4, 'HALF_UP') ??
+          ExactDecimal.zero(4);
 
         let assessable = ExactDecimal.tryParse(row.amount || '0', 2, 'HALF_UP') ?? ExactDecimal.zero(2);
         let deemedMrp = false;
         const effectiveMrp = row.declaredMrp || item?.mrpPerUnit || null;
         if ((row.isTobaccoMrpItem || item?.isTobaccoMrpItem) && effectiveMrp) {
           const mrp = ExactDecimal.tryParse(effectiveMrp, 4, 'HALF_UP');
-          const qty = ExactDecimal.tryParse(row.billedQty || row.actualQty || row.quantity || '0', 4, 'HALF_UP');
-          if (mrp && qty && mrp.isPositive() && qty.isPositive()) {
+          if (mrp && billedQtyDec.isPositive() && mrp.isPositive()) {
             const denom = hundred.add(rateDec, 4).add(cessDec, 4);
-            assessable = mrp.mulScaled(qty, 6, 'HALF_UP').mulScaled(hundred, 6, 'HALF_UP').divHalfUp(denom, 2);
+            assessable = mrp
+              .mulScaled(billedQtyDec, 6, 'HALF_UP')
+              .mulScaled(hundred, 6, 'HALF_UP')
+              .divHalfUp(denom, 2);
             deemedMrp = true;
           }
         }
@@ -9171,7 +9229,12 @@ export class VoucherGridComponent implements OnInit {
           : ExactDecimal.zero(2);
         const sgst = isIntra ? cgst : ExactDecimal.zero(2);
         const igst = isIntra ? ExactDecimal.zero(2) : totalGstRateAmt;
-        const cess = assessable.mulScaled(cessDec, 6, 'HALF_UP').divHalfUp(hundred, 2);
+        const adValoremCess = assessable.mulScaled(cessDec, 6, 'HALF_UP').divHalfUp(hundred, 2);
+        const perUnitCess =
+          cessPerUnitDec.isPositive() && billedQtyDec.isPositive()
+            ? billedQtyDec.mulScaled(cessPerUnitDec, 2, 'HALF_UP')
+            : ExactDecimal.zero(2);
+        const cess = adValoremCess.add(perUnitCess, 2);
         const lineTax = cgst.add(sgst, 2).add(igst, 2).add(cess, 2);
 
         const rateKey = rateDec.toWireString(2);
@@ -9180,6 +9243,7 @@ export class VoucherGridComponent implements OnInit {
           hsnSacCode: hsn,
           gstRatePct: rateKey,
           cessRatePct: cessDec.toWireString(2),
+          cessPerUnit: cessPerUnitDec.toWireString(2),
           assessableValue: assessable.toWireString(2),
           cgstAmount: cgst.toWireString(2),
           sgstAmount: sgst.toWireString(2),

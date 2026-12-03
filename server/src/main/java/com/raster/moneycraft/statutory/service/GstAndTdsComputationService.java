@@ -4,6 +4,7 @@ import com.raster.moneycraft.accounting.dto.VoucherDtos;
 import com.raster.moneycraft.accounting.service.CompanyMasterSequenceHelper;
 import com.raster.moneycraft.accounting.spi.VoucherStatutoryBridge;
 import com.raster.moneycraft.foundation.audit.AuditChainService;
+import com.raster.moneycraft.foundation.audit.EditLogSnapshotService;
 import com.raster.moneycraft.foundation.authority.AuthorityGuard;
 import com.raster.moneycraft.foundation.crypto.ExactMoneyValidator;
 import com.raster.moneycraft.foundation.error.MoneyCraftException;
@@ -27,6 +28,8 @@ import java.util.Locale;
 import java.util.Map;
 import java.util.Set;
 import java.util.UUID;
+import java.util.regex.Pattern;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.beans.factory.annotation.Qualifier;
 import org.springframework.http.HttpStatus;
 import org.springframework.jdbc.core.JdbcTemplate;
@@ -61,11 +64,18 @@ public class GstAndTdsComputationService implements VoucherStatutoryBridge {
         "REGULAR", "SEZ", "COMPOSITION"
     );
 
+    private static final Set<String> VALID_GST_DUTY_HEADS = Set.of(
+        "CGST", "SGST_UTGST", "IGST", "CESS"
+    );
+
+    private static final Pattern MASKED_PAN_PATTERN = Pattern.compile("^[A-Z]{5}\\*{4}[A-Z]$");
+
     private final AuthorityGuard authorityGuard;
     private final RbacAuthorizationService rbacGuard;
     private final CompanyMasterSequenceHelper sequenceHelper;
     private final StatRulePackAndGstMasterService rulePackAndGstMasterService;
     private final AuditChainService auditChainService;
+    private final EditLogSnapshotService editLogSnapshotService;
     private final JdbcTemplate businessJdbcTemplate;
     private final TransactionTemplate businessTxTemplate;
 
@@ -78,11 +88,35 @@ public class GstAndTdsComputationService implements VoucherStatutoryBridge {
         @Qualifier("businessJdbcTemplate") JdbcTemplate businessJdbcTemplate,
         @Qualifier("transactionManager") PlatformTransactionManager businessTransactionManager
     ) {
+        this(
+            authorityGuard,
+            rbacGuard,
+            sequenceHelper,
+            rulePackAndGstMasterService,
+            auditChainService,
+            null,
+            businessJdbcTemplate,
+            businessTransactionManager
+        );
+    }
+
+    @Autowired
+    public GstAndTdsComputationService(
+        AuthorityGuard authorityGuard,
+        RbacAuthorizationService rbacGuard,
+        CompanyMasterSequenceHelper sequenceHelper,
+        StatRulePackAndGstMasterService rulePackAndGstMasterService,
+        AuditChainService auditChainService,
+        EditLogSnapshotService editLogSnapshotService,
+        @Qualifier("businessJdbcTemplate") JdbcTemplate businessJdbcTemplate,
+        @Qualifier("transactionManager") PlatformTransactionManager businessTransactionManager
+    ) {
         this.authorityGuard = authorityGuard;
         this.rbacGuard = rbacGuard;
         this.sequenceHelper = sequenceHelper;
         this.rulePackAndGstMasterService = rulePackAndGstMasterService;
         this.auditChainService = auditChainService;
+        this.editLogSnapshotService = editLogSnapshotService;
         this.businessJdbcTemplate = businessJdbcTemplate;
         this.businessTxTemplate = new TransactionTemplate(businessTransactionManager);
     }
@@ -166,7 +200,9 @@ public class GstAndTdsComputationService implements VoucherStatutoryBridge {
                    j.is_post_dated,
                    j.party_ledger_id, j.accounting_ledger_id, j.place_of_supply_state,
                    j.company_gstin_id, j.party_gstin, j.party_state_code,
-                   j.is_reverse_charge, j.export_type, j.reversal_of_journal_id,
+                   j.is_reverse_charge, j.export_type, j.shipping_bill_no, j.shipping_bill_date,
+                   j.shipping_port_code, j.original_invoice_no, j.original_invoice_date,
+                   j.cdn_reason_code, j.reversal_of_journal_id,
                    vt.base_category, c.currency_scale
               FROM mc_journal j
               JOIN mc_voucher_type vt
@@ -435,7 +471,8 @@ public class GstAndTdsComputationService implements VoucherStatutoryBridge {
                     sgstWire,
                     ExactMoneyValidator.formatExactScale(cl.igstAmount(), scale),
                     ExactMoneyValidator.formatExactScale(cl.cessAmount(), scale),
-                    ExactMoneyValidator.formatExactScale(lineTax, scale)
+                    ExactMoneyValidator.formatExactScale(lineTax, scale),
+                    ExactMoneyValidator.formatExactScale(cl.cessPerUnit().setScale(scale, RoundingMode.HALF_UP), scale)
                 )
             );
         }
@@ -487,7 +524,7 @@ public class GstAndTdsComputationService implements VoucherStatutoryBridge {
     }
 
     // -------------------------------------------------------------------------
-    // Uncertain Transactions Workbench (`GET` & `POST accept-conflict`)
+    // Uncertain Transactions Workbench (`GET`, `POST resolve`, `POST accept-conflict`)
     // -------------------------------------------------------------------------
 
     public List<StatutoryDtos.UncertainTransactionDto> listUncertainTransactions(
@@ -495,6 +532,16 @@ public class GstAndTdsComputationService implements VoucherStatutoryBridge {
         UUID companyId,
         LocalDate fromDate,
         LocalDate toDate
+    ) {
+        return listUncertainTransactions(principal, companyId, fromDate, toDate, null);
+    }
+
+    public List<StatutoryDtos.UncertainTransactionDto> listUncertainTransactions(
+        MoneyCraftPrincipal principal,
+        UUID companyId,
+        LocalDate fromDate,
+        LocalDate toDate,
+        UUID gstRegistrationId
     ) {
         rbacGuard.requireCompanyAccess(principal, companyId);
         int scale = sequenceHelper.readCompanyCurrencyMeta(companyId).currencyScale();
@@ -509,6 +556,10 @@ public class GstAndTdsComputationService implements VoucherStatutoryBridge {
         if (toDate != null) {
             dateFilter.append(" AND uv.voucher_date <= ?");
             params.add(toDate);
+        }
+        if (gstRegistrationId != null) {
+            dateFilter.append(" AND uv.company_gstin_id = ?");
+            params.add(gstRegistrationId);
         }
 
         String sql =
@@ -558,11 +609,21 @@ public class GstAndTdsComputationService implements VoucherStatutoryBridge {
              WHERE uv.company_id = ?
                AND NOT (
                    uv.uncertain_category = 'UNCLASSIFIED_DUTY_LEDGER_POSTING'
-                   AND EXISTS (
-                       SELECT 1 FROM mc_tax_allocation acc
-                        WHERE acc.company_id = uv.company_id
-                          AND acc.journal_id = uv.journal_id
-                          AND acc.conflict_accepted_by IS NOT NULL
+                   AND (
+                       EXISTS (
+                           SELECT 1 FROM mc_tax_allocation acc
+                            WHERE acc.company_id = uv.company_id
+                              AND acc.journal_id = uv.journal_id
+                              AND acc.conflict_accepted_by IS NOT NULL
+                       )
+                       OR EXISTS (
+                           SELECT 1 FROM mc_audit_event ae
+                            WHERE ae.company_id = uv.company_id
+                              AND ae.entity_type = 'VOUCHER'
+                              AND ae.entity_id = uv.journal_id::text
+                              AND ae.operation IN ('GST_CONFLICT_ACCEPT', 'GST_UNCERTAIN_RESOLVE')
+                              AND ae.outcome = 'SUCCESS'
+                       )
                    )
                )
             """ + dateFilter + " ORDER BY uv.voucher_date ASC, uv.voucher_number ASC, uv.journal_id ASC";
@@ -600,6 +661,415 @@ public class GstAndTdsComputationService implements VoucherStatutoryBridge {
             },
             params.toArray()
         );
+    }
+
+    /**
+     * Inline GST Uncertain Transaction resolution ({@code POST /gst/uncertain-transactions/{voucherId}/resolve}).
+     * Applies corrected GSTIN, POS, HSN/SAC, rate overrides, export/CDN metadata, and/or duty ledger
+     * tax heads, recomputes {@code mc_tax_allocation} atomically, records an MCA Edit Log version,
+     * and returns real non-zero recomputed amounts.
+     */
+    public StatutoryDtos.UncertainTransactionDto resolveUncertainTransaction(
+        MoneyCraftPrincipal actor,
+        UUID companyId,
+        UUID voucherId,
+        StatutoryDtos.ResolveGstUncertainRequest request
+    ) {
+        authorityGuard.assertWritable();
+        CompanyMasterSequenceHelper.requireMasterWriteRole(rbacGuard, actor, companyId);
+        if (request == null) {
+            throw new MoneyCraftException(
+                HttpStatus.UNPROCESSABLE_ENTITY,
+                "MC-TAX-RESOLVE-PAYLOAD-REQUIRED",
+                "Resolution Payload Required",
+                "Provide at least one corrective GST attribute (partyGstin, placeOfSupplyState, hsnSacCode, "
+                    + "gstRatePct, dutyLedgerTaxHeads, export/CDN info, or resolutionRemarks)."
+            );
+        }
+
+        return businessTxTemplate.execute(tx -> {
+            int scale = sequenceHelper.readCompanyCurrencyMeta(companyId).currencyScale();
+            List<Map<String, Object>> jRows = businessJdbcTemplate.queryForList(
+                """
+                SELECT j.id, j.voucher_date, j.effective_date, COALESCE(j.voucher_number, '') AS voucher_number,
+                       j.party_ledger_id, j.party_gstin, j.party_state_code, j.place_of_supply_state,
+                       j.company_gstin_id, j.export_type, j.shipping_bill_no, j.shipping_bill_date,
+                       j.shipping_port_code, j.original_invoice_no, j.original_invoice_date,
+                       j.cdn_reason_code, j.master_seq_id, j.alter_id, j.version_no,
+                       vt.name AS voucher_type_name, COALESCE(pl.name, '') AS party_name
+                  FROM mc_journal j
+                  JOIN mc_voucher_type vt
+                    ON vt.company_id = j.company_id AND vt.id = j.voucher_type_id
+                  LEFT JOIN mc_ledger pl
+                    ON pl.company_id = j.company_id AND pl.id = j.party_ledger_id
+                 WHERE j.company_id = ? AND j.id = ?
+                 FOR UPDATE OF j
+                """,
+                companyId,
+                voucherId
+            );
+            if (jRows.isEmpty()) {
+                throw new MoneyCraftException(
+                    HttpStatus.NOT_FOUND,
+                    "MC-ACC-VOUCHER-NOT-FOUND",
+                    "Voucher Not Found",
+                    "Voucher " + voucherId + " does not exist."
+                );
+            }
+            Map<String, Object> beforeRow = jRows.getFirst();
+            ensurePrincipalProjected(actor);
+
+            LocalDate vDate = LocalDate.parse(beforeRow.get("voucher_date").toString());
+            StatRulePackAndGstMasterService.RulePackConfig rulePack =
+                rulePackAndGstMasterService.loadActiveRulePack(vDate);
+
+            String validatedGstin = (String) beforeRow.get("party_gstin");
+            String updatedPartyState = (String) beforeRow.get("party_state_code");
+            if (request.partyGstin() != null) {
+                String trimmedGstin = request.partyGstin().trim().toUpperCase(Locale.ROOT);
+                if (trimmedGstin.isEmpty()) {
+                    validatedGstin = null;
+                } else {
+                    validatedGstin = ExactMoneyValidator.validatePartyGstin(trimmedGstin, null);
+                    updatedPartyState = validatedGstin.substring(0, 2);
+                }
+            }
+
+            String updatedPos = notBlank(request.placeOfSupplyState())
+                ? request.placeOfSupplyState().trim()
+                : (String) beforeRow.get("place_of_supply_state");
+            String updatedExportType = notBlank(request.exportType())
+                ? request.exportType().trim().toUpperCase(Locale.ROOT)
+                : (String) beforeRow.get("export_type");
+            String updatedShipNo = notBlank(request.shippingBillNo())
+                ? request.shippingBillNo().trim()
+                : (String) beforeRow.get("shipping_bill_no");
+            LocalDate updatedShipDate = request.shippingBillDate() != null
+                ? request.shippingBillDate()
+                : (beforeRow.get("shipping_bill_date") == null
+                    ? null
+                    : LocalDate.parse(beforeRow.get("shipping_bill_date").toString()));
+            String updatedShipPort = notBlank(request.shippingPortCode())
+                ? request.shippingPortCode().trim().toUpperCase(Locale.ROOT)
+                : (String) beforeRow.get("shipping_port_code");
+            String updatedOrigInvNo = notBlank(request.originalInvoiceNo())
+                ? request.originalInvoiceNo().trim()
+                : (String) beforeRow.get("original_invoice_no");
+            LocalDate updatedOrigInvDate = request.originalInvoiceDate() != null
+                ? request.originalInvoiceDate()
+                : (beforeRow.get("original_invoice_date") == null
+                    ? null
+                    : LocalDate.parse(beforeRow.get("original_invoice_date").toString()));
+            String updatedCdnReason = notBlank(request.cdnReasonCode())
+                ? request.cdnReasonCode().trim()
+                : (String) beforeRow.get("cdn_reason_code");
+
+            String validatedHsn = null;
+            if (notBlank(request.hsnSacCode())) {
+                String candidateHsn = request.hsnSacCode().trim();
+                if (!isValidHsnCode(candidateHsn, rulePack.validHsnDigitLengths())) {
+                    throw new MoneyCraftException(
+                        HttpStatus.UNPROCESSABLE_ENTITY,
+                        "MC-TAX-INVALID-HSN",
+                        "Invalid HSN/SAC Code",
+                        "HSN/SAC code '" + candidateHsn + "' must contain 4, 6, or 8 digits."
+                    );
+                }
+                validatedHsn = candidateHsn;
+            }
+
+            BigDecimal resolvedGstRate = null;
+            if (notBlank(request.gstRatePct())) {
+                resolvedGstRate = ExactMoneyValidator.parseAndValidateBoundedDecimal(
+                    request.gstRatePct(),
+                    6,
+                    BigDecimal.ZERO,
+                    HUNDRED,
+                    false,
+                    "gstRatePct"
+                );
+            }
+            BigDecimal resolvedCessRate = null;
+            if (notBlank(request.cessRatePct())) {
+                resolvedCessRate = ExactMoneyValidator.parseAndValidateBoundedDecimal(
+                    request.cessRatePct(),
+                    6,
+                    BigDecimal.ZERO,
+                    new BigDecimal("500"),
+                    false,
+                    "cessRatePct"
+                );
+            }
+
+            // 1. Update unclassified Duties & Taxes ledgers when dutyLedgerTaxHeads supplied
+            if (request.dutyLedgerTaxHeads() != null && !request.dutyLedgerTaxHeads().isEmpty()) {
+                for (Map.Entry<UUID, String> e : request.dutyLedgerTaxHeads().entrySet()) {
+                    if (e.getKey() == null || !notBlank(e.getValue())) {
+                        continue;
+                    }
+                    String head = e.getValue().trim().toUpperCase(Locale.ROOT);
+                    if ("SGST".equals(head) || "UTGST".equals(head)) {
+                        head = "SGST_UTGST";
+                    }
+                    if (!VALID_GST_DUTY_HEADS.contains(head)) {
+                        throw new MoneyCraftException(
+                            HttpStatus.UNPROCESSABLE_ENTITY,
+                            "MC-TAX-INVALID-DUTY-HEAD",
+                            "Invalid GST Duty Head",
+                            "Duty head must be one of CGST, SGST_UTGST, IGST, or CESS."
+                        );
+                    }
+                    businessJdbcTemplate.update(
+                        """
+                        UPDATE mc_ledger
+                           SET tax_type = 'GST',
+                               duty_head = ?,
+                               version_no = version_no + 1,
+                               updated_at = clock_timestamp()
+                         WHERE company_id = ? AND id = ?
+                        """,
+                        head,
+                        companyId,
+                        e.getKey()
+                    );
+                }
+            }
+
+            // 2. Optionally propagate corrected GSTIN to party ledger master
+            UUID partyLedgerId = (UUID) beforeRow.get("party_ledger_id");
+            if (Boolean.TRUE.equals(request.updatePartyMaster()) && partyLedgerId != null && validatedGstin != null) {
+                businessJdbcTemplate.update(
+                    """
+                    UPDATE mc_ledger
+                       SET gstin = ?,
+                           state_code = COALESCE(?, state_code),
+                           version_no = version_no + 1,
+                           updated_at = clock_timestamp()
+                     WHERE company_id = ? AND id = ?
+                    """,
+                    validatedGstin,
+                    updatedPartyState,
+                    companyId,
+                    partyLedgerId
+                );
+            }
+
+            // 3. Persist corrected statutory header metadata on mc_journal & bump version
+            long priorVersion = ((Number) beforeRow.get("version_no")).longValue();
+            long nextVersion = priorVersion + 1L;
+            long masterSeqId = beforeRow.get("master_seq_id") == null
+                ? 1L
+                : ((Number) beforeRow.get("master_seq_id")).longValue();
+            long nextAlterId = (beforeRow.get("alter_id") == null
+                ? 1L
+                : ((Number) beforeRow.get("alter_id")).longValue()) + 1L;
+
+            businessJdbcTemplate.update(
+                """
+                UPDATE mc_journal
+                   SET party_gstin = ?,
+                       party_state_code = ?,
+                       place_of_supply_state = ?,
+                       export_type = ?,
+                       shipping_bill_no = ?,
+                       shipping_bill_date = ?,
+                       shipping_port_code = ?,
+                       original_invoice_no = ?,
+                       original_invoice_date = ?,
+                       cdn_reason_code = ?,
+                       alter_id = ?,
+                       version_no = ?,
+                       updated_at = clock_timestamp()
+                 WHERE company_id = ? AND id = ?
+                """,
+                validatedGstin,
+                updatedPartyState,
+                updatedPos,
+                updatedExportType,
+                updatedShipNo,
+                updatedShipDate,
+                updatedShipPort,
+                updatedOrigInvNo,
+                updatedOrigInvDate,
+                updatedCdnReason,
+                nextAlterId,
+                nextVersion,
+                companyId,
+                voucherId
+            );
+
+            String remarks = notBlank(request.resolutionRemarks())
+                ? request.resolutionRemarks().trim()
+                : "Inline GST uncertain transaction resolved";
+            if (remarks.length() > 255) {
+                remarks = remarks.substring(0, 255);
+            }
+
+            // Clear override flag on mc_journal_line; apply resolved rate override if explicitly provided
+            if (resolvedGstRate != null) {
+                businessJdbcTemplate.update(
+                    """
+                    UPDATE mc_journal_line
+                       SET rate_pct = ?,
+                           is_gst_overridden = false,
+                           gst_override_reason = ?
+                     WHERE company_id = ? AND journal_id = ?
+                       AND upper(COALESCE(line_role, '')) NOT IN ('PARTY', 'TAX', 'ROUND_OFF')
+                    """,
+                    resolvedGstRate,
+                    remarks,
+                    companyId,
+                    voucherId
+                );
+            } else {
+                businessJdbcTemplate.update(
+                    """
+                    UPDATE mc_journal_line
+                       SET is_gst_overridden = false,
+                           gst_override_reason = ?
+                     WHERE company_id = ? AND journal_id = ? AND is_gst_overridden = true
+                    """,
+                    remarks,
+                    companyId,
+                    voucherId
+                );
+            }
+
+            // 4. Cleanly recompute mc_tax_allocation (preserving mc_tds_deduction)
+            businessJdbcTemplate.update(
+                "DELETE FROM mc_tax_allocation WHERE company_id = ? AND journal_id = ?",
+                companyId,
+                voucherId
+            );
+            recomputeGstAllocationsOnly(companyId, voucherId);
+
+            // Apply explicit HSN/cess resolution on freshly computed mc_tax_allocation rows & clear uncertain flags
+            if (validatedHsn != null) {
+                String resolvedUqc = resolveUqcForPersistence(validatedHsn, null, rulePack);
+                businessJdbcTemplate.update(
+                    """
+                    UPDATE mc_tax_allocation
+                       SET hsn_sac_code = ?,
+                           gst_uqc_code = CASE WHEN ? = 'NA' THEN 'NA' ELSE gst_uqc_code END
+                     WHERE company_id = ? AND journal_id = ?
+                    """,
+                    validatedHsn,
+                    resolvedUqc,
+                    companyId,
+                    voucherId
+                );
+            }
+            if (resolvedCessRate != null) {
+                businessJdbcTemplate.update(
+                    """
+                    UPDATE mc_tax_allocation
+                       SET cess_rate_pct = ?,
+                           cess_amount = round(assessable_value * ? / 100.0, ?)
+                                       + round(billed_qty * cess_per_unit, ?)
+                     WHERE company_id = ? AND journal_id = ?
+                    """,
+                    resolvedCessRate,
+                    resolvedCessRate,
+                    scale,
+                    scale,
+                    companyId,
+                    voucherId
+                );
+            }
+
+            businessJdbcTemplate.update(
+                """
+                UPDATE mc_tax_allocation
+                   SET is_uncertain_transaction = false,
+                       uncertain_reason_code = NULL,
+                       conflict_accepted_by = ?,
+                       conflict_accepted_at = clock_timestamp(),
+                       conflict_accepted_reason = ?
+                 WHERE company_id = ? AND journal_id = ?
+                """,
+                actor.principalId(),
+                remarks,
+                companyId,
+                voucherId
+            );
+
+            VoucherTaxAmounts amounts = loadVoucherTaxAmounts(companyId, voucherId, scale);
+
+            if (editLogSnapshotService != null) {
+                Map<String, Object> beforeSnap = new LinkedHashMap<>();
+                beforeSnap.put("partyGstin", beforeRow.get("party_gstin"));
+                beforeSnap.put("placeOfSupplyState", beforeRow.get("place_of_supply_state"));
+                beforeSnap.put("exportType", beforeRow.get("export_type"));
+                beforeSnap.put("shippingBillNo", beforeRow.get("shipping_bill_no"));
+                beforeSnap.put("shippingPortCode", beforeRow.get("shipping_port_code"));
+                beforeSnap.put("originalInvoiceNo", beforeRow.get("original_invoice_no"));
+                beforeSnap.put("cdnReasonCode", beforeRow.get("cdn_reason_code"));
+
+                Map<String, Object> afterSnap = new LinkedHashMap<>();
+                afterSnap.put("partyGstin", validatedGstin);
+                afterSnap.put("placeOfSupplyState", updatedPos);
+                afterSnap.put("exportType", updatedExportType);
+                afterSnap.put("shippingBillNo", updatedShipNo);
+                afterSnap.put("shippingPortCode", updatedShipPort);
+                afterSnap.put("originalInvoiceNo", updatedOrigInvNo);
+                afterSnap.put("cdnReasonCode", updatedCdnReason);
+                afterSnap.put("resolvedHsnSacCode", validatedHsn);
+                afterSnap.put("resolvedGstRatePct", resolvedGstRate == null ? null : resolvedGstRate.toPlainString());
+                afterSnap.put("taxableAmount", ExactMoneyValidator.formatExactScale(amounts.taxable(), scale));
+                afterSnap.put("computedTaxAmount", ExactMoneyValidator.formatExactScale(amounts.computedTax(), scale));
+
+                editLogSnapshotService.recordVersion(
+                    companyId,
+                    "VOUCHER",
+                    voucherId,
+                    masterSeqId,
+                    nextAlterId,
+                    nextVersion,
+                    "ALTER",
+                    actor.principalId(),
+                    actor.username(),
+                    (String) beforeRow.get("voucher_number"),
+                    vDate,
+                    beforeSnap,
+                    afterSnap
+                );
+            }
+
+            auditChainService.appendCompanyEvent(
+                companyId,
+                actor.principalId(),
+                actor.kind(),
+                "GST_UNCERTAIN_RESOLVE",
+                "VOUCHER",
+                voucherId.toString(),
+                "SUCCESS",
+                null,
+                Map.of(
+                    "remarks", remarks,
+                    "taxableAmount", ExactMoneyValidator.formatExactScale(amounts.taxable(), scale),
+                    "computedTaxAmount", ExactMoneyValidator.formatExactScale(amounts.computedTax(), scale)
+                )
+            );
+
+            return new StatutoryDtos.UncertainTransactionDto(
+                voucherId,
+                vDate,
+                (String) beforeRow.get("voucher_type_name"),
+                (String) beforeRow.get("voucher_number"),
+                (String) beforeRow.get("party_name"),
+                validatedGstin,
+                "RESOLVED",
+                "RESOLVED",
+                remarks,
+                ExactMoneyValidator.formatExactScale(amounts.taxable(), scale),
+                ExactMoneyValidator.formatExactScale(amounts.computedTax(), scale),
+                ExactMoneyValidator.formatExactScale(amounts.bookedTax(), scale),
+                ExactMoneyValidator.formatExactScale(amounts.difference(), scale),
+                true,
+                actor.principalId(),
+                remarks
+            );
+        });
     }
 
     public StatutoryDtos.UncertainTransactionDto acceptUncertainConflict(
@@ -648,13 +1118,27 @@ public class GstAndTdsComputationService implements VoucherStatutoryBridge {
                 );
             }
             Map<String, Object> jRow = jRows.getFirst();
+            String partyGstin = (String) jRow.get("party_gstin");
+            if (notBlank(partyGstin) && !isValidGstinWithMod36(partyGstin)) {
+                throw new MoneyCraftException(
+                    HttpStatus.UNPROCESSABLE_ENTITY,
+                    "MC-TAX-INVALID-GSTIN",
+                    "Portal-Fatal GSTIN Checksum Cannot Be Accepted As-Is",
+                    "Party GSTIN '" + partyGstin + "' fails ISO-7064 Mod-36 checksum validation. "
+                        + "Use inline Resolve to correct the GSTIN or clear it for B2C filing."
+                );
+            }
+
             ensurePrincipalProjected(actor);
 
-            int updatedAllocs = businessJdbcTemplate.update(
+            // Cleanly update existing mc_tax_allocation rows with conflict_accepted_at;
+            // NEVER insert synthetic 0.00 mc_tax_allocation rows!
+            businessJdbcTemplate.update(
                 """
                 UPDATE mc_tax_allocation
                    SET is_uncertain_transaction = false,
                        conflict_accepted_by = ?,
+                       conflict_accepted_at = clock_timestamp(),
                        conflict_accepted_reason = ?
                  WHERE company_id = ? AND journal_id = ?
                 """,
@@ -677,38 +1161,6 @@ public class GstAndTdsComputationService implements VoucherStatutoryBridge {
             );
 
             LocalDate vDate = LocalDate.parse(jRow.get("voucher_date").toString());
-            if (updatedAllocs == 0) {
-                StatRulePackAndGstMasterService.RulePackConfig rp =
-                    rulePackAndGstMasterService.loadActiveRulePack(vDate);
-                UUID gstRegId = (UUID) jRow.get("company_gstin_id");
-                if (gstRegId == null) {
-                    gstRegId = rulePackAndGstMasterService.resolveDefaultCompanyGstinId(companyId, vDate);
-                }
-                businessJdbcTemplate.update(
-                    """
-                    INSERT INTO mc_tax_allocation (
-                        id, company_id, journal_id, gst_registration_id, stat_rule_pack_id,
-                        rate_source_level, supply_nature, billed_qty,
-                        commercial_taxable_value, apportioned_expense_value, assessable_value,
-                        is_uncertain_transaction, conflict_accepted_by, conflict_accepted_reason,
-                        effective_filing_period
-                    ) VALUES (
-                        ?, ?, ?, ?, ?,
-                        'ACCOUNTING_LEDGER', 'INTRA_STATE_TAXABLE', 0,
-                        0, 0, 0,
-                        false, ?, ?, ?
-                    )
-                    """,
-                    UUID.randomUUID(),
-                    companyId,
-                    voucherId,
-                    gstRegId,
-                    rp.id(),
-                    actor.principalId(),
-                    trimmedReason,
-                    FILING_PERIOD_FMT.format(vDate)
-                );
-            }
 
             auditChainService.appendCompanyEvent(
                 companyId,
@@ -722,26 +1174,172 @@ public class GstAndTdsComputationService implements VoucherStatutoryBridge {
                 Map.of("reason", trimmedReason)
             );
 
-            String zeroStr = ExactMoneyValidator.formatExactScale(BigDecimal.ZERO, scale);
+            VoucherTaxAmounts amounts = loadVoucherTaxAmounts(companyId, voucherId, scale);
             return new StatutoryDtos.UncertainTransactionDto(
                 voucherId,
                 vDate,
                 (String) jRow.get("voucher_type_name"),
                 (String) jRow.get("voucher_number"),
                 (String) jRow.get("party_name"),
-                (String) jRow.get("party_gstin"),
+                partyGstin,
                 "ACCEPTED",
                 "ACCEPTED",
                 trimmedReason,
-                zeroStr,
-                zeroStr,
-                zeroStr,
-                zeroStr,
+                ExactMoneyValidator.formatExactScale(amounts.taxable(), scale),
+                ExactMoneyValidator.formatExactScale(amounts.computedTax(), scale),
+                ExactMoneyValidator.formatExactScale(amounts.bookedTax(), scale),
+                ExactMoneyValidator.formatExactScale(amounts.difference(), scale),
                 true,
                 actor.principalId(),
                 trimmedReason
             );
         });
+    }
+
+    private void recomputeGstAllocationsOnly(UUID companyId, UUID journalId) {
+        List<StoredJournalHeader> headers = businessJdbcTemplate.query(
+            """
+            SELECT j.id, j.voucher_date, j.effective_date, j.status, j.posting_nature,
+                   j.is_post_dated,
+                   j.party_ledger_id, j.accounting_ledger_id, j.place_of_supply_state,
+                   j.company_gstin_id, j.party_gstin, j.party_state_code,
+                   j.is_reverse_charge, j.export_type, j.shipping_bill_no, j.shipping_bill_date,
+                   j.shipping_port_code, j.original_invoice_no, j.original_invoice_date,
+                   j.cdn_reason_code, j.reversal_of_journal_id,
+                   vt.base_category, c.currency_scale
+              FROM mc_journal j
+              JOIN mc_voucher_type vt
+                ON vt.company_id = j.company_id AND vt.id = j.voucher_type_id
+              JOIN mc_company c
+                ON c.id = j.company_id
+             WHERE j.company_id = ? AND j.id = ?
+            """,
+            this::mapStoredHeader,
+            companyId,
+            journalId
+        );
+        if (headers.isEmpty()) {
+            return;
+        }
+        StoredJournalHeader hdr = headers.getFirst();
+        if (!"POSTED".equals(hdr.status())
+            || !"NORMAL".equals(hdr.postingNature())
+            || hdr.isPostDated()
+            || hdr.reversalOfJournalId() != null) {
+            return;
+        }
+        StatRulePackAndGstMasterService.RulePackConfig rulePack =
+            rulePackAndGstMasterService.loadActiveRulePack(hdr.effectiveDate());
+        StatRulePackAndGstMasterService.GstRegContext gstReg =
+            rulePackAndGstMasterService.resolveRegistrationOrCompanyFallback(
+                companyId,
+                hdr.companyGstinId(),
+                hdr.effectiveDate()
+            );
+        List<StoredJournalLine> lines = loadStoredJournalLines(companyId, journalId);
+        List<StoredInvLine> invLines = loadStoredInvLines(companyId, journalId);
+
+        Set<UUID> allLedgerIds = new LinkedHashSet<>();
+        if (hdr.partyLedgerId() != null) {
+            allLedgerIds.add(hdr.partyLedgerId());
+        }
+        if (hdr.accountingLedgerId() != null) {
+            allLedgerIds.add(hdr.accountingLedgerId());
+        }
+        for (StoredJournalLine jl : lines) {
+            allLedgerIds.add(jl.ledgerId());
+        }
+        Map<UUID, LedgerTaxMeta> ledgerMap = loadLedgerTaxMeta(companyId, allLedgerIds);
+        UUID effectivePartyLedgerId = resolveEffectivePartyLedgerId(hdr.partyLedgerId(), lines, ledgerMap);
+        LedgerTaxMeta partyMeta = effectivePartyLedgerId == null ? null : ledgerMap.get(effectivePartyLedgerId);
+
+        String effectivePartyGstin = firstNonBlank(
+            hdr.partyGstin(),
+            partyMeta != null ? partyMeta.gstin() : null
+        );
+        String effectivePartyState = firstNonBlank(
+            hdr.partyStateCode(),
+            effectivePartyGstin != null && effectivePartyGstin.length() >= 2
+                ? effectivePartyGstin.substring(0, 2)
+                : null,
+            partyMeta != null ? partyMeta.stateCode() : null
+        );
+        String companyState = firstNonBlank(gstReg.stateCode(), effectivePartyState, "33");
+        boolean inwardSupply = isInwardGstVoucher(hdr.baseCategory(), hdr.isReverseCharge());
+        String effectivePosState = inwardSupply
+            ? firstNonBlank(hdr.placeOfSupplyState(), companyState)
+            : firstNonBlank(hdr.placeOfSupplyState(), effectivePartyState, companyState);
+        String supplierOriginState = inwardSupply
+            ? firstNonBlank(effectivePartyState, companyState)
+            : companyState;
+        UUID resolvedCompanyGstinId = hdr.companyGstinId() != null ? hdr.companyGstinId() : gstReg.id();
+
+        persistGstAllocationsIfApplicable(
+            companyId,
+            journalId,
+            hdr,
+            lines,
+            invLines,
+            ledgerMap,
+            partyMeta,
+            effectivePartyGstin,
+            supplierOriginState,
+            effectivePosState,
+            resolvedCompanyGstinId,
+            gstReg,
+            rulePack
+        );
+    }
+
+    private VoucherTaxAmounts loadVoucherTaxAmounts(UUID companyId, UUID voucherId, int scale) {
+        List<VoucherTaxAmounts> rows = businessJdbcTemplate.query(
+            """
+            SELECT COALESCE((
+                       SELECT SUM(ta.assessable_value)
+                         FROM mc_tax_allocation ta
+                        WHERE ta.company_id = j.company_id AND ta.journal_id = j.id
+                   ), 0::numeric) AS computed_taxable,
+                   COALESCE((
+                       SELECT SUM(ta.cgst_amount + ta.sgst_utgst_amount + ta.igst_amount + ta.cess_amount)
+                         FROM mc_tax_allocation ta
+                        WHERE ta.company_id = j.company_id AND ta.journal_id = j.id
+                   ), 0::numeric) AS computed_tax,
+                   COALESCE((
+                       SELECT SUM(jl.amount)
+                         FROM mc_journal_line jl
+                         JOIN mc_ledger l
+                           ON l.company_id = jl.company_id AND l.id = jl.ledger_id
+                         LEFT JOIN mc_account_group g
+                           ON g.company_id = l.company_id AND g.id = l.group_id
+                        WHERE jl.company_id = j.company_id
+                          AND jl.journal_id = j.id
+                          AND (l.tax_type = 'GST' OR lower(COALESCE(g.name, '')) = 'duties & taxes')
+                   ), 0::numeric) AS booked_tax
+              FROM mc_journal j
+             WHERE j.company_id = ? AND j.id = ?
+            """,
+            (rs, rowNum) -> {
+                BigDecimal taxable = rs.getBigDecimal("computed_taxable").setScale(scale, RoundingMode.HALF_UP);
+                BigDecimal compTax = rs.getBigDecimal("computed_tax").setScale(scale, RoundingMode.HALF_UP);
+                BigDecimal bookTax = rs.getBigDecimal("booked_tax").setScale(scale, RoundingMode.HALF_UP);
+                return new VoucherTaxAmounts(taxable, compTax, bookTax, bookTax.subtract(compTax).abs());
+            },
+            companyId,
+            voucherId
+        );
+        if (rows.isEmpty()) {
+            BigDecimal z = BigDecimal.ZERO.setScale(scale, RoundingMode.UNNECESSARY);
+            return new VoucherTaxAmounts(z, z, z, z);
+        }
+        return rows.getFirst();
+    }
+
+    private record VoucherTaxAmounts(
+        BigDecimal taxable,
+        BigDecimal computedTax,
+        BigDecimal bookedTax,
+        BigDecimal difference
+    ) {
     }
 
     // -------------------------------------------------------------------------
@@ -827,32 +1425,57 @@ public class GstAndTdsComputationService implements VoucherStatutoryBridge {
         }
         BigDecimal bookedTotalTax = bookedCgst.add(bookedSgst).add(bookedIgst).add(bookedCess);
 
+        boolean hasExemptOrZeroTaxUnit = isPrimaryGstVoucher
+            && gstReg.gstin() != null
+            && !gstReg.gstin().isBlank()
+            && computed.lines().stream().anyMatch(cl -> isZeroTaxSupply(cl.supplyNature()));
+
         boolean hasAnyGstActivity = computed.totalTax().signum() > 0
             || bookedTotalTax.signum() > 0
             || explicitLineOverride
             || hdr.isReverseCharge()
+            || hasExemptOrZeroTaxUnit
             || (gstReg.gstin() != null && !gstReg.gstin().isBlank() && effectivePartyGstin != null);
 
         if (!hasAnyGstActivity) {
             return;
         }
 
-        // Evaluate uncertain transaction flags
+        // Evaluate uncertain transaction flags (priority: Mod-36 GSTIN -> Missing GSTIN -> POS -> Tax Mismatch/Override)
         String voucherLevelUncertainCode = null;
-        if (!hdr.isReverseCharge()) {
-            boolean headMismatch = bookedCgst.subtract(computed.totalCgst()).abs().compareTo(ONE_PAISA) >= 0
-                || bookedSgst.subtract(computed.totalSgst()).abs().compareTo(ONE_PAISA) >= 0
-                || bookedIgst.subtract(computed.totalIgst()).abs().compareTo(ONE_PAISA) >= 0
-                || bookedCess.subtract(computed.totalCess()).abs().compareTo(ONE_PAISA) >= 0;
-            if (explicitLineOverride || headMismatch) {
-                voucherLevelUncertainCode = "TAX_AMOUNT_MISMATCH";
-            }
+        if (notBlank(effectivePartyGstin) && !isValidGstinWithMod36(effectivePartyGstin)) {
+            voucherLevelUncertainCode = "INVALID_GSTIN_CHECKSUM";
         }
         if (voucherLevelUncertainCode == null
             && partyMeta != null
             && REGISTERED_PARTY_TYPES.contains(partyMeta.partyRegistrationType())
-            && (effectivePartyGstin == null || effectivePartyGstin.isBlank())) {
+            && !notBlank(effectivePartyGstin)) {
             voucherLevelUncertainCode = "MISSING_PARTY_GSTIN";
+        }
+        if (voucherLevelUncertainCode == null
+            && !hdr.isReverseCharge()
+            && notBlank(companyState)
+            && notBlank(posState)) {
+            boolean isIntra = companyState.equals(posState);
+            boolean bookedIntraOnly = (bookedCgst.signum() > 0 || bookedSgst.signum() > 0)
+                && bookedIgst.signum() == 0;
+            boolean bookedInterOnly = bookedIgst.signum() > 0
+                && bookedCgst.signum() == 0
+                && bookedSgst.signum() == 0;
+            if ((isIntra && bookedInterOnly) || (!isIntra && bookedIntraOnly)) {
+                voucherLevelUncertainCode = "POS_MISMATCH";
+            }
+        }
+        if (voucherLevelUncertainCode == null && !hdr.isReverseCharge()) {
+            boolean headMismatch = bookedCgst.subtract(computed.totalCgst()).abs().compareTo(ONE_PAISA) >= 0
+                || bookedSgst.subtract(computed.totalSgst()).abs().compareTo(ONE_PAISA) >= 0
+                || bookedIgst.subtract(computed.totalIgst()).abs().compareTo(ONE_PAISA) >= 0
+                || bookedCess.subtract(computed.totalCess()).abs().compareTo(ONE_PAISA) >= 0;
+            if (headMismatch) {
+                voucherLevelUncertainCode = "TAX_AMOUNT_MISMATCH";
+            } else if (explicitLineOverride) {
+                voucherLevelUncertainCode = "VOUCHER_LINE_OVERRIDE";
+            }
         }
 
         boolean isInwardForItc = isVoucherInwardForItc(hdr.baseCategory(), hdr.isReverseCharge(), lines, ledgerMap);
@@ -860,6 +1483,9 @@ public class GstAndTdsComputationService implements VoucherStatutoryBridge {
 
         for (ComputedTaxLine cl : computed.lines()) {
             String lineReason = voucherLevelUncertainCode;
+            if (lineReason == null && "VOUCHER_LINE_OVERRIDE".equals(cl.rateSourceLevel()) && explicitLineOverride) {
+                lineReason = "VOUCHER_LINE_OVERRIDE";
+            }
             if (lineReason == null && cl.gstRatePct().signum() > 0) {
                 if (!isValidHsnCode(cl.hsnSacCode(), rulePack.validHsnDigitLengths())) {
                     lineReason = "INVALID_HSN_LENGTH";
@@ -898,7 +1524,7 @@ public class GstAndTdsComputationService implements VoucherStatutoryBridge {
                     ?, ?, ?,
                     ?,
                     ?, ?, ?, ?,
-                    ?, ?, ?, 0, ?,
+                    ?, ?, ?, ?, ?,
                     ?, ?, ?, ?,
                     ?
                 )
@@ -924,6 +1550,7 @@ public class GstAndTdsComputationService implements VoucherStatutoryBridge {
                 igstRate,
                 cl.igstAmount(),
                 cl.cessRatePct(),
+                cl.cessPerUnit(),
                 cl.cessAmount(),
                 hdr.isReverseCharge(),
                 itcEligibility,
@@ -962,45 +1589,108 @@ public class GstAndTdsComputationService implements VoucherStatutoryBridge {
         }
 
         BigDecimal grossDrExpense = BigDecimal.ZERO;
-        String expenseTdsCode = null;
+        BigDecimal grossCrSalesTaxable = BigDecimal.ZERO;
+        String commercialTdsCode = null;
         for (StoredJournalLine jl : lines) {
             LedgerTaxMeta lm = ledgerMap.get(jl.ledgerId());
-            if ("DR".equals(jl.side())
-                && lm != null
-                && !"GST".equals(lm.taxType())
-                && !"TDS".equals(lm.taxType())
-                && !"TCS".equals(lm.taxType())) {
-                grossDrExpense = grossDrExpense.add(jl.amount());
-                if (expenseTdsCode == null && lm.tdsNatureCode() != null && !lm.tdsNatureCode().isBlank()) {
-                    expenseTdsCode = lm.tdsNatureCode();
+            if (lm == null) {
+                continue;
+            }
+            boolean isTaxLedger = "GST".equals(lm.taxType())
+                || "TDS".equals(lm.taxType())
+                || "TCS".equals(lm.taxType())
+                || "TDS_SEC".equals(lm.dutyHead())
+                || "TCS_SEC".equals(lm.dutyHead())
+                || "TAX".equalsIgnoreCase(jl.lineRole());
+            boolean isPartyOrRoundOff = jl.ledgerId().equals(effectivePartyLedgerId)
+                || "PARTY".equalsIgnoreCase(jl.lineRole())
+                || "ROUND_OFF".equalsIgnoreCase(jl.lineRole());
+            if (!isTaxLedger && !isPartyOrRoundOff) {
+                if ("DR".equals(jl.side())) {
+                    grossDrExpense = grossDrExpense.add(jl.amount());
+                } else if ("CR".equals(jl.side())) {
+                    grossCrSalesTaxable = grossCrSalesTaxable.add(jl.amount());
+                }
+                if (commercialTdsCode == null && notBlank(lm.tdsNatureCode())) {
+                    commercialTdsCode = lm.tdsNatureCode();
                 }
             }
         }
-        if (grossDrExpense.signum() <= 0) {
-            return;
-        }
+
+        boolean hasValidPan = partyMeta != null
+            && partyMeta.hasPanSiv()
+            && (partyMeta.panPlainMasked() == null
+                || partyMeta.panPlainMasked().isBlank()
+                || MASKED_PAN_PATTERN.matcher(partyMeta.panPlainMasked().trim().toUpperCase(Locale.ROOT)).matches());
+        String activeLowerCert = resolveActiveLowerCert(partyMeta, hdr.effectiveDate());
+        BigDecimal activeLowerRatePct = activeLowerCert != null && partyMeta != null
+            ? partyMeta.lowerTdsRatePct()
+            : null;
+        boolean isIndividualOrHuf = partyMeta != null
+            && partyMeta.tdsDeducteeType() != null
+            && (partyMeta.tdsDeducteeType().toUpperCase(Locale.ROOT).contains("INDIVIDUAL")
+                || partyMeta.tdsDeducteeType().toUpperCase(Locale.ROOT).contains("HUF"));
 
         for (StoredJournalLine tdsLine : tdsLines) {
             LedgerTaxMeta tdsLedgerMeta = ledgerMap.get(tdsLine.ledgerId());
+            boolean lineIsTcsLedger = tdsLedgerMeta != null
+                && ("TCS".equals(tdsLedgerMeta.taxType()) || "TCS_SEC".equals(tdsLedgerMeta.dutyHead()));
             String desiredSection = firstNonBlank(
                 tdsLedgerMeta != null ? tdsLedgerMeta.tdsNatureCode() : null,
                 partyMeta != null ? partyMeta.tdsNatureCode() : null,
-                expenseTdsCode,
+                commercialTdsCode,
                 inferSectionFromName(tdsLedgerMeta != null ? tdsLedgerMeta.name() : "")
             );
             TdsNatureRow nature = matchTdsNature(companyNatures, desiredSection);
+            boolean isTcs = nature.isTcs() || lineIsTcsLedger;
 
-            boolean hasPan = partyMeta != null && partyMeta.hasPanSiv();
-            String activeLowerCert = resolveActiveLowerCert(partyMeta, hdr.effectiveDate());
-            boolean noPanHigherRate = !hasPan && activeLowerCert == null;
-
-            BigDecimal tdsAmt = tdsLine.amount();
-            BigDecimal computedRate = tdsLine.ratePct() != null
-                ? tdsLine.ratePct()
-                : tdsAmt.multiply(HUNDRED).divide(grossDrExpense, 4, RoundingMode.HALF_UP);
-            if (noPanHigherRate && computedRate.compareTo(BigDecimal.ZERO) == 0) {
-                computedRate = nature.noPanRatePct() != null ? nature.noPanRatePct() : rulePack.defaultNoPanRatePct();
+            // TCS base is qualifying taxable sales consideration (CR commercial lines excluding GST/TCS/Party),
+            // never DR Sundry Debtor gross inclusive of GST + TCS.
+            BigDecimal grossBase = isTcs
+                ? (grossCrSalesTaxable.signum() > 0 ? grossCrSalesTaxable : grossDrExpense)
+                : grossDrExpense;
+            if (grossBase.signum() <= 0) {
+                continue;
             }
+
+            BigDecimal priorFyGross = queryPriorFyPartyNatureGross(
+                companyId,
+                effectivePartyLedgerId,
+                nature.id(),
+                hdr.effectiveDate(),
+                journalId
+            );
+            BigDecimal normalRate = isIndividualOrHuf
+                ? nature.rateIndividualHufPct()
+                : nature.rateOtherPct();
+            BigDecimal noPanRate = nature.noPanRatePct() != null && nature.noPanRatePct().signum() > 0
+                ? nature.noPanRatePct()
+                : rulePack.defaultNoPanRatePct();
+
+            TdsEvaluation eval = evaluateTdsDeduction(
+                grossBase,
+                priorFyGross,
+                nature.singleBillThreshold(),
+                nature.annualAggregateThreshold(),
+                normalRate,
+                noPanRate,
+                hasValidPan,
+                activeLowerCert,
+                activeLowerRatePct,
+                tdsLine.amount(),
+                tdsLine.ratePct(),
+                isTcs,
+                hdr.currencyScale()
+            );
+
+            // If below threshold AND user booked 0 tax on the TDS line, skip deduction row (no tax applicable)
+            if (!eval.thresholdExceeded() && tdsLine.amount().signum() == 0) {
+                continue;
+            }
+
+            BigDecimal persistedTaxAmount = tdsLine.amount().signum() > 0
+                ? tdsLine.amount()
+                : eval.computedTaxAmount();
 
             businessJdbcTemplate.update(
                 """
@@ -1008,13 +1698,13 @@ public class GstAndTdsComputationService implements VoucherStatutoryBridge {
                     id, company_id, journal_id, journal_line_id,
                     party_ledger_id, tds_ledger_id, tds_nature_id, challan_id,
                     deduction_date, gross_credited_amount, applied_rate_pct,
-                    is_no_pan_higher_rate, lower_deduction_cert_no,
+                    is_no_pan_higher_rate, lower_deduction_cert_no, deduction_reason_code,
                     tds_amount, surcharge_amount, cess_amount, total_tax_deducted
                 ) VALUES (
                     ?, ?, ?, NULL,
                     ?, ?, ?, NULL,
                     ?, ?, ?,
-                    ?, ?,
+                    ?, ?, ?,
                     ?, 0, 0, ?
                 )
                 """,
@@ -1025,14 +1715,172 @@ public class GstAndTdsComputationService implements VoucherStatutoryBridge {
                 tdsLine.ledgerId(),
                 nature.id(),
                 hdr.effectiveDate(),
-                grossDrExpense,
-                computedRate,
-                noPanHigherRate,
+                grossBase,
+                eval.appliedRatePct(),
+                eval.isNoPanHigherRate(),
                 activeLowerCert,
-                tdsAmt,
-                tdsAmt
+                eval.deductionReasonCode(),
+                persistedTaxAmount,
+                persistedTaxAmount
             );
         }
+    }
+
+    /**
+     * Pure exact-decimal TDS/TCS threshold, Sec 197 lower/NIL deduction, and Sec 206AA evaluator.
+     */
+    public static TdsEvaluation evaluateTdsDeduction(
+        BigDecimal grossAmount,
+        BigDecimal priorFyCumulativeGross,
+        BigDecimal singleBillThreshold,
+        BigDecimal annualAggregateThreshold,
+        BigDecimal normalRatePct,
+        BigDecimal noPanRatePct,
+        boolean hasValidPan,
+        String activeLowerCertNo,
+        BigDecimal activeLowerRatePct,
+        BigDecimal bookedTaxAmount,
+        BigDecimal explicitLineRatePct,
+        boolean isTcs,
+        int scale
+    ) {
+        BigDecimal gross = grossAmount == null ? BigDecimal.ZERO : grossAmount;
+        BigDecimal prior = priorFyCumulativeGross == null ? BigDecimal.ZERO : priorFyCumulativeGross;
+        BigDecimal singleThr = singleBillThreshold == null ? BigDecimal.ZERO : singleBillThreshold;
+        BigDecimal annualThr = annualAggregateThreshold == null ? BigDecimal.ZERO : annualAggregateThreshold;
+        BigDecimal normRate = normalRatePct == null ? BigDecimal.ZERO : normalRatePct;
+        BigDecimal floor206aa = (noPanRatePct == null || noPanRatePct.signum() <= 0)
+            ? new BigDecimal("20.00")
+            : noPanRatePct;
+
+        BigDecimal cumulative = prior.add(gross);
+        boolean hasSingle = singleThr.signum() > 0;
+        boolean hasAnnual = annualThr.signum() > 0;
+        boolean thresholdExceeded;
+        if (!hasSingle && !hasAnnual) {
+            thresholdExceeded = true;
+        } else {
+            boolean singleCrossed = hasSingle && gross.compareTo(singleThr) > 0;
+            boolean annualCrossed = hasAnnual && cumulative.compareTo(annualThr) > 0;
+            thresholdExceeded = singleCrossed || annualCrossed;
+        }
+
+        boolean hasLowerCert = notBlank(activeLowerCertNo) && activeLowerRatePct != null;
+        if (!thresholdExceeded && (bookedTaxAmount == null || bookedTaxAmount.signum() == 0)) {
+            return new TdsEvaluation(
+                false,
+                BigDecimal.ZERO.setScale(4, RoundingMode.UNNECESSARY),
+                BigDecimal.ZERO.setScale(scale, RoundingMode.UNNECESSARY),
+                false,
+                "Y",
+                gross,
+                cumulative
+            );
+        }
+
+        BigDecimal appliedRate;
+        boolean isNoPanHigherRate = false;
+        String reasonCode = null;
+
+        if (hasLowerCert) {
+            appliedRate = activeLowerRatePct.setScale(4, RoundingMode.HALF_UP);
+            reasonCode = activeLowerRatePct.signum() == 0 ? "B" : "A";
+        } else if (!hasValidPan) {
+            BigDecimal candidate = explicitLineRatePct != null
+                ? explicitLineRatePct
+                : (bookedTaxAmount != null && bookedTaxAmount.signum() > 0 && gross.signum() > 0
+                    ? bookedTaxAmount.multiply(HUNDRED).divide(gross, 4, RoundingMode.HALF_UP)
+                    : normRate);
+            appliedRate = candidate.max(floor206aa).setScale(4, RoundingMode.HALF_UP);
+            isNoPanHigherRate = true;
+            reasonCode = "C";
+        } else {
+            if (explicitLineRatePct != null) {
+                appliedRate = explicitLineRatePct.setScale(4, RoundingMode.HALF_UP);
+            } else if (bookedTaxAmount != null && bookedTaxAmount.signum() > 0 && gross.signum() > 0) {
+                appliedRate = bookedTaxAmount.multiply(HUNDRED).divide(gross, 4, RoundingMode.HALF_UP);
+            } else {
+                appliedRate = normRate.setScale(4, RoundingMode.HALF_UP);
+            }
+            if (!thresholdExceeded) {
+                reasonCode = "Y";
+            }
+        }
+
+        BigDecimal computedTax = gross.multiply(appliedRate).divide(HUNDRED, scale, RoundingMode.HALF_UP);
+        return new TdsEvaluation(
+            thresholdExceeded,
+            appliedRate,
+            computedTax,
+            isNoPanHigherRate,
+            reasonCode,
+            gross,
+            cumulative
+        );
+    }
+
+    public record TdsEvaluation(
+        boolean thresholdExceeded,
+        BigDecimal appliedRatePct,
+        BigDecimal computedTaxAmount,
+        boolean isNoPanHigherRate,
+        String deductionReasonCode,
+        BigDecimal grossAmount,
+        BigDecimal cumulativeFyGross
+    ) {
+    }
+
+    private BigDecimal queryPriorFyPartyNatureGross(
+        UUID companyId,
+        UUID partyLedgerId,
+        UUID tdsNatureId,
+        LocalDate effectiveDate,
+        UUID excludeJournalId
+    ) {
+        LocalDate fyStart = effectiveDate.getMonthValue() >= 4
+            ? LocalDate.of(effectiveDate.getYear(), 4, 1)
+            : LocalDate.of(effectiveDate.getYear() - 1, 4, 1);
+        LocalDate fyEnd = fyStart.plusYears(1).minusDays(1);
+
+        List<Map<String, Object>> fyRows = businessJdbcTemplate.queryForList(
+            """
+            SELECT start_date, end_date
+              FROM mc_fiscal_year
+             WHERE company_id = ? AND start_date <= ? AND end_date >= ?
+             ORDER BY start_date DESC
+             LIMIT 1
+            """,
+            companyId,
+            effectiveDate,
+            effectiveDate
+        );
+        if (!fyRows.isEmpty()) {
+            fyStart = LocalDate.parse(fyRows.getFirst().get("start_date").toString());
+            fyEnd = LocalDate.parse(fyRows.getFirst().get("end_date").toString());
+        }
+
+        BigDecimal sum = businessJdbcTemplate.queryForObject(
+            """
+            SELECT COALESCE(SUM(td.gross_credited_amount), 0::numeric)
+              FROM mc_tds_deduction td
+              JOIN mc_journal j
+                ON j.company_id = td.company_id AND j.id = td.journal_id
+             WHERE td.company_id = ?
+               AND td.party_ledger_id = ?
+               AND td.tds_nature_id = ?
+               AND td.journal_id <> ?
+               AND td.deduction_date BETWEEN ? AND ?
+               AND j.status = 'POSTED'
+            """,
+            BigDecimal.class,
+            companyId,
+            partyLedgerId,
+            tdsNatureId,
+            excludeJournalId,
+            fyStart,
+            fyEnd
+        );
+        return sum == null ? BigDecimal.ZERO : sum;
     }
 
     private List<CandidateTaxableUnit> buildPreviewTaxableUnits(
@@ -1199,11 +2047,22 @@ public class GstAndTdsComputationService implements VoucherStatutoryBridge {
         int scale = hdr.currencyScale();
         if (!invLines.isEmpty()) {
             List<ApportionExpenseEntry> gstExpenses = new ArrayList<>();
+            Map<Integer, BigDecimal> lineRateOverrides = new HashMap<>();
+            BigDecimal singleItemAccountingRateOverride = null;
             LedgerTaxMeta fallbackItemAcctLedger = hdr.accountingLedgerId() == null
                 ? null
                 : ledgerMap.get(hdr.accountingLedgerId());
             for (StoredJournalLine jl : lines) {
                 LedgerTaxMeta lm = ledgerMap.get(jl.ledgerId());
+                if (jl.ratePct() != null
+                    && !"TAX".equalsIgnoreCase(jl.lineRole() == null ? "" : jl.lineRole())
+                    && !"PARTY".equalsIgnoreCase(jl.lineRole() == null ? "" : jl.lineRole())
+                    && !"ROUND_OFF".equalsIgnoreCase(jl.lineRole() == null ? "" : jl.lineRole())) {
+                    lineRateOverrides.put(jl.lineNo(), jl.ratePct());
+                    if ("ITEM_ACCOUNTING".equals(jl.lineRole()) && singleItemAccountingRateOverride == null) {
+                        singleItemAccountingRateOverride = jl.ratePct();
+                    }
+                }
                 if (lm != null && "ITEM_ACCOUNTING".equals(jl.lineRole()) && fallbackItemAcctLedger == null) {
                     fallbackItemAcctLedger = lm;
                 }
@@ -1219,6 +2078,10 @@ public class GstAndTdsComputationService implements VoucherStatutoryBridge {
                 LedgerTaxMeta effectiveLedger = itemAcctId != null && ledgerMap.containsKey(itemAcctId)
                     ? ledgerMap.get(itemAcctId)
                     : fallbackItemAcctLedger;
+                BigDecimal persistedLineRateOverride = lineRateOverrides.get(il.lineNo());
+                if (persistedLineRateOverride == null && invLines.size() == 1) {
+                    persistedLineRateOverride = singleItemAccountingRateOverride;
+                }
 
                 units.add(
                     resolveSixTierUnit(
@@ -1227,7 +2090,7 @@ public class GstAndTdsComputationService implements VoucherStatutoryBridge {
                         il.billedQty(),
                         il.amount(),
                         il.declaredMrp(),
-                        null,
+                        persistedLineRateOverride,
                         effectiveLedger,
                         item,
                         accountGroupMap,
@@ -1401,6 +2264,9 @@ public class GstAndTdsComputationService implements VoucherStatutoryBridge {
                 resolvedSource = "ACCOUNTING_LEDGER";
             }
         }
+        BigDecimal resolvedCessPerUnit = stockItem != null && stockItem.cessPerUnit() != null
+            ? stockItem.cessPerUnit()
+            : BigDecimal.ZERO;
 
         String applicability = firstNonBlank(
             stockItem != null ? stockItem.gstApplicability() : null,
@@ -1417,6 +2283,7 @@ public class GstAndTdsComputationService implements VoucherStatutoryBridge {
         if (isZeroTaxSupply(supplyNature) && !"EXPORT_WPAY".equals(supplyNature) && !"SEZ_WPAY".equals(supplyNature)) {
             resolvedRate = BigDecimal.ZERO;
             resolvedCess = BigDecimal.ZERO;
+            resolvedCessPerUnit = BigDecimal.ZERO;
         }
 
         boolean isDeemedMrp = false;
@@ -1436,11 +2303,14 @@ public class GstAndTdsComputationService implements VoucherStatutoryBridge {
                 );
             }
             isDeemedMrp = true;
-            BigDecimal divisor = HUNDRED.add(resolvedRate);
-            deemedMrpTaxable = effectiveMrp
-                .multiply(billedQty)
-                .multiply(HUNDRED)
-                .divide(divisor, scale, rulePack.slabRoundingMode());
+            deemedMrpTaxable = computeTobaccoDeemedMrpTaxable(
+                effectiveMrp,
+                billedQty,
+                resolvedRate,
+                resolvedCess,
+                scale,
+                rulePack.slabRoundingMode()
+            );
         }
 
         String uqc = stockItem != null && notBlank(stockItem.uqcCode()) ? stockItem.uqcCode() : "NOS";
@@ -1463,8 +2333,51 @@ public class GstAndTdsComputationService implements VoucherStatutoryBridge {
             resolvedSource,
             supplyNature,
             resolvedRate,
-            resolvedCess
+            resolvedCess,
+            resolvedCessPerUnit
         );
+    }
+
+    /**
+     * Exact Rel 7.2 Tobacco / Pan Masala Deemed MRP Taxable Value formula:
+     * {@code (MRP * Qty * 100) / (100 + gstRatePct + adValoremCessRatePct)}.
+     */
+    public static BigDecimal computeTobaccoDeemedMrpTaxable(
+        BigDecimal mrpPerUnit,
+        BigDecimal billedQty,
+        BigDecimal gstRatePct,
+        BigDecimal cessRatePct,
+        int scale,
+        RoundingMode roundingMode
+    ) {
+        BigDecimal gst = gstRatePct == null ? BigDecimal.ZERO : gstRatePct;
+        BigDecimal cess = cessRatePct == null ? BigDecimal.ZERO : cessRatePct;
+        BigDecimal divisor = HUNDRED.add(gst).add(cess);
+        return mrpPerUnit
+            .multiply(billedQty)
+            .multiply(HUNDRED)
+            .divide(divisor, scale, roundingMode);
+    }
+
+    /**
+     * Exact total GST Compensation Cess (ad-valorem % on assessable value + specific cess per unit * qty).
+     */
+    public static BigDecimal computeTotalLineCess(
+        BigDecimal assessableValue,
+        BigDecimal billedQty,
+        BigDecimal cessRatePct,
+        BigDecimal cessPerUnit,
+        int scale,
+        RoundingMode roundingMode
+    ) {
+        BigDecimal adValorem = (cessRatePct == null || cessRatePct.signum() <= 0)
+            ? BigDecimal.ZERO.setScale(scale, RoundingMode.UNNECESSARY)
+            : assessableValue.multiply(cessRatePct).divide(HUNDRED, scale, roundingMode);
+        BigDecimal specific = (cessPerUnit == null || cessPerUnit.signum() <= 0
+            || billedQty == null || billedQty.signum() <= 0)
+            ? BigDecimal.ZERO.setScale(scale, RoundingMode.UNNECESSARY)
+            : billedQty.multiply(cessPerUnit).setScale(scale, roundingMode);
+        return adValorem.add(specific).setScale(scale, RoundingMode.UNNECESSARY);
     }
 
     private static void attachExpensesToUnits(
@@ -1527,7 +2440,8 @@ public class GstAndTdsComputationService implements VoucherStatutoryBridge {
                     u.rateSourceLevel(),
                     u.supplyNature(),
                     u.gstRatePct(),
-                    u.cessRatePct()
+                    u.cessRatePct(),
+                    u.cessPerUnit()
                 )
             );
         }
@@ -1574,7 +2488,7 @@ public class GstAndTdsComputationService implements VoucherStatutoryBridge {
             BigDecimal slabCgst = BigDecimal.ZERO;
             BigDecimal slabSgst = BigDecimal.ZERO;
             BigDecimal slabIgst = BigDecimal.ZERO;
-            BigDecimal slabCess = BigDecimal.ZERO;
+            BigDecimal slabAdValoremCess = BigDecimal.ZERO;
 
             if (!isZeroTaxSupply(key.supplyNature()) && key.gstRatePct().signum() > 0) {
                 if ("INTRA_STATE_TAXABLE".equals(key.supplyNature())
@@ -1587,13 +2501,28 @@ public class GstAndTdsComputationService implements VoucherStatutoryBridge {
                 }
             }
             if (!isZeroTaxSupply(key.supplyNature()) && key.cessRatePct().signum() > 0) {
-                slabCess = slabAssessable.multiply(key.cessRatePct()).divide(HUNDRED, scale, rm);
+                slabAdValoremCess = slabAssessable.multiply(key.cessRatePct()).divide(HUNDRED, scale, rm);
             }
 
             distributeSlabTaxAcrossLines(idxs, assessables, slabAssessable, slabCgst, lineCgst, scale, rm);
             distributeSlabTaxAcrossLines(idxs, assessables, slabAssessable, slabSgst, lineSgst, scale, rm);
             distributeSlabTaxAcrossLines(idxs, assessables, slabAssessable, slabIgst, lineIgst, scale, rm);
-            distributeSlabTaxAcrossLines(idxs, assessables, slabAssessable, slabCess, lineCess, scale, rm);
+            distributeSlabTaxAcrossLines(idxs, assessables, slabAssessable, slabAdValoremCess, lineCess, scale, rm);
+
+            // Add specific per-unit cess (qty * cess_per_unit) for each line in slab
+            BigDecimal slabSpecificCess = BigDecimal.ZERO;
+            if (!isZeroTaxSupply(key.supplyNature())) {
+                for (int idx : idxs) {
+                    CandidateTaxableUnit u = units.get(idx);
+                    if (u.cessPerUnit() != null && u.cessPerUnit().signum() > 0
+                        && u.billedQty() != null && u.billedQty().signum() > 0) {
+                        BigDecimal specific = u.billedQty().multiply(u.cessPerUnit()).setScale(scale, rm);
+                        lineCess[idx] = lineCess[idx].add(specific);
+                        slabSpecificCess = slabSpecificCess.add(specific);
+                    }
+                }
+            }
+            BigDecimal slabCess = slabAdValoremCess.add(slabSpecificCess);
 
             slabSummaries.add(
                 new ComputedSlabSummary(
@@ -1641,6 +2570,7 @@ public class GstAndTdsComputationService implements VoucherStatutoryBridge {
                     u.supplyNature(),
                     u.gstRatePct(),
                     u.cessRatePct(),
+                    u.cessPerUnit(),
                     lineCgst[i],
                     lineSgst[i],
                     lineIgst[i],
@@ -1710,6 +2640,12 @@ public class GstAndTdsComputationService implements VoucherStatutoryBridge {
         String partyStateCode,
         boolean isReverseCharge,
         String exportType,
+        String shippingBillNo,
+        LocalDate shippingBillDate,
+        String shippingPortCode,
+        String originalInvoiceNo,
+        LocalDate originalInvoiceDate,
+        String cdnReasonCode,
         UUID reversalOfJournalId,
         String baseCategory,
         int currencyScale
@@ -1756,6 +2692,7 @@ public class GstAndTdsComputationService implements VoucherStatutoryBridge {
         String gstin,
         String stateCode,
         boolean hasPanSiv,
+        String panPlainMasked,
         boolean tdsApplicable,
         String tdsNatureCode,
         String tdsDeducteeType,
@@ -1775,6 +2712,7 @@ public class GstAndTdsComputationService implements VoucherStatutoryBridge {
         String hsnSacCode,
         BigDecimal gstRatePct,
         BigDecimal cessRatePct,
+        BigDecimal cessPerUnit,
         String gstTypeOfSupply,
         boolean isTobaccoMrpItem,
         BigDecimal mrpPerUnit,
@@ -1806,7 +2744,10 @@ public class GstAndTdsComputationService implements VoucherStatutoryBridge {
         String sectionCode,
         BigDecimal rateIndividualHufPct,
         BigDecimal rateOtherPct,
-        BigDecimal noPanRatePct
+        BigDecimal noPanRatePct,
+        BigDecimal singleBillThreshold,
+        BigDecimal annualAggregateThreshold,
+        boolean isTcs
     ) {
     }
 
@@ -1832,7 +2773,8 @@ public class GstAndTdsComputationService implements VoucherStatutoryBridge {
         String rateSourceLevel,
         String supplyNature,
         BigDecimal gstRatePct,
-        BigDecimal cessRatePct
+        BigDecimal cessRatePct,
+        BigDecimal cessPerUnit
     ) {
     }
 
@@ -1861,6 +2803,7 @@ public class GstAndTdsComputationService implements VoucherStatutoryBridge {
         String supplyNature,
         BigDecimal gstRatePct,
         BigDecimal cessRatePct,
+        BigDecimal cessPerUnit,
         BigDecimal cgstAmount,
         BigDecimal sgstAmount,
         BigDecimal igstAmount,
@@ -1918,6 +2861,12 @@ public class GstAndTdsComputationService implements VoucherStatutoryBridge {
             rs.getString("party_state_code"),
             rs.getBoolean("is_reverse_charge"),
             rs.getString("export_type"),
+            rs.getString("shipping_bill_no"),
+            rs.getObject("shipping_bill_date", LocalDate.class),
+            rs.getString("shipping_port_code"),
+            rs.getString("original_invoice_no"),
+            rs.getObject("original_invoice_date", LocalDate.class),
+            rs.getString("cdn_reason_code"),
             rs.getObject("reversal_of_journal_id", UUID.class),
             rs.getString("base_category"),
             rs.getShort("currency_scale")
@@ -1990,6 +2939,7 @@ public class GstAndTdsComputationService implements VoucherStatutoryBridge {
                    l.gst_applicability, l.hsn_sac_code, l.gst_rate_pct, l.cess_rate_pct,
                    l.appropriate_for, l.appropriation_basis, l.party_registration_type,
                    l.gstin, l.state_code, (l.pan_siv IS NOT NULL) AS has_pan_siv,
+                   l.pan_plain_masked,
                    l.tds_applicable, l.tds_nature_code, l.tds_deductee_type,
                    l.lower_tds_cert_no, l.lower_tds_rate_pct, l.lower_tds_valid_from, l.lower_tds_valid_to
               FROM mc_ledger l
@@ -2021,6 +2971,7 @@ public class GstAndTdsComputationService implements VoucherStatutoryBridge {
                         rs.getString("gstin"),
                         rs.getString("state_code"),
                         rs.getBoolean("has_pan_siv"),
+                        rs.getString("pan_plain_masked"),
                         rs.getBoolean("tds_applicable"),
                         rs.getString("tds_nature_code"),
                         rs.getString("tds_deductee_type"),
@@ -2055,6 +3006,7 @@ public class GstAndTdsComputationService implements VoucherStatutoryBridge {
             """
             SELECT si.id, si.name, si.stock_group_id, u.gst_uqc_code, u.symbol,
                    si.gst_applicability, si.hsn_sac_code, si.gst_rate_pct, si.cess_rate_pct,
+                   si.cess_per_unit,
                    si.gst_supply_type, si.is_tobacco_mrp_item, si.mrp_per_unit,
                    si.default_sales_ledger_id, si.default_purchase_ledger_id
               FROM mc_stock_item si
@@ -2078,6 +3030,7 @@ public class GstAndTdsComputationService implements VoucherStatutoryBridge {
                         rs.getString("hsn_sac_code"),
                         rs.getBigDecimal("gst_rate_pct"),
                         rs.getBigDecimal("cess_rate_pct"),
+                        rs.getBigDecimal("cess_per_unit"),
                         rs.getString("gst_supply_type"),
                         rs.getBoolean("is_tobacco_mrp_item"),
                         rs.getBigDecimal("mrp_per_unit"),
@@ -2146,7 +3099,8 @@ public class GstAndTdsComputationService implements VoucherStatutoryBridge {
     private List<TdsNatureRow> loadTdsNatureRows(UUID companyId) {
         return businessJdbcTemplate.query(
             """
-            SELECT id, section_code, rate_individual_huf_pct, rate_other_pct, no_pan_rate_pct
+            SELECT id, section_code, rate_individual_huf_pct, rate_other_pct, no_pan_rate_pct,
+                   single_bill_threshold, annual_aggregate_threshold, is_tcs
               FROM mc_tds_nature
              WHERE company_id = ? AND active = true
              ORDER BY section_code ASC
@@ -2156,7 +3110,10 @@ public class GstAndTdsComputationService implements VoucherStatutoryBridge {
                 rs.getString("section_code"),
                 rs.getBigDecimal("rate_individual_huf_pct"),
                 rs.getBigDecimal("rate_other_pct"),
-                rs.getBigDecimal("no_pan_rate_pct")
+                rs.getBigDecimal("no_pan_rate_pct"),
+                rs.getBigDecimal("single_bill_threshold"),
+                rs.getBigDecimal("annual_aggregate_threshold"),
+                rs.getBoolean("is_tcs")
             ),
             companyId
         );
@@ -2690,6 +3647,18 @@ public class GstAndTdsComputationService implements VoucherStatutoryBridge {
         return party.lowerTdsCertNo().trim();
     }
 
+    public static boolean isValidGstinWithMod36(String gstin) {
+        if (gstin == null || gstin.isBlank()) {
+            return false;
+        }
+        try {
+            ExactMoneyValidator.validatePartyGstin(gstin, null);
+            return true;
+        } catch (MoneyCraftException ex) {
+            return false;
+        }
+    }
+
     private static String describeUncertainCode(String code) {
         if (code == null) {
             return "GST statutory validation conflict";
@@ -2697,12 +3666,20 @@ public class GstAndTdsComputationService implements VoucherStatutoryBridge {
         return switch (code) {
             case "TAX_AMOUNT_MISMATCH", "MANUAL_TAX_OVERRIDE_MISMATCH" ->
                 "Booked GST duty amount differs from slab-computed tax (manual override or rounding conflict).";
+            case "VOUCHER_LINE_OVERRIDE" ->
+                "Voucher line explicitly overrides the inherited 6-tier GST tax rate.";
+            case "INVALID_GSTIN_CHECKSUM" ->
+                "Party GSTIN fails 15-character structure or ISO-7064 Mod-36 checksum validation (portal-fatal).";
             case "MISSING_PARTY_GSTIN" ->
                 "Registered party ledger is missing a valid 15-character GSTIN.";
+            case "POS_MISMATCH" ->
+                "Booked CGST/SGST vs IGST duty head conflicts with Place of Supply state vs supplier state.";
             case "INVALID_HSN_LENGTH" ->
                 "HSN/SAC code is missing or does not satisfy Phase III 4/6/8-digit length requirements.";
             case "UNCLASSIFIED_DUTY_LEDGER_POSTING" ->
                 "Voucher posts to a Duties & Taxes ledger with unclassified tax_type (NONE/OTHERS).";
+            case "INCOMPLETE_EXPORT_OR_CDN_INFO" ->
+                "Export or Credit/Debit Note voucher is missing mandatory shipping bill, port code, or original invoice metadata.";
             default -> "Statutory GST conflict (" + code + ").";
         };
     }

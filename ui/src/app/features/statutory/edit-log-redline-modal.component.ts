@@ -16,6 +16,7 @@ import { ExactDecimal } from '../../core/money/exact-decimal';
 import { CodeBadgeComponent } from '../../shared/components/code-badge/code-badge.component';
 import { SemanticIconComponent } from '../../shared/components/semantic-icon/semantic-icon.component';
 import { FocusReturnDirective } from '../../shared/directives/focus-return.directive';
+import { ReportsService } from '../reports/reports.service';
 import { EditLogModalService } from './edit-log-modal.service';
 import { EditLogVersionDto } from './statutory.models';
 import { StatutoryService } from './statutory.service';
@@ -64,7 +65,21 @@ function flattenSnapshot(
   for (const key of Object.keys(obj)) {
     const path = prefix ? `${prefix}.${key}` : key;
     const value = obj[key];
-    if (value !== null && typeof value === 'object' && !Array.isArray(value)) {
+    if (Array.isArray(value)) {
+      if (value.length === 0) {
+        out.set(path, '[]');
+      } else {
+        for (let i = 0; i < value.length; i++) {
+          const elem = value[i];
+          const elemPath = `${path}[${i}]`;
+          if (elem !== null && typeof elem === 'object' && !Array.isArray(elem)) {
+            flattenSnapshot(elem as Record<string, unknown>, elemPath, out);
+          } else {
+            out.set(elemPath, elem);
+          }
+        }
+      }
+    } else if (value !== null && typeof value === 'object') {
       flattenSnapshot(value as Record<string, unknown>, path, out);
     } else {
       out.set(path, value);
@@ -114,6 +129,16 @@ function flattenSnapshot(
                     Showing: All Fields (F12: Altered Only)
                   }
                 </span>
+              </button>
+              <button
+                type="button"
+                class="mc-btn mc-btn-secondary"
+                data-testid="edit-log-print-pdf-btn"
+                [disabled]="printingPdf()"
+                (click)="printEditLogPdf()"
+              >
+                <mc-icon name="print" [size]="16" />
+                <span>{{ printingPdf() ? 'Exporting PDF...' : 'Print PDF (Ctrl+P)' }}</span>
               </button>
               <button
                 type="button"
@@ -544,10 +569,12 @@ function flattenSnapshot(
 export class EditLogRedlineModalComponent {
   readonly modalService = inject(EditLogModalService);
   private readonly statutoryService = inject(StatutoryService);
+  private readonly reportsService = inject(ReportsService);
   private readonly shortcutRegistry = inject(ShortcutCommandRegistry);
   private readonly destroyRef = inject(DestroyRef);
 
   readonly loading = signal<boolean>(false);
+  readonly printingPdf = signal<boolean>(false);
   readonly errorMessage = signal<string | null>(null);
   readonly versions = signal<readonly EditLogVersionDto[]>([]);
   readonly selectedIndex = signal<number>(0);
@@ -696,8 +723,18 @@ export class EditLogRedlineModalComponent {
       },
       () => this.modalService.isOpen(),
     );
+    const unbindPrint = this.shortcutRegistry.bindHandler(
+      'screen.print',
+      'MODAL',
+      () => {
+        void this.printEditLogPdf();
+        return true;
+      },
+      () => this.modalService.isOpen(),
+    );
     this.destroyRef.onDestroy(() => {
       unbindF12();
+      unbindPrint();
       this.releaseModal();
     });
 
@@ -741,6 +778,29 @@ export class EditLogRedlineModalComponent {
 
   toggleShowAlteredOnly(): void {
     this.showAlteredValuesOnly.update((v) => !v);
+  }
+
+  async printEditLogPdf(): Promise<void> {
+    const session = this.modalService.activeSession();
+    if (!session) {
+      return;
+    }
+    this.printingPdf.set(true);
+    try {
+      await this.reportsService.exportReportPdf(
+        session.companyId,
+        'edit-log',
+        {
+          entityType: session.entityType,
+          entityId: session.entityId,
+        },
+        `EditLog_${session.entityType}_${session.entityId}.pdf`,
+      );
+    } catch {
+      this.errorMessage.set('Unable to export MCA Edit Log PDF.');
+    } finally {
+      this.printingPdf.set(false);
+    }
   }
 
   selectVersionIndex(index: number): void {

@@ -332,7 +332,48 @@ public final class AuthDtos {
         long checkedEventCount,
         String tailHashSha256,
         String verifiedAt,
-        String failureDetail
+        String failureDetail,
+        Long failureSequenceNo,
+        boolean quarantined,
+        String quarantineReason
+    ) {
+        public AuditChainVerifyResponseDto(
+            boolean verified,
+            long checkedEventCount,
+            String tailHashSha256,
+            String verifiedAt,
+            String failureDetail
+        ) {
+            this(verified, checkedEventCount, tailHashSha256, verifiedAt, failureDetail, null, false, null);
+        }
+    }
+
+    public record AuditForensicEventDto(
+        UUID id,
+        String scopeType,
+        UUID scopeId,
+        UUID companyId,
+        long seqNo,
+        String eventType,
+        UUID actorPrincipalId,
+        String actorKind,
+        String entityType,
+        String entityId,
+        String outcome,
+        String errorCode,
+        String prevHash,
+        String eventHash,
+        String createdAt,
+        Object redactedPayload,
+        String chainStatus
+    ) {
+    }
+
+    public record AuditForensicEventsResponseDto(
+        boolean quarantined,
+        String quarantineReason,
+        int returnedCount,
+        List<AuditForensicEventDto> events
     ) {
     }
 

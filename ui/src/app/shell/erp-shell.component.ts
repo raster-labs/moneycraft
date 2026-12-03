@@ -28,6 +28,7 @@ import {
 import { ExactDecimal } from '../core/money/exact-decimal';
 import { validateGstin } from '../core/validation/gstin-validator';
 import { BankingBrsWorkbenchComponent } from '../features/banking/banking-brs-workbench.component';
+import { AdminConsoleComponent } from '../features/companies/admin-console.component';
 import { MigrationAndExchangeComponent } from '../features/exchange/migration-and-exchange.component';
 import { ExtensionWorkbenchComponent } from '../features/extensions/extension-workbench.component';
 import { GodownWorkbenchComponent } from '../features/inventory/godown-workbench.component';
@@ -80,10 +81,12 @@ import {
   TrialBalanceComponent,
 } from '../features/reports/trial-balance.component';
 import { EDIT_LOG_ROUTE_TOKEN } from '../features/statutory/edit-log-modal.service';
+import { EditLogExplorerComponent } from '../features/statutory/edit-log-explorer.component';
 import { EditLogRedlineModalComponent } from '../features/statutory/edit-log-redline-modal.component';
 import { EinvoiceWorkbenchComponent } from '../features/statutory/einvoice-workbench.component';
 import { GstRegistrationWorkbenchComponent } from '../features/statutory/gst-registration-workbench.component';
 import { Gstr1DashboardComponent } from '../features/statutory/gstr1-dashboard.component';
+import { Gstr2bReconciliationComponent } from '../features/statutory/gstr2b-reconciliation.component';
 import { Gstr3bDashboardComponent } from '../features/statutory/gstr3b-dashboard.component';
 import { Gstr9DashboardComponent } from '../features/statutory/gstr9-dashboard.component';
 import { ImsWorkbenchComponent } from '../features/statutory/ims-workbench.component';
@@ -152,6 +155,7 @@ const TOP_BAR_MENUS: Record<TopBarMenuKind, readonly TopBarMenuEntry[]> = {
     { id: 'company.select', mnemonic: 'S', label: 'Select Company', shortcutHint: 'Alt+F3' },
     { id: 'company.shut', mnemonic: 'H', label: 'Shut Company', shortcutHint: 'Ctrl+F3' },
     { id: 'company.features', mnemonic: 'F', label: 'Features', shortcutHint: 'F11' },
+    { id: 'company.editLog', mnemonic: 'Q', label: 'MCA Edit Log Explorer', shortcutHint: 'Alt+Q' },
     { id: 'company.security', mnemonic: 'U', label: 'Security & Administration' },
   ],
   DATA: [
@@ -167,6 +171,7 @@ const TOP_BAR_MENUS: Record<TopBarMenuKind, readonly TopBarMenuEntry[]> = {
     { id: 'exchange.govProfiles', mnemonic: 'G', label: 'Government Portal Profiles' },
     { id: 'exchange.einvoice', mnemonic: 'E', label: 'e-Invoice & e-Way Bill Exchange' },
     { id: 'exchange.ims', mnemonic: 'I', label: 'IMS Inward Invoice Sync' },
+    { id: 'exchange.gstinLookup', mnemonic: 'L', label: 'GSTIN / UIN Party Lookup (SPI)' },
     { id: 'exchange.brs', mnemonic: 'B', label: 'Bank Reconciliation / Statement Sync' },
     { id: 'exchange.migrate', mnemonic: 'M', label: 'Migrate Legacy .1800 Snapshot' },
     { id: 'exchange.xml', mnemonic: 'X', label: 'Data Synchronization (XML / JSONEx)' },
@@ -175,6 +180,8 @@ const TOP_BAR_MENUS: Record<TopBarMenuKind, readonly TopBarMenuEntry[]> = {
   IMPORT: [
     { id: 'import.spreadsheet', mnemonic: 'S', label: 'Guided Spreadsheet Wizard (.xlsx/.ods/.csv)' },
     { id: 'import.xml', mnemonic: 'M', label: 'Masters & Transactions (XML / JSONEx)' },
+    { id: 'import.gstr2bIms', mnemonic: 'G', label: 'Import GSTR-2B / IMS JSON' },
+    { id: 'import.einvoiceOffline', mnemonic: 'E', label: 'Import Offline NIC e-Invoice / EWB JSON' },
     { id: 'import.migrate', mnemonic: 'I', label: 'Migrate Legacy .1800 Snapshot' },
     { id: 'import.bank', mnemonic: 'B', label: 'Bank Statement & OCR Staging Queue' },
     { id: 'import.tdl', mnemonic: 'T', label: 'TDL / Extension Package (.tdl)' },
@@ -241,6 +248,8 @@ const COMMANDS_MENU_ROWS: readonly CommandsMenuRowView[] = INITIAL_BROWSER_MODAL
     SmartFindModalComponent,
     SecondaryMasterModalComponent,
     EditLogRedlineModalComponent,
+    EditLogExplorerComponent,
+    AdminConsoleComponent,
     BudgetScenarioWorkbenchComponent,
     CoaExplorerComponent,
     MastersHubComponent,
@@ -256,6 +265,7 @@ const COMMANDS_MENU_ROWS: readonly CommandsMenuRowView[] = INITIAL_BROWSER_MODAL
     PriceListWorkbenchComponent,
     StockSummaryComponent,
     Gstr1DashboardComponent,
+    Gstr2bReconciliationComponent,
     Gstr3bDashboardComponent,
     Gstr9DashboardComponent,
     ImsWorkbenchComponent,
@@ -1161,10 +1171,22 @@ const COMMANDS_MENU_ROWS: readonly CommandsMenuRowView[] = INITIAL_BROWSER_MODAL
                     <mc-approval-queue [embeddedOverlay]="true" />
                   }
                   @case ('/app/statutory/gstr1') {
-                    <mc-gstr1-dashboard />
+                    <mc-gstr1-dashboard [initialView]="frame.params['view'] ?? null" />
                   }
                   @case ('/statutory/gstr1') {
-                    <mc-gstr1-dashboard />
+                    <mc-gstr1-dashboard [initialView]="frame.params['view'] ?? null" />
+                  }
+                  @case ('/app/statutory/gstr2b') {
+                    <mc-gstr2b-reconciliation
+                      [embeddedOverlay]="true"
+                      [initialAction]="frame.params['action'] ?? null"
+                    />
+                  }
+                  @case ('/statutory/gstr2b') {
+                    <mc-gstr2b-reconciliation
+                      [embeddedOverlay]="true"
+                      [initialAction]="frame.params['action'] ?? null"
+                    />
                   }
                   @case ('/app/statutory/gstr3b') {
                     <mc-gstr3b-dashboard />
@@ -1179,22 +1201,34 @@ const COMMANDS_MENU_ROWS: readonly CommandsMenuRowView[] = INITIAL_BROWSER_MODAL
                     <mc-gstr9-dashboard />
                   }
                   @case ('/app/statutory/ims') {
-                    <mc-ims-workbench />
+                    <mc-ims-workbench
+                      [initialView]="frame.params['view'] ?? null"
+                      [initialAction]="frame.params['action'] ?? null"
+                    />
                   }
                   @case ('/statutory/ims') {
-                    <mc-ims-workbench />
+                    <mc-ims-workbench
+                      [initialView]="frame.params['view'] ?? null"
+                      [initialAction]="frame.params['action'] ?? null"
+                    />
                   }
                   @case ('/app/statutory/einvoice') {
-                    <mc-einvoice-workbench />
+                    <mc-einvoice-workbench
+                      [initialView]="frame.params['view'] ?? null"
+                      [initialAction]="frame.params['action'] ?? null"
+                    />
                   }
                   @case ('/statutory/einvoice') {
-                    <mc-einvoice-workbench />
+                    <mc-einvoice-workbench
+                      [initialView]="frame.params['view'] ?? null"
+                      [initialAction]="frame.params['action'] ?? null"
+                    />
                   }
                   @case ('/app/statutory/tds-26q') {
-                    <mc-tds-26q-workbench />
+                    <mc-tds-26q-workbench [initialView]="frame.params['view'] ?? null" />
                   }
                   @case ('/statutory/tds-26q') {
-                    <mc-tds-26q-workbench />
+                    <mc-tds-26q-workbench [initialView]="frame.params['view'] ?? null" />
                   }
                   @case ('/app/statutory/tds-natures') {
                     <mc-tds-nature-workbench [embeddedOverlay]="true" />
@@ -1207,6 +1241,18 @@ const COMMANDS_MENU_ROWS: readonly CommandsMenuRowView[] = INITIAL_BROWSER_MODAL
                   }
                   @case ('/statutory/gst-registrations') {
                     <mc-gst-registration-workbench [embeddedOverlay]="true" />
+                  }
+                  @case ('/app/statutory/edit-log') {
+                    <mc-edit-log-explorer [embeddedOverlay]="true" />
+                  }
+                  @case ('/statutory/edit-log') {
+                    <mc-edit-log-explorer [embeddedOverlay]="true" />
+                  }
+                  @case ('/app/admin') {
+                    <mc-admin-console [initialTab]="frame.params['tab'] ?? null" />
+                  }
+                  @case ('/admin') {
+                    <mc-admin-console [initialTab]="frame.params['tab'] ?? null" />
                   }
                   @default {
                     @if (extractVoucherIdFromRoute(frame.route); as overlayVoucherId) {
@@ -3849,6 +3895,7 @@ export class ErpShellComponent implements OnInit {
         (entry.id === 'company.alter' ||
           entry.id === 'company.shut' ||
           entry.id === 'company.features' ||
+          entry.id === 'company.editLog' ||
           entry.id === 'data.split' ||
           entry.id === 'data.periods' ||
           entry.id === 'export.current' ||
@@ -3861,6 +3908,9 @@ export class ErpShellComponent implements OnInit {
         !gstEnabled &&
         (entry.id === 'exchange.einvoice' ||
           entry.id === 'exchange.ims' ||
+          entry.id === 'exchange.gstinLookup' ||
+          entry.id === 'import.gstr2bIms' ||
+          entry.id === 'import.einvoiceOffline' ||
           entry.id === 'export.gst')
       ) {
         return { ...entry, disabled: true };
@@ -5132,6 +5182,9 @@ export class ErpShellComponent implements OnInit {
       case 'company.features':
         this.openF11Modal();
         break;
+      case 'company.editLog':
+        void this.router.navigateByUrl('/app/statutory/edit-log');
+        break;
       case 'company.security':
       case 'help.audit':
       case 'data.path':
@@ -5168,6 +5221,21 @@ export class ErpShellComponent implements OnInit {
         break;
       case 'exchange.ims':
         void this.router.navigateByUrl('/app/statutory/ims');
+        break;
+      case 'exchange.gstinLookup':
+        void this.router.navigate(['/app/statutory/ims'], {
+          queryParams: { action: 'gstin-lookup' },
+        });
+        break;
+      case 'import.gstr2bIms':
+        void this.router.navigate(['/app/statutory/gstr2b'], {
+          queryParams: { action: 'import' },
+        });
+        break;
+      case 'import.einvoiceOffline':
+        void this.router.navigate(['/app/statutory/einvoice'], {
+          queryParams: { action: 'import-offline' },
+        });
         break;
       case 'exchange.brs':
         void this.router.navigateByUrl('/app/banking/brs');

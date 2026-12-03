@@ -283,7 +283,7 @@ function buildMasterSubTree(mode: 'create' | 'alter'): readonly GatewayMenuNode[
 
 const STATUTORY_SUB_MENU: readonly GatewayMenuNode[] = [
   { key: '1', label: 'GSTR-1 Outward Supplies', section: 'GST REPORTS', route: '/app/statutory/gstr1' },
-  { key: '2', label: 'GSTR-2B Reconciliation', section: 'GST REPORTS', route: '/app/statutory/ims?view=gstr2b' },
+  { key: '2', label: 'GSTR-2B Reconciliation', section: 'GST REPORTS', route: '/app/statutory/gstr2b' },
   { key: '3', label: 'GSTR-3B Monthly Summary', section: 'GST REPORTS', route: '/app/statutory/gstr3b' },
   { key: '9', label: 'GSTR-9 Annual Return', section: 'GST REPORTS', route: '/app/statutory/gstr9' },
   { key: 'I', label: 'IMS Inward Invoice Workbench', section: 'GST REPORTS', route: '/app/statutory/ims' },
@@ -400,10 +400,12 @@ const DISPLAY_MORE_REPORTS_TREE: readonly GatewayMenuNode[] = [
     label: 'Analysis & Verification',
     section: 'STATUTORY & EXCEPTIONS',
     children: [
-      { key: 'E', label: 'MCA Edit Log Explorer', route: '/app/daybook?view=edit-log' },
+      { key: 'E', label: 'MCA Edit Log Explorer', route: '/app/statutory/edit-log' },
       { key: 'V', label: 'Voucher Verification (Approvals)', route: '/app/approvals' },
       { key: 'D', label: 'Data Analysis & Statistics', route: '/app/reports/statistics' },
       { key: 'T', label: 'Trial Balance Verification', route: '/app/reports/trial-balance' },
+      { key: 'H', label: 'MC-AUDIT-2 Hash-Chain Verification', route: '/app/admin?tab=audit' },
+      { key: 'Q', label: 'Quarantine & Forensic Audit Events', route: '/app/admin?tab=quarantine' },
       { key: 'A', label: 'MC-AUDIT-2 Chain & Admin Console', route: '/app/admin' },
     ],
   },

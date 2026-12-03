@@ -25,7 +25,9 @@ import java.time.Instant;
 import java.time.LocalDate;
 import java.time.ZoneOffset;
 import java.time.format.DateTimeFormatter;
+import java.time.temporal.ChronoUnit;
 import java.util.ArrayList;
+import java.util.HashMap;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Locale;
@@ -43,8 +45,9 @@ import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
 
 /**
- * NIC e-Invoice (IRP v1.1) and e-Way Bill Engine featuring offline JSON bulk export
- * and disabled-by-default Outbound Connector SPI integration with 30-day Tink AES256-GCM
+ * NIC e-Invoice (IRP v1.1) and e-Way Bill Engine featuring 30-day reporting and 24-hour
+ * cancellation guards, full registers, offline JSON bulk export/import, Part-B update and
+ * validity extension, and disabled-by-default Outbound Connector SPI with 30-day Tink AES256-GCM
  * encrypted session token reuse in {@code mc_connector_session}.
  */
 @Service
@@ -53,6 +56,9 @@ public class EInvoiceAndEWayBillService {
     private static final Set<String> VALID_TRANSPORT_MODES = Set.of("ROAD", "RAIL", "AIR", "SHIP");
     private static final Set<String> VALID_VEHICLE_TYPES = Set.of("REGULAR", "ODC");
     private static final DateTimeFormatter NIC_DATE_FMT = DateTimeFormatter.ofPattern("dd/MM/yyyy");
+    private static final long EINVOICE_REPORTING_WINDOW_DAYS = 30L;
+    private static final Duration CANCEL_WINDOW = Duration.ofHours(24);
+    private static final Duration EWB_EXTEND_WINDOW = Duration.ofHours(8);
 
     private final AuthorityGuard authorityGuard;
     private final RbacAuthorizationService rbacGuard;
@@ -96,13 +102,170 @@ public class EInvoiceAndEWayBillService {
     }
 
     // -------------------------------------------------------------------------
-    // 1. Live e-Invoice Generate & Cancel (30-Day Cached Tink Session)
+    // 1. e-Invoice Register, Live Generate, 24h Cancel, Offline Export & Import
     // -------------------------------------------------------------------------
+
+    public List<StatutoryDtos.EinvoiceRegisterRowDto> listEinvoiceRegister(
+        MoneyCraftPrincipal principal,
+        UUID companyId,
+        LocalDate fromDate,
+        LocalDate toDate,
+        String rawStatus,
+        UUID gstRegistrationId
+    ) {
+        rbacGuard.requireCompanyAccess(principal, companyId);
+        int scale = sequenceHelper.readCompanyCurrencyMeta(companyId).currencyScale();
+        LocalDate today = LocalDate.now();
+        Instant now = Instant.now();
+
+        List<Object> params = new ArrayList<>();
+        params.add(companyId);
+        StringBuilder where = new StringBuilder(
+            "j.company_id = ? AND j.status = 'POSTED' AND j.posting_nature = 'NORMAL' "
+                + "AND j.is_post_dated = false "
+                + "AND vt.base_category IN ('SALES', 'CREDIT_NOTE', 'DEBIT_NOTE')"
+        );
+        if (fromDate != null) {
+            where.append(" AND j.voucher_date >= ?");
+            params.add(fromDate);
+        }
+        if (toDate != null) {
+            where.append(" AND j.voucher_date <= ?");
+            params.add(toDate);
+        }
+        if (gstRegistrationId != null) {
+            where.append(" AND j.company_gstin_id = ?");
+            params.add(gstRegistrationId);
+        }
+
+        String statusFilter = rawStatus == null || rawStatus.isBlank() || "ALL".equalsIgnoreCase(rawStatus.trim())
+            ? null
+            : rawStatus.trim().toUpperCase(Locale.ROOT);
+
+        String sql =
+            """
+            SELECT j.id AS voucher_id,
+                   COALESCE(j.voucher_number, '') AS voucher_number,
+                   j.voucher_date,
+                   vt.base_category,
+                   vt.name AS voucher_type_name,
+                   j.company_gstin_id,
+                   r.gstin AS seller_gstin,
+                   COALESCE(pl.name, COALESCE(j.party_mailing_name, 'Buyer')) AS party_name,
+                   j.party_gstin,
+                   j.total_debit AS invoice_total,
+                   COALESCE((
+                       SELECT SUM(ta.assessable_value)
+                         FROM mc_tax_allocation ta
+                        WHERE ta.company_id = j.company_id AND ta.journal_id = j.id
+                   ), 0::numeric) AS taxable_value,
+                   COALESCE((
+                       SELECT SUM(ta.igst_amount + ta.cgst_amount + ta.sgst_utgst_amount + ta.cess_amount)
+                         FROM mc_tax_allocation ta
+                        WHERE ta.company_id = j.company_id AND ta.journal_id = j.id
+                   ), 0::numeric) AS total_tax,
+                   e.id AS einvoice_id,
+                   e.status AS einv_status,
+                   e.source_channel,
+                   e.irn,
+                   e.ack_no,
+                   e.ack_timestamp,
+                   e.ewb_no,
+                   e.signed_qr_code,
+                   e.cancel_reason_code,
+                   e.cancel_remarks,
+                   e.cancelled_at
+              FROM mc_journal j
+              JOIN mc_voucher_type vt
+                ON vt.company_id = j.company_id AND vt.id = j.voucher_type_id
+              LEFT JOIN mc_gst_registration r
+                ON r.company_id = j.company_id AND r.id = j.company_gstin_id
+              LEFT JOIN mc_ledger pl
+                ON pl.company_id = j.company_id AND pl.id = j.party_ledger_id
+              LEFT JOIN mc_einvoice_irn e
+                ON e.company_id = j.company_id AND e.journal_id = j.id
+             WHERE """ + where + " ORDER BY j.voucher_date DESC, j.voucher_number DESC";
+
+        List<StatutoryDtos.EinvoiceRegisterRowDto> rows = businessJdbcTemplate.query(
+            sql,
+            (rs, rowNum) -> {
+                LocalDate vDate = rs.getObject("voucher_date", LocalDate.class);
+                long ageDays = Math.max(0L, ChronoUnit.DAYS.between(vDate, today));
+                long remainingDays = Math.max(0L, EINVOICE_REPORTING_WINDOW_DAYS - ageDays);
+                boolean within30Days = ageDays <= EINVOICE_REPORTING_WINDOW_DAYS;
+                String windowStatus = within30Days
+                    ? (remainingDays <= 5L ? "EXPIRING_SOON" : "OPEN")
+                    : "EXPIRED";
+
+                String dbStatus = rs.getString("einv_status");
+                String effectiveStatus = dbStatus != null ? dbStatus : (within30Days ? "PENDING" : "EXPIRED");
+                Instant ackTs = rs.getObject("ack_timestamp") == null ? null : toInstant(rs.getObject("ack_timestamp"));
+                Instant cancelledTs = rs.getObject("cancelled_at") == null ? null : toInstant(rs.getObject("cancelled_at"));
+                String docType = switch (rs.getString("base_category")) {
+                    case "CREDIT_NOTE" -> "CRN";
+                    case "DEBIT_NOTE" -> "DBN";
+                    default -> "INV";
+                };
+
+                BigDecimal taxable = rs.getBigDecimal("taxable_value").setScale(scale, RoundingMode.HALF_UP);
+                BigDecimal tax = rs.getBigDecimal("total_tax").setScale(scale, RoundingMode.HALF_UP);
+                BigDecimal invVal = taxable.signum() > 0
+                    ? taxable.add(tax).setScale(scale, RoundingMode.HALF_UP)
+                    : rs.getBigDecimal("invoice_total").setScale(scale, RoundingMode.HALF_UP);
+
+                return new StatutoryDtos.EinvoiceRegisterRowDto(
+                    rs.getObject("voucher_id", UUID.class),
+                    rs.getString("voucher_number"),
+                    vDate,
+                    docType,
+                    rs.getString("party_name"),
+                    rs.getString("party_gstin"),
+                    ExactMoneyValidator.formatExactScale(invVal, scale),
+                    ExactMoneyValidator.formatExactScale(taxable, scale),
+                    ExactMoneyValidator.formatExactScale(tax, scale),
+                    rs.getObject("company_gstin_id", UUID.class),
+                    rs.getString("seller_gstin"),
+                    ageDays,
+                    remainingDays,
+                    within30Days,
+                    windowStatus,
+                    effectiveStatus,
+                    rs.getObject("einvoice_id", UUID.class),
+                    rs.getString("irn"),
+                    rs.getString("ack_no"),
+                    ackTs,
+                    rs.getString("signed_qr_code"),
+                    rs.getString("ewb_no"),
+                    rs.getString("source_channel"),
+                    rs.getString("cancel_reason_code"),
+                    rs.getString("cancel_remarks"),
+                    cancelledTs
+                );
+            },
+            params.toArray()
+        );
+
+        if (statusFilter == null) {
+            return rows;
+        }
+        return rows.stream()
+            .filter(r -> statusFilter.equals(r.irnStatus()) || statusFilter.equals(r.windowStatus()))
+            .toList();
+    }
 
     public StatutoryDtos.EinvoiceGenerateResponse generateEInvoice(
         MoneyCraftPrincipal actor,
         UUID companyId,
         UUID voucherId
+    ) {
+        return generateEInvoice(actor, companyId, voucherId, true);
+    }
+
+    public StatutoryDtos.EinvoiceGenerateResponse generateEInvoice(
+        MoneyCraftPrincipal actor,
+        UUID companyId,
+        UUID voucherId,
+        boolean enforce30DayWindow
     ) {
         authorityGuard.assertWritable();
         CompanyMasterSequenceHelper.requireMasterWriteRole(rbacGuard, actor, companyId);
@@ -116,6 +279,8 @@ public class EInvoiceAndEWayBillService {
         return businessTxTemplate.execute(tx -> {
             int scale = sequenceHelper.readCompanyCurrencyMeta(companyId).currencyScale();
             InvoiceStatPayload voucherData = loadInvoicePayload(companyId, voucherId, scale);
+            validateEinvoice30DayWindow(voucherData.voucherDate(), LocalDate.now(), enforce30DayWindow);
+
             StatRulePackAndGstMasterService.RulePackConfig rulePack =
                 rulePackAndGstMasterService.loadActiveRulePack(voucherData.voucherDate());
 
@@ -171,61 +336,21 @@ public class EInvoiceAndEWayBillService {
             String ewbNo = firstText(dataNode, "EwbNo", "ewbNo");
             Instant ackTime = Instant.now();
 
-            List<UUID> existingIds = businessJdbcTemplate.query(
-                "SELECT id FROM mc_einvoice_irn WHERE company_id = ? AND journal_id = ? FOR UPDATE",
-                (rs, rowNum) -> rs.getObject("id", UUID.class),
+            UUID recId = upsertEinvoiceRecord(
                 companyId,
-                voucherId
+                voucherId,
+                voucherData.gstRegistrationId(),
+                irn,
+                ackNo,
+                ackTime,
+                signedInvoice,
+                signedQr,
+                ewbNo,
+                "GENERATED",
+                "LIVE_SPI",
+                null,
+                null
             );
-
-            UUID recId;
-            if (existingIds.isEmpty()) {
-                recId = UUID.randomUUID();
-                businessJdbcTemplate.update(
-                    """
-                    INSERT INTO mc_einvoice_irn (
-                        id, company_id, journal_id, gst_registration_id,
-                        irn, ack_no, ack_timestamp, signed_invoice_jws, signed_qr_code,
-                        status, version_no
-                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 'GENERATED', 1)
-                    """,
-                    recId,
-                    companyId,
-                    voucherId,
-                    voucherData.gstRegistrationId(),
-                    irn,
-                    ackNo,
-                    Timestamp.from(ackTime),
-                    signedInvoice,
-                    signedQr
-                );
-            } else {
-                recId = existingIds.getFirst();
-                businessJdbcTemplate.update(
-                    """
-                    UPDATE mc_einvoice_irn
-                       SET irn = ?,
-                           ack_no = ?,
-                           ack_timestamp = ?,
-                           signed_invoice_jws = ?,
-                           signed_qr_code = ?,
-                           status = 'GENERATED',
-                           cancel_reason_code = NULL,
-                           cancel_remarks = NULL,
-                           cancelled_at = NULL,
-                           version_no = version_no + 1,
-                           updated_at = clock_timestamp()
-                     WHERE company_id = ? AND id = ?
-                    """,
-                    irn,
-                    ackNo,
-                    Timestamp.from(ackTime),
-                    signedInvoice,
-                    signedQr,
-                    companyId,
-                    recId
-                );
-            }
 
             auditChainService.appendCompanyEvent(
                 companyId,
@@ -271,16 +396,11 @@ public class EInvoiceAndEWayBillService {
             );
         }
 
-        String baseUrl = trimTrailingSlash(properties.getConnector().getEinvoiceBaseUrl());
-        URI cancelUri = URI.create(baseUrl + "/eicore/v1.03/Invoice/Cancel");
-        OutboundConnectorAdapter rawAdapter = connectorRegistry.requireEnabledConnector("EINVOICE_NIC", cancelUri);
-        StatutoryConnectorHttpAdapter httpAdapter = requireHttpAdapter(rawAdapter, "EINVOICE_NIC");
-
         return businessTxTemplate.execute(tx -> {
             List<Map<String, Object>> rows = businessJdbcTemplate.queryForList(
                 """
                 SELECT e.id, e.gst_registration_id, e.irn, e.ack_no, e.ack_timestamp,
-                       e.signed_qr_code, e.status, r.gstin AS seller_gstin,
+                       e.signed_qr_code, e.status, e.source_channel, r.gstin AS seller_gstin,
                        j.voucher_date, COALESCE(j.voucher_number, '') AS voucher_number
                   FROM mc_einvoice_irn e
                   JOIN mc_gst_registration r
@@ -302,23 +422,16 @@ public class EInvoiceAndEWayBillService {
                 );
             }
             Map<String, Object> existing = rows.getFirst();
+            Instant ackInstant = toInstant(existing.get("ack_timestamp"));
+            // Enforce mandatory NIC IRP 24-hour cancellation window BEFORE any portal call
+            validateEinvoice24HourCancelWindow(ackInstant, Instant.now());
+
             UUID recId = (UUID) existing.get("id");
             UUID regId = (UUID) existing.get("gst_registration_id");
             String irn = (String) existing.get("irn");
             String sellerGstin = (String) existing.get("seller_gstin");
+            String sourceChannel = (String) existing.get("source_channel");
             LocalDate vDate = LocalDate.parse(existing.get("voucher_date").toString());
-
-            StatRulePackAndGstMasterService.RulePackConfig rulePack =
-                rulePackAndGstMasterService.loadActiveRulePack(vDate);
-            ActivePortalSession session = acquireOrReuse30DaySession(
-                companyId,
-                regId,
-                sellerGstin,
-                "EINVOICE_NIC",
-                baseUrl + "/eivital/v1.04/auth",
-                httpAdapter,
-                rulePack.maxSessionWindowHours()
-            );
 
             String reasonCode = firstNonBlank(request.cancelReasonCode(), "1");
             String remarks = request.cancelRemarks().trim();
@@ -326,25 +439,48 @@ public class EInvoiceAndEWayBillService {
                 remarks = remarks.substring(0, 255);
             }
 
-            String reqJson = toJsonString(Map.of("Irn", irn, "CnlRsn", reasonCode, "CnlRem", remarks));
-            StatutoryHttpResponse resp = httpAdapter.postJson(
-                cancelUri,
-                Map.of(
-                    "AuthToken", session.authToken(),
-                    "gstin", sellerGstin,
-                    "user_name", session.apiUsername()
-                ),
-                reqJson
-            );
-            if (resp.statusCode() >= 400) {
-                throw new MoneyCraftException(
-                    HttpStatus.BAD_GATEWAY,
-                    "MC-EINVOICE-CANCEL-REJECTED",
-                    "IRP Rejected e-Invoice Cancellation",
-                    "NIC IRP returned HTTP " + resp.statusCode() + ": " + resp.body()
+            Instant sessionExpires = null;
+            if (!"OFFLINE_IMPORT".equals(sourceChannel)) {
+                String baseUrl = trimTrailingSlash(properties.getConnector().getEinvoiceBaseUrl());
+                URI cancelUri = URI.create(baseUrl + "/eicore/v1.03/Invoice/Cancel");
+                OutboundConnectorAdapter rawAdapter = connectorRegistry.requireEnabledConnector(
+                    "EINVOICE_NIC", cancelUri
                 );
+                StatutoryConnectorHttpAdapter httpAdapter = requireHttpAdapter(rawAdapter, "EINVOICE_NIC");
+                StatRulePackAndGstMasterService.RulePackConfig rulePack =
+                    rulePackAndGstMasterService.loadActiveRulePack(vDate);
+                ActivePortalSession session = acquireOrReuse30DaySession(
+                    companyId,
+                    regId,
+                    sellerGstin,
+                    "EINVOICE_NIC",
+                    baseUrl + "/eivital/v1.04/auth",
+                    httpAdapter,
+                    rulePack.maxSessionWindowHours()
+                );
+                sessionExpires = session.expiresAt();
+
+                String reqJson = toJsonString(Map.of("Irn", irn, "CnlRsn", reasonCode, "CnlRem", remarks));
+                StatutoryHttpResponse resp = httpAdapter.postJson(
+                    cancelUri,
+                    Map.of(
+                        "AuthToken", session.authToken(),
+                        "gstin", sellerGstin,
+                        "user_name", session.apiUsername()
+                    ),
+                    reqJson
+                );
+                if (resp.statusCode() >= 400) {
+                    throw new MoneyCraftException(
+                        HttpStatus.BAD_GATEWAY,
+                        "MC-EINVOICE-CANCEL-REJECTED",
+                        "IRP Rejected e-Invoice Cancellation",
+                        "NIC IRP returned HTTP " + resp.statusCode() + ": " + resp.body()
+                    );
+                }
             }
 
+            ensureActorProjected(actor);
             businessJdbcTemplate.update(
                 """
                 UPDATE mc_einvoice_irn
@@ -352,12 +488,14 @@ public class EInvoiceAndEWayBillService {
                        cancel_reason_code = ?,
                        cancel_remarks = ?,
                        cancelled_at = clock_timestamp(),
+                       cancelled_by = ?,
                        version_no = version_no + 1,
                        updated_at = clock_timestamp()
                  WHERE company_id = ? AND id = ?
                 """,
                 reasonCode.length() <= 8 ? reasonCode : reasonCode.substring(0, 8),
                 remarks,
+                actor.principalId(),
                 companyId,
                 recId
             );
@@ -374,7 +512,6 @@ public class EInvoiceAndEWayBillService {
                 Map.of("irn", irn, "cancelReasonCode", reasonCode)
             );
 
-            Instant ackInstant = toInstant(existing.get("ack_timestamp"));
             return new StatutoryDtos.EinvoiceGenerateResponse(
                 recId,
                 voucherId,
@@ -385,8 +522,117 @@ public class EInvoiceAndEWayBillService {
                 ackInstant,
                 (String) existing.get("signed_qr_code"),
                 null,
-                session.expiresAt()
+                sessionExpires
             );
+        });
+    }
+
+    /**
+     * Imports offline NIC IRP signed JSON responses ({@code POST /gst/einvoice/import-offline}),
+     * persisting IRN, AckNo, AckTimestamp, SignedQRCode, and optional EwbNo cleanly with
+     * {@code source_channel = 'OFFLINE_IMPORT'} and {@code status = 'OFFLINE_IMPORTED'}.
+     */
+    public List<StatutoryDtos.EinvoiceGenerateResponse> importEinvoiceOffline(
+        MoneyCraftPrincipal actor,
+        UUID companyId,
+        StatutoryDtos.EinvoiceOfflineImportRequest request
+    ) {
+        authorityGuard.assertWritable();
+        CompanyMasterSequenceHelper.requireMasterWriteRole(rbacGuard, actor, companyId);
+        List<StatutoryDtos.EinvoiceOfflineImportItem> toImport = new ArrayList<>();
+        if (request != null && request.records() != null && !request.records().isEmpty()) {
+            toImport.addAll(request.records());
+        } else if (request != null && request.irn() != null && !request.irn().isBlank()) {
+            toImport.add(
+                new StatutoryDtos.EinvoiceOfflineImportItem(
+                    request.voucherId(),
+                    request.voucherNumber(),
+                    request.irn(),
+                    request.ackNo(),
+                    request.ackDate(),
+                    request.signedInvoice(),
+                    request.signedQrCode(),
+                    request.ewbNo()
+                )
+            );
+        }
+        if (toImport.isEmpty()) {
+            throw new MoneyCraftException(
+                HttpStatus.UNPROCESSABLE_ENTITY,
+                "MC-EINVOICE-IMPORT-EMPTY",
+                "Offline e-Invoice Import Empty",
+                "Supply at least one NIC IRP acknowledgement record to import."
+            );
+        }
+
+        return businessTxTemplate.execute(tx -> {
+            int scale = sequenceHelper.readCompanyCurrencyMeta(companyId).currencyScale();
+            ensureActorProjected(actor);
+            String filename = firstNonBlank(request.sourceFilename(), "einvoice-offline-ack.json");
+            List<StatutoryDtos.EinvoiceGenerateResponse> imported = new ArrayList<>();
+
+            for (StatutoryDtos.EinvoiceOfflineImportItem item : toImport) {
+                String irn = item.irn() == null ? "" : item.irn().trim().toLowerCase(Locale.ROOT);
+                if (!irn.matches("^[0-9a-f]{64}$")) {
+                    throw new MoneyCraftException(
+                        HttpStatus.UNPROCESSABLE_ENTITY,
+                        "MC-EINVOICE-IRN-INVALID",
+                        "Invalid 64-Character IRN",
+                        "Imported IRN '" + irn + "' must be a valid 64-character lowercase hexadecimal SHA-256 hash."
+                    );
+                }
+                UUID targetVoucherId = resolveVoucherIdByIdOrNumber(companyId, item.voucherId(), item.voucherNumber());
+                InvoiceStatPayload voucherData = loadInvoicePayload(companyId, targetVoucherId, scale);
+                String ackNo = firstNonBlank(item.ackNo(), "OFFLINE-ACK-" + voucherData.voucherNumber());
+                Instant ackTime = parseFlexibleInstant(item.ackDate(), Instant.now());
+                String signedInv = firstNonBlank(item.signedInvoice(), "OFFLINE_SIGNED." + irn);
+                String signedQr = firstNonBlank(item.signedQrCode(), "IRN:" + irn + "|DOC:" + voucherData.voucherNumber());
+                String ewbNo = trimMax(item.ewbNo(), 32);
+
+                UUID recId = upsertEinvoiceRecord(
+                    companyId,
+                    targetVoucherId,
+                    voucherData.gstRegistrationId(),
+                    irn,
+                    ackNo,
+                    ackTime,
+                    signedInv,
+                    signedQr,
+                    ewbNo,
+                    "OFFLINE_IMPORTED",
+                    "OFFLINE_IMPORT",
+                    actor.principalId(),
+                    filename
+                );
+
+                imported.add(
+                    new StatutoryDtos.EinvoiceGenerateResponse(
+                        recId,
+                        targetVoucherId,
+                        voucherData.voucherNumber(),
+                        "OFFLINE_IMPORTED",
+                        irn,
+                        ackNo,
+                        ackTime,
+                        signedQr,
+                        ewbNo,
+                        null
+                    )
+                );
+            }
+
+            auditChainService.appendCompanyEvent(
+                companyId,
+                actor.principalId(),
+                actor.kind(),
+                "EINVOICE_OFFLINE_IMPORT",
+                "EINVOICE_BATCH",
+                filename,
+                "SUCCESS",
+                null,
+                Map.of("importedCount", imported.size(), "sourceFilename", filename)
+            );
+            return List.copyOf(imported);
         });
     }
 
@@ -407,8 +653,130 @@ public class EInvoiceAndEWayBillService {
     }
 
     // -------------------------------------------------------------------------
-    // 2. Live e-Way Bill Generate & Offline Bulk JSON Export
+    // 2. e-Way Bill Register, Live Generate, Cancel, Part-B Update, Extend & Offline JSON
     // -------------------------------------------------------------------------
+
+    public List<StatutoryDtos.EwayBillRegisterRowDto> listEwayBillRegister(
+        MoneyCraftPrincipal principal,
+        UUID companyId,
+        LocalDate fromDate,
+        LocalDate toDate,
+        String rawStatus,
+        UUID gstRegistrationId
+    ) {
+        rbacGuard.requireCompanyAccess(principal, companyId);
+        int scale = sequenceHelper.readCompanyCurrencyMeta(companyId).currencyScale();
+
+        List<Object> params = new ArrayList<>();
+        params.add(companyId);
+        StringBuilder where = new StringBuilder(
+            "j.company_id = ? AND j.status = 'POSTED' AND j.posting_nature = 'NORMAL' "
+                + "AND j.is_post_dated = false "
+                + "AND vt.base_category IN ('SALES', 'CREDIT_NOTE', 'DEBIT_NOTE', 'DELIVERY_NOTE')"
+        );
+        if (fromDate != null) {
+            where.append(" AND j.voucher_date >= ?");
+            params.add(fromDate);
+        }
+        if (toDate != null) {
+            where.append(" AND j.voucher_date <= ?");
+            params.add(toDate);
+        }
+        if (gstRegistrationId != null) {
+            where.append(" AND j.company_gstin_id = ?");
+            params.add(gstRegistrationId);
+        }
+
+        String statusFilter = rawStatus == null || rawStatus.isBlank() || "ALL".equalsIgnoreCase(rawStatus.trim())
+            ? null
+            : rawStatus.trim().toUpperCase(Locale.ROOT);
+
+        String sql =
+            """
+            SELECT j.id AS voucher_id,
+                   COALESCE(j.voucher_number, '') AS voucher_number,
+                   j.voucher_date,
+                   j.company_gstin_id,
+                   r.gstin AS seller_gstin,
+                   COALESCE(pl.name, COALESCE(j.party_mailing_name, 'Buyer')) AS party_name,
+                   j.party_gstin,
+                   j.total_debit AS invoice_value,
+                   ewb.id AS ewb_id,
+                   ewb.ewb_no,
+                   ewb.status AS ewb_status,
+                   ewb.source_channel,
+                   ewb.ewb_timestamp,
+                   ewb.valid_upto,
+                   ewb.transport_mode,
+                   COALESCE(ewb.distance_km, 0) AS distance_km,
+                   ewb.vehicle_no,
+                   ewb.vehicle_type,
+                   ewb.transporter_id,
+                   ewb.transporter_name,
+                   ewb.transport_doc_no,
+                   ewb.transport_doc_date,
+                   COALESCE(ewb.extended_count, 0) AS extended_count,
+                   ewb.part_b_from_place,
+                   ewb.part_b_from_state,
+                   ewb.cancel_reason_code,
+                   ewb.cancel_remarks,
+                   ewb.cancelled_at
+              FROM mc_journal j
+              JOIN mc_voucher_type vt
+                ON vt.company_id = j.company_id AND vt.id = j.voucher_type_id
+              LEFT JOIN mc_gst_registration r
+                ON r.company_id = j.company_id AND r.id = j.company_gstin_id
+              LEFT JOIN mc_ledger pl
+                ON pl.company_id = j.company_id AND pl.id = j.party_ledger_id
+              LEFT JOIN mc_eway_bill ewb
+                ON ewb.company_id = j.company_id AND ewb.journal_id = j.id
+             WHERE """ + where + " ORDER BY j.voucher_date DESC, j.voucher_number DESC";
+
+        List<StatutoryDtos.EwayBillRegisterRowDto> rows = businessJdbcTemplate.query(
+            sql,
+            (rs, rowNum) -> {
+                String dbStatus = rs.getString("ewb_status");
+                String effectiveStatus = dbStatus == null ? "PENDING" : dbStatus;
+                BigDecimal invVal = rs.getBigDecimal("invoice_value").setScale(scale, RoundingMode.HALF_UP);
+                return new StatutoryDtos.EwayBillRegisterRowDto(
+                    rs.getObject("voucher_id", UUID.class),
+                    rs.getString("voucher_number"),
+                    rs.getObject("voucher_date", LocalDate.class),
+                    rs.getString("party_name"),
+                    rs.getString("party_gstin"),
+                    ExactMoneyValidator.formatExactScale(invVal, scale),
+                    rs.getObject("company_gstin_id", UUID.class),
+                    rs.getString("seller_gstin"),
+                    rs.getObject("ewb_id", UUID.class),
+                    rs.getString("ewb_no"),
+                    rs.getObject("ewb_timestamp") == null ? null : toInstant(rs.getObject("ewb_timestamp")),
+                    rs.getObject("valid_upto") == null ? null : toInstant(rs.getObject("valid_upto")),
+                    rs.getString("transport_mode"),
+                    rs.getInt("distance_km"),
+                    rs.getString("vehicle_no"),
+                    rs.getString("vehicle_type"),
+                    rs.getString("transporter_id"),
+                    rs.getString("transporter_name"),
+                    rs.getString("transport_doc_no"),
+                    rs.getObject("transport_doc_date", LocalDate.class),
+                    effectiveStatus,
+                    rs.getInt("extended_count"),
+                    rs.getString("source_channel"),
+                    rs.getString("part_b_from_place"),
+                    rs.getString("part_b_from_state"),
+                    rs.getString("cancel_reason_code"),
+                    rs.getString("cancel_remarks"),
+                    rs.getObject("cancelled_at") == null ? null : toInstant(rs.getObject("cancelled_at"))
+                );
+            },
+            params.toArray()
+        );
+
+        if (statusFilter == null) {
+            return rows;
+        }
+        return rows.stream().filter(r -> statusFilter.equals(r.status())).toList();
+    }
 
     public StatutoryDtos.EwayBillGenerateResponse generateEWayBill(
         MoneyCraftPrincipal actor,
@@ -419,37 +787,9 @@ public class EInvoiceAndEWayBillService {
         authorityGuard.assertWritable();
         CompanyMasterSequenceHelper.requireMasterWriteRole(rbacGuard, actor, companyId);
 
-        String mode = (request == null || request.transportMode() == null || request.transportMode().isBlank())
-            ? "ROAD"
-            : request.transportMode().trim().toUpperCase(Locale.ROOT);
-        if (!VALID_TRANSPORT_MODES.contains(mode)) {
-            throw new MoneyCraftException(
-                HttpStatus.UNPROCESSABLE_ENTITY,
-                "MC-EWB-MODE-INVALID",
-                "Invalid Transport Mode",
-                "transportMode must be ROAD, RAIL, AIR, or SHIP."
-            );
-        }
-        int distanceKm = (request == null || request.distanceKm() == null) ? 50 : request.distanceKm();
-        if (distanceKm < 0 || distanceKm > 4000) {
-            throw new MoneyCraftException(
-                HttpStatus.UNPROCESSABLE_ENTITY,
-                "MC-EWB-DISTANCE-OUT-OF-BOUNDS",
-                "Invalid Transport Distance",
-                "distanceKm must be between 0 and 4000."
-            );
-        }
-        String vehType = (request == null || request.vehicleType() == null || request.vehicleType().isBlank())
-            ? "REGULAR"
-            : request.vehicleType().trim().toUpperCase(Locale.ROOT);
-        if (!VALID_VEHICLE_TYPES.contains(vehType)) {
-            throw new MoneyCraftException(
-                HttpStatus.UNPROCESSABLE_ENTITY,
-                "MC-EWB-VEHTYPE-INVALID",
-                "Invalid Vehicle Type",
-                "vehicleType must be REGULAR or ODC."
-            );
-        }
+        String mode = validateTransportMode(request == null ? null : request.transportMode());
+        int distanceKm = validateDistanceKm(request == null ? null : request.distanceKm(), 50);
+        String vehType = validateVehicleType(request == null ? null : request.vehicleType());
 
         String baseUrl = trimTrailingSlash(properties.getConnector().getEwayBillBaseUrl());
         URI ewbUri = URI.create(baseUrl + "/ewb/v1.03/ewayapi");
@@ -472,7 +812,17 @@ public class EInvoiceAndEWayBillService {
                 rulePack.maxSessionWindowHours()
             );
 
-            Map<String, Object> ewbPayload = buildNicEwayBillSchemaMap(voucherData, request, mode, distanceKm, scale);
+            PersistedEwbPartB partB = new PersistedEwbPartB(
+                mode,
+                distanceKm,
+                request == null ? null : trimMax(request.vehicleNo(), 20),
+                vehType,
+                request == null ? null : trimMax(request.transporterId(), 15),
+                request == null ? null : trimMax(request.transporterName(), 160),
+                request == null ? null : trimMax(request.transportDocNo(), 32),
+                request == null ? null : request.transportDocDate()
+            );
+            Map<String, Object> ewbPayload = buildNicEwayBillSchemaMap(voucherData, partB, scale);
             StatutoryHttpResponse resp = httpAdapter.postJson(
                 ewbUri,
                 Map.of(
@@ -500,48 +850,18 @@ public class EInvoiceAndEWayBillService {
             long validityDays = Math.max(1L, (distanceKm + 199L) / 200L);
             Instant validUpto = ewbNow.plus(Duration.ofDays(validityDays));
 
-            List<UUID> irnIds = businessJdbcTemplate.query(
-                "SELECT id FROM mc_einvoice_irn WHERE company_id = ? AND journal_id = ? AND status = 'GENERATED' LIMIT 1",
-                (rs, rowNum) -> rs.getObject("id", UUID.class),
-                companyId,
-                voucherId
-            );
-            UUID linkedIrnId = irnIds.isEmpty() ? null : irnIds.getFirst();
-
-            UUID ewbRecId = UUID.randomUUID();
-            String vehicleNo = request == null ? null : trimMax(request.vehicleNo(), 20);
-            businessJdbcTemplate.update(
-                """
-                INSERT INTO mc_eway_bill (
-                    id, company_id, journal_id, einvoice_irn_id, gst_registration_id,
-                    ewb_no, ewb_timestamp, valid_upto, supply_type, sub_supply_type,
-                    distance_km, transporter_id, transporter_name, transport_mode,
-                    vehicle_no, vehicle_type, transport_doc_no, transport_doc_date,
-                    status, version_no
-                ) VALUES (
-                    ?, ?, ?, ?, ?,
-                    ?, ?, ?, 'OUTWARD', 'SUPPLY',
-                    ?, ?, ?, ?,
-                    ?, ?, ?, ?,
-                    'GENERATED', 1
-                )
-                """,
-                ewbRecId,
+            UUID ewbRecId = upsertEwayBillRecord(
                 companyId,
                 voucherId,
-                linkedIrnId,
                 voucherData.gstRegistrationId(),
                 ewbNo,
-                Timestamp.from(ewbNow),
-                Timestamp.from(validUpto),
-                distanceKm,
-                request == null ? null : trimMax(request.transporterId(), 15),
-                request == null ? null : trimMax(request.transporterName(), 160),
-                mode,
-                vehicleNo,
-                vehType,
-                request == null ? null : trimMax(request.transportDocNo(), 32),
-                request == null ? null : request.transportDocDate()
+                ewbNow,
+                validUpto,
+                partB,
+                "GENERATED",
+                "LIVE_SPI",
+                null,
+                null
             );
 
             auditChainService.appendCompanyEvent(
@@ -564,10 +884,505 @@ public class EInvoiceAndEWayBillService {
                 validUpto,
                 mode,
                 distanceKm,
-                vehicleNo,
+                partB.vehicleNo(),
                 "GENERATED",
                 session.expiresAt()
             );
+        });
+    }
+
+    public StatutoryDtos.EwayBillGenerateResponse cancelEWayBill(
+        MoneyCraftPrincipal actor,
+        UUID companyId,
+        UUID voucherId,
+        StatutoryDtos.EwayBillCancelRequest request
+    ) {
+        authorityGuard.assertWritable();
+        CompanyMasterSequenceHelper.requireMasterWriteRole(rbacGuard, actor, companyId);
+        if (request == null || request.cancelRemarks() == null || request.cancelRemarks().isBlank()) {
+            throw new MoneyCraftException(
+                HttpStatus.UNPROCESSABLE_ENTITY,
+                "MC-EWB-CANCEL-REMARKS-REQUIRED",
+                "e-Way Bill Cancellation Remarks Mandatory",
+                "Non-empty cancelRemarks is required to cancel an e-Way Bill."
+            );
+        }
+
+        return businessTxTemplate.execute(tx -> {
+            List<Map<String, Object>> rows = businessJdbcTemplate.queryForList(
+                """
+                SELECT id, ewb_no, ewb_timestamp, valid_upto, transport_mode,
+                       distance_km, vehicle_no, status
+                  FROM mc_eway_bill
+                 WHERE company_id = ? AND journal_id = ?
+                 ORDER BY created_at DESC
+                 LIMIT 1
+                 FOR UPDATE
+                """,
+                companyId,
+                voucherId
+            );
+            if (rows.isEmpty()) {
+                throw new MoneyCraftException(
+                    HttpStatus.NOT_FOUND,
+                    "MC-EWB-NOT-FOUND",
+                    "e-Way Bill Record Not Found",
+                    "No e-Way Bill exists for voucher " + voucherId + "."
+                );
+            }
+            Map<String, Object> existing = rows.getFirst();
+            Instant ewbTs = existing.get("ewb_timestamp") == null ? null : toInstant(existing.get("ewb_timestamp"));
+            validateEwayBill24HourCancelWindow(ewbTs, Instant.now());
+
+            UUID recId = (UUID) existing.get("id");
+            String reasonCode = firstNonBlank(request.cancelReasonCode(), "1");
+            String remarks = trimMax(request.cancelRemarks(), 255);
+            ensureActorProjected(actor);
+
+            businessJdbcTemplate.update(
+                """
+                UPDATE mc_eway_bill
+                   SET status = 'CANCELLED',
+                       cancel_reason_code = ?,
+                       cancel_remarks = ?,
+                       cancelled_at = clock_timestamp(),
+                       cancelled_by = ?,
+                       version_no = version_no + 1,
+                       updated_at = clock_timestamp()
+                 WHERE company_id = ? AND id = ?
+                """,
+                trimMax(reasonCode, 8),
+                remarks,
+                actor.principalId(),
+                companyId,
+                recId
+            );
+
+            auditChainService.appendCompanyEvent(
+                companyId,
+                actor.principalId(),
+                actor.kind(),
+                "EWAYBILL_CANCEL",
+                "VOUCHER",
+                voucherId.toString(),
+                "SUCCESS",
+                null,
+                Map.of("ewbNo", String.valueOf(existing.get("ewb_no")), "cancelReasonCode", reasonCode)
+            );
+
+            return new StatutoryDtos.EwayBillGenerateResponse(
+                recId,
+                voucherId,
+                (String) existing.get("ewb_no"),
+                ewbTs,
+                existing.get("valid_upto") == null ? null : toInstant(existing.get("valid_upto")),
+                (String) existing.get("transport_mode"),
+                ((Number) existing.get("distance_km")).intValue(),
+                (String) existing.get("vehicle_no"),
+                "CANCELLED",
+                null
+            );
+        });
+    }
+
+    public StatutoryDtos.EwayBillGenerateResponse updateEWayBillPartB(
+        MoneyCraftPrincipal actor,
+        UUID companyId,
+        UUID voucherId,
+        StatutoryDtos.EwayBillPartBUpdateRequest request
+    ) {
+        authorityGuard.assertWritable();
+        CompanyMasterSequenceHelper.requireMasterWriteRole(rbacGuard, actor, companyId);
+        if (request == null) {
+            throw new MoneyCraftException(
+                HttpStatus.UNPROCESSABLE_ENTITY,
+                "MC-EWB-PARTB-REQUIRED",
+                "Part-B Payload Required",
+                "Provide transportMode, vehicleNo, transporter, or place details to update Part-B."
+            );
+        }
+
+        String mode = validateTransportMode(request.transportMode());
+        String vehType = validateVehicleType(request.vehicleType());
+        Integer distanceKm = request.distanceKm() == null ? null : validateDistanceKm(request.distanceKm(), 50);
+
+        return businessTxTemplate.execute(tx -> {
+            int scale = sequenceHelper.readCompanyCurrencyMeta(companyId).currencyScale();
+            List<Map<String, Object>> rows = businessJdbcTemplate.queryForList(
+                """
+                SELECT id, ewb_no, ewb_timestamp, valid_upto, distance_km, status
+                  FROM mc_eway_bill
+                 WHERE company_id = ? AND journal_id = ?
+                 ORDER BY created_at DESC
+                 LIMIT 1
+                 FOR UPDATE
+                """,
+                companyId,
+                voucherId
+            );
+
+            UUID recId;
+            String ewbNo;
+            Instant ewbTs;
+            Instant validUpto;
+            int effDist;
+            String effStatus;
+
+            if (rows.isEmpty()) {
+                InvoiceStatPayload voucherData = loadInvoicePayload(companyId, voucherId, scale);
+                effDist = distanceKm == null ? 50 : distanceKm;
+                PersistedEwbPartB partB = new PersistedEwbPartB(
+                    mode,
+                    effDist,
+                    trimMax(request.vehicleNo(), 20),
+                    vehType,
+                    trimMax(request.transporterId(), 15),
+                    trimMax(request.transporterName(), 160),
+                    trimMax(request.transportDocNo(), 32),
+                    request.transportDocDate()
+                );
+                recId = upsertEwayBillRecord(
+                    companyId,
+                    voucherId,
+                    voucherData.gstRegistrationId(),
+                    null,
+                    null,
+                    null,
+                    partB,
+                    "PENDING",
+                    "OFFLINE_EXPORT",
+                    null,
+                    null
+                );
+                ewbNo = null;
+                ewbTs = null;
+                validUpto = null;
+                effStatus = "PENDING";
+                businessJdbcTemplate.update(
+                    """
+                    UPDATE mc_eway_bill
+                       SET part_b_updated_at = clock_timestamp(),
+                           part_b_update_reason_code = ?,
+                           part_b_update_remarks = ?,
+                           part_b_from_place = ?,
+                           part_b_from_state = ?
+                     WHERE company_id = ? AND id = ?
+                    """,
+                    trimMax(firstNonBlank(request.reasonCode(), "1"), 8),
+                    trimMax(request.remarks(), 255),
+                    trimMax(request.fromPlace(), 100),
+                    trimMax(request.fromState(), 4),
+                    companyId,
+                    recId
+                );
+            } else {
+                Map<String, Object> ex = rows.getFirst();
+                recId = (UUID) ex.get("id");
+                ewbNo = (String) ex.get("ewb_no");
+                ewbTs = ex.get("ewb_timestamp") == null ? null : toInstant(ex.get("ewb_timestamp"));
+                validUpto = ex.get("valid_upto") == null ? null : toInstant(ex.get("valid_upto"));
+                effDist = distanceKm != null ? distanceKm : ((Number) ex.get("distance_km")).intValue();
+                String currentStatus = (String) ex.get("status");
+                if ("CANCELLED".equals(currentStatus)) {
+                    throw new MoneyCraftException(
+                        HttpStatus.UNPROCESSABLE_ENTITY,
+                        "MC-EWB-CANCELLED-IMMUTABLE",
+                        "Cancelled e-Way Bill Cannot Update Part-B",
+                        "Cannot update Part-B on a cancelled e-Way Bill."
+                    );
+                }
+                effStatus = "PENDING".equals(currentStatus) ? "PENDING" : "PART_B_UPDATED";
+                businessJdbcTemplate.update(
+                    """
+                    UPDATE mc_eway_bill
+                       SET transport_mode = ?,
+                           distance_km = ?,
+                           vehicle_no = COALESCE(?, vehicle_no),
+                           vehicle_type = ?,
+                           transporter_id = COALESCE(?, transporter_id),
+                           transporter_name = COALESCE(?, transporter_name),
+                           transport_doc_no = COALESCE(?, transport_doc_no),
+                           transport_doc_date = COALESCE(?, transport_doc_date),
+                           part_b_updated_at = clock_timestamp(),
+                           part_b_update_reason_code = ?,
+                           part_b_update_remarks = ?,
+                           part_b_from_place = COALESCE(?, part_b_from_place),
+                           part_b_from_state = COALESCE(?, part_b_from_state),
+                           status = ?,
+                           version_no = version_no + 1,
+                           updated_at = clock_timestamp()
+                     WHERE company_id = ? AND id = ?
+                    """,
+                    mode,
+                    effDist,
+                    trimMax(request.vehicleNo(), 20),
+                    vehType,
+                    trimMax(request.transporterId(), 15),
+                    trimMax(request.transporterName(), 160),
+                    trimMax(request.transportDocNo(), 32),
+                    request.transportDocDate(),
+                    trimMax(firstNonBlank(request.reasonCode(), "1"), 8),
+                    trimMax(request.remarks(), 255),
+                    trimMax(request.fromPlace(), 100),
+                    trimMax(request.fromState(), 4),
+                    effStatus,
+                    companyId,
+                    recId
+                );
+            }
+
+            auditChainService.appendCompanyEvent(
+                companyId,
+                actor.principalId(),
+                actor.kind(),
+                "EWAYBILL_PART_B_UPDATE",
+                "VOUCHER",
+                voucherId.toString(),
+                "SUCCESS",
+                null,
+                Map.of("transportMode", mode, "distanceKm", effDist)
+            );
+
+            return new StatutoryDtos.EwayBillGenerateResponse(
+                recId,
+                voucherId,
+                ewbNo,
+                ewbTs,
+                validUpto,
+                mode,
+                effDist,
+                trimMax(request.vehicleNo(), 20),
+                effStatus,
+                null
+            );
+        });
+    }
+
+    public StatutoryDtos.EwayBillGenerateResponse extendEWayBillValidity(
+        MoneyCraftPrincipal actor,
+        UUID companyId,
+        UUID voucherId,
+        StatutoryDtos.EwayBillExtendRequest request
+    ) {
+        authorityGuard.assertWritable();
+        CompanyMasterSequenceHelper.requireMasterWriteRole(rbacGuard, actor, companyId);
+        if (request == null || request.remainingDistanceKm() == null || request.remainingDistanceKm() <= 0) {
+            throw new MoneyCraftException(
+                HttpStatus.UNPROCESSABLE_ENTITY,
+                "MC-EWB-REMAINING-DISTANCE-REQUIRED",
+                "Remaining Distance Required",
+                "remainingDistanceKm must be a positive integer (1..4000)."
+            );
+        }
+        int remainingDist = validateDistanceKm(request.remainingDistanceKm(), 100);
+        String reasonRemarks = trimMax(request.remarks(), 255);
+        if (reasonRemarks == null) {
+            throw new MoneyCraftException(
+                HttpStatus.UNPROCESSABLE_ENTITY,
+                "MC-EWB-EXTEND-REMARKS-REQUIRED",
+                "Extension Remarks Required",
+                "Non-empty remarks is required to extend e-Way Bill validity."
+            );
+        }
+        boolean enforce8HourWindow = request.enforce8HourWindow() == null || request.enforce8HourWindow();
+
+        return businessTxTemplate.execute(tx -> {
+            List<Map<String, Object>> rows = businessJdbcTemplate.queryForList(
+                """
+                SELECT id, ewb_no, ewb_timestamp, valid_upto, transport_mode,
+                       vehicle_no, status, extended_count
+                  FROM mc_eway_bill
+                 WHERE company_id = ? AND journal_id = ?
+                 ORDER BY created_at DESC
+                 LIMIT 1
+                 FOR UPDATE
+                """,
+                companyId,
+                voucherId
+            );
+            if (rows.isEmpty()) {
+                throw new MoneyCraftException(
+                    HttpStatus.NOT_FOUND,
+                    "MC-EWB-NOT-FOUND",
+                    "e-Way Bill Record Not Found",
+                    "No e-Way Bill exists for voucher " + voucherId + "."
+                );
+            }
+            Map<String, Object> ex = rows.getFirst();
+            if ("CANCELLED".equals(ex.get("status"))) {
+                throw new MoneyCraftException(
+                    HttpStatus.UNPROCESSABLE_ENTITY,
+                    "MC-EWB-CANCELLED-IMMUTABLE",
+                    "Cancelled e-Way Bill Cannot Be Extended",
+                    "Cannot extend validity on a cancelled e-Way Bill."
+                );
+            }
+            Instant currentValidUpto = ex.get("valid_upto") == null ? null : toInstant(ex.get("valid_upto"));
+            Instant now = Instant.now();
+            if (enforce8HourWindow) {
+                validateEwayBillExtend8HourWindow(currentValidUpto, now);
+            }
+
+            long addedDays = Math.max(1L, (remainingDist + 199L) / 200L);
+            Instant newValidUpto = (currentValidUpto != null && currentValidUpto.isAfter(now)
+                ? currentValidUpto : now).plus(Duration.ofDays(addedDays));
+            String mode = request.transportMode() != null
+                ? validateTransportMode(request.transportMode())
+                : (String) ex.get("transport_mode");
+            String vehNo = firstNonBlank(trimMax(request.vehicleNo(), 20), (String) ex.get("vehicle_no"));
+            UUID recId = (UUID) ex.get("id");
+
+            businessJdbcTemplate.update(
+                """
+                UPDATE mc_eway_bill
+                   SET valid_upto = ?,
+                       remaining_distance_km = ?,
+                       extended_count = extended_count + 1,
+                       last_extended_at = clock_timestamp(),
+                       extend_reason_code = ?,
+                       extend_remarks = ?,
+                       transport_mode = ?,
+                       vehicle_no = ?,
+                       part_b_from_place = COALESCE(?, part_b_from_place),
+                       part_b_from_state = COALESCE(?, part_b_from_state),
+                       status = 'EXTENDED',
+                       version_no = version_no + 1,
+                       updated_at = clock_timestamp()
+                 WHERE company_id = ? AND id = ?
+                """,
+                Timestamp.from(newValidUpto),
+                remainingDist,
+                trimMax(firstNonBlank(request.reasonCode(), "1"), 8),
+                reasonRemarks,
+                mode,
+                vehNo,
+                trimMax(request.fromPlace(), 100),
+                trimMax(request.fromState(), 4),
+                companyId,
+                recId
+            );
+
+            auditChainService.appendCompanyEvent(
+                companyId,
+                actor.principalId(),
+                actor.kind(),
+                "EWAYBILL_EXTEND",
+                "VOUCHER",
+                voucherId.toString(),
+                "SUCCESS",
+                null,
+                Map.of("remainingDistanceKm", remainingDist, "newValidUpto", newValidUpto.toString())
+            );
+
+            return new StatutoryDtos.EwayBillGenerateResponse(
+                recId,
+                voucherId,
+                (String) ex.get("ewb_no"),
+                ex.get("ewb_timestamp") == null ? null : toInstant(ex.get("ewb_timestamp")),
+                newValidUpto,
+                mode,
+                remainingDist,
+                vehNo,
+                "EXTENDED",
+                null
+            );
+        });
+    }
+
+    public List<StatutoryDtos.EwayBillGenerateResponse> importEWayBillOffline(
+        MoneyCraftPrincipal actor,
+        UUID companyId,
+        StatutoryDtos.EwayBillOfflineImportRequest request
+    ) {
+        authorityGuard.assertWritable();
+        CompanyMasterSequenceHelper.requireMasterWriteRole(rbacGuard, actor, companyId);
+        if (request == null || request.records() == null || request.records().isEmpty()) {
+            throw new MoneyCraftException(
+                HttpStatus.UNPROCESSABLE_ENTITY,
+                "MC-EWB-IMPORT-EMPTY",
+                "Offline e-Way Bill Import Empty",
+                "Supply at least one NIC e-Way Bill record to import."
+            );
+        }
+
+        return businessTxTemplate.execute(tx -> {
+            int scale = sequenceHelper.readCompanyCurrencyMeta(companyId).currencyScale();
+            ensureActorProjected(actor);
+            String filename = firstNonBlank(request.sourceFilename(), "ewb-offline-import.json");
+            List<StatutoryDtos.EwayBillGenerateResponse> imported = new ArrayList<>();
+
+            for (StatutoryDtos.EwayBillOfflineImportItem item : request.records()) {
+                String ewbNo = trimMax(item.ewbNo(), 32);
+                if (ewbNo == null) {
+                    throw new MoneyCraftException(
+                        HttpStatus.UNPROCESSABLE_ENTITY,
+                        "MC-EWB-NO-REQUIRED",
+                        "e-Way Bill Number Required",
+                        "Each imported e-Way Bill record requires a non-empty ewbNo."
+                    );
+                }
+                UUID targetVoucherId = resolveVoucherIdByIdOrNumber(companyId, item.voucherId(), item.voucherNumber());
+                InvoiceStatPayload voucherData = loadInvoicePayload(companyId, targetVoucherId, scale);
+                String mode = validateTransportMode(item.transportMode());
+                int dist = validateDistanceKm(item.distanceKm(), 50);
+                String vehType = validateVehicleType(item.vehicleType());
+                Instant ewbTs = parseFlexibleInstant(item.ewbDate(), Instant.now());
+                Instant defaultValidUpto = ewbTs.plus(Duration.ofDays(Math.max(1L, (dist + 199L) / 200L)));
+                Instant validUpto = parseFlexibleInstant(item.validUpto(), defaultValidUpto);
+
+                PersistedEwbPartB partB = new PersistedEwbPartB(
+                    mode,
+                    dist,
+                    trimMax(item.vehicleNo(), 20),
+                    vehType,
+                    trimMax(item.transporterId(), 15),
+                    trimMax(item.transporterName(), 160),
+                    trimMax(item.transportDocNo(), 32),
+                    item.transportDocDate()
+                );
+
+                UUID recId = upsertEwayBillRecord(
+                    companyId,
+                    targetVoucherId,
+                    voucherData.gstRegistrationId(),
+                    ewbNo,
+                    ewbTs,
+                    validUpto,
+                    partB,
+                    "OFFLINE_IMPORTED",
+                    "OFFLINE_IMPORT",
+                    actor.principalId(),
+                    filename
+                );
+
+                imported.add(
+                    new StatutoryDtos.EwayBillGenerateResponse(
+                        recId,
+                        targetVoucherId,
+                        ewbNo,
+                        ewbTs,
+                        validUpto,
+                        mode,
+                        dist,
+                        partB.vehicleNo(),
+                        "OFFLINE_IMPORTED",
+                        null
+                    )
+                );
+            }
+
+            auditChainService.appendCompanyEvent(
+                companyId,
+                actor.principalId(),
+                actor.kind(),
+                "EWAYBILL_OFFLINE_IMPORT",
+                "EWB_BATCH",
+                filename,
+                "SUCCESS",
+                null,
+                Map.of("importedCount", imported.size(), "sourceFilename", filename)
+            );
+            return List.copyOf(imported);
         });
     }
 
@@ -579,15 +1394,91 @@ public class EInvoiceAndEWayBillService {
         rbacGuard.requireCompanyAccess(principal, companyId);
         int scale = sequenceHelper.readCompanyCurrencyMeta(companyId).currencyScale();
         List<UUID> targetIds = resolveTargetInvoiceVoucherIds(companyId, request);
+        Map<UUID, PersistedEwbPartB> savedPartBMap = loadSavedEwbPartBByVoucher(companyId, targetIds);
         List<Map<String, Object>> billLists = new ArrayList<>();
         for (UUID vId : targetIds) {
             InvoiceStatPayload p = loadInvoicePayload(companyId, vId, scale);
-            billLists.add(buildNicEwayBillSchemaMap(p, null, "ROAD", 50, scale));
+            PersistedEwbPartB partB = savedPartBMap.getOrDefault(
+                vId,
+                new PersistedEwbPartB("ROAD", 50, null, "REGULAR", null, null, null, null)
+            );
+            billLists.add(buildNicEwayBillSchemaMap(p, partB, scale));
         }
         Map<String, Object> wrapper = new LinkedHashMap<>();
         wrapper.put("version", "1.0.0621");
         wrapper.put("billLists", billLists);
         return toPrettyJsonBytes(wrapper);
+    }
+
+    // -------------------------------------------------------------------------
+    // Pure Statutory Window Validators (Unit-Testable Without DB/NIC)
+    // -------------------------------------------------------------------------
+
+    public static void validateEinvoice30DayWindow(
+        LocalDate voucherDate,
+        LocalDate referenceDate,
+        boolean enforce30DayWindow
+    ) {
+        if (!enforce30DayWindow || voucherDate == null || referenceDate == null) {
+            return;
+        }
+        long ageDays = ChronoUnit.DAYS.between(voucherDate, referenceDate);
+        if (ageDays > EINVOICE_REPORTING_WINDOW_DAYS) {
+            throw new MoneyCraftException(
+                HttpStatus.UNPROCESSABLE_ENTITY,
+                "MC-EINVOICE-WINDOW-EXPIRED",
+                "e-Invoice 30-Day Reporting Window Expired",
+                "Invoice dated " + voucherDate + " is " + ageDays
+                    + " days old, exceeding NIC IRP's mandatory 30-day reporting window."
+            );
+        }
+    }
+
+    public static void validateEinvoice24HourCancelWindow(Instant ackTimestamp, Instant now) {
+        if (ackTimestamp == null || now == null) {
+            return;
+        }
+        Duration elapsed = Duration.between(ackTimestamp, now);
+        if (elapsed.compareTo(CANCEL_WINDOW) > 0) {
+            throw new MoneyCraftException(
+                HttpStatus.UNPROCESSABLE_ENTITY,
+                "MC-EINV-CANCEL-WINDOW-EXPIRED",
+                "e-Invoice 24-Hour Cancellation Window Expired",
+                "IRN acknowledged at " + ackTimestamp + " exceeds NIC IRP's 24-hour cancellation limit "
+                    + "(elapsed " + elapsed.toHours() + " hours). Issue a GST Credit Note instead."
+            );
+        }
+    }
+
+    public static void validateEwayBill24HourCancelWindow(Instant ewbTimestamp, Instant now) {
+        if (ewbTimestamp == null || now == null) {
+            return;
+        }
+        Duration elapsed = Duration.between(ewbTimestamp, now);
+        if (elapsed.compareTo(CANCEL_WINDOW) > 0) {
+            throw new MoneyCraftException(
+                HttpStatus.UNPROCESSABLE_ENTITY,
+                "MC-EWB-CANCEL-WINDOW-EXPIRED",
+                "e-Way Bill 24-Hour Cancellation Window Expired",
+                "e-Way Bill generated at " + ewbTimestamp + " exceeds NIC's 24-hour cancellation limit."
+            );
+        }
+    }
+
+    public static void validateEwayBillExtend8HourWindow(Instant validUpto, Instant now) {
+        if (validUpto == null || now == null) {
+            return;
+        }
+        Duration diff = Duration.between(now, validUpto).abs();
+        if (diff.compareTo(EWB_EXTEND_WINDOW) > 0) {
+            throw new MoneyCraftException(
+                HttpStatus.UNPROCESSABLE_ENTITY,
+                "MC-EWB-EXTEND-WINDOW-INVALID",
+                "e-Way Bill Extension Window Closed",
+                "NIC permits e-Way Bill validity extension only within 8 hours before or 8 hours after expiry ("
+                    + validUpto + ")."
+            );
+        }
     }
 
     // -------------------------------------------------------------------------
@@ -668,7 +1559,6 @@ public class EInvoiceAndEWayBillService {
             );
         }
 
-        // Authenticate once against the allowlisted statutory auth endpoint
         String apiUsername = "API_" + sellerGstin;
         URI authUri = URI.create(authUrl);
         String authPayload = toJsonString(
@@ -756,16 +1646,310 @@ public class EInvoiceAndEWayBillService {
     }
 
     // -------------------------------------------------------------------------
-    // Voucher -> NIC Schema Payload Builders
+    // DB Persistence & Voucher -> Full NIC Schema Payload Builders
     // -------------------------------------------------------------------------
 
-    private record InvoiceItemPayload(
+    private UUID upsertEinvoiceRecord(
+        UUID companyId,
+        UUID voucherId,
+        UUID gstRegistrationId,
+        String irn,
+        String ackNo,
+        Instant ackTime,
+        String signedInvoice,
+        String signedQr,
+        String ewbNo,
+        String status,
+        String sourceChannel,
+        UUID offlineImportedBy,
+        String offlineFilename
+    ) {
+        List<UUID> existingIds = businessJdbcTemplate.query(
+            "SELECT id FROM mc_einvoice_irn WHERE company_id = ? AND journal_id = ? FOR UPDATE",
+            (rs, rowNum) -> rs.getObject("id", UUID.class),
+            companyId,
+            voucherId
+        );
+        if (existingIds.isEmpty()) {
+            UUID recId = UUID.randomUUID();
+            businessJdbcTemplate.update(
+                """
+                INSERT INTO mc_einvoice_irn (
+                    id, company_id, journal_id, gst_registration_id,
+                    irn, ack_no, ack_timestamp, signed_invoice_jws, signed_qr_code,
+                    ewb_no, status, source_channel, offline_imported_at, offline_imported_by,
+                    offline_source_filename, version_no
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1)
+                """,
+                recId,
+                companyId,
+                voucherId,
+                gstRegistrationId,
+                irn,
+                ackNo,
+                Timestamp.from(ackTime),
+                signedInvoice,
+                signedQr,
+                ewbNo,
+                status,
+                sourceChannel,
+                offlineImportedBy == null ? null : Timestamp.from(Instant.now()),
+                offlineImportedBy,
+                offlineFilename
+            );
+            return recId;
+        }
+        UUID recId = existingIds.getFirst();
+        businessJdbcTemplate.update(
+            """
+            UPDATE mc_einvoice_irn
+               SET irn = ?,
+                   ack_no = ?,
+                   ack_timestamp = ?,
+                   signed_invoice_jws = ?,
+                   signed_qr_code = ?,
+                   ewb_no = COALESCE(?, ewb_no),
+                   status = ?,
+                   source_channel = ?,
+                   offline_imported_at = COALESCE(?, offline_imported_at),
+                   offline_imported_by = COALESCE(?, offline_imported_by),
+                   offline_source_filename = COALESCE(?, offline_source_filename),
+                   cancel_reason_code = NULL,
+                   cancel_remarks = NULL,
+                   cancelled_at = NULL,
+                   cancelled_by = NULL,
+                   version_no = version_no + 1,
+                   updated_at = clock_timestamp()
+             WHERE company_id = ? AND id = ?
+            """,
+            irn,
+            ackNo,
+            Timestamp.from(ackTime),
+            signedInvoice,
+            signedQr,
+            ewbNo,
+            status,
+            sourceChannel,
+            offlineImportedBy == null ? null : Timestamp.from(Instant.now()),
+            offlineImportedBy,
+            offlineFilename,
+            companyId,
+            recId
+        );
+        return recId;
+    }
+
+    private UUID upsertEwayBillRecord(
+        UUID companyId,
+        UUID voucherId,
+        UUID gstRegistrationId,
+        String ewbNo,
+        Instant ewbTs,
+        Instant validUpto,
+        PersistedEwbPartB partB,
+        String status,
+        String sourceChannel,
+        UUID offlineImportedBy,
+        String offlineFilename
+    ) {
+        List<UUID> irnIds = businessJdbcTemplate.query(
+            "SELECT id FROM mc_einvoice_irn WHERE company_id = ? AND journal_id = ? "
+                + "AND status IN ('GENERATED', 'OFFLINE_IMPORTED') LIMIT 1",
+            (rs, rowNum) -> rs.getObject("id", UUID.class),
+            companyId,
+            voucherId
+        );
+        UUID linkedIrnId = irnIds.isEmpty() ? null : irnIds.getFirst();
+
+        List<UUID> existingIds = businessJdbcTemplate.query(
+            "SELECT id FROM mc_eway_bill WHERE company_id = ? AND journal_id = ? ORDER BY created_at DESC LIMIT 1 FOR UPDATE",
+            (rs, rowNum) -> rs.getObject("id", UUID.class),
+            companyId,
+            voucherId
+        );
+
+        if (existingIds.isEmpty()) {
+            UUID recId = UUID.randomUUID();
+            businessJdbcTemplate.update(
+                """
+                INSERT INTO mc_eway_bill (
+                    id, company_id, journal_id, einvoice_irn_id, gst_registration_id,
+                    ewb_no, ewb_timestamp, valid_upto, supply_type, sub_supply_type,
+                    distance_km, transporter_id, transporter_name, transport_mode,
+                    vehicle_no, vehicle_type, transport_doc_no, transport_doc_date,
+                    status, source_channel, offline_imported_at, offline_imported_by,
+                    offline_source_filename, version_no
+                ) VALUES (
+                    ?, ?, ?, ?, ?,
+                    ?, ?, ?, 'OUTWARD', 'SUPPLY',
+                    ?, ?, ?, ?,
+                    ?, ?, ?, ?,
+                    ?, ?, ?, ?,
+                    ?, 1
+                )
+                """,
+                recId,
+                companyId,
+                voucherId,
+                linkedIrnId,
+                gstRegistrationId,
+                ewbNo,
+                ewbTs == null ? null : Timestamp.from(ewbTs),
+                validUpto == null ? null : Timestamp.from(validUpto),
+                partB.distanceKm(),
+                partB.transporterId(),
+                partB.transporterName(),
+                partB.transportMode(),
+                partB.vehicleNo(),
+                partB.vehicleType(),
+                partB.transportDocNo(),
+                partB.transportDocDate(),
+                status,
+                sourceChannel,
+                offlineImportedBy == null ? null : Timestamp.from(Instant.now()),
+                offlineImportedBy,
+                offlineFilename
+            );
+            return recId;
+        }
+        UUID recId = existingIds.getFirst();
+        businessJdbcTemplate.update(
+            """
+            UPDATE mc_eway_bill
+               SET einvoice_irn_id = COALESCE(?, einvoice_irn_id),
+                   ewb_no = COALESCE(?, ewb_no),
+                   ewb_timestamp = COALESCE(?, ewb_timestamp),
+                   valid_upto = COALESCE(?, valid_upto),
+                   distance_km = ?,
+                   transporter_id = COALESCE(?, transporter_id),
+                   transporter_name = COALESCE(?, transporter_name),
+                   transport_mode = ?,
+                   vehicle_no = COALESCE(?, vehicle_no),
+                   vehicle_type = ?,
+                   transport_doc_no = COALESCE(?, transport_doc_no),
+                   transport_doc_date = COALESCE(?, transport_doc_date),
+                   status = ?,
+                   source_channel = ?,
+                   offline_imported_at = COALESCE(?, offline_imported_at),
+                   offline_imported_by = COALESCE(?, offline_imported_by),
+                   offline_source_filename = COALESCE(?, offline_source_filename),
+                   version_no = version_no + 1,
+                   updated_at = clock_timestamp()
+             WHERE company_id = ? AND id = ?
+            """,
+            linkedIrnId,
+            ewbNo,
+            ewbTs == null ? null : Timestamp.from(ewbTs),
+            validUpto == null ? null : Timestamp.from(validUpto),
+            partB.distanceKm(),
+            partB.transporterId(),
+            partB.transporterName(),
+            partB.transportMode(),
+            partB.vehicleNo(),
+            partB.vehicleType(),
+            partB.transportDocNo(),
+            partB.transportDocDate(),
+            status,
+            sourceChannel,
+            offlineImportedBy == null ? null : Timestamp.from(Instant.now()),
+            offlineImportedBy,
+            offlineFilename,
+            companyId,
+            recId
+        );
+        return recId;
+    }
+
+    private UUID resolveVoucherIdByIdOrNumber(UUID companyId, UUID voucherId, String voucherNumber) {
+        if (voucherId != null) {
+            return voucherId;
+        }
+        if (voucherNumber == null || voucherNumber.isBlank()) {
+            throw new MoneyCraftException(
+                HttpStatus.UNPROCESSABLE_ENTITY,
+                "MC-ACC-VOUCHER-REF-REQUIRED",
+                "Voucher Reference Required",
+                "Provide either voucherId or voucherNumber for each offline imported record."
+            );
+        }
+        List<UUID> found = businessJdbcTemplate.query(
+            "SELECT id FROM mc_journal WHERE company_id = ? AND upper(COALESCE(voucher_number, '')) = upper(?) LIMIT 1",
+            (rs, rowNum) -> rs.getObject("id", UUID.class),
+            companyId,
+            voucherNumber.trim()
+        );
+        if (found.isEmpty()) {
+            throw new MoneyCraftException(
+                HttpStatus.NOT_FOUND,
+                "MC-ACC-VOUCHER-NOT-FOUND",
+                "Voucher Not Found",
+                "No voucher found matching number '" + voucherNumber + "'."
+            );
+        }
+        return found.getFirst();
+    }
+
+    public record PersistedEwbPartB(
+        String transportMode,
+        int distanceKm,
+        String vehicleNo,
+        String vehicleType,
+        String transporterId,
+        String transporterName,
+        String transportDocNo,
+        LocalDate transportDocDate
+    ) {
+    }
+
+    private Map<UUID, PersistedEwbPartB> loadSavedEwbPartBByVoucher(UUID companyId, List<UUID> voucherIds) {
+        if (voucherIds == null || voucherIds.isEmpty()) {
+            return Map.of();
+        }
+        Map<UUID, PersistedEwbPartB> map = new HashMap<>();
+        List<Object> params = new ArrayList<>();
+        params.add(companyId);
+        StringBuilder inSql = new StringBuilder();
+        for (UUID id : voucherIds) {
+            if (!inSql.isEmpty()) {
+                inSql.append(", ");
+            }
+            inSql.append("?");
+            params.add(id);
+        }
+        businessJdbcTemplate.query(
+            """
+            SELECT journal_id, transport_mode, distance_km, vehicle_no, vehicle_type,
+                   transporter_id, transporter_name, transport_doc_no, transport_doc_date
+              FROM mc_eway_bill
+             WHERE company_id = ? AND journal_id IN (""" + inSql + ") ORDER BY updated_at ASC",
+            rs -> {
+                map.put(
+                    rs.getObject("journal_id", UUID.class),
+                    new PersistedEwbPartB(
+                        firstNonBlank(rs.getString("transport_mode"), "ROAD"),
+                        rs.getInt("distance_km"),
+                        rs.getString("vehicle_no"),
+                        firstNonBlank(rs.getString("vehicle_type"), "REGULAR"),
+                        rs.getString("transporter_id"),
+                        rs.getString("transporter_name"),
+                        rs.getString("transport_doc_no"),
+                        rs.getObject("transport_doc_date", LocalDate.class)
+                    )
+                );
+            },
+            params.toArray()
+        );
+        return map;
+    }
+
+    public record InvoiceItemPayload(
         int slNo,
         String description,
         boolean isService,
         String hsnCode,
         BigDecimal qty,
         String uqc,
+        BigDecimal unitPrice,
         BigDecimal assessableAmt,
         BigDecimal gstRate,
         BigDecimal igstAmt,
@@ -775,7 +1959,7 @@ public class EInvoiceAndEWayBillService {
     ) {
     }
 
-    private record InvoiceStatPayload(
+    public record InvoiceStatPayload(
         UUID voucherId,
         String voucherNumber,
         LocalDate voucherDate,
@@ -783,9 +1967,15 @@ public class EInvoiceAndEWayBillService {
         UUID gstRegistrationId,
         String sellerGstin,
         String sellerLegalName,
+        String sellerAddress,
+        String sellerLocation,
+        int sellerPin,
         String sellerStateCode,
         String buyerGstin,
         String buyerLegalName,
+        String buyerAddress,
+        String buyerLocation,
+        int buyerPin,
         String buyerStateCode,
         String posStateCode,
         boolean isReverseCharge,
@@ -805,14 +1995,24 @@ public class EInvoiceAndEWayBillService {
             SELECT j.id, COALESCE(j.voucher_number, 'INV-1') AS voucher_number,
                    j.voucher_date, j.company_gstin_id, j.party_gstin,
                    j.place_of_supply_state, j.is_reverse_charge, j.total_debit,
-                   vt.base_category, c.legal_name AS company_legal_name,
+                   vt.base_category,
+                   c.legal_name AS company_legal_name,
+                   c.address_lines AS company_address,
+                   c.state_name AS company_state_name,
+                   c.pincode AS company_pincode,
+                   r.einvoice_bill_from_place,
+                   r.state_name AS reg_state_name,
                    COALESCE(pl.name, COALESCE(j.party_mailing_name, 'Buyer')) AS buyer_name,
+                   pl.mailing_address AS buyer_address,
+                   pl.pincode AS buyer_pincode,
                    pl.state_code AS buyer_ledger_state
               FROM mc_journal j
               JOIN mc_voucher_type vt
                 ON vt.company_id = j.company_id AND vt.id = j.voucher_type_id
               JOIN mc_company c
                 ON c.id = j.company_id
+              LEFT JOIN mc_gst_registration r
+                ON r.company_id = j.company_id AND r.id = j.company_gstin_id
               LEFT JOIN mc_ledger pl
                 ON pl.company_id = j.company_id AND pl.id = j.party_ledger_id
              WHERE j.company_id = ? AND j.id = ?
@@ -845,6 +2045,21 @@ public class EInvoiceAndEWayBillService {
             );
         }
 
+        // Load stock item names ordered by line_no for real NIC PrdDesc & UnitPrice
+        List<String> invItemNames = businessJdbcTemplate.query(
+            """
+            SELECT si.name
+              FROM mc_inventory_allocation ia
+              JOIN mc_stock_item si
+                ON si.company_id = ia.company_id AND si.id = ia.stock_item_id
+             WHERE ia.company_id = ? AND ia.journal_id = ?
+             ORDER BY ia.line_no ASC
+            """,
+            (rs, rowNum) -> rs.getString("name"),
+            companyId,
+            voucherId
+        );
+
         List<InvoiceItemPayload> items = new ArrayList<>();
         final int[] sl = {1};
         businessJdbcTemplate.query(
@@ -859,16 +2074,26 @@ public class EInvoiceAndEWayBillService {
              ORDER BY ta.created_at ASC
             """,
             rs -> {
+                int idx = sl[0] - 1;
                 String hsn = rs.getString("hsn");
+                String prdDesc = idx < invItemNames.size() && invItemNames.get(idx) != null
+                    ? invItemNames.get(idx)
+                    : "Item HSN " + hsn;
+                BigDecimal qty = rs.getBigDecimal("billed_qty");
+                BigDecimal assAmt = rs.getBigDecimal("assessable_value");
+                BigDecimal unitPrice = (qty != null && qty.signum() > 0)
+                    ? assAmt.divide(qty, scale, RoundingMode.HALF_UP)
+                    : assAmt.setScale(scale, RoundingMode.HALF_UP);
                 items.add(
                     new InvoiceItemPayload(
                         sl[0]++,
-                        "Item HSN " + hsn,
+                        prdDesc,
                         hsn.startsWith("99"),
                         hsn,
-                        rs.getBigDecimal("billed_qty"),
+                        qty,
                         rs.getString("uqc"),
-                        rs.getBigDecimal("assessable_value"),
+                        unitPrice,
+                        assAmt,
                         rs.getBigDecimal("gst_rate"),
                         rs.getBigDecimal("igst_amount"),
                         rs.getBigDecimal("cgst_amount"),
@@ -906,6 +2131,31 @@ public class EInvoiceAndEWayBillService {
         );
         String pos = firstNonBlank((String) h.get("place_of_supply_state"), buyerState, reg.stateCode());
 
+        String sellerAddr = firstNonBlank(
+            firstLine((String) h.get("company_address")),
+            (String) h.get("einvoice_bill_from_place"),
+            (String) h.get("company_state_name"),
+            "Registered Business Address"
+        );
+        String sellerLoc = firstNonBlank(
+            (String) h.get("einvoice_bill_from_place"),
+            (String) h.get("reg_state_name"),
+            (String) h.get("company_state_name"),
+            "Chennai"
+        );
+        int sellerPin = parsePinCode((String) h.get("company_pincode"), 600001);
+
+        String buyerAddr = firstNonBlank(
+            firstLine((String) h.get("buyer_address")),
+            (String) h.get("buyer_name"),
+            "Buyer Address"
+        );
+        String buyerLoc = firstNonBlank(
+            extractCityFromAddress((String) h.get("buyer_address")),
+            "State-" + buyerState
+        );
+        int buyerPin = parsePinCode((String) h.get("buyer_pincode"), 600001);
+
         return new InvoiceStatPayload(
             voucherId,
             (String) h.get("voucher_number"),
@@ -914,9 +2164,15 @@ public class EInvoiceAndEWayBillService {
             reg.id(),
             reg.gstin(),
             (String) h.get("company_legal_name"),
+            sellerAddr,
+            sellerLoc,
+            sellerPin,
             reg.stateCode(),
             buyerGstin,
             (String) h.get("buyer_name"),
+            buyerAddr,
+            buyerLoc,
+            buyerPin,
             buyerState,
             pos,
             Boolean.TRUE.equals(h.get("is_reverse_charge")),
@@ -954,7 +2210,12 @@ public class EInvoiceAndEWayBillService {
         );
     }
 
-    private static Map<String, Object> buildNicEinvoiceSchemaMap(InvoiceStatPayload p, int scale) {
+    /**
+     * Builds complete NIC IRP v1.1 JSON payload including mandatory {@code SellerDtls}/{@code BuyerDtls}
+     * ({@code Addr1}, {@code Loc}, {@code Pin}, {@code Stcd}), {@code ItemList} ({@code PrdDesc},
+     * {@code IsServc}, {@code UnitPrice}, {@code TotAmt}, {@code AssAmt}, {@code TotItemVal}), and {@code ValDtls}.
+     */
+    public static Map<String, Object> buildNicEinvoiceSchemaMap(InvoiceStatPayload p, int scale) {
         String docTyp = switch (p.baseCategory()) {
             case "CREDIT_NOTE" -> "CRN";
             case "DEBIT_NOTE" -> "DBN";
@@ -978,23 +2239,24 @@ public class EInvoiceAndEWayBillService {
                 "Dt", NIC_DATE_FMT.format(p.voucherDate())
             )
         );
-        root.put(
-            "SellerDtls",
-            Map.of(
-                "Gstin", p.sellerGstin(),
-                "LglNm", p.sellerLegalName(),
-                "Stcd", p.sellerStateCode()
-            )
-        );
-        root.put(
-            "BuyerDtls",
-            Map.of(
-                "Gstin", p.buyerGstin(),
-                "LglNm", p.buyerLegalName(),
-                "Pos", p.posStateCode(),
-                "Stcd", p.buyerStateCode()
-            )
-        );
+        Map<String, Object> sellerDtls = new LinkedHashMap<>();
+        sellerDtls.put("Gstin", p.sellerGstin());
+        sellerDtls.put("LglNm", p.sellerLegalName());
+        sellerDtls.put("Addr1", p.sellerAddress());
+        sellerDtls.put("Loc", p.sellerLocation());
+        sellerDtls.put("Pin", p.sellerPin());
+        sellerDtls.put("Stcd", p.sellerStateCode());
+        root.put("SellerDtls", sellerDtls);
+
+        Map<String, Object> buyerDtls = new LinkedHashMap<>();
+        buyerDtls.put("Gstin", p.buyerGstin());
+        buyerDtls.put("LglNm", p.buyerLegalName());
+        buyerDtls.put("Pos", p.posStateCode());
+        buyerDtls.put("Addr1", p.buyerAddress());
+        buyerDtls.put("Loc", p.buyerLocation());
+        buyerDtls.put("Pin", p.buyerPin());
+        buyerDtls.put("Stcd", p.buyerStateCode());
+        root.put("BuyerDtls", buyerDtls);
 
         List<Map<String, Object>> itemList = new ArrayList<>();
         for (InvoiceItemPayload it : p.items()) {
@@ -1005,6 +2267,8 @@ public class EInvoiceAndEWayBillService {
             itemMap.put("HsnCd", it.hsnCode());
             itemMap.put("Qty", ExactMoneyValidator.formatPlainDecimal(it.qty().stripTrailingZeros()));
             itemMap.put("Unit", it.uqc());
+            itemMap.put("UnitPrice", ExactMoneyValidator.formatExactScale(it.unitPrice(), scale));
+            itemMap.put("TotAmt", ExactMoneyValidator.formatExactScale(it.assessableAmt(), scale));
             itemMap.put("AssAmt", ExactMoneyValidator.formatExactScale(it.assessableAmt(), scale));
             itemMap.put("GstRt", StatRulePackAndGstMasterService.formatRate2(it.gstRate()));
             itemMap.put("IgstAmt", ExactMoneyValidator.formatExactScale(it.igstAmt(), scale));
@@ -1034,11 +2298,12 @@ public class EInvoiceAndEWayBillService {
         return root;
     }
 
-    private static Map<String, Object> buildNicEwayBillSchemaMap(
+    /**
+     * Builds NIC e-Way Bill v1.03 JSON using real persisted Part-B transport metadata.
+     */
+    public static Map<String, Object> buildNicEwayBillSchemaMap(
         InvoiceStatPayload p,
-        StatutoryDtos.EwayBillGenerateRequest req,
-        String mode,
-        int distanceKm,
+        PersistedEwbPartB partB,
         int scale
     ) {
         Map<String, Object> m = new LinkedHashMap<>();
@@ -1049,9 +2314,15 @@ public class EInvoiceAndEWayBillService {
         m.put("docDate", NIC_DATE_FMT.format(p.voucherDate()));
         m.put("fromGstin", p.sellerGstin());
         m.put("fromTrdName", p.sellerLegalName());
+        m.put("fromAddr1", p.sellerAddress());
+        m.put("fromPlace", p.sellerLocation());
+        m.put("fromPincode", p.sellerPin());
         m.put("fromStateCode", p.sellerStateCode());
         m.put("toGstin", p.buyerGstin());
         m.put("toTrdName", p.buyerLegalName());
+        m.put("toAddr1", p.buyerAddress());
+        m.put("toPlace", p.buyerLocation());
+        m.put("toPincode", p.buyerPin());
         m.put("toStateCode", p.buyerStateCode());
         m.put("totalValue", ExactMoneyValidator.formatExactScale(p.totalAssessable(), scale));
         m.put("cgstValue", ExactMoneyValidator.formatExactScale(p.totalCgst(), scale));
@@ -1059,10 +2330,14 @@ public class EInvoiceAndEWayBillService {
         m.put("igstValue", ExactMoneyValidator.formatExactScale(p.totalIgst(), scale));
         m.put("cessValue", ExactMoneyValidator.formatExactScale(p.totalCess(), scale));
         m.put("totInvValue", ExactMoneyValidator.formatExactScale(p.totalInvoiceVal(), scale));
-        m.put("transMode", mode);
-        m.put("transDistance", String.valueOf(distanceKm));
-        m.put("vehicleNo", req != null && req.vehicleNo() != null ? req.vehicleNo() : "");
-        m.put("transporterId", req != null && req.transporterId() != null ? req.transporterId() : "");
+        m.put("transMode", partB.transportMode());
+        m.put("transDistance", String.valueOf(partB.distanceKm()));
+        m.put("vehicleNo", partB.vehicleNo() != null ? partB.vehicleNo() : "");
+        m.put("vehicleType", "ODC".equals(partB.vehicleType()) ? "O" : "R");
+        m.put("transporterId", partB.transporterId() != null ? partB.transporterId() : "");
+        m.put("transporterName", partB.transporterName() != null ? partB.transporterName() : "");
+        m.put("transDocNo", partB.transportDocNo() != null ? partB.transportDocNo() : "");
+        m.put("transDocDate", partB.transportDocDate() != null ? NIC_DATE_FMT.format(partB.transportDocDate()) : "");
         return m;
     }
 
@@ -1078,6 +2353,105 @@ public class EInvoiceAndEWayBillService {
         };
         String canonical = p.sellerGstin() + "|" + fyCode + "|" + docType + "|" + p.voucherNumber();
         return JcsCanonicalizer.toHex(jcsCanonicalizer.sha256(canonical.getBytes(StandardCharsets.UTF_8)));
+    }
+
+    private void ensureActorProjected(MoneyCraftPrincipal actor) {
+        if (actor == null || actor.principalId() == null) {
+            return;
+        }
+        String kind = "SERVICE".equalsIgnoreCase(actor.kind()) ? "SERVICE" : "PERSON";
+        businessJdbcTemplate.update(
+            """
+            INSERT INTO mc_principal_projection (
+                principal_id, kind, username, display_name, enabled, version_no
+            ) VALUES (?, ?, ?, ?, true, 1)
+            ON CONFLICT (principal_id) DO NOTHING
+            """,
+            actor.principalId(),
+            kind,
+            actor.username() == null ? "system" : actor.username(),
+            actor.username() == null ? "System" : actor.username()
+        );
+    }
+
+    private static String validateTransportMode(String rawMode) {
+        String mode = (rawMode == null || rawMode.isBlank())
+            ? "ROAD"
+            : rawMode.trim().toUpperCase(Locale.ROOT);
+        if (!VALID_TRANSPORT_MODES.contains(mode)) {
+            throw new MoneyCraftException(
+                HttpStatus.UNPROCESSABLE_ENTITY,
+                "MC-EWB-MODE-INVALID",
+                "Invalid Transport Mode",
+                "transportMode must be ROAD, RAIL, AIR, or SHIP."
+            );
+        }
+        return mode;
+    }
+
+    private static int validateDistanceKm(Integer rawDistance, int defaultDistance) {
+        int dist = rawDistance == null ? defaultDistance : rawDistance;
+        if (dist < 0 || dist > 4000) {
+            throw new MoneyCraftException(
+                HttpStatus.UNPROCESSABLE_ENTITY,
+                "MC-EWB-DISTANCE-OUT-OF-BOUNDS",
+                "Invalid Transport Distance",
+                "distanceKm must be between 0 and 4000."
+            );
+        }
+        return dist;
+    }
+
+    private static String validateVehicleType(String rawVehType) {
+        String vehType = (rawVehType == null || rawVehType.isBlank())
+            ? "REGULAR"
+            : rawVehType.trim().toUpperCase(Locale.ROOT);
+        if (!VALID_VEHICLE_TYPES.contains(vehType)) {
+            throw new MoneyCraftException(
+                HttpStatus.UNPROCESSABLE_ENTITY,
+                "MC-EWB-VEHTYPE-INVALID",
+                "Invalid Vehicle Type",
+                "vehicleType must be REGULAR or ODC."
+            );
+        }
+        return vehType;
+    }
+
+    private static int parsePinCode(String rawPin, int fallback) {
+        if (rawPin == null || rawPin.isBlank()) {
+            return fallback;
+        }
+        String digits = rawPin.replaceAll("[^0-9]", "");
+        if (digits.length() == 6) {
+            return Integer.parseInt(digits);
+        }
+        return fallback;
+    }
+
+    private static String firstLine(String multiline) {
+        if (multiline == null || multiline.isBlank()) {
+            return null;
+        }
+        String[] parts = multiline.split("\\R");
+        for (String p : parts) {
+            if (!p.isBlank()) {
+                return trimMax(p, 100);
+            }
+        }
+        return null;
+    }
+
+    private static String extractCityFromAddress(String multiline) {
+        if (multiline == null || multiline.isBlank()) {
+            return null;
+        }
+        String[] parts = multiline.split("\\R");
+        for (int i = parts.length - 1; i >= 0; i--) {
+            if (!parts[i].isBlank()) {
+                return trimMax(parts[i], 50);
+            }
+        }
+        return null;
     }
 
     private static StatutoryConnectorHttpAdapter requireHttpAdapter(OutboundConnectorAdapter adapter, String code) {
@@ -1128,7 +2502,7 @@ public class EInvoiceAndEWayBillService {
         for (String f : fields) {
             JsonNode child = node.get(f);
             if (child != null && !child.isNull()) {
-                String t = child.asText();
+                String t = child.asString();
                 if (t != null && !t.isBlank()) {
                     return t.trim();
                 }
@@ -1151,6 +2525,36 @@ public class EInvoiceAndEWayBillService {
             return ldt.toInstant(ZoneOffset.UTC);
         }
         return Instant.now();
+    }
+
+    private static Instant parseFlexibleInstant(String raw, Instant fallback) {
+        if (raw == null || raw.isBlank()) {
+            return fallback;
+        }
+        String t = raw.trim();
+        try {
+            return Instant.parse(t);
+        } catch (RuntimeException ignored) {
+            // Try NIC datetime formats below
+        }
+        try {
+            return java.time.OffsetDateTime.parse(t).toInstant();
+        } catch (RuntimeException ignored) {
+            // Try LocalDateTime below
+        }
+        for (String pat : List.of("yyyy-MM-dd HH:mm:ss", "dd/MM/yyyy hh:mm:ss a", "dd-MM-yyyy HH:mm:ss")) {
+            try {
+                return java.time.LocalDateTime.parse(t, DateTimeFormatter.ofPattern(pat, Locale.ROOT))
+                    .toInstant(ZoneOffset.UTC);
+            } catch (RuntimeException ignored) {
+                // Try next pattern
+            }
+        }
+        try {
+            return LocalDate.parse(t).atStartOfDay(ZoneOffset.UTC).toInstant();
+        } catch (RuntimeException ignored) {
+            return fallback;
+        }
     }
 
     private static String trimTrailingSlash(String url) {

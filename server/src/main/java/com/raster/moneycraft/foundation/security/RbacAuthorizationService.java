@@ -281,6 +281,27 @@ public class RbacAuthorizationService {
         return principal;
     }
 
+    public MoneyCraftPrincipal requireForensicAuditRead(UUID companyId) {
+        MoneyCraftPrincipal principal = requireAuthenticatedPrincipal();
+        if (principal.hasSystemRole(SystemRole.INSTALLATION_OWNER)
+            || principal.hasSystemRole(SystemRole.SECURITY_AUDITOR)
+            || principal.hasSystemRole(SystemRole.SYSTEM_OPERATOR)) {
+            return principal;
+        }
+        boolean hasAuditorApprover = principal.companyGrants().stream()
+            .anyMatch(g -> g.roleCode() == CompanyRole.AUDITOR_APPROVER
+                && (companyId == null || companyId.equals(g.companyId())));
+        if (hasAuditorApprover) {
+            return principal;
+        }
+        throw new MoneyCraftException(
+            HttpStatus.FORBIDDEN,
+            "MC-RBAC-FORENSIC-AUDIT-REQUIRED",
+            "Forensic Audit Role Required",
+            "Requires INSTALLATION_OWNER, SECURITY_AUDITOR, or company AUDITOR_APPROVER role."
+        );
+    }
+
     public boolean canAccessCompany(MoneyCraftPrincipal principal, UUID companyId) {
         if (principal.isServiceKeyAuthenticated()) {
             List<UUID> allowedCompanies = principal.serviceKeyCompanyAllowlist();

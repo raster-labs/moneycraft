@@ -6,6 +6,8 @@ import java.awt.Color;
 import java.awt.Component;
 import java.awt.Dimension;
 import java.awt.FlowLayout;
+import java.awt.event.ActionEvent;
+import java.awt.event.KeyEvent;
 import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
@@ -14,23 +16,29 @@ import java.util.Map;
 import java.util.Objects;
 import java.util.Set;
 import java.util.UUID;
+import javax.swing.AbstractAction;
 import javax.swing.BorderFactory;
 import javax.swing.JCheckBox;
+import javax.swing.JComboBox;
+import javax.swing.JComponent;
 import javax.swing.JLabel;
 import javax.swing.JPanel;
 import javax.swing.JScrollPane;
 import javax.swing.JSplitPane;
 import javax.swing.JTable;
+import javax.swing.KeyStroke;
 import javax.swing.ListSelectionModel;
 import javax.swing.table.DefaultTableCellRenderer;
 import javax.swing.table.DefaultTableModel;
 
 /**
  * Immutable MCA Rule 3(1) Proviso Edit Log Redline Viewer panel for {@code Alt+Q} (WF-MST-018,
- * KEY-MST-008, KEY-MST-009, GAP-W2-SWG-008).
+ * KEY-MST-008, KEY-MST-009, GAP-W2-SWG-008, GAP-W6-SWG-011).
  *
- * <p>Supports all 17 server Edit Log entity types, defaults to {@code Show Altered Values Only = true},
- * and toggles between altered-only and full canonical snapshot diff via {@code F12} or checkbox.
+ * <p>Supports all 18 MCA Edit Log entity types, defaults to {@code Show Altered Values Only = true},
+ * binds real physical {@code VK_F12} inside {@link JComponent#WHEN_IN_FOCUSED_WINDOW}, recursively
+ * flattens nested JSON objects and arrays ({@code lines[0].amount}, {@code bankDetails.ifscCode}),
+ * and supports selecting any baseline version to diff against.
  */
 public final class EditLogRedlinePanel extends JPanel {
 
@@ -38,6 +46,12 @@ public final class EditLogRedlinePanel extends JPanel {
         "VOUCHER", "LEDGER", "ACCOUNT_GROUP", "STOCK_ITEM", "STOCK_GROUP", "STOCK_CATEGORY",
         "GODOWN", "UOM", "VOUCHER_TYPE", "COST_CENTRE", "GST_REGISTRATION", "COMPANY",
         "CURRENCY", "COST_CATEGORY", "PRICE_LIST", "BOM", "TDS_NATURE"
+    );
+
+    public static final List<String> ALL_18_EXPLORER_ENTITY_TYPES = List.of(
+        "VOUCHER", "COMPANY", "ACCOUNT_GROUP", "LEDGER", "VOUCHER_TYPE", "COST_CATEGORY",
+        "COST_CENTRE", "CURRENCY", "STOCK_GROUP", "STOCK_CATEGORY", "STOCK_ITEM", "UOM",
+        "GODOWN", "PRICE_LIST", "BOM", "TDS_NATURE", "GST_REGISTRATION", "EMPLOYEE"
     );
 
     private static final Color DIFF_ADDED_BG = new Color(0xE8, 0xF5, 0xE9);
@@ -49,6 +63,7 @@ public final class EditLogRedlinePanel extends JPanel {
     private final JLabel headerSummaryLabel;
     private final JLabel statusLabel;
     private final JCheckBox alteredOnlyCheckBox;
+    private final JComboBox<String> baselineVersionCombo;
     private final DefaultTableModel versionsTableModel;
     private final DefaultTableModel diffTableModel;
     private final JTable versionsTable;
@@ -56,6 +71,7 @@ public final class EditLogRedlinePanel extends JPanel {
 
     private List<MasterDtos.EditLogVersionDto> loadedVersions = List.of();
     private boolean showAlteredOnly = true;
+    private boolean syncingBaselineCombo;
 
     public EditLogRedlinePanel(
         BrandSwingTheme theme,
@@ -70,7 +86,7 @@ public final class EditLogRedlinePanel extends JPanel {
 
         setBackground(BrandSwingTheme.WHITE);
         setBorder(BorderFactory.createEmptyBorder(8, 10, 8, 10));
-        setPreferredSize(new Dimension(780, 460));
+        setPreferredSize(new Dimension(820, 480));
 
         JPanel top = new JPanel(new BorderLayout(8, 4));
         top.setBackground(BrandSwingTheme.PAPER);
@@ -83,14 +99,23 @@ public final class EditLogRedlinePanel extends JPanel {
         this.headerSummaryLabel.setFont(theme.identifierMonoFont(12));
         this.headerSummaryLabel.setForeground(BrandSwingTheme.INK);
 
+        this.baselineVersionCombo = new JComboBox<>(new String[]{"Compare: Previous Version"});
+        this.baselineVersionCombo.setFont(theme.bodyFont(12));
+        this.baselineVersionCombo.addActionListener(e -> {
+            if (!syncingBaselineCombo) {
+                refreshDiffForSelectedVersion();
+            }
+        });
+
         this.alteredOnlyCheckBox = new JCheckBox("Show Altered Values Only [F12]", true);
         this.alteredOnlyCheckBox.setFont(theme.bodyFont(12));
         this.alteredOnlyCheckBox.setBackground(BrandSwingTheme.PAPER);
         this.alteredOnlyCheckBox.setForeground(BrandSwingTheme.INK);
         this.alteredOnlyCheckBox.addActionListener(e -> setShowAlteredOnly(alteredOnlyCheckBox.isSelected()));
 
-        JPanel topRight = new JPanel(new FlowLayout(FlowLayout.RIGHT, 4, 0));
+        JPanel topRight = new JPanel(new FlowLayout(FlowLayout.RIGHT, 6, 0));
         topRight.setOpaque(false);
+        topRight.add(baselineVersionCombo);
         topRight.add(alteredOnlyCheckBox);
         top.add(headerSummaryLabel, BorderLayout.WEST);
         top.add(topRight, BorderLayout.EAST);
@@ -162,6 +187,22 @@ public final class EditLogRedlinePanel extends JPanel {
         split.setDividerLocation(160);
         split.setResizeWeight(0.38);
         add(split, BorderLayout.CENTER);
+
+        // GAP-W6-SWG-011: Bind real physical VK_F12 directly inside EditLogRedlinePanel
+        getInputMap(JComponent.WHEN_IN_FOCUSED_WINDOW).put(
+            KeyStroke.getKeyStroke(KeyEvent.VK_F12, 0),
+            "audit.toggleAlteredOnly"
+        );
+        getInputMap(JComponent.WHEN_ANCESTOR_OF_FOCUSED_COMPONENT).put(
+            KeyStroke.getKeyStroke(KeyEvent.VK_F12, 0),
+            "audit.toggleAlteredOnly"
+        );
+        getActionMap().put("audit.toggleAlteredOnly", new AbstractAction() {
+            @Override
+            public void actionPerformed(ActionEvent e) {
+                toggleShowAlteredOnly();
+            }
+        });
     }
 
     public String entityType() {
@@ -192,6 +233,10 @@ public final class EditLogRedlinePanel extends JPanel {
         return alteredOnlyCheckBox;
     }
 
+    public JComboBox<String> baselineVersionCombo() {
+        return baselineVersionCombo;
+    }
+
     public JLabel statusLabel() {
         return statusLabel;
     }
@@ -208,6 +253,10 @@ public final class EditLogRedlinePanel extends JPanel {
         return versionsTable;
     }
 
+    public JTable diffTable() {
+        return diffTable;
+    }
+
     public void setErrorText(String message) {
         statusLabel.setForeground(BrandSwingTheme.ERROR);
         statusLabel.setText(message == null ? "Failed loading MCA Edit Log." : message);
@@ -217,6 +266,17 @@ public final class EditLogRedlinePanel extends JPanel {
         this.loadedVersions = versions == null ? List.of() : List.copyOf(versions);
         versionsTableModel.setRowCount(0);
         diffTableModel.setRowCount(0);
+        syncingBaselineCombo = true;
+        try {
+            baselineVersionCombo.removeAllItems();
+            baselineVersionCombo.addItem("Compare: Previous Version");
+            for (MasterDtos.EditLogVersionDto v : loadedVersions) {
+                baselineVersionCombo.addItem("Compare vs v" + v.versionNo() + " (" + nonNull(v.operation()) + ")");
+            }
+            baselineVersionCombo.setSelectedIndex(0);
+        } finally {
+            syncingBaselineCombo = false;
+        }
         if (loadedVersions.isEmpty()) {
             statusLabel.setForeground(BrandSwingTheme.INK);
             statusLabel.setText("No matching records — no MCA Edit Log versions recorded yet for " + entityType);
@@ -226,10 +286,15 @@ public final class EditLogRedlinePanel extends JPanel {
             String sha = v.snapshotSha256Hex() != null && v.snapshotSha256Hex().length() > 16
                 ? v.snapshotSha256Hex().substring(0, 16) + "\u2026"
                 : nonNull(v.snapshotSha256Hex());
+            String opText = nonNull(v.operation());
+            if ("CANCEL".equalsIgnoreCase(opText) && v.voucherNumberSnapshot() != null
+                && !v.voucherNumberSnapshot().isBlank()) {
+                opText = opText + " (No. " + v.voucherNumberSnapshot() + " Retained)";
+            }
             versionsTableModel.addRow(new Object[]{
                 "v" + v.versionNo(),
                 "M:" + v.masterId() + " / A:" + v.alterId(),
-                nonNull(v.operation()),
+                opText,
                 v.actorUsername() != null ? v.actorUsername() : "system",
                 v.occurredAt() != null ? v.occurredAt().toString() : "",
                 sha
@@ -255,19 +320,42 @@ public final class EditLogRedlinePanel extends JPanel {
             row = loadedVersions.size() - 1;
         }
         MasterDtos.EditLogVersionDto current = loadedVersions.get(row);
-        MasterDtos.EditLogVersionDto previous = row > 0 ? loadedVersions.get(row - 1) : null;
+        int selectedBaselineIdx = baselineVersionCombo.getSelectedIndex();
+        boolean customBaseline = selectedBaselineIdx > 0 && (selectedBaselineIdx - 1) < loadedVersions.size();
+        MasterDtos.EditLogVersionDto previous = customBaseline
+            ? loadedVersions.get(selectedBaselineIdx - 1)
+            : (row > 0 ? loadedVersions.get(row - 1) : null);
+
+        Map<String, Object> curSnap = extractRecursiveFlatMap(current.canonicalSnapshot());
+        Map<String, Object> prevSnap = previous != null ? extractRecursiveFlatMap(previous.canonicalSnapshot()) : Map.of();
 
         Map<String, MasterDtos.EditLogChangedFieldDto> changedByPath = new LinkedHashMap<>();
-        for (MasterDtos.EditLogChangedFieldDto cf : current.changedFields()) {
-            if (cf != null && cf.fieldPath() != null) {
-                changedByPath.put(cf.fieldPath(), cf);
+        if (!customBaseline) {
+            for (MasterDtos.EditLogChangedFieldDto cf : current.changedFields()) {
+                if (cf != null && cf.fieldPath() != null) {
+                    if (isNestedComposite(cf.beforeValue()) || isNestedComposite(cf.afterValue())) {
+                        Map<String, Object> beforeFlat = new LinkedHashMap<>();
+                        Map<String, Object> afterFlat = new LinkedHashMap<>();
+                        flattenRecursive(cf.fieldPath(), cf.beforeValue(), beforeFlat);
+                        flattenRecursive(cf.fieldPath(), cf.afterValue(), afterFlat);
+                        Set<String> leafKeys = new LinkedHashSet<>();
+                        leafKeys.addAll(beforeFlat.keySet());
+                        leafKeys.addAll(afterFlat.keySet());
+                        for (String leafKey : leafKeys) {
+                            Object b = beforeFlat.get(leafKey);
+                            Object a = afterFlat.get(leafKey);
+                            if (!Objects.equals(stringifyValue(b), stringifyValue(a))) {
+                                changedByPath.put(leafKey, new MasterDtos.EditLogChangedFieldDto(leafKey, b, a));
+                            }
+                        }
+                    } else {
+                        changedByPath.put(cf.fieldPath(), cf);
+                    }
+                }
             }
         }
 
-        Map<String, Object> curSnap = extractFlatMap(current.canonicalSnapshot());
-        Map<String, Object> prevSnap = previous != null ? extractFlatMap(previous.canonicalSnapshot()) : Map.of();
-
-        if (changedByPath.isEmpty() && !curSnap.isEmpty()) {
+        if (changedByPath.isEmpty() && (!curSnap.isEmpty() || !prevSnap.isEmpty())) {
             Set<String> keys = new LinkedHashSet<>();
             keys.addAll(prevSnap.keySet());
             keys.addAll(curSnap.keySet());
@@ -315,26 +403,62 @@ public final class EditLogRedlinePanel extends JPanel {
             }
         }
 
+        String baselineTag = previous == null ? "initial" : ("v" + previous.versionNo());
         statusLabel.setText(
-            "Version v" + current.versionNo() + " (" + nonNull(current.operation()) + ") \u2014 "
+            "Version v" + current.versionNo() + " vs " + baselineTag + " (" + nonNull(current.operation()) + ") \u2014 "
                 + diffTableModel.getRowCount() + " field(s) shown ["
                 + (showAlteredOnly ? "Show Altered Values Only" : "All Snapshot Fields") + "]"
         );
     }
 
-    @SuppressWarnings("unchecked")
-    private static Map<String, Object> extractFlatMap(Object snapshot) {
-        if (snapshot instanceof Map<?, ?> rawMap) {
-            Map<String, Object> flat = new LinkedHashMap<>();
+    /**
+     * Recursively flattens nested JSON maps and lists into dotted/indexed leaf paths
+     * (e.g., {@code lines[0].amount}, {@code bankDetails.ifscCode}) ({@code GAP-W6-SWG-011}).
+     */
+    public static Map<String, Object> extractRecursiveFlatMap(Object snapshot) {
+        if (snapshot == null) {
+            return Map.of();
+        }
+        Map<String, Object> flat = new LinkedHashMap<>();
+        flattenRecursive("", snapshot, flat);
+        return flat;
+    }
+
+    private static void flattenRecursive(String prefix, Object node, Map<String, Object> out) {
+        if (node instanceof Map<?, ?> rawMap) {
+            if (rawMap.isEmpty() && !prefix.isEmpty()) {
+                out.put(prefix, "{}");
+                return;
+            }
             List<Map.Entry<?, ?>> entries = new ArrayList<>(rawMap.entrySet());
             for (Map.Entry<?, ?> entry : entries) {
-                if (entry.getKey() != null) {
-                    flat.put(String.valueOf(entry.getKey()), entry.getValue());
+                if (entry.getKey() == null) {
+                    continue;
                 }
+                String key = String.valueOf(entry.getKey());
+                String nextPrefix = prefix.isEmpty() ? key : prefix + "." + key;
+                flattenRecursive(nextPrefix, entry.getValue(), out);
             }
-            return flat;
+            return;
         }
-        return Map.of();
+        if (node instanceof List<?> rawList) {
+            if (rawList.isEmpty() && !prefix.isEmpty()) {
+                out.put(prefix, "[]");
+                return;
+            }
+            for (int i = 0; i < rawList.size(); i++) {
+                String nextPrefix = prefix + "[" + i + "]";
+                flattenRecursive(nextPrefix, rawList.get(i), out);
+            }
+            return;
+        }
+        if (!prefix.isEmpty()) {
+            out.put(prefix, node);
+        }
+    }
+
+    private static boolean isNestedComposite(Object value) {
+        return value instanceof Map<?, ?> || value instanceof List<?>;
     }
 
     private static String stringifyValue(Object value) {

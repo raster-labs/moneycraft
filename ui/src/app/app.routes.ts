@@ -378,6 +378,13 @@ const STATUTORY_CHILD_ROUTES: Routes = [
       ),
   },
   {
+    path: 'gstr2b',
+    loadComponent: () =>
+      import('./features/statutory/gstr2b-reconciliation.component').then(
+        (m) => m.Gstr2bReconciliationComponent,
+      ),
+  },
+  {
     path: 'gstr3b',
     loadComponent: () =>
       import('./features/statutory/gstr3b-dashboard.component').then(
@@ -424,6 +431,13 @@ const STATUTORY_CHILD_ROUTES: Routes = [
     loadComponent: () =>
       import('./features/statutory/gst-registration-workbench.component').then(
         (m) => m.GstRegistrationWorkbenchComponent,
+      ),
+  },
+  {
+    path: 'edit-log',
+    loadComponent: () =>
+      import('./features/statutory/edit-log-explorer.component').then(
+        (m) => m.EditLogExplorerComponent,
       ),
   },
   {

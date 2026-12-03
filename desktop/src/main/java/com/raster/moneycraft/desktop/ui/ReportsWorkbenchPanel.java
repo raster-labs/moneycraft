@@ -1,5 +1,6 @@
 package com.raster.moneycraft.desktop.ui;
 
+import com.raster.moneycraft.desktop.client.ApiProblemException;
 import com.raster.moneycraft.desktop.client.ContextEpochGuard;
 import com.raster.moneycraft.desktop.client.DesktopApiClient;
 import com.raster.moneycraft.desktop.client.DesktopSessionCoordinator;
@@ -11,11 +12,15 @@ import com.raster.moneycraft.desktop.client.dto.FinancialReportDtos;
 import com.raster.moneycraft.desktop.client.dto.MasterDtos;
 import com.raster.moneycraft.desktop.client.dto.ProfitAndLossReportDto;
 import com.raster.moneycraft.desktop.client.dto.RejectVoucherCommand;
+import com.raster.moneycraft.desktop.client.dto.StatutoryDtos;
 import com.raster.moneycraft.desktop.client.dto.SupplyChainDtos;
 import com.raster.moneycraft.desktop.client.dto.VoucherSummaryDto;
 import com.raster.moneycraft.desktop.keyboard.StateTokenRole;
 import java.awt.BorderLayout;
+import java.awt.Color;
+import java.awt.Component;
 import java.awt.FlowLayout;
+import java.awt.Font;
 import java.awt.event.KeyAdapter;
 import java.awt.event.KeyEvent;
 import java.math.BigDecimal;
@@ -37,13 +42,16 @@ import java.util.function.BiConsumer;
 import java.util.function.Consumer;
 import java.util.function.Supplier;
 import javax.swing.BorderFactory;
+import javax.swing.BoxLayout;
 import javax.swing.JButton;
 import javax.swing.JComboBox;
 import javax.swing.JLabel;
 import javax.swing.JPanel;
 import javax.swing.JScrollPane;
 import javax.swing.JTable;
+import javax.swing.JTextField;
 import javax.swing.ListSelectionModel;
+import javax.swing.table.DefaultTableCellRenderer;
 import javax.swing.table.DefaultTableModel;
 import tools.jackson.databind.JsonNode;
 
@@ -178,6 +186,73 @@ public final class ReportsWorkbenchPanel extends JPanel {
     private AccountBookReportDto.StatisticsReportDto lastStatistics;
     private AccountBookReportDto.ExceptionReportDto lastExceptionReport;
 
+    @FunctionalInterface
+    public interface EntityEditLogHandler {
+        void open(String entityType, UUID entityId, String label);
+    }
+
+    @FunctionalInterface
+    public interface ExportSaveHandler {
+        void save(String suggestedFileName, byte[] payload, String successSummary);
+    }
+
+    // Wave 6 Statutory Compliance & Cryptographic Audit Workbench state (GAP-W6-SWG-001..010)
+    private final JPanel statutoryToolbar;
+    private final JComboBox<String> gstRegistrationCombo;
+    private final JComboBox<String> fiscalYearCombo;
+    private final JComboBox<String> quarterCombo;
+    private final JTextField returnPeriodField;
+    private final JComboBox<String> gstr1SectionCombo;
+    private final JComboBox<String> gstr2bStatusCombo;
+    private final JTextField gstr2bToleranceField;
+    private final JComboBox<String> gstr9SectionsCombo;
+    private final JComboBox<String> gstr9FormatCombo;
+    private final JComboBox<String> imsViewCombo;
+    private final JComboBox<String> imsSectionCombo;
+    private final JComboBox<String> tdsFvuFormatCombo;
+    private final JComboBox<String> editLogEntityTypeCombo;
+    private final JComboBox<String> editLogOperationCombo;
+    private final JTextField editLogSearchField;
+    private final JButton statUncertainBtn;
+    private final JButton statResolveBtn;
+    private final JButton statImportBtn;
+    private final JButton statManualMatchBtn;
+    private final JButton statImsSetActionBtn;
+    private final JButton statImsRemarksBtn;
+    private final JButton statGstinLookupBtn;
+    private final JButton statGenerateBtn;
+    private final JButton statCancelNicBtn;
+    private final JButton statPartBBtn;
+    private final JButton statExtendBtn;
+    private final JButton statChallanBtn;
+    private final JButton statValidateFvuBtn;
+    private final JButton statVerifyChainBtn;
+    private final JButton statEnterQuarantineBtn;
+    private final JButton statRecoverQuarantineBtn;
+    private final JButton statExportBtn;
+
+    private boolean syncingStatutoryPickers;
+    private boolean systemQuarantined;
+    private final List<MasterDtos.GstRegistrationDto> cachedGstRegistrations = new ArrayList<>();
+    private final List<StatutoryDtos.FiscalYearDto> cachedFiscalYears = new ArrayList<>();
+    private final List<StatutoryReportRenderer.StatutoryRow> visibleStatutoryRows = new ArrayList<>();
+    private StatutoryDtos.Gstr1ReportDto lastGstr1Report;
+    private List<StatutoryDtos.UncertainTransactionDto> lastGstUncertain = List.of();
+    private StatutoryDtos.Gstr2bReconciliationResponseDto lastGstr2bRecon;
+    private List<StatutoryDtos.ImsInvoiceDto> lastImsInvoices = List.of();
+    private List<StatutoryDtos.ImsBooksViewRowDto> lastImsBooksView = List.of();
+    private StatutoryDtos.Gstr3bReportDto lastGstr3bReport;
+    private StatutoryDtos.Gstr9ReportDto lastGstr9Report;
+    private List<StatutoryDtos.EinvoiceRegisterRowDto> lastEinvoiceRows = List.of();
+    private List<StatutoryDtos.EwayBillRegisterRowDto> lastEwayBillRows = List.of();
+    private StatutoryDtos.TdsForm26qReportDto lastTdsFormReport;
+    private List<StatutoryDtos.TdsDeductionRowDto> lastTdsDeductions = List.of();
+    private List<StatutoryDtos.TdsChallanDto> lastTdsChallans = List.of();
+    private StatutoryDtos.EditLogExplorerResponseDto lastEditLogExplorer;
+    private StatutoryDtos.AuditChainVerifyDto lastAuditVerify;
+    private StatutoryDtos.AuditForensicEventsResponseDto lastAuditForensics;
+    private String imsViewMode = "DEFAULT";
+
     private String currentRoute = "REPORT:BALANCE_SHEET";
     private String editLogEntityType;
     private UUID editLogEntityId;
@@ -196,6 +271,23 @@ public final class ReportsWorkbenchPanel extends JPanel {
     private Runnable onRequestScheduleIiiExcelExport;
     private Runnable onRequestAutoColumnModal;
     private Runnable onReturnToOriginatingView;
+    private Consumer<StatutoryDtos.UncertainTransactionDto> onRequestUncertainResolveModal;
+    private Runnable onRequestGstr2bImportModal;
+    private Consumer<StatutoryDtos.Gstr2bReconciliationRowDto> onRequestGstr2bManualMatchModal;
+    private BiConsumer<List<UUID>, StatutoryDtos.ImsInvoiceDto> onRequestImsActionModal;
+    private Runnable onRequestImsImportModal;
+    private BiConsumer<List<UUID>, StatutoryDtos.ImsInvoiceDto> onRequestImsRemarksModal;
+    private Consumer<String> onRequestGstinLookupModal;
+    private BiConsumer<Boolean, StatutoryReportRenderer.StatutoryRow> onRequestNicCancelModal;
+    private Consumer<Boolean> onRequestNicOfflineImportModal;
+    private BiConsumer<Boolean, StatutoryReportRenderer.StatutoryRow> onRequestEwbPartBModal;
+    private Consumer<StatutoryReportRenderer.StatutoryRow> onRequestEwbExtendModal;
+    private Runnable onRequestTdsChallanModal;
+    private Runnable onRequestEnterQuarantineModal;
+    private Runnable onRequestRecoverQuarantineModal;
+    private Consumer<StatutoryDtos.AuditChainVerifyDto> onAuditChainVerified;
+    private EntityEditLogHandler onOpenEntityEditLog;
+    private ExportSaveHandler onSaveExportedBytes;
 
     public ReportsWorkbenchPanel(
         BrandSwingTheme theme,
@@ -429,11 +521,230 @@ public final class ReportsWorkbenchPanel extends JPanel {
         this.financialToolbar.add(finBackBtn);
         this.financialToolbar.setVisible(false);
 
-        JPanel toolbarsStack = new JPanel(new BorderLayout(2, 2));
+        this.gstRegistrationCombo = new JComboBox<>(new String[]{"All GSTINs"});
+        this.gstRegistrationCombo.setFont(theme.identifierMonoFont(12));
+        this.gstRegistrationCombo.addActionListener(e -> {
+            if (!syncingStatutoryPickers && isStatutoryOrAuditRouteActive()) {
+                loadRouteFromServerIfConnected(currentRoute, null);
+            }
+        });
+
+        this.fiscalYearCombo = new JComboBox<>(new String[]{"Active FY"});
+        this.fiscalYearCombo.setFont(theme.bodyFont(12));
+        this.fiscalYearCombo.addActionListener(e -> {
+            if (!syncingStatutoryPickers && isStatutoryOrAuditRouteActive()) {
+                loadRouteFromServerIfConnected(currentRoute, null);
+            }
+        });
+
+        this.quarterCombo = new JComboBox<>(new String[]{"Q1", "Q2", "Q3", "Q4"});
+        this.quarterCombo.setFont(theme.bodyFont(12));
+        this.quarterCombo.addActionListener(e -> {
+            if (!syncingStatutoryPickers && isTdsOrTcsRoute(currentRoute)) {
+                loadRouteFromServerIfConnected(currentRoute, null);
+            }
+        });
+
+        this.returnPeriodField = new JTextField("042026", 7);
+        this.returnPeriodField.setFont(theme.identifierMonoFont(12));
+        this.returnPeriodField.addActionListener(e -> {
+            if (isStatutoryOrAuditRouteActive()) {
+                loadRouteFromServerIfConnected(currentRoute, null);
+            }
+        });
+
+        this.gstr1SectionCombo = new JComboBox<>(new String[]{
+            "ALL", "B2B", "B2CL", "B2CS", "CDNR", "CDNUR", "EXP", "AT", "ATADJ", "EXEMPT", "HSN", "HSN_B2B", "HSN_B2C", "DOC_SUMMARY"
+        });
+        this.gstr1SectionCombo.setFont(theme.bodyFont(12));
+        this.gstr1SectionCombo.addActionListener(e -> {
+            if (!syncingStatutoryPickers && lastGstr1Report != null
+                && ("STAT_REPORT:GSTR_1".equals(currentRoute) || "STAT_REPORT:HSN_SUMMARY".equals(currentRoute))) {
+                applyStatutoryTable(StatutoryReportRenderer.renderGstr1(lastGstr1Report, activeGstr1Section()));
+            }
+        });
+
+        this.gstr2bStatusCombo = new JComboBox<>(new String[]{
+            "ALL", "MATCHED", "MISMATCHED", "AVAILABLE_ONLY_IN_2B", "AVAILABLE_ONLY_IN_BOOKS"
+        });
+        this.gstr2bStatusCombo.setFont(theme.bodyFont(12));
+        this.gstr2bStatusCombo.addActionListener(e -> {
+            if (!syncingStatutoryPickers && "STAT_REPORT:GSTR_2B".equals(currentRoute)) {
+                loadRouteFromServerIfConnected(currentRoute, null);
+            }
+        });
+
+        this.gstr2bToleranceField = new JTextField("1.00", 5);
+        this.gstr2bToleranceField.setFont(theme.amountFont(12));
+        this.gstr2bToleranceField.addActionListener(e -> {
+            if ("STAT_REPORT:GSTR_2B".equals(currentRoute)) {
+                loadRouteFromServerIfConnected(currentRoute, null);
+            }
+        });
+
+        this.gstr9SectionsCombo = new JComboBox<>(new String[]{"ALL_SECTIONS", "HSN_ONLY"});
+        this.gstr9SectionsCombo.setFont(theme.bodyFont(12));
+        this.gstr9SectionsCombo.addActionListener(e -> {
+            if (!syncingStatutoryPickers && "STAT_REPORT:GSTR_9".equals(currentRoute)) {
+                loadRouteFromServerIfConnected(currentRoute, null);
+            }
+        });
+
+        this.gstr9FormatCombo = new JComboBox<>(new String[]{"XLSX", "JSON"});
+        this.gstr9FormatCombo.setFont(theme.bodyFont(12));
+
+        this.imsViewCombo = new JComboBox<>(new String[]{"DEFAULT", "RECON", "ACTION", "BOOKS"});
+        this.imsViewCombo.setFont(theme.bodyFont(12));
+        this.imsViewCombo.addActionListener(e -> {
+            if (!syncingStatutoryPickers && "STAT_REPORT:IMS".equals(currentRoute)) {
+                setImsViewMode(String.valueOf(imsViewCombo.getSelectedItem()));
+            }
+        });
+
+        this.imsSectionCombo = new JComboBox<>(new String[]{
+            "ALL", "B2B", "B2BA", "B2BCN", "B2BDN", "CDNRA", "B2BDNA", "IMPGA", "IMPGSEZA"
+        });
+        this.imsSectionCombo.setFont(theme.bodyFont(12));
+        this.imsSectionCombo.addActionListener(e -> {
+            if (!syncingStatutoryPickers && "STAT_REPORT:IMS".equals(currentRoute)) {
+                loadRouteFromServerIfConnected(currentRoute, null);
+            }
+        });
+
+        this.tdsFvuFormatCombo = new JComboBox<>(new String[]{"FVU", "TXT"});
+        this.tdsFvuFormatCombo.setFont(theme.bodyFont(12));
+
+        List<String> entityChoices = new ArrayList<>();
+        entityChoices.add("ALL");
+        entityChoices.addAll(EditLogRedlinePanel.ALL_18_EXPLORER_ENTITY_TYPES);
+        this.editLogEntityTypeCombo = new JComboBox<>(entityChoices.toArray(String[]::new));
+        this.editLogEntityTypeCombo.setFont(theme.bodyFont(12));
+        this.editLogEntityTypeCombo.addActionListener(e -> {
+            if (!syncingStatutoryPickers && "AUDIT:EDIT_LOG".equals(currentRoute)) {
+                loadRouteFromServerIfConnected(currentRoute, null);
+            }
+        });
+
+        this.editLogOperationCombo = new JComboBox<>(new String[]{
+            "ALL", "CREATE", "ALTER", "CANCEL", "DELETE", "APPROVE", "REJECT", "MIGRATE_IN"
+        });
+        this.editLogOperationCombo.setFont(theme.bodyFont(12));
+        this.editLogOperationCombo.addActionListener(e -> {
+            if (!syncingStatutoryPickers && "AUDIT:EDIT_LOG".equals(currentRoute)) {
+                loadRouteFromServerIfConnected(currentRoute, null);
+            }
+        });
+
+        this.editLogSearchField = new JTextField("", 14);
+        this.editLogSearchField.setFont(theme.bodyFont(12));
+        this.editLogSearchField.addActionListener(e -> {
+            if ("AUDIT:EDIT_LOG".equals(currentRoute)) {
+                loadRouteFromServerIfConnected(currentRoute, null);
+            }
+        });
+
+        this.statUncertainBtn = theme.createStyledActionButton("Uncertain [Ctrl+J]", StateTokenRole.ACTION_SECONDARY);
+        this.statUncertainBtn.addActionListener(e -> activateRoute("STAT_REPORT:GST_UNCERTAIN", null));
+
+        this.statResolveBtn = theme.createStyledActionButton("Resolve [Alt+S]", StateTokenRole.ACTION_PRIMARY);
+        this.statResolveBtn.addActionListener(e -> triggerStatutoryResolveOrMatch());
+
+        this.statImportBtn = theme.createStyledActionButton("Import JSON [Alt+O]", StateTokenRole.ACTION_SECONDARY);
+        this.statImportBtn.addActionListener(e -> triggerStatutoryImport());
+
+        this.statManualMatchBtn = theme.createStyledActionButton("Manual Match [Alt+S]", StateTokenRole.ACTION_PRIMARY);
+        this.statManualMatchBtn.addActionListener(e -> triggerStatutoryResolveOrMatch());
+
+        this.statImsSetActionBtn = theme.createStyledActionButton("Set Action [F10]", StateTokenRole.ACTION_PRIMARY);
+        this.statImsSetActionBtn.addActionListener(e -> triggerImsSetAction());
+
+        this.statImsRemarksBtn = theme.createStyledActionButton("Remarks [Alt+W]", StateTokenRole.ACTION_SECONDARY);
+        this.statImsRemarksBtn.addActionListener(e -> triggerImsRemarks());
+
+        this.statGstinLookupBtn = theme.createStyledActionButton("GSTIN Lookup [Shift+F9]", StateTokenRole.ACTION_SECONDARY);
+        this.statGstinLookupBtn.addActionListener(e -> triggerGstinLookup());
+
+        this.statGenerateBtn = theme.createStyledActionButton("Generate [F8]", StateTokenRole.ACTION_PRIMARY);
+        this.statGenerateBtn.addActionListener(e -> triggerNicGenerate());
+
+        this.statCancelNicBtn = theme.createStyledActionButton("Cancel [Alt+X]", StateTokenRole.ACTION_DANGER);
+        this.statCancelNicBtn.addActionListener(e -> triggerNicCancel());
+
+        this.statPartBBtn = theme.createStyledActionButton("Part-B [Alt+B]", StateTokenRole.ACTION_SECONDARY);
+        this.statPartBBtn.addActionListener(e -> triggerEwbPartB());
+
+        this.statExtendBtn = theme.createStyledActionButton("Extend [Alt+V]", StateTokenRole.ACTION_SECONDARY);
+        this.statExtendBtn.addActionListener(e -> triggerEwbExtend());
+
+        this.statChallanBtn = theme.createStyledActionButton("Challan/Map [Alt+C]", StateTokenRole.ACTION_PRIMARY);
+        this.statChallanBtn.addActionListener(e -> triggerTdsChallanModal());
+
+        this.statValidateFvuBtn = theme.createStyledActionButton("Validate FVU [Alt+V]", StateTokenRole.ACTION_SECONDARY);
+        this.statValidateFvuBtn.addActionListener(e -> triggerValidateTdsFvu());
+
+        this.statVerifyChainBtn = theme.createStyledActionButton("Verify Chain [F5]", StateTokenRole.ACTION_PRIMARY);
+        this.statVerifyChainBtn.addActionListener(e -> loadRouteFromServerIfConnected(currentRoute, null));
+
+        this.statEnterQuarantineBtn = theme.createStyledActionButton("Enter Quarantine", StateTokenRole.ACTION_DANGER);
+        this.statEnterQuarantineBtn.addActionListener(e -> {
+            if (onRequestEnterQuarantineModal != null) {
+                onRequestEnterQuarantineModal.run();
+            }
+        });
+
+        this.statRecoverQuarantineBtn = theme.createStyledActionButton("Recover Quarantine", StateTokenRole.ACTION_PRIMARY);
+        this.statRecoverQuarantineBtn.addActionListener(e -> {
+            if (onRequestRecoverQuarantineModal != null) {
+                onRequestRecoverQuarantineModal.run();
+            }
+        });
+
+        this.statExportBtn = theme.createStyledActionButton("Export [Alt+E]", StateTokenRole.ACTION_PRIMARY);
+        this.statExportBtn.addActionListener(e -> triggerExportActiveStatutory());
+
+        this.statutoryToolbar = new JPanel(new FlowLayout(FlowLayout.LEFT, 5, 3));
+        this.statutoryToolbar.setBackground(BrandSwingTheme.PAPER);
+        this.statutoryToolbar.add(gstRegistrationCombo);
+        this.statutoryToolbar.add(fiscalYearCombo);
+        this.statutoryToolbar.add(quarterCombo);
+        this.statutoryToolbar.add(returnPeriodField);
+        this.statutoryToolbar.add(gstr1SectionCombo);
+        this.statutoryToolbar.add(gstr2bStatusCombo);
+        this.statutoryToolbar.add(gstr2bToleranceField);
+        this.statutoryToolbar.add(gstr9SectionsCombo);
+        this.statutoryToolbar.add(gstr9FormatCombo);
+        this.statutoryToolbar.add(imsViewCombo);
+        this.statutoryToolbar.add(imsSectionCombo);
+        this.statutoryToolbar.add(tdsFvuFormatCombo);
+        this.statutoryToolbar.add(editLogEntityTypeCombo);
+        this.statutoryToolbar.add(editLogOperationCombo);
+        this.statutoryToolbar.add(editLogSearchField);
+        this.statutoryToolbar.add(statUncertainBtn);
+        this.statutoryToolbar.add(statResolveBtn);
+        this.statutoryToolbar.add(statImportBtn);
+        this.statutoryToolbar.add(statManualMatchBtn);
+        this.statutoryToolbar.add(statImsSetActionBtn);
+        this.statutoryToolbar.add(statImsRemarksBtn);
+        this.statutoryToolbar.add(statGstinLookupBtn);
+        this.statutoryToolbar.add(statGenerateBtn);
+        this.statutoryToolbar.add(statCancelNicBtn);
+        this.statutoryToolbar.add(statPartBBtn);
+        this.statutoryToolbar.add(statExtendBtn);
+        this.statutoryToolbar.add(statChallanBtn);
+        this.statutoryToolbar.add(statValidateFvuBtn);
+        this.statutoryToolbar.add(statVerifyChainBtn);
+        this.statutoryToolbar.add(statEnterQuarantineBtn);
+        this.statutoryToolbar.add(statRecoverQuarantineBtn);
+        this.statutoryToolbar.add(statExportBtn);
+        this.statutoryToolbar.setVisible(false);
+
+        JPanel toolbarsStack = new JPanel();
+        toolbarsStack.setLayout(new BoxLayout(toolbarsStack, BoxLayout.Y_AXIS));
         toolbarsStack.setBackground(BrandSwingTheme.WHITE);
-        toolbarsStack.add(approvalQueueToolbar, BorderLayout.NORTH);
-        toolbarsStack.add(inventoryToolbar, BorderLayout.CENTER);
-        toolbarsStack.add(financialToolbar, BorderLayout.SOUTH);
+        toolbarsStack.add(approvalQueueToolbar);
+        toolbarsStack.add(inventoryToolbar);
+        toolbarsStack.add(financialToolbar);
+        toolbarsStack.add(statutoryToolbar);
 
         JPanel northContainer = new JPanel(new BorderLayout(4, 4));
         northContainer.setBackground(BrandSwingTheme.WHITE);
@@ -450,6 +761,37 @@ public final class ReportsWorkbenchPanel extends JPanel {
         this.reportTable.setFont(theme.amountFont(13));
         this.reportTable.setRowHeight(24);
         this.reportTable.setSelectionMode(ListSelectionModel.SINGLE_SELECTION);
+        this.reportTable.setDefaultRenderer(Object.class, new DefaultTableCellRenderer() {
+            private final Color alertBg = new Color(0xFE, 0xE2, 0xE2);
+
+            @Override
+            public Component getTableCellRendererComponent(
+                JTable table, Object value, boolean isSelected, boolean hasFocus, int row, int column
+            ) {
+                Component c = super.getTableCellRendererComponent(table, value, isSelected, hasFocus, row, column);
+                if (!isSelected && isStatutoryOrAuditRoute(currentRoute) && row >= 0 && row < visibleStatutoryRows.size()) {
+                    StatutoryReportRenderer.StatutoryRow meta = visibleStatutoryRows.get(row);
+                    if (meta.alertHighlight() || meta.kind() == StatutoryReportRenderer.RowKind.ALERT) {
+                        c.setBackground(alertBg);
+                        c.setForeground(BrandSwingTheme.ERROR);
+                        c.setFont(c.getFont().deriveFont(Font.BOLD));
+                    } else if (meta.kind() == StatutoryReportRenderer.RowKind.SECTION_HEADER
+                        || meta.kind() == StatutoryReportRenderer.RowKind.TOTAL) {
+                        c.setBackground(BrandSwingTheme.PAPER);
+                        c.setForeground(BrandSwingTheme.INK);
+                        c.setFont(c.getFont().deriveFont(Font.BOLD));
+                    } else {
+                        c.setBackground(BrandSwingTheme.WHITE);
+                        c.setForeground(BrandSwingTheme.INK);
+                        c.setFont(theme.amountFont(13));
+                    }
+                } else if (!isSelected) {
+                    c.setBackground(BrandSwingTheme.WHITE);
+                    c.setForeground(BrandSwingTheme.INK);
+                }
+                return c;
+            }
+        });
         this.reportTable.getSelectionModel().addListSelectionListener(e -> {
             if (!e.getValueIsAdjusting() && "EXCEPTION:APPROVAL_QUEUE".equals(currentRoute)) {
                 updateApprovalButtonsForSelection();
@@ -551,6 +893,152 @@ public final class ReportsWorkbenchPanel extends JPanel {
         this.onReturnToOriginatingView = handler;
     }
 
+    public void setOnRequestUncertainResolveModal(Consumer<StatutoryDtos.UncertainTransactionDto> handler) {
+        this.onRequestUncertainResolveModal = handler;
+    }
+
+    public void setOnRequestGstr2bImportModal(Runnable handler) {
+        this.onRequestGstr2bImportModal = handler;
+    }
+
+    public void setOnRequestGstr2bManualMatchModal(Consumer<StatutoryDtos.Gstr2bReconciliationRowDto> handler) {
+        this.onRequestGstr2bManualMatchModal = handler;
+    }
+
+    public void setOnRequestImsActionModal(BiConsumer<List<UUID>, StatutoryDtos.ImsInvoiceDto> handler) {
+        this.onRequestImsActionModal = handler;
+    }
+
+    public void setOnRequestImsImportModal(Runnable handler) {
+        this.onRequestImsImportModal = handler;
+    }
+
+    public void setOnRequestImsRemarksModal(BiConsumer<List<UUID>, StatutoryDtos.ImsInvoiceDto> handler) {
+        this.onRequestImsRemarksModal = handler;
+    }
+
+    public void setOnRequestGstinLookupModal(Consumer<String> handler) {
+        this.onRequestGstinLookupModal = handler;
+    }
+
+    public void setOnRequestNicCancelModal(BiConsumer<Boolean, StatutoryReportRenderer.StatutoryRow> handler) {
+        this.onRequestNicCancelModal = handler;
+    }
+
+    public void setOnRequestNicOfflineImportModal(Consumer<Boolean> handler) {
+        this.onRequestNicOfflineImportModal = handler;
+    }
+
+    public void setOnRequestEwbPartBModal(BiConsumer<Boolean, StatutoryReportRenderer.StatutoryRow> handler) {
+        this.onRequestEwbPartBModal = handler;
+    }
+
+    public void setOnRequestEwbExtendModal(Consumer<StatutoryReportRenderer.StatutoryRow> handler) {
+        this.onRequestEwbExtendModal = handler;
+    }
+
+    public void setOnRequestTdsChallanModal(Runnable handler) {
+        this.onRequestTdsChallanModal = handler;
+    }
+
+    public void setOnRequestEnterQuarantineModal(Runnable handler) {
+        this.onRequestEnterQuarantineModal = handler;
+    }
+
+    public void setOnRequestRecoverQuarantineModal(Runnable handler) {
+        this.onRequestRecoverQuarantineModal = handler;
+    }
+
+    public void setOnAuditChainVerified(Consumer<StatutoryDtos.AuditChainVerifyDto> handler) {
+        this.onAuditChainVerified = handler;
+    }
+
+    public void setOnOpenEntityEditLog(EntityEditLogHandler handler) {
+        this.onOpenEntityEditLog = handler;
+    }
+
+    public void setOnSaveExportedBytes(ExportSaveHandler handler) {
+        this.onSaveExportedBytes = handler;
+    }
+
+    public void setSystemQuarantined(boolean quarantined) {
+        this.systemQuarantined = quarantined;
+        updateQuarantineWriteControls();
+    }
+
+    private void updateQuarantineWriteControls() {
+        boolean writeAllowed = !systemQuarantined;
+        statResolveBtn.setEnabled(writeAllowed);
+        statImportBtn.setEnabled(writeAllowed);
+        statManualMatchBtn.setEnabled(writeAllowed);
+        statImsSetActionBtn.setEnabled(writeAllowed);
+        statImsRemarksBtn.setEnabled(writeAllowed);
+        statGenerateBtn.setEnabled(writeAllowed);
+        statCancelNicBtn.setEnabled(writeAllowed);
+        statPartBBtn.setEnabled(writeAllowed);
+        statExtendBtn.setEnabled(writeAllowed);
+        statChallanBtn.setEnabled(writeAllowed);
+        statEnterQuarantineBtn.setEnabled(writeAllowed);
+        statRecoverQuarantineBtn.setEnabled(true);
+    }
+
+    public void setCachedGstRegistrations(List<MasterDtos.GstRegistrationDto> registrations) {
+        UUID prev = selectedGstRegistrationId();
+        cachedGstRegistrations.clear();
+        syncingStatutoryPickers = true;
+        try {
+            gstRegistrationCombo.removeAllItems();
+            gstRegistrationCombo.addItem("All GSTINs");
+            int selectIdx = 0;
+            if (registrations != null) {
+                for (int i = 0; i < registrations.size(); i++) {
+                    MasterDtos.GstRegistrationDto reg = registrations.get(i);
+                    cachedGstRegistrations.add(reg);
+                    String label = (reg.gstin() != null ? reg.gstin() : "GSTIN")
+                        + (reg.registrationName() != null && !reg.registrationName().isBlank()
+                            ? " — " + reg.registrationName() : "")
+                        + (reg.isDefault() ? " [Primary]" : "");
+                    gstRegistrationCombo.addItem(label);
+                    if (prev != null && prev.equals(reg.id())) {
+                        selectIdx = i + 1;
+                    }
+                }
+            }
+            gstRegistrationCombo.setSelectedIndex(selectIdx);
+        } finally {
+            syncingStatutoryPickers = false;
+        }
+    }
+
+    public void setCachedFiscalYears(List<StatutoryDtos.FiscalYearDto> years) {
+        UUID prev = selectedFiscalYearId();
+        cachedFiscalYears.clear();
+        syncingStatutoryPickers = true;
+        try {
+            fiscalYearCombo.removeAllItems();
+            int selectIdx = 0;
+            if (years == null || years.isEmpty()) {
+                fiscalYearCombo.addItem("Active FY");
+            } else {
+                for (int i = 0; i < years.size(); i++) {
+                    StatutoryDtos.FiscalYearDto fy = years.get(i);
+                    cachedFiscalYears.add(fy);
+                    boolean activeFy = !fy.closed() && !"CLOSED".equalsIgnoreCase(fy.state());
+                    String label = fy.label() + (activeFy ? " [Active]" : "");
+                    fiscalYearCombo.addItem(label);
+                    if (prev != null && prev.equals(fy.resolvedId())) {
+                        selectIdx = i;
+                    } else if (prev == null && activeFy) {
+                        selectIdx = i;
+                    }
+                }
+            }
+            fiscalYearCombo.setSelectedIndex(selectIdx);
+        } finally {
+            syncingStatutoryPickers = false;
+        }
+    }
+
     public void setCachedStockItems(List<MasterDtos.StockItemDto> items) {
         cachedStockItems.clear();
         syncingInventoryPickers = true;
@@ -607,6 +1095,34 @@ public final class ReportsWorkbenchPanel extends JPanel {
             || route.startsWith("EXCEPTION:");
     }
 
+    public static boolean isStatutoryOrAuditRoute(String route) {
+        if (route == null) {
+            return false;
+        }
+        return route.startsWith("STAT_REPORT:")
+            || "AUDIT:EDIT_LOG".equals(route)
+            || "AUDIT:HASH_CHAIN".equals(route)
+            || "AUDIT:QUARANTINE".equals(route);
+    }
+
+    public static boolean isGstReturnRoute(String route) {
+        if (route == null) {
+            return false;
+        }
+        return route.startsWith("STAT_REPORT:GST")
+            || "STAT_REPORT:IMS".equals(route)
+            || "STAT_REPORT:HSN_SUMMARY".equals(route)
+            || "STAT_REPORT:EINVOICE".equals(route)
+            || "STAT_REPORT:EWAY_BILL".equals(route);
+    }
+
+    public static boolean isTdsOrTcsRoute(String route) {
+        if (route == null) {
+            return false;
+        }
+        return route.startsWith("STAT_REPORT:TDS_") || "STAT_REPORT:TCS_27EQ".equals(route);
+    }
+
     public boolean isInventoryRouteActive() {
         return isInventoryRoute(currentRoute);
     }
@@ -615,8 +1131,273 @@ public final class ReportsWorkbenchPanel extends JPanel {
         return isFinancialReportRoute(currentRoute);
     }
 
+    public boolean isStatutoryOrAuditRouteActive() {
+        return isStatutoryOrAuditRoute(currentRoute);
+    }
+
+    public boolean isGstReturnRouteActive() {
+        return isGstReturnRoute(currentRoute);
+    }
+
     public boolean isAnalyticalReportRouteActive() {
         return isInventoryRouteActive() || isFinancialReportRouteActive();
+    }
+
+    public UUID selectedGstRegistrationId() {
+        int idx = gstRegistrationCombo.getSelectedIndex();
+        if (idx > 0 && idx - 1 < cachedGstRegistrations.size()) {
+            return cachedGstRegistrations.get(idx - 1).id();
+        }
+        return null;
+    }
+
+    public UUID selectedFiscalYearId() {
+        int idx = fiscalYearCombo.getSelectedIndex();
+        if (idx >= 0 && idx < cachedFiscalYears.size()) {
+            return cachedFiscalYears.get(idx).resolvedId();
+        }
+        return cachedFiscalYears.isEmpty() ? null : cachedFiscalYears.get(0).resolvedId();
+    }
+
+    public String activeFiscalYearCode() {
+        int idx = fiscalYearCombo.getSelectedIndex();
+        if (idx >= 0 && idx < cachedFiscalYears.size()) {
+            String code = cachedFiscalYears.get(idx).code();
+            if (code != null && !code.isBlank()) {
+                return code;
+            }
+            return cachedFiscalYears.get(idx).label();
+        }
+        return "2026-27";
+    }
+
+    public String selectedQuarter() {
+        Object sel = quarterCombo.getSelectedItem();
+        return sel == null ? "Q1" : String.valueOf(sel);
+    }
+
+    public String activeReturnPeriod() {
+        String txt = returnPeriodField.getText();
+        return txt == null || txt.isBlank() ? "042026" : txt.trim();
+    }
+
+    public String activeGstr1Section() {
+        Object sel = gstr1SectionCombo.getSelectedItem();
+        return sel == null ? "ALL" : String.valueOf(sel);
+    }
+
+    public String activeGstr2bStatus() {
+        Object sel = gstr2bStatusCombo.getSelectedItem();
+        return sel == null ? "ALL" : String.valueOf(sel);
+    }
+
+    public String activeGstr2bTolerance() {
+        String txt = gstr2bToleranceField.getText();
+        return txt == null || txt.isBlank() ? "1.00" : txt.trim();
+    }
+
+    public String activeGstr9Sections() {
+        Object sel = gstr9SectionsCombo.getSelectedItem();
+        return sel == null ? "ALL_SECTIONS" : String.valueOf(sel);
+    }
+
+    public String activeGstr9Format() {
+        Object sel = gstr9FormatCombo.getSelectedItem();
+        return sel == null ? "XLSX" : String.valueOf(sel);
+    }
+
+    public String activeImsSection() {
+        Object sel = imsSectionCombo.getSelectedItem();
+        return sel == null ? "ALL" : String.valueOf(sel);
+    }
+
+    public String activeTdsFvuFormat() {
+        Object sel = tdsFvuFormatCombo.getSelectedItem();
+        return sel == null ? "FVU" : String.valueOf(sel);
+    }
+
+    public String activeTdsFormType() {
+        return "STAT_REPORT:TCS_27EQ".equals(currentRoute) ? "27EQ" : "26Q";
+    }
+
+    public String selectedEditLogEntityType() {
+        Object sel = editLogEntityTypeCombo.getSelectedItem();
+        String val = sel == null ? "ALL" : String.valueOf(sel);
+        return "ALL".equalsIgnoreCase(val) ? null : val;
+    }
+
+    public String selectedEditLogOperation() {
+        Object sel = editLogOperationCombo.getSelectedItem();
+        String val = sel == null ? "ALL" : String.valueOf(sel);
+        return "ALL".equalsIgnoreCase(val) ? null : val;
+    }
+
+    public String editLogSearchText() {
+        String txt = editLogSearchField.getText();
+        return txt == null || txt.isBlank() ? null : txt.trim();
+    }
+
+    public String imsViewMode() {
+        return imsViewMode;
+    }
+
+    public void setImsViewMode(String mode) {
+        String resolved = mode == null || mode.isBlank() ? "DEFAULT" : mode.trim().toUpperCase(Locale.ROOT);
+        this.imsViewMode = resolved;
+        syncingStatutoryPickers = true;
+        try {
+            imsViewCombo.setSelectedItem(resolved);
+        } finally {
+            syncingStatutoryPickers = false;
+        }
+        if ("STAT_REPORT:IMS".equals(currentRoute)) {
+            if ("BOOKS".equals(resolved)) {
+                loadRouteFromServerIfConnected("STAT_REPORT:IMS", null);
+            } else if (!lastImsInvoices.isEmpty()) {
+                applyStatutoryTable(StatutoryReportRenderer.renderImsInvoices(
+                    lastImsInvoices, imsViewMode, activeImsSection(), selectedRowKeys
+                ));
+            } else {
+                loadRouteFromServerIfConnected("STAT_REPORT:IMS", null);
+            }
+            statusBannerLabel.setText("IMS View Mode: " + resolved);
+        }
+    }
+
+    public List<StatutoryReportRenderer.StatutoryRow> visibleStatutoryRows() {
+        return List.copyOf(visibleStatutoryRows);
+    }
+
+    public Optional<StatutoryReportRenderer.StatutoryRow> highlightedStatutoryRow() {
+        int row = reportTable.getSelectedRow();
+        if (row < 0 && !visibleStatutoryRows.isEmpty()) {
+            row = 0;
+        }
+        if (row >= 0 && row < visibleStatutoryRows.size()) {
+            return Optional.of(visibleStatutoryRows.get(row));
+        }
+        return Optional.empty();
+    }
+
+    public List<UUID> selectedOrHighlightedImsInvoiceIds() {
+        List<UUID> ids = new ArrayList<>();
+        for (StatutoryReportRenderer.StatutoryRow row : visibleStatutoryRows) {
+            if (row.imsInvoiceId() != null && selectedRowKeys.contains(row.rowKey())) {
+                ids.add(row.imsInvoiceId());
+            }
+        }
+        if (ids.isEmpty()) {
+            highlightedStatutoryRow()
+                .map(StatutoryReportRenderer.StatutoryRow::imsInvoiceId)
+                .ifPresent(ids::add);
+        }
+        return ids;
+    }
+
+    public List<UUID> selectedOrHighlightedStatutoryVoucherIds() {
+        List<UUID> ids = new ArrayList<>();
+        for (StatutoryReportRenderer.StatutoryRow row : visibleStatutoryRows) {
+            if (row.voucherId() != null && selectedRowKeys.contains(row.rowKey())) {
+                ids.add(row.voucherId());
+            }
+        }
+        if (ids.isEmpty()) {
+            highlightedStatutoryRow()
+                .map(StatutoryReportRenderer.StatutoryRow::voucherId)
+                .ifPresent(ids::add);
+        }
+        return ids;
+    }
+
+    public List<UUID> selectedOrHighlightedTdsDeductionIds() {
+        List<UUID> ids = new ArrayList<>();
+        for (StatutoryReportRenderer.StatutoryRow row : visibleStatutoryRows) {
+            if (row.tdsDeductionId() != null && selectedRowKeys.contains(row.rowKey())) {
+                ids.add(row.tdsDeductionId());
+            }
+        }
+        if (ids.isEmpty()) {
+            highlightedStatutoryRow()
+                .map(StatutoryReportRenderer.StatutoryRow::tdsDeductionId)
+                .ifPresent(ids::add);
+        }
+        return ids;
+    }
+
+    public StatutoryDtos.AuditChainVerifyDto lastAuditVerify() {
+        return lastAuditVerify;
+    }
+
+    public StatutoryDtos.AuditForensicEventsResponseDto lastAuditForensics() {
+        return lastAuditForensics;
+    }
+
+    public JComboBox<String> gstRegistrationCombo() {
+        return gstRegistrationCombo;
+    }
+
+    public JComboBox<String> fiscalYearCombo() {
+        return fiscalYearCombo;
+    }
+
+    public JComboBox<String> quarterCombo() {
+        return quarterCombo;
+    }
+
+    public JTextField returnPeriodField() {
+        return returnPeriodField;
+    }
+
+    public JComboBox<String> gstr1SectionCombo() {
+        return gstr1SectionCombo;
+    }
+
+    public JComboBox<String> gstr2bStatusCombo() {
+        return gstr2bStatusCombo;
+    }
+
+    public JTextField gstr2bToleranceField() {
+        return gstr2bToleranceField;
+    }
+
+    public JComboBox<String> gstr9SectionsCombo() {
+        return gstr9SectionsCombo;
+    }
+
+    public JComboBox<String> gstr9FormatCombo() {
+        return gstr9FormatCombo;
+    }
+
+    public JComboBox<String> imsViewCombo() {
+        return imsViewCombo;
+    }
+
+    public JComboBox<String> imsSectionCombo() {
+        return imsSectionCombo;
+    }
+
+    public JComboBox<String> tdsFvuFormatCombo() {
+        return tdsFvuFormatCombo;
+    }
+
+    public JComboBox<String> editLogEntityTypeCombo() {
+        return editLogEntityTypeCombo;
+    }
+
+    public JComboBox<String> editLogOperationCombo() {
+        return editLogOperationCombo;
+    }
+
+    public JTextField editLogSearchField() {
+        return editLogSearchField;
+    }
+
+    public List<StatutoryDtos.TdsChallanDto> lastTdsChallans() {
+        return List.copyOf(lastTdsChallans);
+    }
+
+    public List<StatutoryDtos.TdsDeductionRowDto> lastTdsDeductions() {
+        return List.copyOf(lastTdsDeductions);
     }
 
     public ReportBasisOfValuesDialog.BasisConfig basisConfig() {
@@ -946,6 +1727,41 @@ public final class ReportsWorkbenchPanel extends JPanel {
                 onOpenVoucherForAlter.accept(meta.voucherId());
                 return true;
             }
+        }
+        if (isStatutoryOrAuditRoute(currentRoute) && row >= 0 && row < visibleStatutoryRows.size()) {
+            StatutoryReportRenderer.StatutoryRow meta = visibleStatutoryRows.get(row);
+            if ("AUDIT:EDIT_LOG".equals(currentRoute) && meta.entityId() != null && onOpenEntityEditLog != null) {
+                onOpenEntityEditLog.open(meta.entityType(), meta.entityId(), meta.entityLabel());
+                return true;
+            }
+            if ("STAT_REPORT:GST_UNCERTAIN".equals(currentRoute) && meta.uncertainRef() != null
+                && onRequestUncertainResolveModal != null) {
+                onRequestUncertainResolveModal.accept(meta.uncertainRef());
+                return true;
+            }
+            if ("STAT_REPORT:GSTR_2B".equals(currentRoute) && meta.gstr2bRef() != null) {
+                if (meta.voucherId() != null && onOpenVoucherForAlter != null) {
+                    onOpenVoucherForAlter.accept(meta.voucherId());
+                    return true;
+                }
+                if (onRequestGstr2bManualMatchModal != null) {
+                    onRequestGstr2bManualMatchModal.accept(meta.gstr2bRef());
+                    return true;
+                }
+            }
+            if ("STAT_REPORT:IMS".equals(currentRoute) && meta.imsRef() != null) {
+                if (meta.voucherId() != null && onOpenVoucherForAlter != null) {
+                    onOpenVoucherForAlter.accept(meta.voucherId());
+                    return true;
+                }
+                triggerImsSetAction();
+                return true;
+            }
+            if (meta.voucherId() != null && onOpenVoucherForAlter != null) {
+                onOpenVoucherForAlter.accept(meta.voucherId());
+                return true;
+            }
+            return false;
         }
         if (isFinancialReportRoute(currentRoute) && row >= 0 && row < visibleFinancialRows.size()) {
             return drillIntoFinancialRow(row, visibleFinancialRows.get(row));
@@ -1778,6 +2594,28 @@ public final class ReportsWorkbenchPanel extends JPanel {
     // -------------------------------------------------------------------------
 
     public boolean toggleSelectHighlightedRow() {
+        if (isStatutoryOrAuditRouteActive()) {
+            int row = reportTable.getSelectedRow();
+            if (row < 0 || row >= visibleStatutoryRows.size()) {
+                return false;
+            }
+            StatutoryReportRenderer.StatutoryRow meta = visibleStatutoryRows.get(row);
+            if (!meta.selectable()) {
+                return false;
+            }
+            if (selectedRowKeys.contains(meta.rowKey())) {
+                selectedRowKeys.remove(meta.rowKey());
+            } else {
+                selectedRowKeys.add(meta.rowKey());
+            }
+            rerenderCachedStatutoryReport();
+            int nextCursor = Math.min(row + 1, Math.max(0, visibleStatutoryRows.size() - 1));
+            if (nextCursor < tableModel.getRowCount()) {
+                reportTable.setRowSelectionInterval(nextCursor, nextCursor);
+            }
+            statusBannerLabel.setText("Selected " + selectedRowKeys.size() + " statutory row(s) [Space]");
+            return true;
+        }
         if (isInventoryRouteActive()) {
             int row = reportTable.getSelectedRow();
             if (row < 0 || row >= visibleRenderedRows.size()) {
@@ -1825,6 +2663,24 @@ public final class ReportsWorkbenchPanel extends JPanel {
     }
 
     public int toggleSelectAllVisibleRows() {
+        if (isStatutoryOrAuditRouteActive()) {
+            List<String> selectableKeys = visibleStatutoryRows.stream()
+                .filter(StatutoryReportRenderer.StatutoryRow::selectable)
+                .map(StatutoryReportRenderer.StatutoryRow::rowKey)
+                .toList();
+            if (selectableKeys.isEmpty()) {
+                return 0;
+            }
+            boolean allSelected = selectedRowKeys.containsAll(selectableKeys);
+            if (allSelected) {
+                selectedRowKeys.removeAll(selectableKeys);
+            } else {
+                selectedRowKeys.addAll(selectableKeys);
+            }
+            rerenderCachedStatutoryReport();
+            statusBannerLabel.setText("Selected " + selectedRowKeys.size() + " statutory row(s) [Ctrl+Space]");
+            return selectedRowKeys.size();
+        }
         if (isInventoryRouteActive()) {
             List<String> selectableKeys = visibleRenderedRows.stream()
                 .filter(r -> r.kind() == InventoryReportRenderer.RowKind.DATA || r.kind() == InventoryReportRenderer.RowKind.GROUP)
@@ -2008,6 +2864,7 @@ public final class ReportsWorkbenchPanel extends JPanel {
 
     private void updateToolbarsForRoute() {
         updateInventoryToolbarVisibility();
+        updateStatutoryToolbarVisibility();
         boolean fin = isFinancialReportRoute(currentRoute);
         financialToolbar.setVisible(fin);
         if (fin) {
@@ -2020,6 +2877,428 @@ public final class ReportsWorkbenchPanel extends JPanel {
                     : ("Drill L" + (financialDrillStack.size() + 1) + ": " + currentRoute)
             );
         }
+    }
+
+    private void updateStatutoryToolbarVisibility() {
+        boolean stat = isStatutoryOrAuditRoute(currentRoute);
+        statutoryToolbar.setVisible(stat);
+        if (!stat) {
+            return;
+        }
+        boolean isGstr1 = "STAT_REPORT:GSTR_1".equals(currentRoute) || "STAT_REPORT:HSN_SUMMARY".equals(currentRoute);
+        boolean isUncertain = "STAT_REPORT:GST_UNCERTAIN".equals(currentRoute);
+        boolean isGstr2b = "STAT_REPORT:GSTR_2B".equals(currentRoute);
+        boolean isIms = "STAT_REPORT:IMS".equals(currentRoute);
+        boolean isGstr3b = "STAT_REPORT:GSTR_3B".equals(currentRoute);
+        boolean isGstr9 = "STAT_REPORT:GSTR_9".equals(currentRoute);
+        boolean isEinvoice = "STAT_REPORT:EINVOICE".equals(currentRoute);
+        boolean isEwb = "STAT_REPORT:EWAY_BILL".equals(currentRoute);
+        boolean isTds = isTdsOrTcsRoute(currentRoute);
+        boolean isEditLog = "AUDIT:EDIT_LOG".equals(currentRoute);
+        boolean isAuditChain = "AUDIT:HASH_CHAIN".equals(currentRoute) || "AUDIT:QUARANTINE".equals(currentRoute);
+
+        gstRegistrationCombo.setVisible(isGstReturnRoute(currentRoute) || isGstr9);
+        fiscalYearCombo.setVisible(isGstr9 || isTds);
+        quarterCombo.setVisible(isTds);
+        returnPeriodField.setVisible(isGstr2b || isIms || isGstr3b);
+        gstr1SectionCombo.setVisible(isGstr1);
+        gstr2bStatusCombo.setVisible(isGstr2b);
+        gstr2bToleranceField.setVisible(isGstr2b);
+        gstr9SectionsCombo.setVisible(isGstr9);
+        gstr9FormatCombo.setVisible(isGstr9);
+        imsViewCombo.setVisible(isIms);
+        imsSectionCombo.setVisible(isIms);
+        tdsFvuFormatCombo.setVisible(isTds);
+        editLogEntityTypeCombo.setVisible(isEditLog);
+        editLogOperationCombo.setVisible(isEditLog);
+        editLogSearchField.setVisible(isEditLog);
+
+        statUncertainBtn.setVisible(isGstr1 || isGstr3b);
+        statResolveBtn.setVisible(isUncertain);
+        statImportBtn.setVisible(isGstr2b || isIms || isEinvoice || isEwb);
+        statManualMatchBtn.setVisible(isGstr2b);
+        statImsSetActionBtn.setVisible(isIms);
+        statImsRemarksBtn.setVisible(isIms);
+        statGstinLookupBtn.setVisible(isIms || isGstr1 || isGstr2b);
+        statGenerateBtn.setVisible(isEinvoice || isEwb);
+        statCancelNicBtn.setVisible(isEinvoice || isEwb);
+        statPartBBtn.setVisible(isEwb);
+        statExtendBtn.setVisible(isEwb);
+        statChallanBtn.setVisible(isTds);
+        statValidateFvuBtn.setVisible(isTds);
+        statVerifyChainBtn.setVisible(isAuditChain);
+        statEnterQuarantineBtn.setVisible(isAuditChain);
+        statRecoverQuarantineBtn.setVisible(isAuditChain);
+        statExportBtn.setVisible(isGstr1 || isIms || isGstr3b || isGstr9 || isEinvoice || isEwb || isTds);
+        updateQuarantineWriteControls();
+    }
+
+    private void applyStatutoryTable(StatutoryReportRenderer.StatutoryTable rendered) {
+        synchronized (tableModel) {
+            visibleStatutoryRows.clear();
+            rowVoucherIds.clear();
+            if (rendered.headers() != null && rendered.headers().length > 0
+                && headersChanged(tableModel, rendered.headers())) {
+                tableModel.setColumnIdentifiers(rendered.headers());
+            }
+            tableModel.setRowCount(0);
+            for (StatutoryReportRenderer.StatutoryRow r : rendered.rows()) {
+                visibleStatutoryRows.add(r);
+                rowVoucherIds.add(r.voucherId());
+                tableModel.addRow(r.cells());
+            }
+            this.summaryMetricsLabel.setText(rendered.summaryText());
+            if (rendered.hasAlert() && rendered.alertBannerText() != null && !rendered.alertBannerText().isBlank()) {
+                this.statusBannerLabel.setText(rendered.alertBannerText());
+            }
+            if (tableModel.getRowCount() > 0 && reportTable.getSelectedRow() < 0) {
+                reportTable.setRowSelectionInterval(0, 0);
+            }
+        }
+    }
+
+    private void rerenderCachedStatutoryReport() {
+        if ("STAT_REPORT:IMS".equals(currentRoute) && !"BOOKS".equalsIgnoreCase(imsViewMode)) {
+            applyStatutoryTable(StatutoryReportRenderer.renderImsInvoices(
+                lastImsInvoices, imsViewMode, activeImsSection(), selectedRowKeys
+            ));
+        } else if ("STAT_REPORT:EINVOICE".equals(currentRoute)) {
+            applyStatutoryTable(StatutoryReportRenderer.renderEinvoiceRegister(lastEinvoiceRows, selectedRowKeys));
+        } else if ("STAT_REPORT:EWAY_BILL".equals(currentRoute)) {
+            applyStatutoryTable(StatutoryReportRenderer.renderEwayBillRegister(lastEwayBillRows, selectedRowKeys));
+        } else if (isTdsOrTcsRoute(currentRoute)) {
+            applyStatutoryTable(StatutoryReportRenderer.renderTdsFormReport(
+                lastTdsFormReport, currentRoute,
+                lastTdsDeductions.isEmpty() ? null : lastTdsDeductions,
+                lastTdsChallans.isEmpty() ? null : lastTdsChallans,
+                selectedRowKeys
+            ));
+        }
+    }
+
+    public void triggerStatutoryResolveOrMatch() {
+        if ("STAT_REPORT:GST_UNCERTAIN".equals(currentRoute)) {
+            Optional<StatutoryReportRenderer.StatutoryRow> rowOpt = highlightedStatutoryRow();
+            StatutoryDtos.UncertainTransactionDto ref = rowOpt.map(StatutoryReportRenderer.StatutoryRow::uncertainRef).orElse(null);
+            if (ref == null && !lastGstUncertain.isEmpty()) {
+                ref = lastGstUncertain.get(0);
+            }
+            if (ref == null) {
+                statusBannerLabel.setText("No GST uncertain transactions to resolve.");
+                return;
+            }
+            if (onRequestUncertainResolveModal != null) {
+                onRequestUncertainResolveModal.accept(ref);
+            }
+            return;
+        }
+        if ("STAT_REPORT:GSTR_2B".equals(currentRoute)) {
+            Optional<StatutoryReportRenderer.StatutoryRow> rowOpt = highlightedStatutoryRow();
+            StatutoryDtos.Gstr2bReconciliationRowDto ref = rowOpt.map(StatutoryReportRenderer.StatutoryRow::gstr2bRef).orElse(null);
+            if (ref == null) {
+                statusBannerLabel.setText("Highlight a GSTR-2B reconciliation row to match.");
+                return;
+            }
+            if (onRequestGstr2bManualMatchModal != null) {
+                onRequestGstr2bManualMatchModal.accept(ref);
+            }
+        }
+    }
+
+    public void triggerStatutoryImport() {
+        if ("STAT_REPORT:GSTR_2B".equals(currentRoute) && onRequestGstr2bImportModal != null) {
+            onRequestGstr2bImportModal.run();
+        } else if ("STAT_REPORT:IMS".equals(currentRoute) && onRequestImsImportModal != null) {
+            onRequestImsImportModal.run();
+        } else if ("STAT_REPORT:EINVOICE".equals(currentRoute) && onRequestNicOfflineImportModal != null) {
+            onRequestNicOfflineImportModal.accept(false);
+        } else if ("STAT_REPORT:EWAY_BILL".equals(currentRoute) && onRequestNicOfflineImportModal != null) {
+            onRequestNicOfflineImportModal.accept(true);
+        }
+    }
+
+    public void triggerImsSetAction() {
+        List<UUID> ids = selectedOrHighlightedImsInvoiceIds();
+        StatutoryDtos.ImsInvoiceDto sample = highlightedStatutoryRow()
+            .map(StatutoryReportRenderer.StatutoryRow::imsRef)
+            .orElse(lastImsInvoices.isEmpty() ? null : lastImsInvoices.get(0));
+        if (ids.isEmpty() && sample != null && sample.id() != null) {
+            ids = List.of(sample.id());
+        }
+        if (ids.isEmpty()) {
+            statusBannerLabel.setText("IMS Workbench: select or highlight at least one supplier invoice first [Space].");
+            return;
+        }
+        if (onRequestImsActionModal != null) {
+            onRequestImsActionModal.accept(ids, sample);
+        }
+    }
+
+    public void triggerImsRemarks() {
+        List<UUID> ids = selectedOrHighlightedImsInvoiceIds();
+        StatutoryDtos.ImsInvoiceDto sample = highlightedStatutoryRow()
+            .map(StatutoryReportRenderer.StatutoryRow::imsRef)
+            .orElse(lastImsInvoices.isEmpty() ? null : lastImsInvoices.get(0));
+        if (ids.isEmpty() && sample != null && sample.id() != null) {
+            ids = List.of(sample.id());
+        }
+        if (ids.isEmpty()) {
+            statusBannerLabel.setText("IMS Remarks: highlight an IMS invoice row first.");
+            return;
+        }
+        if (onRequestImsRemarksModal != null) {
+            onRequestImsRemarksModal.accept(ids, sample);
+        }
+    }
+
+    public void triggerGstinLookup() {
+        String prefill = highlightedStatutoryRow()
+            .map(r -> {
+                if (r.imsRef() != null && r.imsRef().supplierGstin() != null) {
+                    return r.imsRef().supplierGstin();
+                }
+                if (r.gstr2bRef() != null && r.gstr2bRef().supplierGstin() != null) {
+                    return r.gstr2bRef().supplierGstin();
+                }
+                return "";
+            })
+            .orElse("");
+        if (onRequestGstinLookupModal != null) {
+            onRequestGstinLookupModal.accept(prefill);
+        }
+    }
+
+    public void triggerNicGenerate() {
+        DesktopSessionCoordinator coordinator = coordinatorSupplier.get();
+        UUID companyId = epochGuard.activeCompanyId();
+        if (coordinator == null || companyId == null) {
+            return;
+        }
+        Optional<StatutoryReportRenderer.StatutoryRow> rowOpt = highlightedStatutoryRow();
+        if ("STAT_REPORT:EWAY_BILL".equals(currentRoute)) {
+            if (rowOpt.isPresent() && rowOpt.get().voucherId() != null && onRequestEwbPartBModal != null) {
+                onRequestEwbPartBModal.accept(true, rowOpt.get());
+            } else {
+                statusBannerLabel.setText("e-Way Bill Generate [F8]: highlight a voucher row first.");
+            }
+            return;
+        }
+        if (!"STAT_REPORT:EINVOICE".equals(currentRoute)) {
+            return;
+        }
+        UUID voucherId = rowOpt.map(StatutoryReportRenderer.StatutoryRow::voucherId).orElse(null);
+        if (voucherId == null) {
+            statusBannerLabel.setText("e-Invoice Generate [F8]: highlight a voucher row first.");
+            return;
+        }
+        ContextEpochGuard.EpochSnapshot snap = epochGuard.captureSnapshot();
+        DesktopApiClient.deliverOnEdtIfCurrent(
+            epochGuard,
+            snap,
+            coordinator.apiClient().generateEinvoice(companyId, voucherId, true, UUID.randomUUID()),
+            resp -> {
+                StatutoryDtos.EinvoiceGenerateResponse body = resp.body();
+                statusBannerLabel.setText(
+                    "Generated e-Invoice IRN " + (body != null && body.irn() != null ? body.irn() : "")
+                        + " | Ack #" + (body != null && body.ackNo() != null ? body.ackNo() : "-")
+                );
+                loadRouteFromServerIfConnected("STAT_REPORT:EINVOICE", null);
+            },
+            err -> statusBannerLabel.setText("e-Invoice Generate blocked: " + formatProblemMessage(err)),
+            null
+        );
+    }
+
+    public void triggerNicCancel() {
+        boolean isEwb = "STAT_REPORT:EWAY_BILL".equals(currentRoute);
+        if (!isEwb && !"STAT_REPORT:EINVOICE".equals(currentRoute)) {
+            return;
+        }
+        Optional<StatutoryReportRenderer.StatutoryRow> rowOpt = highlightedStatutoryRow();
+        if (rowOpt.isEmpty() || rowOpt.get().voucherId() == null) {
+            statusBannerLabel.setText("Cancel [Alt+X]: highlight a generated IRN / e-Way Bill row first.");
+            return;
+        }
+        if (onRequestNicCancelModal != null) {
+            onRequestNicCancelModal.accept(isEwb, rowOpt.get());
+        }
+    }
+
+    public void triggerEwbPartB() {
+        if (!"STAT_REPORT:EWAY_BILL".equals(currentRoute)) {
+            return;
+        }
+        Optional<StatutoryReportRenderer.StatutoryRow> rowOpt = highlightedStatutoryRow();
+        if (rowOpt.isEmpty() || rowOpt.get().voucherId() == null) {
+            statusBannerLabel.setText("Part-B Update [Alt+B]: highlight an e-Way Bill row first.");
+            return;
+        }
+        if (onRequestEwbPartBModal != null) {
+            onRequestEwbPartBModal.accept(false, rowOpt.get());
+        }
+    }
+
+    public void triggerEwbExtend() {
+        if (!"STAT_REPORT:EWAY_BILL".equals(currentRoute)) {
+            return;
+        }
+        Optional<StatutoryReportRenderer.StatutoryRow> rowOpt = highlightedStatutoryRow();
+        if (rowOpt.isEmpty() || rowOpt.get().voucherId() == null) {
+            statusBannerLabel.setText("Extend e-Way Bill [Alt+V]: highlight an active e-Way Bill row first.");
+            return;
+        }
+        if (onRequestEwbExtendModal != null) {
+            onRequestEwbExtendModal.accept(rowOpt.get());
+        }
+    }
+
+    public void triggerTdsChallanModal() {
+        if (onRequestTdsChallanModal != null) {
+            onRequestTdsChallanModal.run();
+        }
+    }
+
+    public void triggerValidateTdsFvu() {
+        DesktopSessionCoordinator coordinator = coordinatorSupplier.get();
+        UUID companyId = epochGuard.activeCompanyId();
+        if (coordinator == null || companyId == null || !isTdsOrTcsRoute(currentRoute)) {
+            return;
+        }
+        ContextEpochGuard.EpochSnapshot snap = epochGuard.captureSnapshot();
+        String formType = activeTdsFormType();
+        String quarter = selectedQuarter();
+        DesktopApiClient.deliverOnEdtIfCurrent(
+            epochGuard,
+            snap,
+            coordinator.apiClient().validateTdsFvu(companyId, selectedFiscalYearId(), quarter, formType, UUID.randomUUID()),
+            resp -> {
+                StatutoryDtos.TdsFvuValidationResponseDto v = resp.body();
+                if (v != null && v.valid()) {
+                    statusBannerLabel.setText(
+                        "Protean FVU 1.2 Validation PASSED for Form " + formType + " " + quarter
+                            + " (0 errors, " + (v.warnings() != null ? v.warnings().size() : 0) + " warnings)"
+                    );
+                } else {
+                    int errCount = v != null && v.errors() != null ? v.errors().size() : 1;
+                    String firstMsg = v != null && v.errors() != null && !v.errors().isEmpty()
+                        ? v.errors().get(0).code() + ": " + v.errors().get(0).message()
+                        : "Validation defects detected";
+                    statusBannerLabel.setText(
+                        "Protean FVU 1.2 Validation FAILED (" + errCount + " error(s)): " + firstMsg
+                    );
+                }
+            },
+            err -> statusBannerLabel.setText("FVU validation error: " + formatProblemMessage(err)),
+            null
+        );
+    }
+
+    public void triggerExportActiveStatutory() {
+        DesktopSessionCoordinator coordinator = coordinatorSupplier.get();
+        UUID companyId = epochGuard.activeCompanyId();
+        if (coordinator == null || companyId == null) {
+            return;
+        }
+        ContextEpochGuard.EpochSnapshot snap = epochGuard.captureSnapshot();
+        DesktopApiClient api = coordinator.apiClient();
+        LocalDate from = drillPeriodFrom != null ? drillPeriodFrom : coordinator.activePeriodFrom();
+        LocalDate to = drillPeriodTo != null ? drillPeriodTo : coordinator.activePeriodTo();
+        UUID intentionId = UUID.randomUUID();
+
+        if ("STAT_REPORT:GSTR_1".equals(currentRoute) || "STAT_REPORT:HSN_SUMMARY".equals(currentRoute)) {
+            DesktopApiClient.deliverOnEdtIfCurrent(
+                epochGuard, snap,
+                api.exportGstr1Bytes(companyId, from, to, selectedGstRegistrationId(), intentionId),
+                bytes -> saveExportBytes("gstr1-" + from + "-" + to + ".json", bytes, "Exported GSTR-1 portal JSON"),
+                err -> statusBannerLabel.setText("GSTR-1 export error: " + formatProblemMessage(err)),
+                null
+            );
+        } else if ("STAT_REPORT:GSTR_3B".equals(currentRoute)) {
+            DesktopApiClient.deliverOnEdtIfCurrent(
+                epochGuard, snap,
+                api.exportGstr3bBytes(companyId, from, to, activeReturnPeriod(), selectedGstRegistrationId(), intentionId),
+                bytes -> saveExportBytes("gstr3b-" + activeReturnPeriod() + ".json", bytes, "Exported GSTR-3B portal JSON"),
+                err -> statusBannerLabel.setText("GSTR-3B export error: " + formatProblemMessage(err)),
+                null
+            );
+        } else if ("STAT_REPORT:GSTR_9".equals(currentRoute)) {
+            String fmt = activeGstr9Format();
+            String ext = "JSON".equalsIgnoreCase(fmt) ? ".json" : ".xlsx";
+            DesktopApiClient.deliverOnEdtIfCurrent(
+                epochGuard, snap,
+                api.exportGstr9(companyId, selectedFiscalYearId(), selectedGstRegistrationId(), activeGstr9Sections(), fmt, intentionId),
+                bytes -> saveExportBytes("gstr9-" + activeFiscalYearCode() + ext, bytes, "Exported One-Click GSTR-9 (" + fmt + ")"),
+                err -> statusBannerLabel.setText("GSTR-9 export error: " + formatProblemMessage(err)),
+                null
+            );
+        } else if ("STAT_REPORT:IMS".equals(currentRoute)) {
+            DesktopApiClient.deliverOnEdtIfCurrent(
+                epochGuard, snap,
+                api.exportImsOfflineJsonBytes(companyId, activeReturnPeriod(), selectedGstRegistrationId(), intentionId),
+                bytes -> saveExportBytes("ims-actions-" + activeReturnPeriod() + ".json", bytes, "Exported Offline IMS Actions JSON"),
+                err -> statusBannerLabel.setText("IMS export error: " + formatProblemMessage(err)),
+                null
+            );
+        } else if ("STAT_REPORT:EINVOICE".equals(currentRoute)) {
+            List<UUID> voucherIds = selectedOrHighlightedStatutoryVoucherIds();
+            DesktopApiClient.deliverOnEdtIfCurrent(
+                epochGuard, snap,
+                api.exportEinvoiceOfflineJsonBytes(companyId, voucherIds, intentionId),
+                bytes -> saveExportBytes("einvoice-offline.json", bytes, "Exported NIC e-Invoice Offline JSON"),
+                err -> statusBannerLabel.setText("e-Invoice offline export error: " + formatProblemMessage(err)),
+                null
+            );
+        } else if ("STAT_REPORT:EWAY_BILL".equals(currentRoute)) {
+            List<UUID> voucherIds = selectedOrHighlightedStatutoryVoucherIds();
+            DesktopApiClient.deliverOnEdtIfCurrent(
+                epochGuard, snap,
+                api.exportEwayBillOfflineJsonBytes(companyId, voucherIds, intentionId),
+                bytes -> saveExportBytes("eway-bill-offline.json", bytes, "Exported NIC e-Way Bill Offline JSON"),
+                err -> statusBannerLabel.setText("e-Way Bill offline export error: " + formatProblemMessage(err)),
+                null
+            );
+        } else if (isTdsOrTcsRoute(currentRoute)) {
+            String formType = activeTdsFormType();
+            String quarter = selectedQuarter();
+            String fmt = activeTdsFvuFormat();
+            String ext = "TXT".equalsIgnoreCase(fmt) ? ".txt" : ".fvu";
+            DesktopApiClient.deliverOnEdtIfCurrent(
+                epochGuard, snap,
+                api.exportTdsFvu(companyId, selectedFiscalYearId(), quarter, formType, fmt, intentionId),
+                bytes -> saveExportBytes(
+                    "form-" + formType.toLowerCase(Locale.ROOT) + "-" + quarter + ext,
+                    bytes,
+                    "Exported Protean FVU 1.2 Form " + formType + " (" + quarter + ")"
+                ),
+                err -> statusBannerLabel.setText("FVU export error: " + formatProblemMessage(err)),
+                null
+            );
+        }
+    }
+
+    private void saveExportBytes(String fileName, byte[] payload, String summary) {
+        if (onSaveExportedBytes != null) {
+            onSaveExportedBytes.save(fileName, payload, summary);
+        } else {
+            statusBannerLabel.setText(summary + " (" + (payload != null ? payload.length : 0) + " bytes)");
+        }
+    }
+
+    private static String formatProblemMessage(Throwable err) {
+        if (err == null) {
+            return "Unknown error";
+        }
+        Throwable cause = err.getCause() != null && err.getCause() instanceof ApiProblemException ? err.getCause() : err;
+        if (cause instanceof ApiProblemException ape) {
+            if (ape.isConnectorDisabled()) {
+                return "Offline / Air-Gapped Mode (503 MC-CONNECTOR-DISABLED): " + ape.detail();
+            }
+            if (ape.isQuarantined()) {
+                return "SYSTEM QUARANTINED (503 MC-SYSTEM-QUARANTINED): " + ape.detail();
+            }
+            return ape.errorCode() + ": " + ape.detail();
+        }
+        return err.getMessage() != null ? err.getMessage() : err.toString();
     }
 
     private void updateInventoryToolbarVisibility() {
@@ -2246,6 +3525,15 @@ public final class ReportsWorkbenchPanel extends JPanel {
     }
 
     public boolean openEditLogForHighlightedRow() {
+        if ("AUDIT:EDIT_LOG".equals(currentRoute)) {
+            Optional<StatutoryReportRenderer.StatutoryRow> rowOpt = highlightedStatutoryRow();
+            if (rowOpt.isPresent() && rowOpt.get().entityId() != null && onOpenEntityEditLog != null) {
+                StatutoryReportRenderer.StatutoryRow r = rowOpt.get();
+                onOpenEntityEditLog.open(r.entityType(), r.entityId(), r.entityLabel());
+                return true;
+            }
+            return false;
+        }
         if ("EXCEPTION:APPROVAL_QUEUE".equals(currentRoute)) {
             Optional<VoucherSummaryDto> sel = selectedApprovalVoucher();
             if (sel.isPresent() && sel.get().id() != null && onOpenVoucherEditLog != null) {
@@ -2686,10 +3974,16 @@ public final class ReportsWorkbenchPanel extends JPanel {
                 "Pending Amount (\u20B9)", "Ageing Bucket (Days)", "Overdue Balance (\u20B9)"
             };
         }
-        if ("STAT_REPORT:GSTR_1".equals(route)) {
+        if ("STAT_REPORT:GSTR_1".equals(route) || "STAT_REPORT:HSN_SUMMARY".equals(route)) {
             return new String[]{
                 "GSTR-1 Table / Section", "Recipient GSTIN / HSN", "Return Period",
                 "Taxable Value (\u20B9)", "IGST + CGST + SGST (\u20B9)", "Invoice Total (\u20B9)"
+            };
+        }
+        if ("STAT_REPORT:GST_UNCERTAIN".equals(route)) {
+            return new String[]{
+                "Voucher No / Party", "Party GSTIN", "Voucher Date",
+                "Exception Code", "Diagnostic Reason", "Taxable Value (\u20B9)"
             };
         }
         if ("STAT_REPORT:GSTR_2B".equals(route) || "STAT_REPORT:IMS".equals(route)) {
@@ -2716,7 +4010,7 @@ public final class ReportsWorkbenchPanel extends JPanel {
                 "IRN / e-Way Bill No", "30-Day Window Status", "Invoice Value (\u20B9)"
             };
         }
-        if (route.startsWith("STAT_REPORT:TDS_")) {
+        if (isTdsOrTcsRoute(route)) {
             return new String[]{
                 "Deductee PAN / BSR Code", "Section / Challan No", "Quarter / Date",
                 "Amount Paid (\u20B9)", "TDS Deducted (\u20B9)", "TDS Deposited / FVU Status"
@@ -2824,8 +4118,24 @@ public final class ReportsWorkbenchPanel extends JPanel {
             this.visibleRenderedRows.clear();
             this.fullFinancialRows.clear();
             this.visibleFinancialRows.clear();
+            this.visibleStatutoryRows.clear();
             this.selectedRowKeys.clear();
             this.hiddenRowBatches.clear();
+        }
+        if ("STAT_REPORT:HSN_SUMMARY".equals(route)) {
+            syncingStatutoryPickers = true;
+            try {
+                gstr1SectionCombo.setSelectedItem("HSN");
+            } finally {
+                syncingStatutoryPickers = false;
+            }
+        } else if ("STAT_REPORT:GSTR_1".equals(route)) {
+            syncingStatutoryPickers = true;
+            try {
+                gstr1SectionCombo.setSelectedItem("ALL");
+            } finally {
+                syncingStatutoryPickers = false;
+            }
         }
         if (!"REPORT:STOCK_SUMMARY".equals(route) && !"INV_BOOK:GROUP_SUMMARY".equals(route)
             && !"REPORT:BALANCE_SHEET".equals(route) && !"REPORT:PROFIT_AND_LOSS".equals(route)) {
@@ -2850,10 +4160,36 @@ public final class ReportsWorkbenchPanel extends JPanel {
             this.tableModel.setRowCount(0);
             this.summaryMetricsLabel.setText("Loading " + route + "...");
             ensureInventoryMastersCachedForRoute();
+        } else if (isStatutoryOrAuditRoute(route)) {
+            this.tableModel.setRowCount(0);
+            this.summaryMetricsLabel.setText("Loading " + route + "...");
+            ensureStatutoryMastersCachedForRoute();
         } else {
             seedOfflineDefaultsForRoute(route);
         }
         loadRouteFromServerIfConnected(route, reloadTrialBalanceCallback);
+    }
+
+    private void ensureStatutoryMastersCachedForRoute() {
+        DesktopSessionCoordinator coordinator = coordinatorSupplier.get();
+        UUID companyId = epochGuard.activeCompanyId();
+        if (coordinator == null || companyId == null) {
+            return;
+        }
+        ContextEpochGuard.EpochSnapshot snap = epochGuard.captureSnapshot();
+        DesktopApiClient api = coordinator.apiClient();
+        if (cachedGstRegistrations.isEmpty()) {
+            DesktopApiClient.deliverOnEdtIfCurrent(
+                epochGuard, snap, api.listGstRegistrationsTyped(companyId, false),
+                this::setCachedGstRegistrations, err -> { }, null
+            );
+        }
+        if (cachedFiscalYears.isEmpty()) {
+            DesktopApiClient.deliverOnEdtIfCurrent(
+                epochGuard, snap, api.listFiscalYearsTyped(companyId),
+                this::setCachedFiscalYears, err -> { }, null
+            );
+        }
     }
 
     private void ensureInventoryMastersCachedForRoute() {
@@ -2879,17 +4215,35 @@ public final class ReportsWorkbenchPanel extends JPanel {
     }
 
     private static String domainActionButtonLabel(String route) {
-        if ("STAT_REPORT:GSTR_1".equals(route)) {
-            return "Export GSTR-1 JSON";
+        if ("STAT_REPORT:GSTR_1".equals(route) || "STAT_REPORT:HSN_SUMMARY".equals(route)) {
+            return "Export GSTR-1 JSON [Alt+E]";
         }
-        if ("STAT_REPORT:GSTR_2B".equals(route) || "STAT_REPORT:IMS".equals(route)) {
-            return "Accept / Reconcile IMS [Alt+M]";
+        if ("STAT_REPORT:GST_UNCERTAIN".equals(route)) {
+            return "Resolve Transaction [Alt+S]";
+        }
+        if ("STAT_REPORT:GSTR_2B".equals(route)) {
+            return "Import GSTR-2B JSON [Alt+O]";
+        }
+        if ("STAT_REPORT:IMS".equals(route)) {
+            return "Set IMS Action [F10]";
+        }
+        if ("STAT_REPORT:GSTR_3B".equals(route)) {
+            return "Export GSTR-3B JSON [Alt+E]";
         }
         if ("STAT_REPORT:GSTR_9".equals(route)) {
-            return "One-Click GSTR-9 Export";
+            return "Export One-Click GSTR-9 [Alt+E]";
+        }
+        if ("STAT_REPORT:EINVOICE".equals(route)) {
+            return "Generate e-Invoice [F8]";
+        }
+        if ("STAT_REPORT:EWAY_BILL".equals(route)) {
+            return "Generate e-Way Bill [F8]";
+        }
+        if ("STAT_REPORT:TCS_27EQ".equals(route)) {
+            return "Export Form 27EQ FVU [Alt+E]";
         }
         if (route.startsWith("STAT_REPORT:TDS_")) {
-            return "Export Protean FVU 1.2";
+            return "Export Protean FVU 1.2 [Alt+E]";
         }
         if ("EXCEPTION:APPROVAL_QUEUE".equals(route)) {
             return "Approve Voucher [Ctrl+A]";
@@ -2919,10 +4273,10 @@ public final class ReportsWorkbenchPanel extends JPanel {
             return "Evaluate Formula / TDL / ODBC";
         }
         if ("AUDIT:EDIT_LOG".equals(route)) {
-            return "Load MCA Edit Log Redline [Alt+Q]";
+            return "Inspect MCA Edit Log Redline [Enter/Alt+Q]";
         }
         if (route.startsWith("AUDIT:")) {
-            return "Verify MC-AUDIT-2 Hash Chain";
+            return "Verify MC-AUDIT-2 Hash Chain [F5]";
         }
         return "Refresh Statement [F5]";
     }
@@ -2938,49 +4292,24 @@ public final class ReportsWorkbenchPanel extends JPanel {
         DesktopApiClient api = coordinator.apiClient();
         UUID intentionId = UUID.randomUUID();
 
-        if ("STAT_REPORT:GSTR_1".equals(currentRoute)) {
-            DesktopApiClient.deliverOnEdtIfCurrent(
-                epochGuard,
-                snap,
-                api.exportGstr1(companyId, Map.of(
-                    "fromDate", coordinator.activePeriodFrom().toString(),
-                    "toDate", coordinator.activePeriodTo().toString()
-                ), intentionId),
-                resp -> statusBannerLabel.setText("Exported GSTR-1 return payload"),
-                err -> statusBannerLabel.setText("GSTR-1 export error: " + err.getMessage()),
-                null
-            );
-        } else if ("STAT_REPORT:IMS".equals(currentRoute) || "STAT_REPORT:GSTR_2B".equals(currentRoute)) {
-            DesktopApiClient.deliverOnEdtIfCurrent(
-                epochGuard,
-                snap,
-                api.applyImsAction(companyId, Map.of(
-                    "action", "ACCEPT",
-                    "invoiceIds", java.util.List.of("IMS-INV-001"),
-                    "remarks", "Accepted from Swing IMS Workbench"
-                ), intentionId),
-                resp -> statusBannerLabel.setText("Applied IMS reconciliation action (ACCEPT)"),
-                err -> statusBannerLabel.setText("IMS action error: " + err.getMessage()),
-                null
-            );
-        } else if ("STAT_REPORT:GSTR_9".equals(currentRoute)) {
-            DesktopApiClient.deliverOnEdtIfCurrent(
-                epochGuard,
-                snap,
-                api.exportGstr9(companyId, Map.of("financialYear", "2026-27"), intentionId),
-                resp -> statusBannerLabel.setText("Exported One-Click GSTR-9 annual return"),
-                err -> statusBannerLabel.setText("GSTR-9 export error: " + err.getMessage()),
-                null
-            );
-        } else if (currentRoute.startsWith("STAT_REPORT:TDS_")) {
-            DesktopApiClient.deliverOnEdtIfCurrent(
-                epochGuard,
-                snap,
-                api.exportTdsFvu(companyId, Map.of("financialYear", "2026-27", "quarter", "Q1"), intentionId),
-                resp -> statusBannerLabel.setText("Exported Protean FVU 1.2 Form 26Q file"),
-                err -> statusBannerLabel.setText("FVU export error: " + err.getMessage()),
-                null
-            );
+        if ("STAT_REPORT:GSTR_1".equals(currentRoute) || "STAT_REPORT:HSN_SUMMARY".equals(currentRoute)
+            || "STAT_REPORT:GSTR_3B".equals(currentRoute) || "STAT_REPORT:GSTR_9".equals(currentRoute)
+            || isTdsOrTcsRoute(currentRoute)) {
+            triggerExportActiveStatutory();
+        } else if ("STAT_REPORT:GST_UNCERTAIN".equals(currentRoute)) {
+            triggerStatutoryResolveOrMatch();
+        } else if ("STAT_REPORT:GSTR_2B".equals(currentRoute)) {
+            triggerStatutoryImport();
+        } else if ("STAT_REPORT:IMS".equals(currentRoute)) {
+            triggerImsSetAction();
+        } else if ("STAT_REPORT:EINVOICE".equals(currentRoute) || "STAT_REPORT:EWAY_BILL".equals(currentRoute)) {
+            triggerNicGenerate();
+        } else if ("AUDIT:EDIT_LOG".equals(currentRoute)) {
+            if (!openEditLogForHighlightedRow()) {
+                statusBannerLabel.setText("Highlight an entity in the MCA Edit Log Explorer first [Enter / Alt+Q]");
+            }
+        } else if ("AUDIT:HASH_CHAIN".equals(currentRoute) || "AUDIT:QUARANTINE".equals(currentRoute)) {
+            loadAuditChainAndForensics(api, companyId, snap);
         } else if ("EXCEPTION:APPROVAL_QUEUE".equals(currentRoute)) {
             triggerApprovalAction(true);
         } else if ("AUDIT:GOV_INTEGRATIONS".equals(currentRoute)) {
@@ -3066,18 +4395,6 @@ public final class ReportsWorkbenchPanel extends JPanel {
                 ), intentionId),
                 resp -> statusBannerLabel.setText("Evaluated sandboxed extension formula"),
                 err -> statusBannerLabel.setText("Extension preview error: " + err.getMessage()),
-                null
-            );
-        } else if ("AUDIT:HASH_CHAIN".equals(currentRoute)) {
-            DesktopApiClient.deliverOnEdtIfCurrent(
-                epochGuard,
-                snap,
-                api.verifyAuditHashChain(),
-                node -> {
-                    populateGenericReportJson(currentRoute, "MC-AUDIT-2", node);
-                    statusBannerLabel.setText("Verified MC-AUDIT-2 cryptographic hash chain");
-                },
-                err -> statusBannerLabel.setText("Audit verification error: " + err.getMessage()),
                 null
             );
         } else {
@@ -3446,81 +4763,230 @@ public final class ReportsWorkbenchPanel extends JPanel {
                 err -> handleInventoryLoadError("Godown Summary", route, err),
                 null
             );
-        } else if ("STAT_REPORT:GSTR_1".equals(route) || "STAT_REPORT:EINVOICE".equals(route)
-            || "STAT_REPORT:EWAY_BILL".equals(route)) {
+        } else if ("STAT_REPORT:GSTR_1".equals(route) || "STAT_REPORT:HSN_SUMMARY".equals(route)) {
             DesktopApiClient.deliverOnEdtIfCurrent(
                 epochGuard,
                 snap,
-                api.getGstr1Report(companyId, from, to),
-                node -> populateGenericReportJson(route, from + " .. " + to, node),
-                err -> statusBannerLabel.setText("Failed loading GSTR-1: " + err.getMessage()),
+                api.getGstr1ReportTyped(companyId, from, to, selectedGstRegistrationId()),
+                dto -> {
+                    this.lastGstr1Report = dto;
+                    applyStatutoryTable(StatutoryReportRenderer.renderGstr1(dto, activeGstr1Section()));
+                    statusBannerLabel.setText("Loaded " + route + " (" + visibleStatutoryRows.size() + " rows)");
+                },
+                err -> handleStatutoryLoadError("GSTR-1", route, err),
                 null
             );
+        } else if ("STAT_REPORT:GST_UNCERTAIN".equals(route)) {
+            DesktopApiClient.deliverOnEdtIfCurrent(
+                epochGuard,
+                snap,
+                api.listGstUncertainTransactionsTyped(companyId, from, to, selectedGstRegistrationId()),
+                items -> {
+                    this.lastGstUncertain = items == null ? List.of() : List.copyOf(items);
+                    applyStatutoryTable(StatutoryReportRenderer.renderGstUncertain(lastGstUncertain, from, to));
+                    statusBannerLabel.setText("Loaded GST Uncertain Transactions (" + lastGstUncertain.size() + " open)");
+                },
+                err -> handleStatutoryLoadError("GST Uncertain Transactions", route, err),
+                null
+            );
+        } else if ("STAT_REPORT:GSTR_2B".equals(route)) {
+            DesktopApiClient.deliverOnEdtIfCurrent(
+                epochGuard,
+                snap,
+                api.getGstr2bReconciliation(
+                    companyId, selectedGstRegistrationId(), activeReturnPeriod(), activeGstr2bStatus(), activeGstr2bTolerance()
+                ),
+                recon -> {
+                    this.lastGstr2bRecon = recon;
+                    applyStatutoryTable(StatutoryReportRenderer.renderGstr2b(recon, activeGstr2bStatus()));
+                    statusBannerLabel.setText("Loaded GSTR-2B Reconciliation (" + visibleStatutoryRows.size() + " rows)");
+                },
+                err -> handleStatutoryLoadError("GSTR-2B Reconciliation", route, err),
+                null
+            );
+        } else if ("STAT_REPORT:IMS".equals(route)) {
+            if ("BOOKS".equalsIgnoreCase(imsViewMode)) {
+                DesktopApiClient.deliverOnEdtIfCurrent(
+                    epochGuard,
+                    snap,
+                    api.listImsBooksView(companyId, selectedGstRegistrationId(), activeReturnPeriod()),
+                    rows -> {
+                        this.lastImsBooksView = rows == null ? List.of() : List.copyOf(rows);
+                        applyStatutoryTable(StatutoryReportRenderer.renderImsBooksView(lastImsBooksView));
+                        statusBannerLabel.setText("Loaded IMS Books View (" + lastImsBooksView.size() + " rows)");
+                    },
+                    err -> handleStatutoryLoadError("IMS Books View", route, err),
+                    null
+                );
+            } else {
+                DesktopApiClient.deliverOnEdtIfCurrent(
+                    epochGuard,
+                    snap,
+                    api.listImsInvoicesTyped(
+                        companyId, activeReturnPeriod(), selectedGstRegistrationId(), null, activeImsSection()
+                    ),
+                    rows -> {
+                        this.lastImsInvoices = rows == null ? List.of() : List.copyOf(rows);
+                        applyStatutoryTable(StatutoryReportRenderer.renderImsInvoices(
+                            lastImsInvoices, imsViewMode, activeImsSection(), selectedRowKeys
+                        ));
+                        statusBannerLabel.setText("Loaded Rel 7.2 IMS Workbench (" + lastImsInvoices.size() + " invoices)");
+                    },
+                    err -> handleStatutoryLoadError("IMS Workbench", route, err),
+                    null
+                );
+            }
         } else if ("STAT_REPORT:GSTR_3B".equals(route)) {
             DesktopApiClient.deliverOnEdtIfCurrent(
                 epochGuard,
                 snap,
-                api.getGstr3bReport(companyId, from, to),
-                node -> populateGenericReportJson(route, from + " .. " + to, node),
-                err -> statusBannerLabel.setText("Failed loading GSTR-3B: " + err.getMessage()),
+                api.getGstr3bReportTyped(companyId, from, to, activeReturnPeriod(), selectedGstRegistrationId()),
+                dto -> {
+                    this.lastGstr3bReport = dto;
+                    applyStatutoryTable(StatutoryReportRenderer.renderGstr3b(dto));
+                    statusBannerLabel.setText("Loaded Form GSTR-3B (" + visibleStatutoryRows.size() + " rows)");
+                },
+                err -> handleStatutoryLoadError("GSTR-3B", route, err),
                 null
             );
         } else if ("STAT_REPORT:GSTR_9".equals(route)) {
+            withFiscalYearIdResolved(api, companyId, snap, fyId -> DesktopApiClient.deliverOnEdtIfCurrent(
+                epochGuard,
+                snap,
+                api.getGstr9ReportTyped(companyId, fyId, selectedGstRegistrationId(), activeGstr9Sections()),
+                dto -> {
+                    this.lastGstr9Report = dto;
+                    applyStatutoryTable(StatutoryReportRenderer.renderGstr9(dto, activeGstr9Sections()));
+                    statusBannerLabel.setText("Loaded One-Click GSTR-9 (" + visibleStatutoryRows.size() + " rows)");
+                },
+                err -> handleStatutoryLoadError("GSTR-9", route, err),
+                null
+            ));
+        } else if ("STAT_REPORT:EINVOICE".equals(route)) {
             DesktopApiClient.deliverOnEdtIfCurrent(
                 epochGuard,
                 snap,
-                api.getGstr9Report(companyId, "2026-27"),
-                node -> populateGenericReportJson(route, "2026-27", node),
-                err -> statusBannerLabel.setText("Failed loading GSTR-9: " + err.getMessage()),
+                api.listEinvoiceRegister(companyId, from, to, null, selectedGstRegistrationId()),
+                rows -> {
+                    this.lastEinvoiceRows = rows == null ? List.of() : List.copyOf(rows);
+                    applyStatutoryTable(StatutoryReportRenderer.renderEinvoiceRegister(lastEinvoiceRows, selectedRowKeys));
+                    statusBannerLabel.setText("Loaded e-Invoice Register (" + lastEinvoiceRows.size() + " vouchers)");
+                },
+                err -> handleStatutoryLoadError("e-Invoice Register", route, err),
                 null
             );
-        } else if ("STAT_REPORT:IMS".equals(route) || "STAT_REPORT:GSTR_2B".equals(route)) {
+        } else if ("STAT_REPORT:EWAY_BILL".equals(route)) {
             DesktopApiClient.deliverOnEdtIfCurrent(
                 epochGuard,
                 snap,
-                api.listImsInvoices(companyId),
-                node -> populateGenericReportJson(route, from + " .. " + to, node),
-                err -> statusBannerLabel.setText("Failed loading IMS: " + err.getMessage()),
+                api.listEwayBillRegister(companyId, from, to, null, selectedGstRegistrationId()),
+                rows -> {
+                    this.lastEwayBillRows = rows == null ? List.of() : List.copyOf(rows);
+                    applyStatutoryTable(StatutoryReportRenderer.renderEwayBillRegister(lastEwayBillRows, selectedRowKeys));
+                    statusBannerLabel.setText("Loaded e-Way Bill Register (" + lastEwayBillRows.size() + " vouchers)");
+                },
+                err -> handleStatutoryLoadError("e-Way Bill Register", route, err),
                 null
             );
-        } else if (route.startsWith("STAT_REPORT:TDS_")) {
-            DesktopApiClient.deliverOnEdtIfCurrent(
+        } else if ("STAT_REPORT:TDS_26Q".equals(route)) {
+            withFiscalYearIdResolved(api, companyId, snap, fyId -> DesktopApiClient.deliverOnEdtIfCurrent(
                 epochGuard,
                 snap,
-                api.getForm26QReport(companyId, "2026-27", "Q1"),
-                node -> populateGenericReportJson(route, "2026-27 Q1", node),
-                err -> statusBannerLabel.setText("Failed loading TDS report: " + err.getMessage()),
+                api.getForm26qTyped(companyId, fyId, selectedQuarter()),
+                dto -> {
+                    this.lastTdsFormReport = dto;
+                    this.lastTdsDeductions = dto != null && dto.deductions() != null ? dto.deductions() : List.of();
+                    this.lastTdsChallans = dto != null && dto.challans() != null ? dto.challans() : List.of();
+                    applyStatutoryTable(StatutoryReportRenderer.renderTdsFormReport(
+                        dto, route, null, null, selectedRowKeys
+                    ));
+                    statusBannerLabel.setText("Loaded TDS Form 26Q (" + selectedQuarter() + ")");
+                },
+                err -> handleStatutoryLoadError("TDS Form 26Q", route, err),
                 null
-            );
+            ));
+        } else if ("STAT_REPORT:TCS_27EQ".equals(route)) {
+            withFiscalYearIdResolved(api, companyId, snap, fyId -> DesktopApiClient.deliverOnEdtIfCurrent(
+                epochGuard,
+                snap,
+                api.getForm27eqTyped(companyId, fyId, selectedQuarter()),
+                dto -> {
+                    this.lastTdsFormReport = dto;
+                    this.lastTdsDeductions = dto != null && dto.deductions() != null ? dto.deductions() : List.of();
+                    this.lastTdsChallans = dto != null && dto.challans() != null ? dto.challans() : List.of();
+                    applyStatutoryTable(StatutoryReportRenderer.renderTdsFormReport(
+                        dto, route, null, null, selectedRowKeys
+                    ));
+                    statusBannerLabel.setText("Loaded TCS Form 27EQ (" + selectedQuarter() + ")");
+                },
+                err -> handleStatutoryLoadError("TCS Form 27EQ", route, err),
+                null
+            ));
+        } else if ("STAT_REPORT:TDS_CHALLAN".equals(route)) {
+            withFiscalYearIdResolved(api, companyId, snap, fyId -> {
+                CompletableFuture<List<StatutoryDtos.TdsChallanDto>> chFuture =
+                    api.listTdsChallans(companyId, fyId, selectedQuarter(), null);
+                CompletableFuture<List<StatutoryDtos.TdsDeductionRowDto>> dedFuture =
+                    api.listTdsDeductions(companyId, fyId, selectedQuarter(), null, null, false)
+                        .exceptionally(ex -> List.of());
+                DesktopApiClient.deliverOnEdtIfCurrent(
+                    epochGuard,
+                    snap,
+                    chFuture.thenCombine(dedFuture, Map::entry),
+                    pair -> {
+                        this.lastTdsChallans = pair.getKey() == null ? List.of() : List.copyOf(pair.getKey());
+                        this.lastTdsDeductions = pair.getValue() == null ? List.of() : List.copyOf(pair.getValue());
+                        applyStatutoryTable(StatutoryReportRenderer.renderTdsFormReport(
+                            null, route, lastTdsDeductions, lastTdsChallans, selectedRowKeys
+                        ));
+                        statusBannerLabel.setText("Loaded TDS Challans ITNS 281 (" + lastTdsChallans.size() + " challan(s))");
+                    },
+                    err -> handleStatutoryLoadError("TDS Challans", route, err),
+                    null
+                );
+            });
+        } else if ("STAT_REPORT:TDS_OUTSTANDINGS".equals(route)) {
+            withFiscalYearIdResolved(api, companyId, snap, fyId -> DesktopApiClient.deliverOnEdtIfCurrent(
+                epochGuard,
+                snap,
+                api.listTdsDeductions(companyId, fyId, selectedQuarter(), null, "UNPAID", false),
+                rows -> {
+                    this.lastTdsDeductions = rows == null ? List.of() : List.copyOf(rows);
+                    applyStatutoryTable(StatutoryReportRenderer.renderTdsFormReport(
+                        null, route, lastTdsDeductions, List.of(), selectedRowKeys
+                    ));
+                    statusBannerLabel.setText("Loaded TDS Outstandings (" + lastTdsDeductions.size() + " unpaid)");
+                },
+                err -> handleStatutoryLoadError("TDS Outstandings", route, err),
+                null
+            ));
         } else if ("AUDIT:EDIT_LOG".equals(route)) {
-            String resolvedType = editLogEntityType != null && !editLogEntityType.isBlank()
-                ? editLogEntityType
-                : "VOUCHER";
-            UUID targetEntityId = editLogEntityId != null
-                ? editLogEntityId
-                : coordinator.activeVoucherId().orElse(null);
-            if (targetEntityId == null) {
-                tableModel.setRowCount(0);
-                statusBannerLabel.setText("Select a master or voucher to inspect its MCA Edit Log [Alt+Q]");
-                return;
-            }
             DesktopApiClient.deliverOnEdtIfCurrent(
                 epochGuard,
                 snap,
-                api.getEditLogVersions(companyId, resolvedType, targetEntityId),
-                this::populateEditLogVersions,
-                err -> statusBannerLabel.setText("Failed loading MCA Edit Log: " + err.getMessage()),
+                api.exploreEditLog(
+                    companyId,
+                    selectedEditLogEntityType(),
+                    selectedEditLogOperation(),
+                    null,
+                    from,
+                    to,
+                    editLogSearchText(),
+                    null,
+                    100
+                ),
+                resp -> {
+                    this.lastEditLogExplorer = resp;
+                    applyStatutoryTable(StatutoryReportRenderer.renderEditLogExplorer(resp));
+                    statusBannerLabel.setText(
+                        "Loaded 18-Entity MCA Edit Log Explorer (" + (resp != null ? resp.items().size() : 0) + " entities)"
+                    );
+                },
+                err -> handleStatutoryLoadError("MCA Edit Log Explorer", route, err),
                 null
             );
-        } else if ("AUDIT:HASH_CHAIN".equals(route)) {
-            DesktopApiClient.deliverOnEdtIfCurrent(
-                epochGuard,
-                snap,
-                api.verifyAuditHashChain(),
-                node -> populateGenericReportJson(route, "MC-AUDIT-2", node),
-                err -> statusBannerLabel.setText("Failed verifying audit chain: " + err.getMessage()),
-                null
-            );
+        } else if ("AUDIT:HASH_CHAIN".equals(route) || "AUDIT:QUARANTINE".equals(route)) {
+            loadAuditChainAndForensics(api, companyId, snap);
         } else if ("AUDIT:GOV_INTEGRATIONS".equals(route)) {
             DesktopApiClient.deliverOnEdtIfCurrent(
                 epochGuard,
@@ -3784,7 +5250,7 @@ public final class ReportsWorkbenchPanel extends JPanel {
                 tableModel.addRow(new Object[]{
                     "Vch #" + v.path("voucherNumber").asString("1"),
                     "v" + v.path("versionNo").asInt(i + 1) + " / AlterID " + v.path("alterId").asInt(i + 1),
-                    v.path("operation").asString("UPDATE"),
+                    v.path("operation").asString("ALTER"),
                     previousAmount,
                     currAmount,
                     cancelled ? "CANCELLED (Number Retained)" : v.path("narration").asString("Active")
@@ -3793,6 +5259,91 @@ public final class ReportsWorkbenchPanel extends JPanel {
             }
         }
         statusBannerLabel.setText("Loaded MCA Edit Log trajectory (" + tableModel.getRowCount() + " versions)");
+    }
+
+    private void withFiscalYearIdResolved(
+        DesktopApiClient api,
+        UUID companyId,
+        ContextEpochGuard.EpochSnapshot snap,
+        Consumer<UUID> action
+    ) {
+        UUID existing = selectedFiscalYearId();
+        if (existing != null) {
+            action.accept(existing);
+            return;
+        }
+        DesktopApiClient.deliverOnEdtIfCurrent(
+            epochGuard,
+            snap,
+            api.listFiscalYearsTyped(companyId),
+            years -> {
+                setCachedFiscalYears(years);
+                action.accept(selectedFiscalYearId());
+            },
+            err -> action.accept(null),
+            null
+        );
+    }
+
+    private void loadAuditChainAndForensics(
+        DesktopApiClient api,
+        UUID companyId,
+        ContextEpochGuard.EpochSnapshot snap
+    ) {
+        CompletableFuture<StatutoryDtos.AuditChainVerifyDto> verifyFuture = api.verifyAuditHashChainTyped();
+        CompletableFuture<Map.Entry<StatutoryDtos.AuditChainVerifyDto, StatutoryDtos.AuditForensicEventsResponseDto>>
+            combined = verifyFuture.thenCompose(verify -> {
+                Long aroundSeq = verify != null ? verify.failureSequenceNo() : null;
+                return api.listForensicAuditEvents(companyId, null, null, null, aroundSeq, 100)
+                    .exceptionally(ex -> null)
+                    .thenApply(forensics -> Map.entry(verify, forensics));
+            });
+        DesktopApiClient.deliverOnEdtIfCurrent(
+            epochGuard,
+            snap,
+            combined,
+            pair -> {
+                StatutoryDtos.AuditChainVerifyDto verify = pair.getKey();
+                StatutoryDtos.AuditForensicEventsResponseDto forensics = pair.getValue();
+                this.lastAuditVerify = verify;
+                this.lastAuditForensics = forensics;
+                applyStatutoryTable(StatutoryReportRenderer.renderAuditHashChainAndForensics(verify, forensics));
+                if (verify != null) {
+                    boolean brokenOrQuarantined = !verify.verified() || verify.quarantined();
+                    setSystemQuarantined(brokenOrQuarantined);
+                    if (onAuditChainVerified != null) {
+                        onAuditChainVerified.accept(verify);
+                    }
+                    if (!verify.verified()) {
+                        statusBannerLabel.setText(
+                            "TAMPER ALERT: MC-AUDIT-2 Hash Chain BROKEN at seq #"
+                                + (verify.failureSequenceNo() != null ? verify.failureSequenceNo() : "?")
+                                + (verify.failureDetail() != null ? " — " + verify.failureDetail() : "")
+                        );
+                    } else if (verify.quarantined()) {
+                        statusBannerLabel.setText(
+                            "SYSTEM QUARANTINED (Read-Only Forensic Mode): "
+                                + (verify.quarantineReason() != null ? verify.quarantineReason() : "Quarantine active")
+                        );
+                    } else {
+                        statusBannerLabel.setText(
+                            "MC-AUDIT-2 Cryptographic Hash Chain VERIFIED INTACT ("
+                                + verify.checkedEventCount() + " events checked)"
+                        );
+                    }
+                }
+            },
+            err -> handleStatutoryLoadError("MC-AUDIT-2 Hash Chain", currentRoute, err),
+            null
+        );
+    }
+
+    private void handleStatutoryLoadError(String label, String route, Throwable err) {
+        tableModel.setColumnIdentifiers(columnHeadersForRoute(route));
+        tableModel.setRowCount(0);
+        visibleStatutoryRows.clear();
+        summaryMetricsLabel.setText("Error loading " + label);
+        statusBannerLabel.setText("Failed loading " + label + ": " + formatProblemMessage(err));
     }
 
     public void populateGenericReportJson(String route, String periodText, JsonNode node) {
@@ -3814,9 +5365,12 @@ public final class ReportsWorkbenchPanel extends JPanel {
                 });
             }
         } else {
+            String fallbackStatus = node.has("verified")
+                ? (node.path("verified").asBoolean(false) ? "VERIFIED INTACT" : "TAMPERED / BROKEN")
+                : "OK";
             tableModel.addRow(new Object[]{
                 route,
-                node.path("status").asString(node.path("intact").asBoolean(false) ? "INTACT" : "OK"),
+                node.path("status").asString(fallbackStatus),
                 periodText,
                 node.path("totalDebit").asString(node.path("taxableValue").asString("0.00")),
                 node.path("totalCredit").asString(node.path("totalTax").asString("0.00")),
@@ -3835,11 +5389,7 @@ public final class ReportsWorkbenchPanel extends JPanel {
             tableModel.addRow(new Object[]{"Sales Accounts", "PNL-SALES", "2026-04-01 .. 2026-09-01", "0.00", "199900.35", "199900.35"});
             tableModel.addRow(new Object[]{"Purchase Accounts", "PNL-PURCH", "2026-04-01 .. 2026-09-01", "119744.65", "0.00", "119744.65"});
             tableModel.addRow(new Object[]{"Net Profit", "PNL-NET", "2026-04-01 .. 2026-09-01", "0.00", "80155.41", "80155.41"});
-        } else if ("AUDIT:EDIT_LOG".equals(route)) {
-            tableModel.addRow(new Object[]{"Vch #1", "v1 / AlterID 1", "CREATE", "0.00", "2500.00", "Original Posting"});
-            tableModel.addRow(new Object[]{"Vch #1", "v2 / AlterID 2", "ALTER", "2500.00", "2750.00", "Altered 2500 -> 2750"});
-            tableModel.addRow(new Object[]{"Vch #1", "v3 / AlterID 3", "CANCEL", "2750.00", "0.00", "CANCELLED (Number Retained)"});
-        } else {
+        } else if (!isStatutoryOrAuditRoute(route)) {
             tableModel.addRow(new Object[]{route, "READY", "2026-04-01 .. 2027-03-31", "0.00", "0.00", "0.00"});
         }
     }

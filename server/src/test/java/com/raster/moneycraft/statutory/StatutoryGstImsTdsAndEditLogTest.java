@@ -1506,12 +1506,28 @@ class StatutoryGstImsTdsAndEditLogTest {
             connProps.setEinvoiceBaseUrl(baseLoopbackUrl);
             connProps.setEwayBillBaseUrl(baseLoopbackUrl);
 
-            // Generate e-Invoice #1 (SAL-001) -> triggers 1 auth call + 1 invoice call
-            MvcResult gen1Res = mockMvc.perform(
+            // Wave 6 GAP-W6-SRV-008: Historical invoice (> 30 days old) MUST be rejected when enforce30DayWindow=true (default)
+            MvcResult expiredWindowRes = mockMvc.perform(
                 authedMutate(
                     MockMvcRequestBuilders.post(
                         "/api/v1/companies/" + parityCompanyId + "/gst/einvoice/" + paritySal001Id + "/generate"
                     ),
+                    "einv-gen-sal001-window-check"
+                )
+            )
+                .andExpect(MockMvcResultMatchers.status().isUnprocessableEntity())
+                .andReturn();
+            Assertions.assertThat(
+                objectMapper.readTree(expiredWindowRes.getResponse().getContentAsByteArray())
+                    .get("errorCode").asString()
+            ).isEqualTo("MC-EINVOICE-WINDOW-EXPIRED");
+
+            // Generate e-Invoice #1 (SAL-001) with enforce30DayWindow=false -> triggers 1 auth call + 1 invoice call
+            MvcResult gen1Res = mockMvc.perform(
+                authedMutate(
+                    MockMvcRequestBuilders.post(
+                        "/api/v1/companies/" + parityCompanyId + "/gst/einvoice/" + paritySal001Id + "/generate"
+                    ).param("enforce30DayWindow", "false"),
                     "einv-gen-sal001"
                 )
             )
@@ -1526,7 +1542,7 @@ class StatutoryGstImsTdsAndEditLogTest {
                 authedMutate(
                     MockMvcRequestBuilders.post(
                         "/api/v1/companies/" + parityCompanyId + "/gst/einvoice/" + paritySal002Id + "/generate"
-                    ),
+                    ).param("enforce30DayWindow", "false"),
                     "einv-gen-sal002"
                 )
             )
@@ -1698,7 +1714,62 @@ class StatutoryGstImsTdsAndEditLogTest {
         Assertions.assertThat(noPanRow.get("tdsRatePct").asString()).isEqualTo("20.00");
         Assertions.assertThat(noPanRow.get("tdsAmount").asString()).isEqualTo("10000.00");
 
-        // Export Protean (NSDL) FVU 1.2 caret-delimited file
+        // Wave 6 GAP-W6-SRV-010: Pre-export validation MUST fail when Company TAN is missing or deductions are unmapped
+        MvcResult invalidFvuValRes = mockMvc.perform(
+            authedMutate(
+                MockMvcRequestBuilders.post("/api/v1/companies/" + parityCompanyId + "/tds/validate-fvu")
+                    .param("quarter", "Q1")
+                    .param("fiscalYearId", parityFyId.toString()),
+                "tds-fvu-validate-fail"
+            )
+        )
+            .andExpect(MockMvcResultMatchers.status().isOk())
+            .andReturn();
+        JsonNode invalidFvuVal = objectMapper.readTree(invalidFvuValRes.getResponse().getContentAsByteArray());
+        Assertions.assertThat(invalidFvuVal.get("valid").asBoolean()).isFalse();
+        Assertions.assertThat(invalidFvuVal.get("readyForExport").asBoolean()).isFalse();
+
+        // Export MUST reject with 422 instead of fabricating fake TAN or fake 0000000 BSR codes
+        mockMvc.perform(
+            authedMutate(
+                MockMvcRequestBuilders.post("/api/v1/companies/" + parityCompanyId + "/tds/export-fvu")
+                    .param("quarter", "Q1")
+                    .param("fiscalYearId", parityFyId.toString()),
+                "tds-fvu-export-blocked"
+            )
+        )
+            .andExpect(MockMvcResultMatchers.status().isUnprocessableEntity());
+
+        // Persist real Company TAN & deposit ITNS 281 challan for 194C (10,000.00)
+        TenantContextHolder.runWithCompany(parityCompanyId, () ->
+            businessJdbcTemplate.update(
+                "UPDATE mc_company SET tan = 'CHEN98765A' WHERE id = ?",
+                parityCompanyId
+            )
+        );
+        mockMvc.perform(
+            authedMutate(
+                MockMvcRequestBuilders.post("/api/v1/companies/" + parityCompanyId + "/tds/challans")
+                    .contentType(MediaType.APPLICATION_JSON)
+                    .content(
+                        """
+                        {
+                          "quarter": "Q1",
+                          "fiscalYearId": "%s",
+                          "sectionCode": "194C",
+                          "bsrCode": "0510309",
+                          "challanSerialNo": "45110",
+                          "depositDate": "2025-06-07",
+                          "tdsAmount": "10000.00"
+                        }
+                        """.formatted(parityFyId)
+                    ),
+                "tds-challan-194c"
+            )
+        )
+            .andExpect(MockMvcResultMatchers.status().isCreated());
+
+        // Export Protean (NSDL) FVU 1.2 caret-delimited file with real TAN and zero fabricated values
         MvcResult fvuRes = mockMvc.perform(
             authedMutate(
                 MockMvcRequestBuilders.post("/api/v1/companies/" + parityCompanyId + "/tds/export-fvu")
@@ -1711,6 +1782,8 @@ class StatutoryGstImsTdsAndEditLogTest {
             .andReturn();
         String fvuText = fvuRes.getResponse().getContentAsString(StandardCharsets.UTF_8);
         Assertions.assertThat(fvuText).startsWith("FH^NS1^R^");
+        Assertions.assertThat(fvuText).contains("^CHEN98765A^");
+        Assertions.assertThat(fvuText).doesNotContain("^0000000^");
         Assertions.assertThat(fvuText).contains("\nBH^1^");
         Assertions.assertThat(fvuText).contains("^26Q^");
         Assertions.assertThat(fvuText).contains("\nCD^1^1^");

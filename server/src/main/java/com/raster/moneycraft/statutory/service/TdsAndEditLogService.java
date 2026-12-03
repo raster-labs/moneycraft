@@ -46,6 +46,7 @@ import tools.jackson.databind.ObjectMapper;
 public class TdsAndEditLogService {
 
     private static final Pattern BSR_CODE_PATTERN = Pattern.compile("^[0-9]{7}$");
+    private static final Pattern TAN_PATTERN = Pattern.compile("^[A-Z]{4}[0-9]{5}[A-Z]$");
     private static final DateTimeFormatter FVU_DATE_FMT = DateTimeFormatter.ofPattern("ddMMyyyy");
 
     private static final Set<CompanyRole> WRITE_ROLES = Set.of(
@@ -57,6 +58,10 @@ public class TdsAndEditLogService {
 
     private static final Set<String> VALID_QUARTERS = Set.of("Q1", "Q2", "Q3", "Q4");
     private static final Set<String> VALID_MINOR_HEADS = Set.of("200", "400");
+    private static final Set<String> VALID_FORM_TYPES = Set.of("26Q", "27EQ");
+    private static final Set<String> VALID_EDIT_LOG_OPERATIONS = Set.of(
+        "CREATE", "ALTER", "CANCEL", "DELETE", "APPROVE", "REJECT", "MIGRATE_IN"
+    );
 
     private static final BigDecimal HUNDRED = new BigDecimal("100");
     private static final BigDecimal DEFAULT_NO_PAN_RATE = new BigDecimal("20.00");
@@ -881,30 +886,232 @@ public class TdsAndEditLogService {
                 )
             );
 
-            return new StatutoryDtos.TdsChallanDto(
-                challanId,
-                quarter,
-                assessmentYear,
-                sectionCode,
-                bsrCode,
-                challanSerialNo,
-                tenderDate,
-                tenderDate,
-                formatScaled(tdsAmount, scale),
-                formatScaled(surcharge, scale),
-                formatScaled(cess, scale),
-                formatScaled(interest, scale),
-                formatScaled(fee234e, scale),
-                formatScaled(otherPenalty, scale),
-                formatScaled(totalAmount, scale),
-                minorHead,
-                linkedCount
+            return loadSingleChallanDto(companyId, challanId, scale);
+        });
+    }
+
+    public List<StatutoryDtos.TdsChallanDto> listTdsChallans(
+        MoneyCraftPrincipal principal,
+        UUID companyId,
+        UUID fiscalYearId,
+        String rawQuarter,
+        String rawSectionCode
+    ) {
+        rbacGuard.requireCompanyAccess(principal, companyId);
+        return businessTxTemplate.execute(status -> {
+            setTenantContext(companyId);
+            int scale = sequenceHelper.readCompanyCurrencyMeta(companyId).currencyScale();
+            FiscalYearWindow fy = fiscalYearId != null
+                ? resolveFiscalYearWindow(companyId, fiscalYearId, null)
+                : null;
+            List<Object> params = new ArrayList<>();
+            params.add(companyId);
+            StringBuilder where = new StringBuilder("c.company_id = ?");
+            if (fy != null) {
+                where.append(" AND c.assessment_year = ?");
+                params.add(fy.assessmentYear());
+            }
+            if (rawQuarter != null && !rawQuarter.isBlank() && !"ALL".equalsIgnoreCase(rawQuarter.trim())) {
+                where.append(" AND c.quarter = ?");
+                params.add(normalizeQuarter(rawQuarter));
+            }
+            if (rawSectionCode != null && !rawSectionCode.isBlank()) {
+                where.append(" AND upper(c.section_code) = upper(?)");
+                params.add(rawSectionCode.trim());
+            }
+            return queryChallansWithBalances(where.toString(), params.toArray(), scale);
+        });
+    }
+
+    public List<StatutoryDtos.TdsDeductionRowDto> listTdsDeductions(
+        MoneyCraftPrincipal principal,
+        UUID companyId,
+        UUID fiscalYearId,
+        String rawQuarter,
+        String rawSectionCode,
+        String rawStatus,
+        Boolean isTcsFilter
+    ) {
+        rbacGuard.requireCompanyAccess(principal, companyId);
+        return businessTxTemplate.execute(status -> {
+            setTenantContext(companyId);
+            int scale = sequenceHelper.readCompanyCurrencyMeta(companyId).currencyScale();
+            FiscalYearWindow fy = resolveFiscalYearWindow(companyId, fiscalYearId, null);
+            LocalDate fromDate = fy.startDate();
+            LocalDate toDate = fy.endDate();
+            if (rawQuarter != null && !rawQuarter.isBlank() && !"ALL".equalsIgnoreCase(rawQuarter.trim())) {
+                QuarterDates qd = computeQuarterDates(fy.startDate(), normalizeQuarter(rawQuarter));
+                fromDate = qd.fromDate();
+                toDate = qd.toDate();
+            }
+
+            List<Object> params = new ArrayList<>();
+            params.add(companyId);
+            params.add(fromDate);
+            params.add(toDate);
+            StringBuilder extra = new StringBuilder();
+            if (isTcsFilter != null) {
+                extra.append(" AND n.is_tcs = ?");
+                params.add(isTcsFilter);
+            }
+            if (rawSectionCode != null && !rawSectionCode.isBlank()) {
+                extra.append(" AND upper(n.section_code) = upper(?)");
+                params.add(rawSectionCode.trim());
+            }
+            if (rawStatus != null && !rawStatus.isBlank() && !"ALL".equalsIgnoreCase(rawStatus.trim())) {
+                String st = rawStatus.trim().toUpperCase(Locale.ROOT);
+                if ("UNMAPPED".equals(st) || "UNPAID".equals(st)) {
+                    extra.append(" AND d.challan_id IS NULL");
+                } else if ("MAPPED".equals(st) || "PAID".equals(st)) {
+                    extra.append(" AND d.challan_id IS NOT NULL");
+                } else {
+                    throw new MoneyCraftException(
+                        HttpStatus.BAD_REQUEST,
+                        "MC-TDS-STATUS-INVALID",
+                        "Invalid Deduction Status Filter",
+                        "status must be UNMAPPED, MAPPED, UNPAID, PAID, or ALL."
+                    );
+                }
+            }
+            return queryDeductions(companyId, extra.toString(), params.toArray(), scale);
+        });
+    }
+
+    public StatutoryDtos.TdsChallanDto mapDeductionsToChallan(
+        MoneyCraftPrincipal actor,
+        UUID companyId,
+        UUID challanId,
+        StatutoryDtos.MapChallanDeductionsRequest request
+    ) {
+        authorityGuard.assertWritable();
+        rbacGuard.requireCompanyRole(actor, companyId, WRITE_ROLES);
+        if (request == null || request.deductionIds() == null) {
+            throw new MoneyCraftException(
+                HttpStatus.UNPROCESSABLE_ENTITY,
+                "MC-TDS-MAP-PAYLOAD-REQUIRED",
+                "Deduction IDs Required",
+                "Provide deductionIds list to map against challan " + challanId + "."
             );
+        }
+
+        return businessTxTemplate.execute(status -> {
+            setTenantContext(companyId);
+            int scale = sequenceHelper.readCompanyCurrencyMeta(companyId).currencyScale();
+
+            List<Map<String, Object>> challans = businessJdbcTemplate.queryForList(
+                """
+                SELECT id, tds_amount, surcharge_amount, cess_amount, section_code
+                  FROM mc_tds_challan
+                 WHERE company_id = ? AND id = ?
+                 FOR UPDATE
+                """,
+                companyId,
+                challanId
+            );
+            if (challans.isEmpty()) {
+                throw new MoneyCraftException(
+                    HttpStatus.NOT_FOUND,
+                    "MC-TDS-CHALLAN-NOT-FOUND",
+                    "ITNS 281 Challan Not Found",
+                    "Challan " + challanId + " does not exist."
+                );
+            }
+            Map<String, Object> ch = challans.getFirst();
+            BigDecimal challanTaxPool = ((BigDecimal) ch.get("tds_amount"))
+                .add((BigDecimal) ch.get("surcharge_amount"))
+                .add((BigDecimal) ch.get("cess_amount"));
+
+            if (Boolean.TRUE.equals(request.replaceExisting())) {
+                businessJdbcTemplate.update(
+                    "UPDATE mc_tds_deduction SET challan_id = NULL WHERE company_id = ? AND challan_id = ?",
+                    companyId,
+                    challanId
+                );
+            }
+
+            BigDecimal existingAllocated = businessJdbcTemplate.queryForObject(
+                """
+                SELECT COALESCE(SUM(total_tax_deducted), 0::numeric)
+                  FROM mc_tds_deduction
+                 WHERE company_id = ? AND challan_id = ?
+                """,
+                BigDecimal.class,
+                companyId,
+                challanId
+            );
+            BigDecimal runningTotal = existingAllocated == null ? BigDecimal.ZERO : existingAllocated;
+
+            List<UUID> dedIds = request.deductionIds().stream().filter(id -> id != null).distinct().toList();
+            List<UUID> toLink = new ArrayList<>();
+            for (UUID dId : dedIds) {
+                List<Map<String, Object>> dRows = businessJdbcTemplate.queryForList(
+                    """
+                    SELECT id, total_tax_deducted, challan_id
+                      FROM mc_tds_deduction
+                     WHERE company_id = ? AND id = ?
+                     FOR UPDATE
+                    """,
+                    companyId,
+                    dId
+                );
+                if (dRows.isEmpty()) {
+                    throw new MoneyCraftException(
+                        HttpStatus.NOT_FOUND,
+                        "MC-TDS-DEDUCTION-NOT-FOUND",
+                        "TDS Deduction Not Found",
+                        "TDS deduction " + dId + " does not exist."
+                    );
+                }
+                Map<String, Object> dr = dRows.getFirst();
+                UUID currentChallan = (UUID) dr.get("challan_id");
+                if (challanId.equals(currentChallan)) {
+                    continue;
+                }
+                BigDecimal amt = (BigDecimal) dr.get("total_tax_deducted");
+                runningTotal = runningTotal.add(amt);
+                toLink.add(dId);
+            }
+
+            if (runningTotal.compareTo(challanTaxPool) > 0) {
+                throw new MoneyCraftException(
+                    HttpStatus.UNPROCESSABLE_ENTITY,
+                    "MC-TDS-CHALLAN-OVERALLOCATED",
+                    "Challan Amount Over-Allocated",
+                    "Mapped deduction total (" + formatScaled(runningTotal, scale)
+                        + ") exceeds ITNS 281 challan tax pool (" + formatScaled(challanTaxPool, scale) + ")."
+                );
+            }
+
+            for (UUID dId : toLink) {
+                businessJdbcTemplate.update(
+                    "UPDATE mc_tds_deduction SET challan_id = ? WHERE company_id = ? AND id = ?",
+                    challanId,
+                    companyId,
+                    dId
+                );
+            }
+
+            auditChainService.appendCompanyEvent(
+                companyId,
+                actor.principalId(),
+                actor.kind(),
+                "TDS_CHALLAN_MAP",
+                "TDS_CHALLAN",
+                challanId.toString(),
+                "SUCCESS",
+                null,
+                Map.of(
+                    "linkedCount", toLink.size(),
+                    "allocatedTotal", formatScaled(runningTotal, scale)
+                )
+            );
+
+            return loadSingleChallanDto(companyId, challanId, scale);
         });
     }
 
     // -------------------------------------------------------------------------
-    // 3. Form 26Q Quarterly Return (`GET /tds/form26q`)
+    // 3. Form 26Q (TDS) & Form 27EQ (TCS) Quarterly Returns
     // -------------------------------------------------------------------------
 
     public StatutoryDtos.TdsForm26qReportDto getForm26q(
@@ -912,6 +1119,25 @@ public class TdsAndEditLogService {
         UUID companyId,
         String rawQuarter,
         UUID fiscalYearId
+    ) {
+        return buildQuarterlyTdsOrTcsReturn(principal, companyId, rawQuarter, fiscalYearId, false);
+    }
+
+    public StatutoryDtos.TdsForm26qReportDto getForm27eq(
+        MoneyCraftPrincipal principal,
+        UUID companyId,
+        String rawQuarter,
+        UUID fiscalYearId
+    ) {
+        return buildQuarterlyTdsOrTcsReturn(principal, companyId, rawQuarter, fiscalYearId, true);
+    }
+
+    private StatutoryDtos.TdsForm26qReportDto buildQuarterlyTdsOrTcsReturn(
+        MoneyCraftPrincipal principal,
+        UUID companyId,
+        String rawQuarter,
+        UUID fiscalYearId,
+        boolean tcsOnly
     ) {
         rbacGuard.requireCompanyAccess(principal, companyId);
         String quarter = normalizeQuarter(rawQuarter == null || rawQuarter.isBlank() ? "Q1" : rawQuarter);
@@ -923,9 +1149,9 @@ public class TdsAndEditLogService {
             QuarterDates qDates = computeQuarterDates(fy.startDate(), quarter);
 
             List<StatutoryDtos.TdsDeductionRowDto> deductions =
-                loadQuarterDeductions(companyId, qDates.fromDate(), qDates.toDate(), scale);
+                loadQuarterDeductions(companyId, qDates.fromDate(), qDates.toDate(), tcsOnly, scale);
             List<StatutoryDtos.TdsChallanDto> challans =
-                loadQuarterChallans(companyId, quarter, fy.assessmentYear(), deductions, scale);
+                loadQuarterChallans(companyId, quarter, fy.assessmentYear(), deductions, tcsOnly, scale);
 
             BigDecimal totalGross = BigDecimal.ZERO;
             BigDecimal totalDeducted = BigDecimal.ZERO;
@@ -942,10 +1168,7 @@ public class TdsAndEditLogService {
                 totalDeposited = totalDeposited.add(chTax);
             }
 
-            BigDecimal unpaid = totalDeducted.subtract(totalDeposited);
-            if (unpaid.compareTo(BigDecimal.ZERO) < 0) {
-                unpaid = BigDecimal.ZERO;
-            }
+            BigDecimal unpaid = totalDeducted.subtract(totalDeposited).max(BigDecimal.ZERO);
 
             return new StatutoryDtos.TdsForm26qReportDto(
                 quarter,
@@ -962,8 +1185,172 @@ public class TdsAndEditLogService {
     }
 
     // -------------------------------------------------------------------------
-    // 4. Protean (NSDL) FVU 1.2 Export (`POST /tds/export-fvu`)
+    // 4. Protean (NSDL) FVU 1.2 Pre-Validation & Export (`validate-fvu` & `export-fvu`)
     // -------------------------------------------------------------------------
+
+    public StatutoryDtos.TdsFvuValidationResponseDto validateFvu(
+        MoneyCraftPrincipal principal,
+        UUID companyId,
+        String rawQuarter,
+        UUID fiscalYearId,
+        String rawFormType
+    ) {
+        rbacGuard.requireCompanyAccess(principal, companyId);
+        String quarter = normalizeQuarter(rawQuarter == null || rawQuarter.isBlank() ? "Q1" : rawQuarter);
+        String formType = normalizeFormType(rawFormType);
+        boolean tcsOnly = "27EQ".equals(formType);
+
+        return businessTxTemplate.execute(status -> {
+            setTenantContext(companyId);
+            int scale = sequenceHelper.readCompanyCurrencyMeta(companyId).currencyScale();
+            FiscalYearWindow fy = resolveFiscalYearWindow(companyId, fiscalYearId, null);
+            QuarterDates qDates = computeQuarterDates(fy.startDate(), quarter);
+            CompanyFvuHeader header = loadCompanyFvuHeader(companyId);
+            List<StatutoryDtos.TdsDeductionRowDto> deductions =
+                loadQuarterDeductions(companyId, qDates.fromDate(), qDates.toDate(), tcsOnly, scale);
+            List<StatutoryDtos.TdsChallanDto> challans =
+                loadQuarterChallans(companyId, quarter, fy.assessmentYear(), deductions, tcsOnly, scale);
+
+            return validateFvuData(header.tan(), formType, quarter, deductions, challans);
+        });
+    }
+
+    /**
+     * Pure Protean FVU 1.2 diagnostic validator — NEVER tolerates missing/fabricated TAN or
+     * unlinked deductions without a real persisted ITNS 281 challan.
+     */
+    public static StatutoryDtos.TdsFvuValidationResponseDto validateFvuData(
+        String companyTan,
+        String formType,
+        String quarter,
+        List<StatutoryDtos.TdsDeductionRowDto> deductions,
+        List<StatutoryDtos.TdsChallanDto> challans
+    ) {
+        List<StatutoryDtos.TdsFvuValidationErrorDto> errors = new ArrayList<>();
+        List<String> warnings = new ArrayList<>();
+
+        if (companyTan == null || companyTan.isBlank()) {
+            errors.add(
+                new StatutoryDtos.TdsFvuValidationErrorDto(
+                    "MC-TDS-TAN-MISSING",
+                    "company.tan",
+                    null,
+                    null,
+                    "Company TAN (Tax Deduction and Collection Account Number) is missing. "
+                        + "Configure a valid 10-character TAN (e.g. CHEN12345F) on Company Profile before FVU 1.2 export."
+                )
+            );
+        } else if (!TAN_PATTERN.matcher(companyTan.trim().toUpperCase(Locale.ROOT)).matches()) {
+            errors.add(
+                new StatutoryDtos.TdsFvuValidationErrorDto(
+                    "MC-TDS-TAN-INVALID",
+                    "company.tan",
+                    null,
+                    null,
+                    "Company TAN '" + companyTan + "' does not match Protean regex ^[A-Z]{4}[0-9]{5}[A-Z]$."
+                )
+            );
+        }
+
+        Map<UUID, StatutoryDtos.TdsChallanDto> challanMap = new LinkedHashMap<>();
+        for (StatutoryDtos.TdsChallanDto ch : challans) {
+            if (ch.id() != null) {
+                challanMap.put(ch.id(), ch);
+            }
+            if (ch.bsrCode() == null || !BSR_CODE_PATTERN.matcher(ch.bsrCode()).matches()
+                || "0000000".equals(ch.bsrCode())) {
+                errors.add(
+                    new StatutoryDtos.TdsFvuValidationErrorDto(
+                        "MC-TDS-BSR-INVALID",
+                        "challan.bsrCode",
+                        null,
+                        null,
+                        "ITNS 281 challan serial '" + ch.challanSerialNo()
+                            + "' has missing or placeholder BSR code '" + ch.bsrCode() + "'."
+                    )
+                );
+            }
+            if (ch.challanSerialNo() == null || ch.challanSerialNo().isBlank()
+                || "00000".equals(ch.challanSerialNo())) {
+                errors.add(
+                    new StatutoryDtos.TdsFvuValidationErrorDto(
+                        "MC-TDS-SERIAL-INVALID",
+                        "challan.challanSerialNo",
+                        null,
+                        null,
+                        "ITNS 281 challan has missing or placeholder serial number."
+                    )
+                );
+            }
+        }
+
+        Map<UUID, BigDecimal> mappedByChallan = new LinkedHashMap<>();
+        int mappedCount = 0;
+        int unmappedCount = 0;
+        for (StatutoryDtos.TdsDeductionRowDto dd : deductions) {
+            if (dd.challanId() == null || !challanMap.containsKey(dd.challanId())) {
+                unmappedCount++;
+                errors.add(
+                    new StatutoryDtos.TdsFvuValidationErrorDto(
+                        "MC-TDS-UNLINKED-DEDUCTIONS",
+                        "deduction.challanId",
+                        dd.voucherId(),
+                        dd.voucherNumber(),
+                        "Deduction on voucher '" + dd.voucherNumber() + "' (" + dd.deducteeName()
+                            + ", ₹ " + dd.tdsAmount() + ") is not mapped to any ITNS 281 challan."
+                    )
+                );
+            } else {
+                mappedCount++;
+                mappedByChallan.merge(dd.challanId(), new BigDecimal(dd.totalTaxDeducted()), BigDecimal::add);
+            }
+            if (!dd.hasValidPan()) {
+                warnings.add(
+                    "MC-TDS-WARN-NO-PAN: Deductee '" + dd.deducteeName()
+                        + "' (voucher " + dd.voucherNumber() + ") lacks a valid PAN; reported as PANNOTAVBL u/s 206AA."
+                );
+            }
+        }
+
+        for (Map.Entry<UUID, BigDecimal> me : mappedByChallan.entrySet()) {
+            StatutoryDtos.TdsChallanDto ch = challanMap.get(me.getKey());
+            BigDecimal pool = new BigDecimal(ch.tdsAmount())
+                .add(new BigDecimal(ch.surchargeAmount()))
+                .add(new BigDecimal(ch.cessAmount()));
+            if (me.getValue().compareTo(pool) > 0) {
+                errors.add(
+                    new StatutoryDtos.TdsFvuValidationErrorDto(
+                        "MC-TDS-CHALLAN-OVERALLOCATED",
+                        "challan.tdsAmount",
+                        null,
+                        null,
+                        "Challan " + ch.challanSerialNo() + " allocated deductions (" + me.getValue().toPlainString()
+                            + ") exceed deposited tax (" + pool.toPlainString() + ")."
+                    )
+                );
+            }
+        }
+
+        if (deductions.isEmpty()) {
+            warnings.add("MC-TDS-WARN-EMPTY-RETURN: No " + formType + " deductions recorded in " + quarter + " (NIL return).");
+        }
+
+        boolean valid = errors.isEmpty();
+        return new StatutoryDtos.TdsFvuValidationResponseDto(
+            valid,
+            errors.size(),
+            List.copyOf(errors),
+            List.copyOf(warnings),
+            "1.2",
+            formType,
+            quarter,
+            companyTan,
+            deductions.size(),
+            mappedCount,
+            unmappedCount,
+            valid
+        );
+    }
 
     public byte[] exportForm26qFvu(
         MoneyCraftPrincipal actor,
@@ -971,8 +1358,32 @@ public class TdsAndEditLogService {
         String rawQuarter,
         UUID fiscalYearId
     ) {
+        return exportFormFvu(actor, companyId, rawQuarter, fiscalYearId, "26Q", "FVU");
+    }
+
+    public byte[] exportFormFvu(
+        MoneyCraftPrincipal actor,
+        UUID companyId,
+        String rawQuarter,
+        UUID fiscalYearId,
+        String rawFormType,
+        String rawFileFormat
+    ) {
         rbacGuard.requireCompanyAccess(actor, companyId);
         String quarter = normalizeQuarter(rawQuarter == null || rawQuarter.isBlank() ? "Q1" : rawQuarter);
+        String formType = normalizeFormType(rawFormType);
+        String fileFormat = (rawFileFormat == null || rawFileFormat.isBlank())
+            ? "FVU"
+            : rawFileFormat.trim().toUpperCase(Locale.ROOT);
+        if (!"FVU".equals(fileFormat) && !"TXT".equals(fileFormat)) {
+            throw new MoneyCraftException(
+                HttpStatus.BAD_REQUEST,
+                "MC-TDS-FORMAT-INVALID",
+                "Unsupported FVU Export Format",
+                "fileFormat must be FVU or TXT."
+            );
+        }
+        boolean tcsOnly = "27EQ".equals(formType);
 
         return businessTxTemplate.execute(status -> {
             setTenantContext(companyId);
@@ -986,55 +1397,47 @@ public class TdsAndEditLogService {
             String fvuSchemaVer = rulePack.fvuSchemaVersion();
 
             List<StatutoryDtos.TdsDeductionRowDto> deductions =
-                loadQuarterDeductions(companyId, qDates.fromDate(), qDates.toDate(), scale);
+                loadQuarterDeductions(companyId, qDates.fromDate(), qDates.toDate(), tcsOnly, scale);
             List<StatutoryDtos.TdsChallanDto> challans =
-                loadQuarterChallans(companyId, quarter, fy.assessmentYear(), deductions, scale);
+                loadQuarterChallans(companyId, quarter, fy.assessmentYear(), deductions, tcsOnly, scale);
+
+            // STRICT Protean FVU 1.2 validation — ZERO fabricated TANs or fake "0000000" challans!
+            StatutoryDtos.TdsFvuValidationResponseDto validation =
+                validateFvuData(companyHeader.tan(), formType, quarter, deductions, challans);
+            if (!validation.valid()) {
+                Map<String, String> fieldErrors = new LinkedHashMap<>();
+                String primaryCode = "MC-TDS-FVU-VALIDATION-FAILED";
+                int idx = 1;
+                for (StatutoryDtos.TdsFvuValidationErrorDto err : validation.errors()) {
+                    if ("MC-TDS-FVU-VALIDATION-FAILED".equals(primaryCode)) {
+                        primaryCode = err.code();
+                    }
+                    fieldErrors.put(err.field() + "[" + (idx++) + "]", err.code() + ": " + err.message());
+                }
+                throw new MoneyCraftException(
+                    HttpStatus.UNPROCESSABLE_ENTITY,
+                    primaryCode,
+                    "Protean FVU 1.2 Pre-Validation Failed",
+                    "Cannot export " + formType + " FVU 1.2 (" + validation.errorCount()
+                        + " validation error(s)). Resolve TAN and ITNS 281 challan mappings first.",
+                    fieldErrors
+                );
+            }
 
             Map<UUID, List<StatutoryDtos.TdsDeductionRowDto>> byChallan = new LinkedHashMap<>();
-            List<StatutoryDtos.TdsDeductionRowDto> unlinked = new ArrayList<>();
             for (StatutoryDtos.TdsChallanDto ch : challans) {
                 byChallan.put(ch.id(), new ArrayList<>());
             }
             for (StatutoryDtos.TdsDeductionRowDto dd : deductions) {
-                if (dd.challanId() != null && byChallan.containsKey(dd.challanId())) {
-                    byChallan.get(dd.challanId()).add(dd);
-                } else {
-                    unlinked.add(dd);
-                }
+                byChallan.get(dd.challanId()).add(dd);
             }
 
             List<ChallanBucket> buckets = new ArrayList<>();
             for (StatutoryDtos.TdsChallanDto ch : challans) {
-                buckets.add(new ChallanBucket(ch, byChallan.getOrDefault(ch.id(), List.of())));
-            }
-            if (!unlinked.isEmpty()) {
-                BigDecimal unlinkedTax = BigDecimal.ZERO;
-                for (StatutoryDtos.TdsDeductionRowDto dd : unlinked) {
-                    unlinkedTax = unlinkedTax.add(new BigDecimal(dd.tdsAmount()));
+                List<StatutoryDtos.TdsDeductionRowDto> linked = byChallan.getOrDefault(ch.id(), List.of());
+                if (!linked.isEmpty() || deductions.isEmpty()) {
+                    buckets.add(new ChallanBucket(ch, linked));
                 }
-                String unlinkedTaxFmt = formatScaled(unlinkedTax, scale);
-                String zeroFmt = formatScaled(BigDecimal.ZERO, scale);
-                String firstSec = unlinked.getFirst().sectionCode();
-                StatutoryDtos.TdsChallanDto syntheticChallan = new StatutoryDtos.TdsChallanDto(
-                    null,
-                    quarter,
-                    fy.assessmentYear(),
-                    firstSec,
-                    "0000000",
-                    "00000",
-                    qDates.toDate(),
-                    qDates.toDate(),
-                    unlinkedTaxFmt,
-                    zeroFmt,
-                    zeroFmt,
-                    zeroFmt,
-                    zeroFmt,
-                    zeroFmt,
-                    unlinkedTaxFmt,
-                    "200",
-                    unlinked.size()
-                );
-                buckets.add(new ChallanBucket(syntheticChallan, unlinked));
             }
 
             BigDecimal totalChallanDeposit = BigDecimal.ZERO;
@@ -1049,22 +1452,23 @@ public class TdsAndEditLogService {
             String prepDate = FVU_DATE_FMT.format(qDates.toDate());
             String fyCompact = formatCompactFy(fy.startDate().getYear());
             String ayCompact = formatCompactFy(fy.startDate().getYear() + 1);
+            String normalizedTan = companyHeader.tan().trim().toUpperCase(Locale.ROOT);
 
             StringBuilder fvu = new StringBuilder(2048);
-            // File Header (FH) — Protean / NSDL e-TDS FVU 1.2
             fvu.append("FH^NS1^R^")
                 .append(prepDate)
                 .append("^1^D^")
-                .append(companyHeader.tan())
+                .append(normalizedTan)
                 .append("^1^MoneyCraft 1.0.0^FVU ")
                 .append(fvuSchemaVer)
                 .append('\n');
 
-            // Batch Header (BH) — Form 26Q
             fvu.append("BH^1^")
                 .append(buckets.size())
-                .append("^26Q^N^^^")
-                .append(companyHeader.tan())
+                .append('^')
+                .append(formType)
+                .append("^N^^^")
+                .append(normalizedTan)
                 .append("^^")
                 .append(companyHeader.pan())
                 .append('^')
@@ -1085,7 +1489,6 @@ public class TdsAndEditLogService {
                 .append(formatScaled(totalDeducteeTax, scale))
                 .append('\n');
 
-            // Challan Detail (CD) & Deductee Detail (DD) records
             int challanRecNo = 1;
             for (ChallanBucket bucket : buckets) {
                 StatutoryDtos.TdsChallanDto ch = bucket.challan();
@@ -1127,12 +1530,10 @@ public class TdsAndEditLogService {
                         ? dd.deducteePan()
                         : "PANNOTAVBL";
                     String deducteeCode = isCompanyPan(panField) ? "01" : "02";
-                    String remarksFlag = "";
-                    if (dd.isNoPanHigherRate()) {
-                        remarksFlag = "C";
-                    } else if (dd.lowerCertNumber() != null && !dd.lowerCertNumber().isBlank()) {
-                        remarksFlag = "B";
-                    }
+                    String remarksFlag = dd.deductionReasonCode() != null && !dd.deductionReasonCode().isBlank()
+                        ? dd.deductionReasonCode()
+                        : (dd.isNoPanHigherRate() ? "C"
+                            : (dd.lowerCertNumber() != null && !dd.lowerCertNumber().isBlank() ? "A" : ""));
                     String zeroFmt = formatScaled(BigDecimal.ZERO, scale);
                     String dedDateStr = FVU_DATE_FMT.format(dd.deductionDate());
 
@@ -1180,11 +1581,14 @@ public class TdsAndEditLogService {
                     actor.principalId(),
                     actor.kind(),
                     "TDS_FVU_EXPORT",
-                    "TDS_FORM_26Q",
+                    "TDS_FORM_" + formType,
                     quarter + ":" + fy.assessmentYear(),
                     "SUCCESS",
                     null,
                     Map.of(
+                        "formType", formType,
+                        "fileFormat", fileFormat,
+                        "tan", normalizedTan,
                         "quarter", quarter,
                         "assessmentYear", fy.assessmentYear(),
                         "challanCount", buckets.size(),
@@ -1199,8 +1603,170 @@ public class TdsAndEditLogService {
     }
 
     // -------------------------------------------------------------------------
-    // 5. Immutable MCA Rule 3(1) Edit Log (`GET /edit-log/{entityType}/{entityId}/versions`)
+    // 5. Immutable MCA Rule 3(1) Edit Log Versions & Complete 18-Entity Explorer
     // -------------------------------------------------------------------------
+
+    public StatutoryDtos.EditLogExplorerResponseDto exploreEditLog(
+        MoneyCraftPrincipal principal,
+        UUID companyId,
+        String rawEntityType,
+        String rawOperation,
+        UUID actorPrincipalId,
+        LocalDate fromDate,
+        LocalDate toDate,
+        String search,
+        String cursor,
+        Integer rawLimit
+    ) {
+        rbacGuard.requireCompanyAccess(principal, companyId);
+        String entityTypeFilter = (rawEntityType == null || rawEntityType.isBlank()
+            || "ALL".equalsIgnoreCase(rawEntityType.trim()))
+            ? null
+            : normalizeEditLogEntityType(rawEntityType);
+        String opFilter = normalizeEditLogOperationFilter(rawOperation);
+        int limit = rawLimit == null ? 50 : Math.max(1, Math.min(rawLimit, 200));
+        int offset = parseExplorerCursorOffset(cursor);
+
+        String finalEntityType = entityTypeFilter;
+        String finalOp = opFilter;
+        return businessTxTemplate.execute(status -> {
+            setTenantContext(companyId);
+
+            List<Object> innerParams = new ArrayList<>();
+            innerParams.add(companyId);
+            StringBuilder innerWhere = new StringBuilder("v.company_id = ?");
+            if (finalEntityType != null) {
+                innerWhere.append(" AND v.entity_type = ?");
+                innerParams.add(finalEntityType);
+            }
+
+            List<Object> outerParams = new ArrayList<>(innerParams);
+            StringBuilder outerWhere = new StringBuilder("WHERE 1 = 1");
+            if (finalOp != null) {
+                outerWhere.append(" AND latest_operation = ?");
+                outerParams.add(finalOp);
+            }
+            if (actorPrincipalId != null) {
+                outerWhere.append(" AND last_actor_principal_id = ?");
+                outerParams.add(actorPrincipalId);
+            }
+            if (fromDate != null) {
+                outerWhere.append(" AND last_occurred_at >= ?");
+                outerParams.add(Timestamp.from(fromDate.atStartOfDay(ZoneOffset.UTC).toInstant()));
+            }
+            if (toDate != null) {
+                outerWhere.append(" AND last_occurred_at < ?");
+                outerParams.add(Timestamp.from(toDate.plusDays(1).atStartOfDay(ZoneOffset.UTC).toInstant()));
+            }
+            if (search != null && !search.isBlank()) {
+                String pattern = "%" + search.trim().toLowerCase(Locale.ROOT) + "%";
+                outerWhere.append(
+                    " AND (lower(COALESCE(display_label, '')) LIKE ? "
+                        + "OR lower(COALESCE(voucher_number_snapshot, '')) LIKE ? "
+                        + "OR lower(COALESCE(last_actor_username, '')) LIKE ? "
+                        + "OR lower(entity_type) LIKE ?)"
+                );
+                outerParams.add(pattern);
+                outerParams.add(pattern);
+                outerParams.add(pattern);
+                outerParams.add(pattern);
+            }
+
+            String cte =
+                """
+                WITH ranked AS (
+                    SELECT v.entity_type,
+                           v.entity_id,
+                           v.master_id,
+                           v.alter_id AS latest_alter_id,
+                           v.version_no AS latest_version_no,
+                           v.operation AS latest_operation,
+                           v.actor_principal_id AS last_actor_principal_id,
+                           v.actor_username AS last_actor_username,
+                           v.occurred_at AS last_occurred_at,
+                           v.voucher_number_snapshot,
+                           v.voucher_date_snapshot,
+                           COALESCE(
+                               CASE WHEN jsonb_typeof(v.changed_fields) = 'array'
+                                    THEN jsonb_array_length(v.changed_fields)
+                                    ELSE 0 END,
+                               0
+                           ) AS latest_changed_field_count,
+                           COALESCE(
+                               NULLIF(v.voucher_number_snapshot, ''),
+                               NULLIF(v.canonical_snapshot->>'name', ''),
+                               NULLIF(v.canonical_snapshot->>'legalName', ''),
+                               NULLIF(v.canonical_snapshot->>'registrationName', ''),
+                               NULLIF(v.canonical_snapshot->>'sectionCode', ''),
+                               NULLIF(v.canonical_snapshot->>'symbol', ''),
+                               NULLIF(v.canonical_snapshot->>'code', ''),
+                               v.entity_id::text
+                           ) AS display_label,
+                           COUNT(*) OVER (PARTITION BY v.entity_type, v.entity_id) AS version_count,
+                           ROW_NUMBER() OVER (
+                               PARTITION BY v.entity_type, v.entity_id
+                               ORDER BY v.version_no DESC, v.occurred_at DESC
+                           ) AS rn
+                      FROM mc_edit_log_version v
+                     WHERE """ + innerWhere + """
+                ),
+                latest AS (
+                    SELECT * FROM ranked WHERE rn = 1
+                )
+                """;
+
+            List<Object> pageParams = new ArrayList<>(outerParams);
+            pageParams.add(limit + 1);
+            pageParams.add(offset);
+
+            List<StatutoryDtos.EditLogExplorerItemDto> fetched = businessJdbcTemplate.query(
+                cte + """
+                    SELECT entity_type, entity_id, display_label, voucher_number_snapshot,
+                           voucher_date_snapshot, version_count, latest_version_no, master_id,
+                           latest_alter_id, latest_operation, last_actor_principal_id,
+                           last_actor_username, last_occurred_at, latest_changed_field_count
+                      FROM latest
+                    """ + " " + outerWhere
+                    + " ORDER BY last_occurred_at DESC, entity_type ASC, entity_id ASC LIMIT ? OFFSET ?",
+                (rs, rowNum) -> {
+                    String latestOp = rs.getString("latest_operation");
+                    Timestamp ts = rs.getTimestamp("last_occurred_at");
+                    return new StatutoryDtos.EditLogExplorerItemDto(
+                        rs.getString("entity_type"),
+                        rs.getObject("entity_id", UUID.class),
+                        rs.getString("display_label"),
+                        rs.getString("voucher_number_snapshot"),
+                        rs.getObject("voucher_date_snapshot", LocalDate.class),
+                        rs.getLong("version_count"),
+                        rs.getLong("latest_version_no"),
+                        rs.getLong("master_id"),
+                        rs.getLong("latest_alter_id"),
+                        latestOp,
+                        rs.getObject("last_actor_principal_id", UUID.class),
+                        rs.getString("last_actor_username"),
+                        ts == null ? Instant.now() : ts.toInstant(),
+                        "DELETE".equals(latestOp),
+                        "CANCEL".equals(latestOp),
+                        rs.getInt("latest_changed_field_count")
+                    );
+                },
+                pageParams.toArray()
+            );
+
+            boolean hasMore = fetched.size() > limit;
+            List<StatutoryDtos.EditLogExplorerItemDto> page = hasMore
+                ? fetched.subList(0, limit)
+                : fetched;
+            String nextCursor = hasMore ? "offset:" + (offset + limit) : null;
+            return new StatutoryDtos.EditLogExplorerResponseDto(
+                companyId,
+                page.size(),
+                hasMore,
+                nextCursor,
+                List.copyOf(page)
+            );
+        });
+    }
 
     public List<StatutoryDtos.EditLogVersionDto> listEditLogVersions(
         MoneyCraftPrincipal principal,
@@ -1551,15 +2117,30 @@ public class TdsAndEditLogService {
         UUID companyId,
         LocalDate fromDate,
         LocalDate toDate,
+        boolean tcsOnly,
+        int scale
+    ) {
+        return queryDeductions(
+            companyId,
+            " AND n.is_tcs = ?",
+            new Object[] {companyId, fromDate, toDate, tcsOnly},
+            scale
+        );
+    }
+
+    private List<StatutoryDtos.TdsDeductionRowDto> queryDeductions(
+        UUID companyId,
+        String extraWhere,
+        Object[] params,
         int scale
     ) {
         return businessJdbcTemplate.query(
             """
             SELECT d.id, d.journal_id, COALESCE(j.voucher_number, '') AS voucher_number,
-                   d.deduction_date, n.section_code, n.payment_code,
+                   d.deduction_date, n.section_code, n.payment_code, n.is_tcs,
                    d.party_ledger_id, pl.name AS party_name,
                    pl.pan_siv, pl.pan_plain_masked,
-                   d.is_no_pan_higher_rate, d.lower_deduction_cert_no,
+                   d.is_no_pan_higher_rate, d.lower_deduction_cert_no, d.deduction_reason_code,
                    d.gross_credited_amount, d.applied_rate_pct,
                    d.tds_amount, d.total_tax_deducted,
                    d.challan_id, c.challan_serial_no
@@ -1576,10 +2157,8 @@ public class TdsAndEditLogService {
                AND j.status = 'POSTED'
                AND j.posting_nature = 'NORMAL'
                AND j.is_post_dated = false
-               AND n.is_tcs = false
                AND d.deduction_date BETWEEN ? AND ?
-             ORDER BY d.deduction_date ASC, j.voucher_number ASC, d.id ASC
-            """,
+            """ + extraWhere + " ORDER BY d.deduction_date ASC, j.voucher_number ASC, d.id ASC",
             (rs, rowNum) -> {
                 byte[] panSiv = rs.getBytes("pan_siv");
                 String panPlain = decryptPanOrFallback(companyId, panSiv);
@@ -1619,13 +2198,30 @@ public class TdsAndEditLogService {
                     tdsFmt,
                     totalTaxFmt,
                     rs.getObject("challan_id", UUID.class),
-                    rs.getString("challan_serial_no")
+                    rs.getString("challan_serial_no"),
+                    rs.getString("deduction_reason_code"),
+                    rs.getBoolean("is_tcs")
                 );
             },
-            companyId,
-            fromDate,
-            toDate
+            params
         );
+    }
+
+    private StatutoryDtos.TdsChallanDto loadSingleChallanDto(UUID companyId, UUID challanId, int scale) {
+        List<StatutoryDtos.TdsChallanDto> list = queryChallansWithBalances(
+            "c.company_id = ? AND c.id = ?",
+            new Object[] {companyId, challanId},
+            scale
+        );
+        if (list.isEmpty()) {
+            throw new MoneyCraftException(
+                HttpStatus.NOT_FOUND,
+                "MC-TDS-CHALLAN-NOT-FOUND",
+                "ITNS 281 Challan Not Found",
+                "Challan " + challanId + " does not exist."
+            );
+        }
+        return list.getFirst();
     }
 
     private List<StatutoryDtos.TdsChallanDto> loadQuarterChallans(
@@ -1633,15 +2229,27 @@ public class TdsAndEditLogService {
         String quarter,
         String assessmentYear,
         List<StatutoryDtos.TdsDeductionRowDto> deductions,
+        boolean tcsOnly,
         int scale
     ) {
-        Map<UUID, Integer> linkedCounts = new LinkedHashMap<>();
-        for (StatutoryDtos.TdsDeductionRowDto dd : deductions) {
-            if (dd.challanId() != null) {
-                linkedCounts.merge(dd.challanId(), 1, Integer::sum);
-            }
-        }
+        String tcsClause = tcsOnly
+            ? " AND (upper(c.section_code) LIKE '206C%' OR EXISTS ("
+                + "SELECT 1 FROM mc_tds_deduction td JOIN mc_tds_nature tn "
+                + "ON tn.company_id = td.company_id AND tn.id = td.tds_nature_id "
+                + "WHERE td.company_id = c.company_id AND td.challan_id = c.id AND tn.is_tcs = true))"
+            : " AND upper(c.section_code) NOT LIKE '206C%'";
+        return queryChallansWithBalances(
+            "c.company_id = ? AND c.quarter = ? AND c.assessment_year = ?" + tcsClause,
+            new Object[] {companyId, quarter, assessmentYear},
+            scale
+        );
+    }
 
+    private List<StatutoryDtos.TdsChallanDto> queryChallansWithBalances(
+        String whereClause,
+        Object[] params,
+        int scale
+    ) {
         return businessJdbcTemplate.query(
             """
             SELECT c.id, c.quarter, c.assessment_year, c.section_code, c.bsr_code,
@@ -1649,17 +2257,19 @@ public class TdsAndEditLogService {
                    c.cess_amount, c.interest_amount, c.fee_234e_amount, c.other_penalty_amount,
                    c.total_challan_amount, c.minor_head_code,
                    (SELECT COUNT(*) FROM mc_tds_deduction d
-                     WHERE d.company_id = c.company_id AND d.challan_id = c.id) AS linked_cnt
+                     WHERE d.company_id = c.company_id AND d.challan_id = c.id) AS linked_cnt,
+                   COALESCE((SELECT SUM(d.total_tax_deducted) FROM mc_tds_deduction d
+                     WHERE d.company_id = c.company_id AND d.challan_id = c.id), 0::numeric) AS allocated_amt
               FROM mc_tds_challan c
-             WHERE c.company_id = ?
-               AND c.quarter = ?
-               AND c.assessment_year = ?
-             ORDER BY c.tender_date ASC, c.challan_serial_no ASC, c.id ASC
-            """,
+             WHERE """ + whereClause + " ORDER BY c.tender_date ASC, c.challan_serial_no ASC, c.id ASC",
             (rs, rowNum) -> {
                 UUID id = rs.getObject("id", UUID.class);
                 LocalDate tenderDate = rs.getObject("tender_date", LocalDate.class);
-                int count = Math.max(rs.getInt("linked_cnt"), linkedCounts.getOrDefault(id, 0));
+                BigDecimal tdsAmt = rs.getBigDecimal("tds_amount");
+                BigDecimal surAmt = rs.getBigDecimal("surcharge_amount");
+                BigDecimal cessAmt = rs.getBigDecimal("cess_amount");
+                BigDecimal allocated = rs.getBigDecimal("allocated_amt");
+                BigDecimal unallocated = tdsAmt.add(surAmt).add(cessAmt).subtract(allocated).max(BigDecimal.ZERO);
                 return new StatutoryDtos.TdsChallanDto(
                     id,
                     rs.getString("quarter"),
@@ -1669,27 +2279,27 @@ public class TdsAndEditLogService {
                     rs.getString("challan_serial_no"),
                     tenderDate,
                     tenderDate,
-                    formatScaled(rs.getBigDecimal("tds_amount"), scale),
-                    formatScaled(rs.getBigDecimal("surcharge_amount"), scale),
-                    formatScaled(rs.getBigDecimal("cess_amount"), scale),
+                    formatScaled(tdsAmt, scale),
+                    formatScaled(surAmt, scale),
+                    formatScaled(cessAmt, scale),
                     formatScaled(rs.getBigDecimal("interest_amount"), scale),
                     formatScaled(rs.getBigDecimal("fee_234e_amount"), scale),
                     formatScaled(rs.getBigDecimal("other_penalty_amount"), scale),
                     formatScaled(rs.getBigDecimal("total_challan_amount"), scale),
                     rs.getString("minor_head_code"),
-                    count
+                    rs.getInt("linked_cnt"),
+                    formatScaled(allocated, scale),
+                    formatScaled(unallocated, scale)
                 );
             },
-            companyId,
-            quarter,
-            assessmentYear
+            params
         );
     }
 
     private CompanyFvuHeader loadCompanyFvuHeader(UUID companyId) {
         return businessJdbcTemplate.queryForObject(
             """
-            SELECT code, legal_name, state_code, COALESCE(pincode, '600001') AS pincode, pan_siv
+            SELECT code, legal_name, state_code, COALESCE(pincode, '600001') AS pincode, pan_siv, tan
               FROM mc_company
              WHERE id = ?
             """,
@@ -1719,13 +2329,12 @@ public class TdsAndEditLogService {
                         pan = regGstins.getFirst().substring(2, 12);
                     }
                 }
-                String legalName = rs.getString("legal_name");
-                String tanPrefix = deriveFourAlphaPrefix(legalName);
-                String tan = tanPrefix + "01234F";
+                // Read real persisted mc_company.tan — NEVER fabricate a fake TAN!
+                String realTan = rs.getString("tan");
                 return new CompanyFvuHeader(
-                    tan,
+                    realTan,
                     pan,
-                    legalName,
+                    rs.getString("legal_name"),
                     rs.getString("state_code"),
                     rs.getString("pincode")
                 );
@@ -1734,20 +2343,39 @@ public class TdsAndEditLogService {
         );
     }
 
-    private String deriveFourAlphaPrefix(String legalName) {
-        StringBuilder sb = new StringBuilder(4);
-        if (legalName != null) {
-            for (int i = 0; i < legalName.length() && sb.length() < 4; i++) {
-                char ch = Character.toUpperCase(legalName.charAt(i));
-                if (ch >= 'A' && ch <= 'Z') {
-                    sb.append(ch);
-                }
+    private static String normalizeFormType(String raw) {
+        if (raw == null || raw.isBlank()) {
+            return "26Q";
+        }
+        String up = raw.trim().toUpperCase(Locale.ROOT);
+        if (!VALID_FORM_TYPES.contains(up)) {
+            throw new MoneyCraftException(
+                HttpStatus.BAD_REQUEST,
+                "MC-TDS-FORM-TYPE-INVALID",
+                "Unsupported TDS/TCS Form Type",
+                "formType must be 26Q or 27EQ."
+            );
+        }
+        return up;
+    }
+
+    private static int parseExplorerCursorOffset(String cursor) {
+        if (cursor == null || cursor.isBlank()) {
+            return 0;
+        }
+        String c = cursor.trim();
+        if (c.startsWith("offset:")) {
+            try {
+                return Math.max(0, Integer.parseInt(c.substring("offset:".length())));
+            } catch (NumberFormatException ignored) {
+                return 0;
             }
         }
-        while (sb.length() < 4) {
-            sb.append('M');
+        try {
+            return Math.max(0, Integer.parseInt(c));
+        } catch (NumberFormatException ignored) {
+            return 0;
         }
-        return sb.toString();
     }
 
     private String decryptPanOrFallback(UUID companyId, byte[] panSiv) {
@@ -1772,6 +2400,31 @@ public class TdsAndEditLogService {
         return input.replace('^', ' ').replace('\r', ' ').replace('\n', ' ').trim();
     }
 
+    /**
+     * Normalizes & validates {@code GET /edit-log/explorer} {@code operation} filter values against
+     * {@code V012} {@code chk_mc_edit_log_operation} ({@code CREATE}, {@code ALTER}, {@code CANCEL},
+     * {@code DELETE}, {@code APPROVE}, {@code REJECT}, {@code MIGRATE_IN}), gracefully normalizing
+     * legacy alias {@code UPDATE} to {@code ALTER}.
+     */
+    public static String normalizeEditLogOperationFilter(String rawOperation) {
+        if (rawOperation == null || rawOperation.isBlank() || "ALL".equalsIgnoreCase(rawOperation.trim())) {
+            return null;
+        }
+        String candidate = rawOperation.trim().toUpperCase(Locale.ROOT);
+        if ("UPDATE".equals(candidate)) {
+            candidate = "ALTER";
+        }
+        if (!VALID_EDIT_LOG_OPERATIONS.contains(candidate)) {
+            throw new MoneyCraftException(
+                HttpStatus.BAD_REQUEST,
+                "MC-EDITLOG-OP-INVALID",
+                "Invalid Edit Log Operation Filter",
+                "operation must be one of " + VALID_EDIT_LOG_OPERATIONS + " or ALL."
+            );
+        }
+        return candidate;
+    }
+
     static String normalizeEditLogEntityType(String raw) {
         String candidate = raw.trim().toUpperCase(Locale.ROOT).replace('-', '_');
         return switch (candidate) {
@@ -1792,6 +2445,7 @@ public class TdsAndEditLogService {
             case "TDS_NATURE", "TDS_NATURES" -> "TDS_NATURE";
             case "GST_REGISTRATION", "GST_REGISTRATIONS" -> "GST_REGISTRATION";
             case "COMPANY", "COMPANIES" -> "COMPANY";
+            case "EMPLOYEE", "EMPLOYEES" -> "EMPLOYEE";
             default -> throw new MoneyCraftException(
                 HttpStatus.UNPROCESSABLE_ENTITY,
                 "MC-AUDIT-ENTITY-TYPE-INVALID",

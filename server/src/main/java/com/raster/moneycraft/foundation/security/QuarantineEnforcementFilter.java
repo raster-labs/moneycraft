@@ -46,6 +46,8 @@ public class QuarantineEnforcementFilter extends OncePerRequestFilter {
         AuthorityGuard.GuardSnapshot snap;
         if ("/api/v1/system/status".equals(path) || "/api/v1/admin/audit/verify".equals(path)) {
             snap = authorityGuard.currentSnapshot();
+        } else if ("/api/v1/admin/audit/events".equals(path)) {
+            snap = authorityGuard.cachedSnapshot();
         } else if (MUTATING_METHODS.contains(method)) {
             snap = authorityGuard.reconcileFenceAndReceipts();
         } else {
@@ -66,13 +68,19 @@ public class QuarantineEnforcementFilter extends OncePerRequestFilter {
             return;
         }
 
-        // Read-only forensic inspection in QUARANTINE is restricted to INSTALLATION_OWNER & SECURITY_AUDITOR
+        // Read-only forensic inspection in QUARANTINE is restricted to INSTALLATION_OWNER, SECURITY_AUDITOR,
+        // and AUDITOR_APPROVER (for /api/v1/admin/audit/** forensic reads).
         Authentication auth = SecurityContextHolder.getContext().getAuthentication();
-        if (auth != null && auth.getPrincipal() instanceof MoneyCraftPrincipal principal
-            && (principal.hasSystemRole(SystemRole.INSTALLATION_OWNER)
-                || principal.hasSystemRole(SystemRole.SECURITY_AUDITOR))) {
-            filterChain.doFilter(request, response);
-            return;
+        if (auth != null && auth.getPrincipal() instanceof MoneyCraftPrincipal principal) {
+            boolean isGlobalAuditor = principal.hasSystemRole(SystemRole.INSTALLATION_OWNER)
+                || principal.hasSystemRole(SystemRole.SECURITY_AUDITOR);
+            boolean isCompanyAuditorOnForensicEndpoint = path.startsWith("/api/v1/admin/audit/")
+                && principal.companyGrants().stream()
+                    .anyMatch(g -> g.roleCode() == CompanyRole.AUDITOR_APPROVER);
+            if (isGlobalAuditor || isCompanyAuditorOnForensicEndpoint) {
+                filterChain.doFilter(request, response);
+                return;
+            }
         }
 
         writeQuarantineProblem(request, response, snap.quarantineReason());

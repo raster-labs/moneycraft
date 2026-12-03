@@ -41,6 +41,7 @@ import tools.jackson.databind.ObjectMapper;
 public class CompanyService {
 
     private static final BigDecimal DEFAULT_EWAY_THRESHOLD = new BigDecimal("50000.00");
+    private static final java.util.regex.Pattern TAN_PATTERN = java.util.regex.Pattern.compile("^[A-Z]{4}[0-9]{5}[A-Z]$");
 
     private static final Map<String, String> INDIAN_GST_STATE_NAMES = Map.ofEntries(
         Map.entry("01", "Jammu and Kashmir"),
@@ -245,7 +246,7 @@ public class CompanyService {
                         id, code, legal_name, mailing_name, address_lines,
                         country_code, state_code, state_name, pincode,
                         telephone, email, website,
-                        pan_siv, pan_plain_masked, cin,
+                        pan_siv, pan_plain_masked, cin, tan,
                         base_currency_code, base_currency_symbol, currency_scale,
                         books_beginning_from, financial_year_from,
                         maintain_accounts, bill_wise_enabled, cost_centres_enabled, interest_calculation_enabled,
@@ -262,7 +263,7 @@ public class CompanyService {
                         ?, ?, ?, ?, ?,
                         ?, ?, ?, ?,
                         ?, ?, ?,
-                        ?, ?, ?,
+                        ?, ?, ?, ?,
                         ?, ?, ?,
                         ?, ?,
                         ?, ?, ?, ?,
@@ -292,6 +293,7 @@ public class CompanyService {
                     storedPanSiv,
                     storedPanMask,
                     spec.cin(),
+                    spec.tan(),
                     spec.baseCurrencyCode(),
                     spec.currencySymbol(),
                     (short) spec.currencyScale(),
@@ -508,6 +510,7 @@ public class CompanyService {
                        pan_siv = COALESCE(?, pan_siv),
                        pan_plain_masked = COALESCE(?, pan_plain_masked),
                        cin = ?,
+                       tan = ?,
                        base_currency_code = ?,
                        base_currency_symbol = ?,
                        currency_scale = ?,
@@ -561,6 +564,7 @@ public class CompanyService {
                 updatedPanSiv,
                 updatedPanMask,
                 spec.cin(),
+                spec.tan(),
                 spec.baseCurrencyCode(),
                 spec.currencySymbol(),
                 (short) spec.currencyScale(),
@@ -919,7 +923,7 @@ public class CompanyService {
             SELECT c.id, c.code, c.legal_name, c.mailing_name, c.address_lines,
                    c.country_code, c.state_code, c.state_name, c.pincode,
                    c.telephone, c.email::text AS email, c.website,
-                   c.pan_plain_masked, c.cin,
+                   c.pan_plain_masked, c.cin, c.tan,
                    c.base_currency_code, c.base_currency_symbol,
                    c.currency_scale, c.financial_year_from, c.books_beginning_from,
                    c.maintain_accounts, c.bill_wise_enabled, c.cost_centres_enabled,
@@ -1021,7 +1025,8 @@ public class CompanyService {
             rs.getLong("version_no"),
             tcsEnabled,
             payrollEnabled,
-            features
+            features,
+            rs.getString("tan")
         );
     }
 
@@ -1091,7 +1096,8 @@ public class CompanyService {
             versionNo,
             spec.tcsEnabled(),
             spec.payrollEnabled(),
-            features
+            features,
+            spec.tan()
         );
     }
 
@@ -1220,6 +1226,23 @@ public class CompanyService {
             "cin"
         );
         String cin = cinRaw == null ? null : cinRaw.toUpperCase(Locale.ROOT);
+
+        String tanRaw = resolveOptionalNullableField(
+            req.tan(),
+            existing == null ? null : existing.tan(),
+            10,
+            "tan"
+        );
+        String tan = tanRaw == null ? null : tanRaw.toUpperCase(Locale.ROOT);
+        if (tan != null && !TAN_PATTERN.matcher(tan).matches()) {
+            throw new MoneyCraftException(
+                HttpStatus.UNPROCESSABLE_ENTITY,
+                "MC-COMPANY-TAN-INVALID",
+                "Invalid Company TAN Format",
+                "Company TAN must be 10 characters matching ^[A-Z]{4}[0-9]{5}[A-Z]$ (for example CHEN01234F).",
+                Map.of("tan", "Must match 10-character TAN format AAAA99999A")
+            );
+        }
 
         String baseCurrency;
         if (req.baseCurrencyCode() != null && !req.baseCurrencyCode().isBlank()) {
@@ -1522,6 +1545,7 @@ public class CompanyService {
             website,
             panPlain,
             cin,
+            tan,
             baseCurrency,
             currencySymbol,
             scale,
@@ -1781,6 +1805,7 @@ public class CompanyService {
         String website,
         String panPlain,
         String cin,
+        String tan,
         String baseCurrencyCode,
         String currencySymbol,
         int currencyScale,

@@ -13,6 +13,10 @@ import com.raster.moneycraft.print.dto.PrintDtos;
 import com.raster.moneycraft.reporting.dto.ReportingDtos;
 import com.raster.moneycraft.reporting.service.FinancialStatementService;
 import com.raster.moneycraft.reporting.service.TallyLevel3ReportingService;
+import com.raster.moneycraft.statutory.dto.StatutoryDtos;
+import com.raster.moneycraft.statutory.service.EInvoiceAndEWayBillService;
+import com.raster.moneycraft.statutory.service.GstReturnsAndImsService;
+import com.raster.moneycraft.statutory.service.TdsAndEditLogService;
 import java.io.ByteArrayInputStream;
 import java.io.ByteArrayOutputStream;
 import java.io.IOException;
@@ -33,6 +37,7 @@ import java.util.Map;
 import java.util.Optional;
 import java.util.Set;
 import java.util.UUID;
+import java.util.function.Function;
 import org.apache.pdfbox.pdmodel.PDDocument;
 import org.apache.pdfbox.pdmodel.PDDocumentInformation;
 import org.apache.pdfbox.pdmodel.PDPage;
@@ -96,7 +101,23 @@ public class DeterministicPdfPrintService {
         "godown-summary",
         "batch-ageing",
         "movement-analysis",
-        "bills-pending"
+        "bills-pending",
+        // Wave 6 Statutory & Audit PDF Slugs (canonical + hyphen-free aliases)
+        "gstr-1",
+        "gstr1",
+        "gstr-2b",
+        "gstr2b",
+        "gstr-3b",
+        "gstr3b",
+        "gstr-9",
+        "gstr9",
+        "ims",
+        "einvoice-register",
+        "eway-bill-register",
+        "tds-26q",
+        "tcs-27eq",
+        "tds-27eq",
+        "edit-log"
     );
 
     private final RbacAuthorizationService rbacGuard;
@@ -106,6 +127,9 @@ public class DeterministicPdfPrintService {
     private final ValuationService valuationService;
     private final CompanyPrintConfigService companyPrintConfigService;
     private final PlaywrightBrowserPool playwrightBrowserPool;
+    private final GstReturnsAndImsService gstReturnsAndImsService;
+    private final EInvoiceAndEWayBillService einvoiceAndEWayBillService;
+    private final TdsAndEditLogService tdsAndEditLogService;
     private final JdbcTemplate businessJdbcTemplate;
     private final TransactionTemplate businessTxTemplate;
     private final String printEngineMode;
@@ -129,6 +153,38 @@ public class DeterministicPdfPrintService {
             valuationService,
             null,
             new PlaywrightBrowserPool(),
+            null,
+            null,
+            null,
+            businessJdbcTemplate,
+            businessTransactionManager,
+            printEngineMode
+        );
+    }
+
+    public DeterministicPdfPrintService(
+        RbacAuthorizationService rbacGuard,
+        VoucherService voucherService,
+        FinancialStatementService financialStatementService,
+        TallyLevel3ReportingService tallyLevel3ReportingService,
+        ValuationService valuationService,
+        CompanyPrintConfigService companyPrintConfigService,
+        PlaywrightBrowserPool playwrightBrowserPool,
+        @Qualifier("businessJdbcTemplate") JdbcTemplate businessJdbcTemplate,
+        @Qualifier("transactionManager") PlatformTransactionManager businessTransactionManager,
+        @Value("${moneycraft.print.engine:pdfbox}") String printEngineMode
+    ) {
+        this(
+            rbacGuard,
+            voucherService,
+            financialStatementService,
+            tallyLevel3ReportingService,
+            valuationService,
+            companyPrintConfigService,
+            playwrightBrowserPool,
+            null,
+            null,
+            null,
             businessJdbcTemplate,
             businessTransactionManager,
             printEngineMode
@@ -144,6 +200,9 @@ public class DeterministicPdfPrintService {
         ValuationService valuationService,
         CompanyPrintConfigService companyPrintConfigService,
         PlaywrightBrowserPool playwrightBrowserPool,
+        GstReturnsAndImsService gstReturnsAndImsService,
+        EInvoiceAndEWayBillService einvoiceAndEWayBillService,
+        TdsAndEditLogService tdsAndEditLogService,
         @Qualifier("businessJdbcTemplate") JdbcTemplate businessJdbcTemplate,
         @Qualifier("transactionManager") PlatformTransactionManager businessTransactionManager,
         @Value("${moneycraft.print.engine:pdfbox}") String printEngineMode
@@ -155,6 +214,9 @@ public class DeterministicPdfPrintService {
         this.valuationService = valuationService;
         this.companyPrintConfigService = companyPrintConfigService;
         this.playwrightBrowserPool = playwrightBrowserPool != null ? playwrightBrowserPool : new PlaywrightBrowserPool();
+        this.gstReturnsAndImsService = gstReturnsAndImsService;
+        this.einvoiceAndEWayBillService = einvoiceAndEWayBillService;
+        this.tdsAndEditLogService = tdsAndEditLogService;
         this.businessJdbcTemplate = businessJdbcTemplate;
         this.businessTxTemplate = new TransactionTemplate(businessTransactionManager);
         this.printEngineMode = printEngineMode == null ? "pdfbox" : printEngineMode.trim().toLowerCase(Locale.ROOT);
@@ -1000,6 +1062,352 @@ public class DeterministicPdfPrintService {
                     "\u20B9 " + formatSignedDisplay(ExactMoneyValidator.formatExactScale(totalPend, header.currencyScale()))
                 ));
                 summarySeed = orderType + "|" + openOrders.size() + "|" + totalPend;
+            }
+            case "gstr-1", "gstr1" -> {
+                StatutoryDtos.Gstr1ReportDto g1 = requireService(gstReturnsAndImsService, "GST Returns")
+                    .getGstr1(principal, companyId, req.fromDate(), req.toDate(), req.gstRegistrationId());
+                title = "GSTR-1 OUTWARD SUPPLIES RETURN";
+                codeLabel = "STAT-GSTR1-" + (g1.gstin() != null ? g1.gstin() : "ALL");
+                dateBanner = g1.fromDate() + " to " + g1.toDate();
+                rows.add(PrintSectionRow.codeMeta("Filing GSTIN", g1.gstin() != null ? g1.gstin() : "UNREGISTERED"));
+                rows.add(PrintSectionRow.sectionHeader("GSTR-1 SECTION", "COUNT", "TAXABLE VALUE", "TOTAL TAX"));
+                rows.add(PrintSectionRow.itemLine("Table 4A/4B - B2B Supplies", "B2B:" + g1.b2b().size(),
+                    "\u20B9 " + formatSignedDisplay(sumGstr1Field(g1.b2b(), StatutoryDtos.Gstr1B2bRowDto::taxableValue)),
+                    "\u20B9 " + formatSignedDisplay(sumGstr1B2bTax(g1.b2b()))));
+                rows.add(PrintSectionRow.itemLine("Table 5 - B2CL Large (> 2.5L)", "B2CL:" + g1.b2cl().size(),
+                    "\u20B9 " + formatSignedDisplay(sumGstr1Field(g1.b2cl(), StatutoryDtos.Gstr1B2clRowDto::taxableValue)),
+                    "\u20B9 " + formatSignedDisplay(sumGstr1B2clTax(g1.b2cl()))));
+                rows.add(PrintSectionRow.itemLine("Table 7 - B2CS Small", "B2CS:" + g1.b2cs().size(),
+                    "\u20B9 " + formatSignedDisplay(sumGstr1Field(g1.b2cs(), StatutoryDtos.Gstr1B2csRowDto::taxableValue)),
+                    "\u20B9 " + formatSignedDisplay(sumGstr1B2csTax(g1.b2cs()))));
+                rows.add(PrintSectionRow.itemLine("Table 9B - CDNR / CDNUR",
+                    "CDN:" + (g1.cdnr().size() + g1.cdnur().size()),
+                    "CDNR=" + g1.cdnr().size(), "CDNUR=" + g1.cdnur().size()));
+                rows.add(PrintSectionRow.itemLine("Table 6A - Exports (EXP)", "EXP:" + g1.exp().size(),
+                    "\u20B9 " + formatSignedDisplay(sumGstr1Field(g1.exp(), StatutoryDtos.Gstr1ExportRowDto::taxableValue)),
+                    "AT=" + g1.at().size() + "/EX=" + g1.exempt().size()));
+                rows.add(PrintSectionRow.sectionHeader("HSN SUMMARY (B2B / B2C)", "HSN/UQC", "TAXABLE VALUE", "TOTAL TAX"));
+                for (StatutoryDtos.Gstr1HsnSummaryRowDto h : g1.hsnB2b()) {
+                    BigDecimal hTax = parseDec(h.igstAmount()).add(parseDec(h.cgstAmount()))
+                        .add(parseDec(h.sgstAmount())).add(parseDec(h.cessAmount()));
+                    rows.add(PrintSectionRow.itemLine(
+                        "B2B " + h.description(), h.hsnSacCode() + "/" + h.uqcCode(),
+                        "\u20B9 " + formatSignedDisplay(h.taxableValue()),
+                        "\u20B9 " + formatSignedDisplay(ExactMoneyValidator.formatExactScale(hTax, 2))
+                    ));
+                }
+                for (StatutoryDtos.Gstr1HsnSummaryRowDto h : g1.hsnB2c()) {
+                    BigDecimal hTax = parseDec(h.igstAmount()).add(parseDec(h.cgstAmount()))
+                        .add(parseDec(h.sgstAmount())).add(parseDec(h.cessAmount()));
+                    rows.add(PrintSectionRow.itemLine(
+                        "B2C " + h.description(), h.hsnSacCode() + "/" + h.uqcCode(),
+                        "\u20B9 " + formatSignedDisplay(h.taxableValue()),
+                        "\u20B9 " + formatSignedDisplay(ExactMoneyValidator.formatExactScale(hTax, 2))
+                    ));
+                }
+                rows.add(PrintSectionRow.totalLine(
+                    "GSTR-1 Total (Taxable \u20B9 " + formatSignedDisplay(g1.totalTaxableValue()) + ")",
+                    "UNCERTAIN=" + g1.uncertainCount(),
+                    "\u20B9 " + formatSignedDisplay(g1.totalTax())
+                ));
+                summarySeed = g1.totalTaxableValue() + "|" + g1.totalTax();
+            }
+            case "gstr-2b", "gstr2b" -> {
+                BigDecimal parsedTolerance = parseOptionalTolerance(req.tolerance());
+                String toleranceParam = parsedTolerance != null ? parsedTolerance.toPlainString() : null;
+                StatutoryDtos.Gstr2bReconciliationResponseDto g2b = requireService(gstReturnsAndImsService, "GSTR-2B")
+                    .getGstr2bReconciliation(
+                        principal, companyId, req.gstRegistrationId(), req.returnPeriod(), req.type(), toleranceParam
+                    );
+                title = "GSTR-2B ITC RECONCILIATION STATEMENT";
+                codeLabel = "STAT-GSTR2B-" + g2b.returnPeriod();
+                dateBanner = "Return Period " + g2b.returnPeriod() + " (Tolerance " + g2b.toleranceAmount() + ")";
+                rows.add(PrintSectionRow.codeMeta("GSTIN", g2b.gstin() != null ? g2b.gstin() : "UNREGISTERED"));
+                rows.add(PrintSectionRow.sectionHeader("RECONCILIATION BUCKET", "COUNT", "PORTAL ITC", "BOOKS ITC"));
+                rows.add(PrintSectionRow.itemLine("Matched Invoices", "MATCHED:" + g2b.summary().matchedCount(),
+                    "\u20B9 " + formatSignedDisplay(g2b.summary().portalTotalItc()),
+                    "\u20B9 " + formatSignedDisplay(g2b.summary().booksTotalItc())));
+                rows.add(PrintSectionRow.itemLine("Mismatched / Only in 2B / Only in Books",
+                    "M:" + g2b.summary().mismatchedCount() + "/2B:" + g2b.summary().availableOnlyIn2bCount()
+                        + "/B:" + g2b.summary().availableOnlyInBooksCount(),
+                    "Tolerance \u20B9 " + g2b.toleranceAmount(),
+                    "Diff \u20B9 " + formatSignedDisplay(g2b.summary().netItcDifference())));
+                rows.add(PrintSectionRow.sectionHeader("SUPPLIER / INVOICE", "GSTIN / STATUS", "PORTAL ITC", "DIFFERENCE"));
+                for (StatutoryDtos.Gstr2bReconciliationRowDto r : g2b.rows()) {
+                    rows.add(PrintSectionRow.itemLine(
+                        r.supplierName() + " (" + r.invoiceNumber() + ")",
+                        r.matchStatus(),
+                        "\u20B9 " + formatSignedDisplay(r.portalTotalItc()),
+                        "\u20B9 " + formatSignedDisplay(r.taxDifference())
+                    ));
+                }
+                rows.add(PrintSectionRow.totalLine(
+                    "Net GSTR-2B vs Books ITC Difference",
+                    "ROWS=" + g2b.rows().size(),
+                    "\u20B9 " + formatSignedDisplay(g2b.summary().netItcDifference())
+                ));
+                summarySeed = g2b.returnPeriod() + "|" + g2b.summary().netItcDifference();
+            }
+            case "gstr-3b", "gstr3b" -> {
+                StatutoryDtos.Gstr3bReportDto g3b = requireService(gstReturnsAndImsService, "GSTR-3B")
+                    .getGstr3b(
+                        principal, companyId, req.fromDate(), req.toDate(), req.returnPeriod(), req.gstRegistrationId()
+                    );
+                title = "GSTR-3B MONTHLY SUMMARY RETURN (RULE 88A)";
+                codeLabel = "STAT-GSTR3B-" + g3b.returnPeriod();
+                dateBanner = g3b.fromDate() + " to " + g3b.toDate() + " (" + g3b.returnPeriod() + ")";
+                rows.add(PrintSectionRow.codeMeta("Filing GSTIN", g3b.gstin() != null ? g3b.gstin() : "UNREGISTERED"));
+                rows.add(PrintSectionRow.sectionHeader("TABLE 3.1 / TABLE 4 SUMMARY", "TABLE", "TAXABLE VALUE", "TOTAL TAX"));
+                rows.add(PrintSectionRow.itemLine("Outward Taxable Supplies", "3.1(a)",
+                    "\u20B9 " + formatSignedDisplay(g3b.outwardTaxable().taxableValue()),
+                    "\u20B9 " + formatSignedDisplay(g3b.outwardTaxable().totalTax())));
+                rows.add(PrintSectionRow.itemLine("Outward Zero-Rated Supplies", "3.1(b)",
+                    "\u20B9 " + formatSignedDisplay(g3b.outwardZeroRated().taxableValue()),
+                    "\u20B9 " + formatSignedDisplay(g3b.outwardZeroRated().totalTax())));
+                rows.add(PrintSectionRow.itemLine("Nil Rated / Exempt / Non-GST", "3.1(c/e)",
+                    "\u20B9 " + formatSignedDisplay(g3b.outwardNilExempt().taxableValue()),
+                    "\u20B9 " + formatSignedDisplay(g3b.outwardNonGst().taxableValue())));
+                rows.add(PrintSectionRow.itemLine("Inward Reverse Charge (100% Cash)", "3.1(d)",
+                    "\u20B9 " + formatSignedDisplay(g3b.inwardRcm().taxableValue()),
+                    "\u20B9 " + formatSignedDisplay(g3b.inwardRcm().totalTax())));
+                rows.add(PrintSectionRow.itemLine("Net Eligible ITC Available", "4(C)",
+                    "\u20B9 " + formatSignedDisplay(g3b.eligibleItc().taxableValue()),
+                    "\u20B9 " + formatSignedDisplay(g3b.eligibleItc().totalTax())));
+                rows.add(PrintSectionRow.itemLine("ITC Reversed (Returns / IMS)", "4(B)",
+                    "IMS-ACC=" + g3b.imsAcceptedCount(),
+                    "\u20B9 " + formatSignedDisplay(g3b.itcReversed().totalTax())));
+                rows.add(PrintSectionRow.sectionHeader("TABLE 6.1 PAYMENT OF TAX", "HEAD", "PAID VIA ITC", "PAID IN CASH"));
+                for (StatutoryDtos.Gstr3bTable61TaxPaymentRowDto pRow : g3b.table61PaymentOfTax()) {
+                    BigDecimal itcUsed = parseDec(pRow.paidThroughIgstItc()).add(parseDec(pRow.paidThroughCgstItc()))
+                        .add(parseDec(pRow.paidThroughSgstItc())).add(parseDec(pRow.paidThroughCessItc()));
+                    boolean isRcmRow = "REVERSE_CHARGE".equals(pRow.supplyCategory());
+                    rows.add(PrintSectionRow.itemLine(
+                        pRow.taxHead() + (isRcmRow ? " [Cash RCM]" : ""),
+                        isRcmRow ? "RCM" : "REG",
+                        "\u20B9 " + formatSignedDisplay(ExactMoneyValidator.formatExactScale(itcUsed, 2)),
+                        "\u20B9 " + formatSignedDisplay(pRow.paidInCash())
+                    ));
+                }
+                rows.add(PrintSectionRow.totalLine(
+                    "Net Cash Tax Payable (Rule 88A)",
+                    "UNCERTAIN=" + g3b.uncertainCount(),
+                    "\u20B9 " + formatSignedDisplay(g3b.netTaxPayable().totalTax())
+                ));
+                summarySeed = g3b.returnPeriod() + "|" + g3b.netTaxPayable().totalTax();
+            }
+            case "gstr-9", "gstr9" -> {
+                String resolvedSections = firstNonBlank(req.sections(), req.view(), "ALL_SECTIONS");
+                StatutoryDtos.Gstr9ReportDto g9 = requireService(gstReturnsAndImsService, "GSTR-9")
+                    .getGstr9(principal, companyId, req.fiscalYearId(), req.gstRegistrationId(), resolvedSections);
+                title = "GSTR-9 ANNUAL GST RETURN";
+                codeLabel = "STAT-GSTR9-" + g9.sections();
+                dateBanner = g9.financialYearLabel();
+                rows.add(PrintSectionRow.codeMeta("GSTIN", g9.gstin() != null ? g9.gstin() : "UNREGISTERED"));
+                rows.add(PrintSectionRow.sectionHeader("ANNUAL TABLE DESCRIPTION", "CODE", "TAXABLE VALUE", "TOTAL TAX"));
+                for (StatutoryDtos.Gstr9TableRowDto tr : g9.table4Outward()) {
+                    rows.add(PrintSectionRow.itemLine(tr.description(), tr.tableCode(),
+                        "\u20B9 " + formatSignedDisplay(tr.taxableValue()),
+                        "\u20B9 " + formatSignedDisplay(sumGstr9RowTax(tr))));
+                }
+                for (StatutoryDtos.Gstr9TableRowDto tr : g9.table6ItcAvailed()) {
+                    rows.add(PrintSectionRow.itemLine(tr.description(), tr.tableCode(),
+                        "\u20B9 " + formatSignedDisplay(tr.taxableValue()),
+                        "\u20B9 " + formatSignedDisplay(sumGstr9RowTax(tr))));
+                }
+                for (StatutoryDtos.Gstr9TableRowDto tr : g9.table8Reconciliation()) {
+                    rows.add(PrintSectionRow.itemLine(tr.description(), tr.tableCode(),
+                        "\u20B9 " + formatSignedDisplay(tr.taxableValue()),
+                        "\u20B9 " + formatSignedDisplay(sumGstr9RowTax(tr))));
+                }
+                rows.add(PrintSectionRow.totalLine(
+                    "GSTR-9 Net Tax Payable (Recon Diff \u20B9 " + formatSignedDisplay(g9.reconciliationDifference()) + ")",
+                    "HSN=" + (g9.table17HsnOutward().size() + g9.table18HsnInward().size()),
+                    "\u20B9 " + formatSignedDisplay(g9.netTaxPayable())
+                ));
+                summarySeed = g9.financialYearLabel() + "|" + g9.netTaxPayable();
+            }
+            case "ims" -> {
+                List<StatutoryDtos.ImsInvoiceDto> imsList = requireService(gstReturnsAndImsService, "IMS")
+                    .listImsInvoices(principal, companyId, req.returnPeriod(), req.gstRegistrationId());
+                title = "INVOICE MANAGEMENT SYSTEM (IMS) RECONCILIATION";
+                codeLabel = "STAT-IMS-" + (req.returnPeriod() != null ? req.returnPeriod() : "ALL");
+                dateBanner = "Return Period " + (req.returnPeriod() != null ? req.returnPeriod() : "All Periods");
+                rows.add(PrintSectionRow.sectionHeader("SUPPLIER / INVOICE", "DOC / ACTION", "PORTAL ITC", "REDUCTION"));
+                BigDecimal totalPortalItc = BigDecimal.ZERO;
+                BigDecimal totalRed = BigDecimal.ZERO;
+                for (StatutoryDtos.ImsInvoiceDto inv : imsList) {
+                    totalPortalItc = totalPortalItc.add(parseDec(inv.portalItcAmount()));
+                    totalRed = totalRed.add(parseDec(inv.itcReductionAmount()));
+                    rows.add(PrintSectionRow.itemLine(
+                        inv.supplierName() + " (" + inv.invoiceNumber() + ")",
+                        inv.docType() + "/" + inv.imsAction(),
+                        "\u20B9 " + formatSignedDisplay(inv.portalItcAmount()),
+                        "\u20B9 " + formatSignedDisplay(inv.itcReductionAmount())
+                    ));
+                }
+                rows.add(PrintSectionRow.totalLine(
+                    "Total Portal ITC (Reduction \u20B9 " + formatSignedDisplay(ExactMoneyValidator.formatExactScale(totalRed, 2)) + ")",
+                    "INVOICES=" + imsList.size(),
+                    "\u20B9 " + formatSignedDisplay(ExactMoneyValidator.formatExactScale(totalPortalItc, 2))
+                ));
+                summarySeed = "IMS|" + imsList.size() + "|" + totalPortalItc;
+            }
+            case "einvoice-register" -> {
+                List<StatutoryDtos.EinvoiceRegisterRowDto> einvRows = requireService(einvoiceAndEWayBillService, "e-Invoice")
+                    .listEinvoiceRegister(
+                        principal, companyId, req.fromDate(), req.toDate(), req.type(), req.gstRegistrationId()
+                    );
+                title = "NIC e-INVOICE (IRP v1.1) REGISTER";
+                codeLabel = "STAT-EINV-REG";
+                dateBanner = (req.fromDate() != null ? req.fromDate() : "Start") + " to "
+                    + (req.toDate() != null ? req.toDate() : "Current");
+                rows.add(PrintSectionRow.sectionHeader("VOUCHER / BUYER", "STATUS / ACK", "30D WINDOW", "INVOICE VALUE"));
+                BigDecimal totalVal = BigDecimal.ZERO;
+                for (StatutoryDtos.EinvoiceRegisterRowDto r : einvRows) {
+                    totalVal = totalVal.add(parseDec(r.invoiceValue()));
+                    rows.add(PrintSectionRow.itemLine(
+                        r.voucherNumber() + " - " + r.partyName(),
+                        r.irnStatus() + (r.ackNo() != null ? " #" + r.ackNo() : ""),
+                        !r.within30DayWindow() ? "EXPIRED" : r.daysRemainingIn30DayWindow() + "d left",
+                        "\u20B9 " + formatSignedDisplay(r.invoiceValue())
+                    ));
+                }
+                rows.add(PrintSectionRow.totalLine(
+                    "Total e-Invoice Register Value",
+                    "DOCS=" + einvRows.size(),
+                    "\u20B9 " + formatSignedDisplay(ExactMoneyValidator.formatExactScale(totalVal, 2))
+                ));
+                summarySeed = "EINV|" + einvRows.size() + "|" + totalVal;
+            }
+            case "eway-bill-register" -> {
+                List<StatutoryDtos.EwayBillRegisterRowDto> ewbRows = requireService(einvoiceAndEWayBillService, "e-Way Bill")
+                    .listEwayBillRegister(
+                        principal, companyId, req.fromDate(), req.toDate(), req.type(), req.gstRegistrationId()
+                    );
+                title = "NIC e-WAY BILL REGISTER";
+                codeLabel = "STAT-EWB-REG";
+                dateBanner = (req.fromDate() != null ? req.fromDate() : "Start") + " to "
+                    + (req.toDate() != null ? req.toDate() : "Current");
+                rows.add(PrintSectionRow.sectionHeader("VOUCHER / BUYER", "EWB / MODE", "VEHICLE / KM", "CONSIGNMENT"));
+                BigDecimal totalVal = BigDecimal.ZERO;
+                for (StatutoryDtos.EwayBillRegisterRowDto r : ewbRows) {
+                    totalVal = totalVal.add(parseDec(r.consignmentValue()));
+                    String modeStr = r.transportMode() != null ? r.transportMode() : "ROAD";
+                    String vehStr = (r.vehicleNo() != null ? r.vehicleNo() : "-") + " / "
+                        + (r.distanceKm() > 0 ? r.distanceKm() + "km" : "-");
+                    rows.add(PrintSectionRow.itemLine(
+                        r.voucherNumber() + " - " + r.partyName(),
+                        (r.ewbNo() != null ? r.ewbNo() : r.status()) + "/" + modeStr,
+                        vehStr,
+                        "\u20B9 " + formatSignedDisplay(r.consignmentValue())
+                    ));
+                }
+                rows.add(PrintSectionRow.totalLine(
+                    "Total e-Way Bill Register Value",
+                    "DOCS=" + ewbRows.size(),
+                    "\u20B9 " + formatSignedDisplay(ExactMoneyValidator.formatExactScale(totalVal, 2))
+                ));
+                summarySeed = "EWB|" + ewbRows.size() + "|" + totalVal;
+            }
+            case "tds-26q" -> {
+                String q = req.quarter() != null && !req.quarter().isBlank() ? req.quarter() : "Q1";
+                StatutoryDtos.TdsForm26qReportDto f26q = requireService(tdsAndEditLogService, "TDS Form 26Q")
+                    .getForm26q(principal, companyId, q, req.fiscalYearId());
+                title = "TDS QUARTERLY RETURN — FORM 26Q (" + f26q.quarter() + ")";
+                codeLabel = "STAT-TDS-26Q-" + f26q.quarter();
+                dateBanner = "AY " + f26q.assessmentYear() + " | Quarter " + f26q.quarter();
+                rows.add(PrintSectionRow.sectionHeader("DEDUCTEE / VOUCHER", "SEC / PAN", "GROSS AMOUNT", "TDS DEDUCTED"));
+                for (StatutoryDtos.TdsDeductionRowDto d : f26q.deductions()) {
+                    rows.add(PrintSectionRow.itemLine(
+                        d.deducteeName() + " (" + d.voucherNumber() + ")",
+                        d.sectionCode() + "/" + (d.deducteePanMasked() != null ? d.deducteePanMasked() : d.deducteePan()),
+                        "\u20B9 " + formatSignedDisplay(d.grossAmount()),
+                        "\u20B9 " + formatSignedDisplay(d.tdsAmount())
+                    ));
+                }
+                rows.add(PrintSectionRow.totalLine(
+                    "Form 26Q Deposited \u20B9 " + formatSignedDisplay(f26q.totalTdsDeposited())
+                        + " | Unpaid \u20B9 " + formatSignedDisplay(f26q.unpaidTdsAmount()),
+                    "CHALLANS=" + f26q.challans().size(),
+                    "\u20B9 " + formatSignedDisplay(f26q.totalTdsDeducted())
+                ));
+                summarySeed = "26Q|" + f26q.quarter() + "|" + f26q.totalTdsDeducted();
+            }
+            case "tcs-27eq", "tds-27eq" -> {
+                String q = req.quarter() != null && !req.quarter().isBlank() ? req.quarter() : "Q1";
+                StatutoryDtos.TdsForm26qReportDto f27eq = requireService(tdsAndEditLogService, "TCS Form 27EQ")
+                    .getForm27eq(principal, companyId, q, req.fiscalYearId());
+                title = "TCS QUARTERLY RETURN — FORM 27EQ (" + f27eq.quarter() + ")";
+                codeLabel = "STAT-TCS-27EQ-" + f27eq.quarter();
+                dateBanner = "AY " + f27eq.assessmentYear() + " | Quarter " + f27eq.quarter();
+                rows.add(PrintSectionRow.sectionHeader("COLLECTEE / VOUCHER", "SEC / PAN", "TAXABLE BASE", "TCS COLLECTED"));
+                for (StatutoryDtos.TdsDeductionRowDto d : f27eq.deductions()) {
+                    rows.add(PrintSectionRow.itemLine(
+                        d.deducteeName() + " (" + d.voucherNumber() + ")",
+                        d.sectionCode() + "/" + (d.deducteePanMasked() != null ? d.deducteePanMasked() : d.deducteePan()),
+                        "\u20B9 " + formatSignedDisplay(d.grossAmount()),
+                        "\u20B9 " + formatSignedDisplay(d.tdsAmount())
+                    ));
+                }
+                rows.add(PrintSectionRow.totalLine(
+                    "Form 27EQ Deposited \u20B9 " + formatSignedDisplay(f27eq.totalTdsDeposited())
+                        + " | Unpaid \u20B9 " + formatSignedDisplay(f27eq.unpaidTdsAmount()),
+                    "CHALLANS=" + f27eq.challans().size(),
+                    "\u20B9 " + formatSignedDisplay(f27eq.totalTdsDeducted())
+                ));
+                summarySeed = "27EQ|" + f27eq.quarter() + "|" + f27eq.totalTdsDeducted();
+            }
+            case "edit-log" -> {
+                TdsAndEditLogService editSvc = requireService(tdsAndEditLogService, "MCA Edit Log");
+                title = "MCA RULE 3(1) IMMUTABLE EDIT LOG REPORT";
+                codeLabel = "STAT-MCA-EDITLOG";
+                if (req.entityType() != null && !req.entityType().isBlank() && req.entityId() != null) {
+                    List<StatutoryDtos.EditLogVersionDto> versions = editSvc.listEditLogVersions(
+                        principal, companyId, req.entityType(), req.entityId()
+                    );
+                    dateBanner = req.entityType().toUpperCase(Locale.ROOT) + " " + req.entityId();
+                    rows.add(PrintSectionRow.sectionHeader("VERSION / OPERATION", "SHA-256 PREFIX", "ACTOR", "TIMESTAMP"));
+                    for (StatutoryDtos.EditLogVersionDto v : versions) {
+                        String shaPrefix = v.snapshotSha256Hex() != null && v.snapshotSha256Hex().length() > 12
+                            ? v.snapshotSha256Hex().substring(0, 12)
+                            : v.snapshotSha256Hex();
+                        rows.add(PrintSectionRow.itemLine(
+                            "v" + v.versionNo() + " [" + v.operation() + "] Diffs=" + v.changedFields().size(),
+                            shaPrefix != null ? shaPrefix : "",
+                            v.actorUsername(),
+                            v.occurredAt().toString()
+                        ));
+                    }
+                    rows.add(PrintSectionRow.totalLine(
+                        "Total Immutable Versions Recorded",
+                        req.entityType().toUpperCase(Locale.ROOT),
+                        "VERSIONS=" + versions.size()
+                    ));
+                    summarySeed = "EDITLOG|" + req.entityId() + "|" + versions.size();
+                } else {
+                    String resolvedOperation = firstNonBlank(req.operation(), req.type());
+                    StatutoryDtos.EditLogExplorerResponseDto exp = editSvc.exploreEditLog(
+                        principal, companyId, req.entityType(), resolvedOperation, null,
+                        req.fromDate(), req.toDate(), null, null, 200
+                    );
+                    dateBanner = (req.fromDate() != null ? req.fromDate() : "All Time") + " to "
+                        + (req.toDate() != null ? req.toDate() : "Current");
+                    rows.add(PrintSectionRow.sectionHeader("ENTITY / LABEL", "TYPE / OP", "ACTOR", "VERSIONS"));
+                    for (StatutoryDtos.EditLogExplorerItemDto item : exp.items()) {
+                        rows.add(PrintSectionRow.itemLine(
+                            item.entityLabel(),
+                            item.entityType() + "/" + item.lastOperation(),
+                            item.lastActorUsername(),
+                            "v" + item.latestVersionNo() + " (" + item.versionCount() + ")"
+                        ));
+                    }
+                    rows.add(PrintSectionRow.totalLine(
+                        "Total Audited Entities Across 18 MCA Types",
+                        "SHOWN=" + exp.items().size(),
+                        "TOTAL=" + exp.totalReturned()
+                    ));
+                    summarySeed = "EDITLOG-EXP|" + exp.totalReturned();
+                }
             }
             default -> {
                 // bills-receivable, bills-payable, ageing
@@ -2038,6 +2446,100 @@ public class DeterministicPdfPrintService {
         static PrintSectionRow codeMeta(String label, String code) {
             return new PrintSectionRow(RowKind.CODE_META, label, code, "", "");
         }
+    }
+
+    private static <T> T requireService(T svc, String label) {
+        if (svc == null) {
+            throw new MoneyCraftException(
+                HttpStatus.SERVICE_UNAVAILABLE,
+                "MC-PRINT-SERVICE-UNAVAILABLE",
+                label + " Service Unavailable",
+                label + " statutory service is not wired into this print context."
+            );
+        }
+        return svc;
+    }
+
+    private static <T> String sumGstr1Field(List<T> rows, Function<T, String> getter) {
+        BigDecimal sum = BigDecimal.ZERO;
+        if (rows != null) {
+            for (T r : rows) {
+                sum = sum.add(parseDec(getter.apply(r)));
+            }
+        }
+        return ExactMoneyValidator.formatExactScale(sum.setScale(2, RoundingMode.HALF_UP), 2);
+    }
+
+    private static String sumGstr1B2bTax(List<StatutoryDtos.Gstr1B2bRowDto> rows) {
+        BigDecimal sum = BigDecimal.ZERO;
+        if (rows != null) {
+            for (StatutoryDtos.Gstr1B2bRowDto r : rows) {
+                sum = sum.add(parseDec(r.igstAmount())).add(parseDec(r.cgstAmount()))
+                    .add(parseDec(r.sgstAmount())).add(parseDec(r.cessAmount()));
+            }
+        }
+        return ExactMoneyValidator.formatExactScale(sum.setScale(2, RoundingMode.HALF_UP), 2);
+    }
+
+    private static String sumGstr1B2clTax(List<StatutoryDtos.Gstr1B2clRowDto> rows) {
+        BigDecimal sum = BigDecimal.ZERO;
+        if (rows != null) {
+            for (StatutoryDtos.Gstr1B2clRowDto r : rows) {
+                sum = sum.add(parseDec(r.igstAmount())).add(parseDec(r.cessAmount()));
+            }
+        }
+        return ExactMoneyValidator.formatExactScale(sum.setScale(2, RoundingMode.HALF_UP), 2);
+    }
+
+    private static String sumGstr1B2csTax(List<StatutoryDtos.Gstr1B2csRowDto> rows) {
+        BigDecimal sum = BigDecimal.ZERO;
+        if (rows != null) {
+            for (StatutoryDtos.Gstr1B2csRowDto r : rows) {
+                sum = sum.add(parseDec(r.igstAmount())).add(parseDec(r.cgstAmount()))
+                    .add(parseDec(r.sgstAmount())).add(parseDec(r.cessAmount()));
+            }
+        }
+        return ExactMoneyValidator.formatExactScale(sum.setScale(2, RoundingMode.HALF_UP), 2);
+    }
+
+    private static String sumGstr9RowTax(StatutoryDtos.Gstr9TableRowDto r) {
+        BigDecimal sum = parseDec(r.igstAmount()).add(parseDec(r.cgstAmount()))
+            .add(parseDec(r.sgstAmount())).add(parseDec(r.cessAmount()));
+        return ExactMoneyValidator.formatExactScale(sum.setScale(2, RoundingMode.HALF_UP), 2);
+    }
+
+    private static BigDecimal parseOptionalTolerance(String raw) {
+        if (raw == null || raw.isBlank()) {
+            return null;
+        }
+        try {
+            BigDecimal parsed = new BigDecimal(raw.trim());
+            if (parsed.signum() < 0) {
+                throw new MoneyCraftException(
+                    HttpStatus.UNPROCESSABLE_ENTITY,
+                    "MC-PRINT-INVALID-TOLERANCE",
+                    "Invalid Tolerance Amount",
+                    "tolerance must be a non-negative exact decimal."
+                );
+            }
+            return parsed;
+        } catch (NumberFormatException ex) {
+            throw new MoneyCraftException(
+                HttpStatus.UNPROCESSABLE_ENTITY,
+                "MC-PRINT-INVALID-TOLERANCE",
+                "Invalid Tolerance Amount",
+                "tolerance '" + raw + "' is not a valid decimal number."
+            );
+        }
+    }
+
+    private static String firstNonBlank(String... candidates) {
+        for (String c : candidates) {
+            if (c != null && !c.isBlank()) {
+                return c.trim();
+            }
+        }
+        return null;
     }
 
     record PrintDocumentModel(

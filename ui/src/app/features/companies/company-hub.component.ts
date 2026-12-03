@@ -24,6 +24,9 @@ import {
   FiscalPeriodState,
 } from '../../state/company-context.store';
 import { EditorDraftCoordinatorService } from '../../state/editor-draft-coordinator.service';
+import { EditLogModalService } from '../statutory/edit-log-modal.service';
+
+const TAN_PATTERN = /^[A-Z]{4}[0-9]{5}[A-Z]$/;
 
 @Component({
   selector: 'mc-company-hub',
@@ -139,6 +142,14 @@ import { EditorDraftCoordinatorService } from '../../state/editor-draft-coordina
                     <button
                       type="button"
                       class="mc-btn"
+                      [attr.data-testid]="'hub-edit-log-' + comp.id"
+                      (click)="openCompanyEditLog(comp)"
+                    >
+                      Edit Log (Alt+Q)
+                    </button>
+                    <button
+                      type="button"
+                      class="mc-btn"
                       [attr.data-testid]="'hub-shut-company-' + comp.id"
                       [disabled]="!companyContext.isCompanyOpen(comp.id)"
                       (click)="shutCompanyFromHub(comp)"
@@ -162,8 +173,20 @@ import { EditorDraftCoordinatorService } from '../../state/editor-draft-coordina
 
       @if (activeTab() === 'form') {
         <form (ngSubmit)="saveCompanyForm()" class="mc-card mc-hub-card mc-company-form">
-          <div class="mc-form-section-title">
-            {{ editingCompanyId() ? 'Company Alteration & F11 Features' : 'Company Creation & F11 Features' }}
+          <div class="mc-form-section-title mc-f11-title-row">
+            <span>
+              {{ editingCompanyId() ? 'Company Alteration & F11 Features' : 'Company Creation & F11 Features' }}
+            </span>
+            @if (editingCompanyId()) {
+              <button
+                type="button"
+                class="mc-btn mc-btn-secondary"
+                data-testid="hub-form-edit-log-btn"
+                (click)="openActiveCompanyEditLog()"
+              >
+                MCA Edit Log (Alt+Q)
+              </button>
+            }
           </div>
 
           <div class="mc-grid-3">
@@ -311,7 +334,7 @@ import { EditorDraftCoordinatorService } from '../../state/editor-draft-coordina
             </div>
           </div>
 
-          <div class="mc-grid-3">
+          <div class="mc-grid-4">
             <div>
               <label class="mc-field-label" for="comp-website">Website</label>
               <input
@@ -337,6 +360,20 @@ import { EditorDraftCoordinatorService } from '../../state/editor-draft-coordina
                 mcGridCellNav
                 [(ngModel)]="formPan"
                 placeholder="AABCM1234F"
+              />
+            </div>
+            <div>
+              <label class="mc-field-label" for="comp-tan">TDS / TCS TAN (10-char)</label>
+              <input
+                id="comp-tan"
+                type="text"
+                maxlength="10"
+                name="tan"
+                class="mc-input mc-code"
+                data-testid="comp-tan-input"
+                mcGridCellNav
+                [(ngModel)]="formTan"
+                placeholder="CHEN12345A"
               />
             </div>
             <div>
@@ -1263,6 +1300,7 @@ export class CompanyHubComponent implements OnInit {
   readonly companyContext = inject(CompanyContextStore);
   private readonly shortcutRegistry = inject(ShortcutCommandRegistry);
   private readonly draftCoordinator = inject(EditorDraftCoordinatorService);
+  private readonly editLogModal = inject(EditLogModalService);
   private readonly route = inject(ActivatedRoute);
   private readonly router = inject(Router);
   private readonly destroyRef = inject(DestroyRef);
@@ -1293,6 +1331,7 @@ export class CompanyHubComponent implements OnInit {
   formEmail = '';
   formWebsite = '';
   formPan = '';
+  formTan = '';
   formCin = '';
   formCurrencyCode = 'INR';
   formCurrencyScale = 2;
@@ -1388,11 +1427,21 @@ export class CompanyHubComponent implements OnInit {
       },
       () => !this.postCreateF11ModalOpen(),
     );
+    const disposeEditLog = this.shortcutRegistry.bindHandler(
+      'audit.editLog',
+      'SCREEN',
+      () => {
+        this.openActiveCompanyEditLog();
+        return true;
+      },
+      () => !this.postCreateF11ModalOpen(),
+    );
     this.destroyRef.onDestroy(() => {
       qpSub?.unsubscribe();
       disposeModalAccept();
       disposeModalEsc();
       disposeAccept();
+      disposeEditLog();
       this.releasePostCreateModalContext();
     });
   }
@@ -1438,6 +1487,29 @@ export class CompanyHubComponent implements OnInit {
     }
   }
 
+  openCompanyEditLog(comp: CompanySummary): void {
+    this.editLogModal.open({
+      companyId: comp.id,
+      entityType: 'COMPANY',
+      entityId: comp.id,
+      entityLabel: `${comp.legalName} (${comp.code})`,
+    });
+  }
+
+  openActiveCompanyEditLog(): void {
+    const editId = this.editingCompanyId();
+    const target =
+      (editId
+        ? this.companyContext.authorizedCompanies().find((c) => c.id === editId)
+        : null) ??
+      this.companyContext.activeCompany() ??
+      this.companyContext.authorizedCompanies()[0] ??
+      null;
+    if (target) {
+      this.openCompanyEditLog(target);
+    }
+  }
+
   selectCompany(companyId: string): void {
     const ok = this.companyContext.selectActiveCompany(companyId);
     if (ok) {
@@ -1478,6 +1550,7 @@ export class CompanyHubComponent implements OnInit {
     this.formEmail = '';
     this.formWebsite = '';
     this.formPan = '';
+    this.formTan = '';
     this.formCin = '';
     this.formCurrencyCode = 'INR';
     this.formCurrencyScale = 2;
@@ -1530,6 +1603,7 @@ export class CompanyHubComponent implements OnInit {
     this.formEmail = comp.email ?? '';
     this.formWebsite = comp.website ?? '';
     this.formPan = comp.panMasked ?? comp.pan ?? '';
+    this.formTan = comp.tan ?? '';
     this.formCin = comp.cin ?? '';
     this.formCurrencyCode = comp.baseCurrencyCode;
     this.formCurrencyScale = comp.currencyScale;
@@ -1596,6 +1670,13 @@ export class CompanyHubComponent implements OnInit {
 
     const rawPan = this.formPan.trim().toUpperCase();
     const isMaskedPan = rawPan.includes('*');
+    const rawTan = this.formTan.trim().toUpperCase();
+    if (rawTan.length > 0 && !TAN_PATTERN.test(rawTan)) {
+      this.formError.set(
+        'TAN must be 10 characters matching ^[A-Z]{4}[0-9]{5}[A-Z]$ (e.g. CHEN12345A).',
+      );
+      return;
+    }
 
     const payload: CreateOrUpdateCompanyPayload = {
       code: this.formCode.trim().toUpperCase(),
@@ -1610,6 +1691,7 @@ export class CompanyHubComponent implements OnInit {
       email: this.formEmail.trim() || null,
       website: this.formWebsite.trim() || null,
       ...(rawPan && !isMaskedPan ? { pan: rawPan } : {}),
+      tan: rawTan || null,
       cin: this.formCin.trim().toUpperCase() || null,
       baseCurrencyCode: this.formCurrencyCode.trim().toUpperCase(),
       currencySymbol: this.formCurrencyCode.trim().toUpperCase() === 'INR' ? '\u20B9' : this.formCurrencyCode.trim(),

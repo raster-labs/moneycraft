@@ -167,8 +167,60 @@ public final class CompanyDtos {
         Long versionNo,
         Boolean tcsEnabled,
         Boolean payrollEnabled,
-        CompanyFeaturesDto features
+        CompanyFeaturesDto features,
+        String tan
     ) {
+        public CreateOrUpdateCompanyRequest(
+            String code,
+            String legalName,
+            String mailingName,
+            String addressLines,
+            String countryCode,
+            String stateCode,
+            String stateName,
+            String pinCode,
+            String telephone,
+            String email,
+            String website,
+            String pan,
+            String cin,
+            String baseCurrencyCode,
+            String currencySymbol,
+            Integer currencyScale,
+            LocalDate financialYearFrom,
+            LocalDate booksBeginningFrom,
+            Long versionNo,
+            Boolean tcsEnabled,
+            Boolean payrollEnabled,
+            CompanyFeaturesDto features
+        ) {
+            this(
+                code,
+                legalName,
+                mailingName,
+                addressLines,
+                countryCode,
+                stateCode,
+                stateName,
+                pinCode,
+                telephone,
+                email,
+                website,
+                pan,
+                cin,
+                baseCurrencyCode,
+                currencySymbol,
+                currencyScale,
+                financialYearFrom,
+                booksBeginningFrom,
+                versionNo,
+                tcsEnabled,
+                payrollEnabled,
+                features,
+                null
+            );
+        }
+
         public CreateOrUpdateCompanyRequest(
             String code,
             String legalName,
@@ -209,7 +261,8 @@ public final class CompanyDtos {
                 versionNo,
                 null,
                 null,
-                features
+                features,
+                null
             );
         }
     }
@@ -238,8 +291,64 @@ public final class CompanyDtos {
         long versionNo,
         boolean tcsEnabled,
         boolean payrollEnabled,
-        CompanyFeaturesDto features
+        CompanyFeaturesDto features,
+        String tan
     ) {
+        public CompanySummaryDto(
+            UUID id,
+            String code,
+            String legalName,
+            String mailingName,
+            String addressLines,
+            String countryCode,
+            String stateCode,
+            String stateName,
+            String pinCode,
+            String telephone,
+            String email,
+            String website,
+            String panMasked,
+            String cin,
+            String baseCurrencyCode,
+            String currencySymbol,
+            int currencyScale,
+            LocalDate financialYearFrom,
+            LocalDate booksBeginningFrom,
+            LocalDate lastEntryDate,
+            long versionNo,
+            boolean tcsEnabled,
+            boolean payrollEnabled,
+            CompanyFeaturesDto features
+        ) {
+            this(
+                id,
+                code,
+                legalName,
+                mailingName,
+                addressLines,
+                countryCode,
+                stateCode,
+                stateName,
+                pinCode,
+                telephone,
+                email,
+                website,
+                panMasked,
+                cin,
+                baseCurrencyCode,
+                currencySymbol,
+                currencyScale,
+                financialYearFrom,
+                booksBeginningFrom,
+                lastEntryDate,
+                versionNo,
+                tcsEnabled,
+                payrollEnabled,
+                features,
+                null
+            );
+        }
+
         public CompanySummaryDto(
             UUID id,
             String code,
@@ -282,7 +391,8 @@ public final class CompanyDtos {
                 versionNo,
                 features != null && Boolean.TRUE.equals(features.tcsEnabled()),
                 features != null && Boolean.TRUE.equals(features.payrollEnabled()),
-                features
+                features,
+                null
             );
         }
 

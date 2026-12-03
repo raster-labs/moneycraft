@@ -122,6 +122,15 @@ public class PrintPdfController {
         @RequestParam(required = false) Boolean duplicateWatermark,
         @RequestParam(required = false) String paperSize,
         @RequestParam(required = false) String orientation,
+        @RequestParam(required = false) UUID gstRegistrationId,
+        @RequestParam(required = false) String returnPeriod,
+        @RequestParam(required = false) UUID fiscalYearId,
+        @RequestParam(required = false) String quarter,
+        @RequestParam(required = false) String entityType,
+        @RequestParam(required = false) UUID entityId,
+        @RequestParam(required = false) String sections,
+        @RequestParam(required = false) String tolerance,
+        @RequestParam(required = false) String operation,
         @RequestBody(required = false) PrintDtos.ReportPrintRequest body
     ) {
         PrintDtos.ReportPrintRequest merged = new PrintDtos.ReportPrintRequest(
@@ -149,7 +158,16 @@ public class PrintPdfController {
             firstNonNull(view, body != null ? body.view() : null),
             firstNonNull(duplicateWatermark, body != null ? body.duplicateWatermark() : Boolean.FALSE),
             firstNonNull(paperSize, body != null ? body.paperSize() : null),
-            firstNonNull(orientation, body != null ? body.orientation() : null)
+            firstNonNull(orientation, body != null ? body.orientation() : null),
+            firstNonNull(gstRegistrationId, body != null ? body.gstRegistrationId() : null),
+            firstNonNull(returnPeriod, body != null ? body.returnPeriod() : null),
+            firstNonNull(fiscalYearId, body != null ? body.fiscalYearId() : null),
+            firstNonNull(quarter, body != null ? body.quarter() : null),
+            firstNonNull(entityType, body != null ? body.entityType() : null),
+            firstNonNull(entityId, body != null ? body.entityId() : null),
+            firstNonNull(sections, body != null ? body.sections() : null),
+            firstNonNull(tolerance, body != null ? body.tolerance() : null),
+            firstNonNull(operation, body != null ? body.operation() : null)
         );
         byte[] pdfBytes = printService.printReportPdf(principal, companyId, reportType, merged);
         HttpHeaders headers = new HttpHeaders();

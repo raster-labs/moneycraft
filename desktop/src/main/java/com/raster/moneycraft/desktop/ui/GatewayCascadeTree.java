@@ -124,6 +124,24 @@ public final class GatewayCascadeTree {
                 }
             }
         }
+        if (upper == 'Q') {
+            for (int i = 0; i < items.size(); i++) {
+                MenuNode node = items.get(i);
+                if ("STAT_REPORT:TDS_26Q".equals(node.targetActionId())) {
+                    this.selectedIndex = i;
+                    return activateNode(node, i);
+                }
+            }
+        }
+        if (upper == 'A') {
+            for (int i = 0; i < items.size(); i++) {
+                MenuNode node = items.get(i);
+                if ("AUDIT:HASH_CHAIN".equals(node.targetActionId())) {
+                    this.selectedIndex = i;
+                    return activateNode(node, i);
+                }
+            }
+        }
         return new DrillOutcome(false, null, breadcrumbPath());
     }
 
@@ -191,15 +209,20 @@ public final class GatewayCascadeTree {
         List<MenuNode> exploreChildren = buildMasterCategoryChildren("MASTER:", "STATUTORY:");
 
         List<MenuNode> statutoryReportsChildren = List.of(
-            MenuNode.leaf('1', "GSTR-1", "STAT_REPORT:GSTR_1"),
+            MenuNode.leaf('1', "GSTR-1 Outward Supplies", "STAT_REPORT:GSTR_1"),
             MenuNode.leaf('2', "GSTR-2B Reconciliation", "STAT_REPORT:GSTR_2B"),
-            MenuNode.leaf('I', "IMS Inward Workbench", "STAT_REPORT:IMS"),
-            MenuNode.leaf('3', "GSTR-3B", "STAT_REPORT:GSTR_3B"),
+            MenuNode.leaf('3', "GSTR-3B Monthly Summary", "STAT_REPORT:GSTR_3B"),
             MenuNode.leaf('9', "One-Click GSTR-9 Annual", "STAT_REPORT:GSTR_9"),
+            MenuNode.leaf('I', "IMS Inward Workbench", "STAT_REPORT:IMS"),
             MenuNode.leaf('E', "e-Invoice Register", "STAT_REPORT:EINVOICE"),
             MenuNode.leaf('W', "e-Way Bill Register", "STAT_REPORT:EWAY_BILL"),
-            MenuNode.leaf('Q', "Form 26Q Quarterly TDS", "STAT_REPORT:TDS_26Q"),
-            MenuNode.leaf('C', "Challan ITNS 281 Register", "STAT_REPORT:TDS_CHALLAN")
+            MenuNode.leaf('U', "Uncertain Transactions (GST)", "STAT_REPORT:GST_UNCERTAIN"),
+            MenuNode.leaf('H', "HSN / SAC Summary (Phase III)", "STAT_REPORT:HSN_SUMMARY"),
+            MenuNode.leaf('T', "Form 26Q Quarterly TDS", "STAT_REPORT:TDS_26Q"),
+            MenuNode.leaf('C', "Challan Reconciliation (ITNS 281)", "STAT_REPORT:TDS_CHALLAN"),
+            MenuNode.leaf('O', "TDS Outstandings / Deduction Register", "STAT_REPORT:TDS_OUTSTANDINGS"),
+            MenuNode.leaf('S', "TCS Reports (Form 27EQ)", "STAT_REPORT:TCS_27EQ"),
+            MenuNode.leaf('G', "GST Registrations (Multi-GSTIN)", "STATUTORY:GST_REGISTRATIONS")
         );
 
         List<MenuNode> displayMoreChildren = List.of(
@@ -263,8 +286,9 @@ public final class GatewayCascadeTree {
                 MenuNode.leaf('A', "Voucher Approval Queue", "EXCEPTION:APPROVAL_QUEUE")
             )),
             MenuNode.branch('V', "Analysis & Verification", List.of(
-                MenuNode.leaf('E', "MCA Edit Log Explorer", "AUDIT:EDIT_LOG"),
+                MenuNode.leaf('E', "MCA Edit Log Explorer (All 18 Types)", "AUDIT:EDIT_LOG"),
                 MenuNode.leaf('H', "MC-AUDIT-2 Hash-Chain Verification", "AUDIT:HASH_CHAIN"),
+                MenuNode.leaf('Q', "Quarantine & Forensic Audit Events", "AUDIT:QUARANTINE"),
                 MenuNode.leaf('O', "Trial Balance Opening Difference Check", "AUDIT:OPENING_DIFF"),
                 MenuNode.leaf('G', "Government & Banking Interface Inventory", "AUDIT:GOV_INTEGRATIONS")
             ))

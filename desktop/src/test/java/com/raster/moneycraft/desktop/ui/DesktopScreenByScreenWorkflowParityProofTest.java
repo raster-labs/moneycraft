@@ -369,7 +369,7 @@ class DesktopScreenByScreenWorkflowParityProofTest {
             "features/statutory/einvoice-workbench.component.ts",
             "Gateway > Display More > Statutory Reports > e-Invoice",
             "STAT_REPORT:EINVOICE",
-            "/gst/gstr1",
+            "/gst/einvoice",
             new String[]{"Voucher No / Doc Type", "Party GSTIN / Vehicle", "Invoice Date", "IRN / e-Way Bill No", "30-Day Window Status", "Invoice Value (\u20B9)"}
         ),
         new ScreenParitySpec(
@@ -378,7 +378,7 @@ class DesktopScreenByScreenWorkflowParityProofTest {
             "features/statutory/tds-26q-workbench.component.ts",
             "Gateway > Display More > Statutory Reports > Form 26Q",
             "STAT_REPORT:TDS_26Q",
-            "/tds/form26q",
+            "/tds/form-26q",
             new String[]{"Deductee PAN / BSR Code", "Section / Challan No", "Quarter / Date", "Amount Paid (\u20B9)", "TDS Deducted (\u20B9)", "TDS Deposited / FVU Status"}
         ),
         new ScreenParitySpec(
@@ -688,6 +688,9 @@ class DesktopScreenByScreenWorkflowParityProofTest {
 
                 BufferedImage snap = frame.renderSnapshotImage(1280, 800);
                 assertEquals(1280, snap.getWidth());
+                while (frame.commandRegistry().activeModalContextId().isPresent()) {
+                    frame.closeModal(frame.commandRegistry().activeModalContextId().get());
+                }
                 proofReportLines.add("PASS | " + spec.screenId() + " | Web: " + spec.webComponentFile()
                     + " | Swing: " + spec.swingGatewayLeafOrView() + " | API: " + recordedApiPaths);
             }
@@ -729,6 +732,9 @@ class DesktopScreenByScreenWorkflowParityProofTest {
 
                 BufferedImage snap = frame.renderSnapshotImage(1280, 800);
                 assertEquals(1280, snap.getWidth());
+                while (frame.commandRegistry().activeModalContextId().isPresent()) {
+                    frame.closeModal(frame.commandRegistry().activeModalContextId().get());
+                }
                 proofReportLines.add("PASS | " + spec.screenId() + " | Web: " + spec.webComponentFile()
                     + " | Swing: " + spec.swingGatewayLeafOrView() + " | API: " + recordedApiPaths);
             }
@@ -772,13 +778,13 @@ class DesktopScreenByScreenWorkflowParityProofTest {
             assertEquals(MoneyCraftDesktopFrame.VIEW_REPORTS_EXPLORER, frame.activeViewName());
             assertEquals("EXCEPTION:NEGATIVE_STOCK", frame.reportsWorkbenchPanel().currentRoute());
 
-            // Verify Alt+Q opens MCA Edit Log Redline Viewer and calls /edit-log/VOUCHER/{id}/versions
+            // Verify Alt+Q opens 18-Entity MCA Edit Log Explorer and calls /edit-log/explorer
             recordedApiPaths.clear();
             fireKeyStroke(shell, KeyStroke.getKeyStroke(KeyEvent.VK_Q, InputEvent.ALT_DOWN_MASK));
             waitForEdtTasks();
             assertEquals(MoneyCraftDesktopFrame.VIEW_REPORTS_EXPLORER, frame.activeViewName());
             assertEquals("AUDIT:EDIT_LOG", frame.reportsWorkbenchPanel().currentRoute());
-            assertTrue(recordedApiPaths.stream().anyMatch(p -> p.contains("/edit-log/VOUCHER/")));
+            assertTrue(recordedApiPaths.stream().anyMatch(p -> p.contains("/edit-log/explorer")));
 
             // Verify Ctrl+Alt+M triggers Auto-BRS matching (/banking/brs/auto-match)
             recordedApiPaths.clear();
@@ -1121,12 +1127,38 @@ class DesktopScreenByScreenWorkflowParityProofTest {
                  "godownBatchBreakup":[],"movements":[]}
                 """;
         }
+        if (path.endsWith("/edit-log/explorer")) {
+            return """
+                {"items":[{"entityType":"VOUCHER","entityId":"%s","entityLabel":"Sales #1","latestVersionNo":3,
+                  "latestAlterId":3,"latestOperation":"CANCEL","cancelled":true,"deleted":false,
+                  "actorName":"admin","changedAt":"2026-04-15T10:00:00Z","summary":"Cancelled #1"}],
+                 "totalReturned":1,"nextCursor":null,"hasMore":false}
+                """.formatted(UUID.randomUUID());
+        }
         if (path.contains("/edit-log/")) {
             return """
                 [{"versionNo":1,"alterId":1,"operation":"CREATE","voucherNumber":"1","cancelled":false,"amount":"2500.00","narration":"v1"},
                  {"versionNo":2,"alterId":2,"operation":"ALTER","voucherNumber":"1","cancelled":false,"amount":"2750.00","narration":"v2"},
                  {"versionNo":3,"alterId":3,"operation":"CANCEL","voucherNumber":"1","cancelled":true,"amount":"0.00","narration":"v3"}]
                 """;
+        }
+        if (path.endsWith("/fiscal-years")) {
+            return """
+                [{"id":"11111111-1111-4111-8111-111111111199","code":"FY2026-27","displayLabel":"FY 2026-27",
+                  "startDate":"2026-04-01","endDate":"2027-03-31","closed":false,"state":"OPEN","versionNo":1}]
+                """;
+        }
+        if (path.endsWith("/gst/einvoice") || path.endsWith("/gst/eway-bill") || path.endsWith("/gst/ims/invoices")) {
+            return "[]";
+        }
+        if (path.endsWith("/admin/audit/verify")) {
+            return """
+                {"verified":true,"totalEventsChecked":42,"checkedEventCount":42,
+                 "tailHashSha256":"abcdef0123456789","quarantined":false,"quarantineReason":null}
+                """;
+        }
+        if (path.endsWith("/admin/audit/events")) {
+            return "{\"events\":[],\"totalReturned\":0,\"quarantined\":false}";
         }
         if (path.endsWith("/account-groups")) {
             UUID grpId = UUID.fromString("11111111-1111-4111-8111-111111111101");
@@ -1365,7 +1397,7 @@ class DesktopScreenByScreenWorkflowParityProofTest {
                   "isTcs":false,"effectiveFrom":"2026-04-01","active":true,"versionNo":1}]
                 """.formatted(UUID.randomUUID());
         }
-        return "{\"status\":\"ACTIVE\",\"intact\":true,\"widgetFifoClosingValue\":\"1340.00\"}";
+        return "{\"status\":\"ACTIVE\",\"verified\":true,\"widgetFifoClosingValue\":\"1340.00\"}";
     }
 
     private static void populateSampleInputForMasterScreen(MastersWorkbenchPanel panel, String route) {

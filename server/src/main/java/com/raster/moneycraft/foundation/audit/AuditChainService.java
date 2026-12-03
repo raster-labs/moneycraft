@@ -1,10 +1,14 @@
 package com.raster.moneycraft.foundation.audit;
 
 import com.raster.moneycraft.foundation.crypto.JcsCanonicalizer;
+import com.raster.moneycraft.foundation.tenant.TenantContextHolder;
 import java.nio.charset.StandardCharsets;
 import java.security.MessageDigest;
+import java.sql.Timestamp;
 import java.time.Instant;
+import java.util.ArrayList;
 import java.util.Arrays;
+import java.util.HashMap;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
@@ -280,7 +284,9 @@ public class AuditChainService {
                     JcsCanonicalizer.toHex(tail.lastEventHash()),
                     Instant.now(),
                     "Audit event count mismatch for scope " + tail.scopeId()
-                        + ": expected " + expectedCount + " but found " + events.size()
+                        + ": expected " + expectedCount + " but found " + events.size(),
+                    expectedCount > 0L ? expectedCount : 1L,
+                    tail.scopeId()
                 );
             }
 
@@ -293,7 +299,9 @@ public class AuditChainService {
                         totalChecked,
                         JcsCanonicalizer.toHex(tail.lastEventHash()),
                         Instant.now(),
-                        "Sequence gap in scope " + tail.scopeId() + " at seq " + ev.seqNo()
+                        "Sequence gap in scope " + tail.scopeId() + " at seq " + ev.seqNo(),
+                        ev.seqNo(),
+                        tail.scopeId()
                     );
                 }
                 if (!MessageDigest.isEqual(expectedPrev, ev.prevHash())) {
@@ -302,7 +310,9 @@ public class AuditChainService {
                         totalChecked,
                         JcsCanonicalizer.toHex(tail.lastEventHash()),
                         Instant.now(),
-                        "Broken prev_hash link in scope " + tail.scopeId() + " at seq " + ev.seqNo()
+                        "Broken prev_hash link in scope " + tail.scopeId() + " at seq " + ev.seqNo(),
+                        ev.seqNo(),
+                        tail.scopeId()
                     );
                 }
 
@@ -315,7 +325,9 @@ public class AuditChainService {
                         totalChecked,
                         JcsCanonicalizer.toHex(tail.lastEventHash()),
                         Instant.now(),
-                        "Corrupted JSON payload in mc_audit_event seq " + ev.seqNo()
+                        "Corrupted JSON payload in mc_audit_event seq " + ev.seqNo(),
+                        ev.seqNo(),
+                        tail.scopeId()
                     );
                 }
 
@@ -340,7 +352,9 @@ public class AuditChainService {
                         totalChecked,
                         JcsCanonicalizer.toHex(tail.lastEventHash()),
                         Instant.now(),
-                        "Event SHA-256 mismatch in scope " + tail.scopeId() + " at seq " + ev.seqNo()
+                        "Event SHA-256 mismatch in scope " + tail.scopeId() + " at seq " + ev.seqNo(),
+                        ev.seqNo(),
+                        tail.scopeId()
                     );
                 }
                 expectedPrev = ev.eventHash();
@@ -354,7 +368,9 @@ public class AuditChainService {
                     totalChecked,
                     JcsCanonicalizer.toHex(tail.lastEventHash()),
                     Instant.now(),
-                    "mc_audit_tail.last_event_hash does not match head of mc_audit_event in scope " + tail.scopeId()
+                    "mc_audit_tail.last_event_hash does not match head of mc_audit_event in scope " + tail.scopeId(),
+                    expectedSeq > 1L ? expectedSeq - 1L : 1L,
+                    tail.scopeId()
                 );
             }
             aggregateDigest.update(tail.lastEventHash());
@@ -364,6 +380,274 @@ public class AuditChainService {
             ? Arrays.copyOf(tails.getFirst().lastEventHash(), tails.getFirst().lastEventHash().length)
             : aggregateDigest.digest();
         return new AuditVerifyResult(true, totalChecked, JcsCanonicalizer.toHex(finalTail), Instant.now(), null);
+    }
+
+    /**
+     * Read-only forensic MC-AUDIT-2 event listing permitted even while QUARANTINED.
+     * Evaluates per-row cryptographic chain status (VALID, SEQUENCE_GAP, BROKEN_LINK, HASH_MISMATCH).
+     */
+    public List<ForensicAuditEventRecord> listForensicEvents(
+        UUID companyId,
+        Set<UUID> restrictedCompanyIds,
+        String eventType,
+        Instant fromTs,
+        Instant toTs,
+        Long aroundSequence,
+        int requestedLimit
+    ) {
+        int limit = Math.max(1, Math.min(requestedLimit <= 0 ? 100 : requestedLimit, 500));
+        return TenantContextHolder.callWithSystemBypass("forensic-audit-events-read", () -> {
+            List<Object> params = new ArrayList<>();
+            StringBuilder where = new StringBuilder("1 = 1");
+            if (companyId != null) {
+                where.append(" AND company_id = ?");
+                params.add(companyId);
+            } else if (restrictedCompanyIds != null && !restrictedCompanyIds.isEmpty()) {
+                String placeholders = String.join(",", restrictedCompanyIds.stream().map(u -> "?").toList());
+                where.append(" AND company_id IN (").append(placeholders).append(")");
+                params.addAll(restrictedCompanyIds);
+            }
+            if (eventType != null && !eventType.isBlank()) {
+                where.append(" AND upper(operation) = upper(?)");
+                params.add(eventType.trim());
+            }
+            if (fromTs != null) {
+                where.append(" AND occurred_at >= ?");
+                params.add(Timestamp.from(fromTs));
+            }
+            if (toTs != null) {
+                where.append(" AND occurred_at <= ?");
+                params.add(Timestamp.from(toTs));
+            }
+            if (aroundSequence != null && aroundSequence > 0L) {
+                long half = Math.max(10L, limit / 2L);
+                long minSeq = Math.max(1L, aroundSequence - half);
+                long maxSeq = aroundSequence + half;
+                where.append(" AND seq_no BETWEEN ? AND ?");
+                params.add(minSeq);
+                params.add(maxSeq);
+            }
+
+            String orderClause = (aroundSequence != null && aroundSequence > 0L)
+                ? " ORDER BY seq_no ASC, occurred_at ASC LIMIT ?"
+                : " ORDER BY occurred_at DESC, seq_no DESC LIMIT ?";
+            params.add(limit);
+
+            List<ForensicRow> rawRows = businessJdbcTemplate.query(
+                """
+                SELECT id, scope_type, scope_id, company_id, seq_no,
+                       actor_principal_id, actor_kind, operation, entity_type, entity_id,
+                       outcome, error_code, redacted_payload::text AS payload_text,
+                       prev_hash, event_hash, occurred_at
+                  FROM mc_audit_event
+                 WHERE """ + where + orderClause,
+                (rs, rowNum) -> {
+                    Timestamp ts = rs.getTimestamp("occurred_at");
+                    return new ForensicRow(
+                        rs.getObject("id", UUID.class),
+                        rs.getString("scope_type"),
+                        rs.getObject("scope_id", UUID.class),
+                        rs.getObject("company_id", UUID.class),
+                        rs.getLong("seq_no"),
+                        rs.getObject("actor_principal_id", UUID.class),
+                        rs.getString("actor_kind"),
+                        rs.getString("operation"),
+                        rs.getString("entity_type"),
+                        rs.getString("entity_id"),
+                        rs.getString("outcome"),
+                        rs.getString("error_code"),
+                        rs.getString("payload_text"),
+                        rs.getBytes("prev_hash"),
+                        rs.getBytes("event_hash"),
+                        ts == null ? Instant.now() : ts.toInstant()
+                    );
+                },
+                params.toArray()
+            );
+
+            // Compute authoritative per-event chain status by walking affected scopes in seq_no order
+            Map<UUID, Map<Long, String>> statusByScope = new HashMap<>();
+            for (ForensicRow row : rawRows) {
+                if (row.scopeId() != null && !statusByScope.containsKey(row.scopeId())) {
+                    statusByScope.put(row.scopeId(), evaluateScopeChainStatuses(row.scopeType(), row.scopeId()));
+                }
+            }
+
+            List<ForensicAuditEventRecord> out = new ArrayList<>(rawRows.size());
+            for (ForensicRow row : rawRows) {
+                String chainStatus = statusByScope
+                    .getOrDefault(row.scopeId(), Map.of())
+                    .getOrDefault(row.seqNo(), verifySingleRowHashStatus(row));
+                Object parsedPayload = parseRedactedPayloadSafe(row.payloadText());
+                out.add(
+                    new ForensicAuditEventRecord(
+                        row.id(),
+                        row.scopeType(),
+                        row.scopeId(),
+                        row.companyId(),
+                        row.seqNo(),
+                        row.operation(),
+                        row.actorPrincipalId(),
+                        row.actorKind(),
+                        row.entityType(),
+                        row.entityId(),
+                        row.outcome(),
+                        row.errorCode(),
+                        row.prevHash() == null ? "" : JcsCanonicalizer.toHex(row.prevHash()),
+                        row.eventHash() == null ? "" : JcsCanonicalizer.toHex(row.eventHash()),
+                        row.occurredAt(),
+                        parsedPayload,
+                        chainStatus
+                    )
+                );
+            }
+            return List.copyOf(out);
+        });
+    }
+
+    private Map<Long, String> evaluateScopeChainStatuses(String scopeType, UUID scopeId) {
+        List<StoredEventRow> events = businessJdbcTemplate.query(
+            """
+            SELECT scope_type, scope_id, company_id, seq_no, actor_principal_id,
+                   actor_kind, operation, entity_type, entity_id, outcome, error_code,
+                   redacted_payload::text AS payload_text, prev_hash, event_hash
+              FROM mc_audit_event
+             WHERE scope_id = ?
+             ORDER BY seq_no ASC
+            """,
+            (rs, rowNum) -> new StoredEventRow(
+                rs.getString("scope_type"),
+                rs.getObject("scope_id", UUID.class),
+                rs.getObject("company_id", UUID.class),
+                rs.getLong("seq_no"),
+                rs.getObject("actor_principal_id", UUID.class),
+                rs.getString("actor_kind"),
+                rs.getString("operation"),
+                rs.getString("entity_type"),
+                rs.getString("entity_id"),
+                rs.getString("outcome"),
+                rs.getString("error_code"),
+                rs.getString("payload_text"),
+                rs.getBytes("prev_hash"),
+                rs.getBytes("event_hash")
+            ),
+            scopeId
+        );
+        Map<Long, String> statuses = new HashMap<>();
+        byte[] expectedPrev = computeGenesisSeedHash(scopeType, scopeId);
+        long expectedSeq = 1L;
+        for (StoredEventRow ev : events) {
+            String st = "VALID";
+            if (ev.seqNo() != expectedSeq) {
+                st = "SEQUENCE_GAP";
+            } else if (!MessageDigest.isEqual(expectedPrev, ev.prevHash())) {
+                st = "BROKEN_LINK";
+            } else {
+                try {
+                    JsonNode payloadNode = objectMapper.readTree(ev.payloadText());
+                    byte[] recomputed = computeEventHash(
+                        ev.prevHash(),
+                        ev.scopeType(),
+                        ev.scopeId(),
+                        ev.companyId(),
+                        ev.seqNo(),
+                        ev.actorPrincipalId(),
+                        ev.actorKind(),
+                        ev.operation(),
+                        ev.entityType(),
+                        ev.entityId(),
+                        ev.outcome(),
+                        ev.errorCode(),
+                        payloadNode
+                    );
+                    if (!MessageDigest.isEqual(recomputed, ev.eventHash())) {
+                        st = "HASH_MISMATCH";
+                    }
+                } catch (JacksonException ex) {
+                    st = "HASH_MISMATCH";
+                }
+            }
+            statuses.put(ev.seqNo(), st);
+            expectedPrev = ev.eventHash();
+            expectedSeq = ev.seqNo() + 1L;
+        }
+        return statuses;
+    }
+
+    private String verifySingleRowHashStatus(ForensicRow row) {
+        try {
+            JsonNode payloadNode = objectMapper.readTree(row.payloadText());
+            byte[] recomputed = computeEventHash(
+                row.prevHash(),
+                row.scopeType(),
+                row.scopeId(),
+                row.companyId(),
+                row.seqNo(),
+                row.actorPrincipalId(),
+                row.actorKind(),
+                row.operation(),
+                row.entityType(),
+                row.entityId(),
+                row.outcome(),
+                row.errorCode(),
+                payloadNode
+            );
+            return MessageDigest.isEqual(recomputed, row.eventHash()) ? "VALID" : "HASH_MISMATCH";
+        } catch (RuntimeException ex) {
+            return "HASH_MISMATCH";
+        }
+    }
+
+    private Object parseRedactedPayloadSafe(String payloadText) {
+        if (payloadText == null || payloadText.isBlank()) {
+            return Map.of();
+        }
+        try {
+            return objectMapper.readValue(payloadText, Object.class);
+        } catch (JacksonException ex) {
+            return Map.of("raw", payloadText);
+        }
+    }
+
+    public record ForensicAuditEventRecord(
+        UUID id,
+        String scopeType,
+        UUID scopeId,
+        UUID companyId,
+        long seqNo,
+        String eventType,
+        UUID actorPrincipalId,
+        String actorKind,
+        String entityType,
+        String entityId,
+        String outcome,
+        String errorCode,
+        String prevHash,
+        String eventHash,
+        Instant createdAt,
+        Object redactedPayload,
+        String chainStatus
+    ) {
+    }
+
+    private record ForensicRow(
+        UUID id,
+        String scopeType,
+        UUID scopeId,
+        UUID companyId,
+        long seqNo,
+        UUID actorPrincipalId,
+        String actorKind,
+        String operation,
+        String entityType,
+        String entityId,
+        String outcome,
+        String errorCode,
+        String payloadText,
+        byte[] prevHash,
+        byte[] eventHash,
+        Instant occurredAt
+    ) {
     }
 
     private byte[] computeGenesisSeedHash(String scopeType, UUID scopeId) {

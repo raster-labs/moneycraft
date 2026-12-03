@@ -184,6 +184,7 @@ export interface CompanySummary {
   readonly website?: string | null;
   readonly panMasked?: string | null;
   readonly pan?: string | null;
+  readonly tan?: string | null;
   readonly cin?: string | null;
   readonly baseCurrencyCode: string;
   readonly currencySymbol: string;
@@ -245,6 +246,7 @@ export interface CreateOrUpdateCompanyPayload {
   readonly email?: string | null;
   readonly website?: string | null;
   readonly pan?: string | null;
+  readonly tan?: string | null;
   readonly cin?: string | null;
   readonly baseCurrencyCode: string;
   readonly currencySymbol: string;
@@ -278,6 +280,7 @@ function normalizeCompanySummary(c: CompanySummary): CompanySummary {
     website: c.website ?? null,
     panMasked: c.panMasked ?? c.pan ?? null,
     pan: c.pan ?? c.panMasked ?? null,
+    tan: c.tan ?? null,
     cin: c.cin ?? null,
     tcsEnabled: c.tcsEnabled ?? Boolean(normalizedFeatures.tcsEnabled),
     payrollEnabled: c.payrollEnabled ?? Boolean(normalizedFeatures.payrollEnabled),
@@ -384,7 +387,9 @@ export class CompanyContextStore {
   readonly statusLoaded = this.statusLoadedSignal.asReadonly();
   readonly companiesLoaded = this.companiesLoadedSignal.asReadonly();
   readonly fenceEpoch = this.fenceEpochSignal.asReadonly();
-  readonly quarantineReason = this.quarantineReasonSignal.asReadonly();
+  readonly quarantineReason = computed<string | null>(
+    () => this.quarantineReasonSignal() ?? this.problemFeedback.quarantineReason(),
+  );
 
   readonly authorizedCompanies = this.authorizedCompaniesSignal.asReadonly();
   readonly openCompanyIds = this.openCompanyIdsSignal.asReadonly();
@@ -457,9 +462,18 @@ export class CompanyContextStore {
     this.systemStatusSignal.set(state);
     this.quarantineReasonSignal.set(reason);
     this.statusLoadedSignal.set(true);
-    if (state !== 'QUARANTINED') {
-      this.problemFeedback.quarantineDetected.set(false);
+    if (state === 'QUARANTINED') {
+      this.problemFeedback.quarantineDetected.set(true);
+      if (reason) {
+        this.problemFeedback.quarantineReason.set(reason);
+      }
+    } else {
+      this.problemFeedback.clearQuarantine();
     }
+  }
+
+  setQuarantined(quarantined: boolean, reason: string | null = null): void {
+    this.setSystemStatus(quarantined ? 'QUARANTINED' : 'ACTIVE', quarantined ? reason : null);
   }
 
   setHasUnsavedDraft(dirty: boolean): void {
@@ -848,6 +862,7 @@ export class CompanyContextStore {
           telephone: active.telephone,
           email: active.email,
           website: active.website,
+          tan: active.tan ?? null,
           cin: active.cin,
           baseCurrencyCode: active.baseCurrencyCode,
           currencySymbol: active.currencySymbol,

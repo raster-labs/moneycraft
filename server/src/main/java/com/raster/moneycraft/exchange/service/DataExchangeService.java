@@ -25,6 +25,7 @@ import java.math.RoundingMode;
 import java.nio.charset.StandardCharsets;
 import java.sql.ResultSet;
 import java.sql.SQLException;
+import java.sql.Timestamp;
 import java.time.Instant;
 import java.time.LocalDate;
 import java.time.format.DateTimeFormatter;
@@ -2977,157 +2978,91 @@ public class DataExchangeService {
 
         String normType = (entityType == null || entityType.isBlank())
             ? "ALL"
-            : entityType.trim().toUpperCase(Locale.ROOT);
+            : entityType.trim().toUpperCase(Locale.ROOT).replace('-', '_');
         String normUser = (usernameFilter == null || usernameFilter.isBlank())
             ? null
             : usernameFilter.trim();
 
-        List<ExchangeDtos.EditLogSummaryItemDto> allItems = new ArrayList<>();
-
-        if ("ALL".equals(normType) || "VOUCHER".equals(normType)) {
-            List<ExchangeDtos.EditLogSummaryItemDto> vouchers = businessJdbcTemplate.query(
-                """
-                SELECT j.id, vt.name AS vt_name, j.voucher_number, j.status, j.version_no, j.alter_id, j.updated_at,
-                       COALESCE((
-                           SELECT COUNT(*)
-                             FROM mc_edit_log_version el
-                            WHERE el.company_id = j.company_id
-                              AND el.entity_type = 'VOUCHER'
-                              AND el.entity_id = j.id
-                       ), 1) AS el_count,
-                       COALESCE((
-                           SELECT el.actor_username
-                             FROM mc_edit_log_version el
-                            WHERE el.company_id = j.company_id
-                              AND el.entity_type = 'VOUCHER'
-                              AND el.entity_id = j.id
-                            ORDER BY el.version_no DESC
-                            LIMIT 1
-                       ), 'owner') AS last_actor
-                  FROM mc_journal j
-                  JOIN mc_voucher_type vt
-                    ON vt.company_id = j.company_id AND vt.id = j.voucher_type_id
-                 WHERE j.company_id = ?
-                 ORDER BY j.alter_id DESC
-                """,
-                (rs, rowNum) -> {
-                    String st = rs.getString("status");
-                    int vNo = Math.max(rs.getInt("version_no"), rs.getInt("el_count"));
-                    String act = "CANCELLED".equals(st) ? "CANCELLED" : (vNo > 1 ? "ALTERED" : "CREATED");
-                    String dueTo = "CANCELLED".equals(st)
-                        ? "VOUCHER_CANCELLATION"
-                        : (vNo > 1 ? "USER_ALTERATION" : "INITIAL_CREATION");
-                    String vNum = rs.getString("voucher_number");
-                    return new ExchangeDtos.EditLogSummaryItemDto(
-                        "VOUCHER",
-                        rs.getObject("id", UUID.class),
-                        rs.getString("vt_name") + " #" + (vNum == null ? "" : vNum),
-                        vNum,
-                        act,
-                        dueTo,
-                        vNo,
-                        rs.getLong("alter_id"),
-                        rs.getString("last_actor"),
-                        rs.getTimestamp("updated_at").toInstant()
-                    );
-                },
-                companyId
-            );
-            allItems.addAll(vouchers);
+        List<Object> params = new ArrayList<>();
+        params.add(companyId);
+        StringBuilder innerWhere = new StringBuilder("v.company_id = ?");
+        if (!"ALL".equals(normType)) {
+            innerWhere.append(" AND v.entity_type = ?");
+            params.add(normType);
         }
 
-        if ("ALL".equals(normType) || "LEDGER".equals(normType)) {
-            List<ExchangeDtos.EditLogSummaryItemDto> ledgers = businessJdbcTemplate.query(
-                """
-                SELECT l.id, l.name, l.version_no, l.alter_id, l.updated_at,
-                       COALESCE((
-                           SELECT COUNT(*)
-                             FROM mc_edit_log_version el
-                            WHERE el.company_id = l.company_id
-                              AND el.entity_type = 'LEDGER'
-                              AND el.entity_id = l.id
-                       ), 1) AS el_count,
-                       COALESCE((
-                           SELECT el.actor_username
-                             FROM mc_edit_log_version el
-                            WHERE el.company_id = l.company_id
-                              AND el.entity_type = 'LEDGER'
-                              AND el.entity_id = l.id
-                            ORDER BY el.version_no DESC
-                            LIMIT 1
-                       ), 'owner') AS last_actor
-                  FROM mc_ledger l
-                 WHERE l.company_id = ?
-                   AND l.is_system_ledger = false
-                 ORDER BY l.alter_id DESC
-                """,
-                (rs, rowNum) -> {
-                    int vNo = Math.max(rs.getInt("version_no"), rs.getInt("el_count"));
-                    String act = vNo > 1 ? "ALTERED" : "CREATED";
-                    String dueTo = vNo > 1 ? "MASTER_ALTERATION" : "INITIAL_CREATION";
-                    return new ExchangeDtos.EditLogSummaryItemDto(
-                        "LEDGER",
-                        rs.getObject("id", UUID.class),
-                        rs.getString("name"),
-                        null,
-                        act,
-                        dueTo,
-                        vNo,
-                        rs.getLong("alter_id"),
-                        rs.getString("last_actor"),
-                        rs.getTimestamp("updated_at").toInstant()
-                    );
-                },
-                companyId
-            );
-            allItems.addAll(ledgers);
-        }
+        String sql =
+            """
+            WITH ranked AS (
+                SELECT v.entity_type,
+                       v.entity_id,
+                       v.version_no,
+                       v.alter_id,
+                       v.operation,
+                       v.actor_username,
+                       v.occurred_at,
+                       v.voucher_number_snapshot,
+                       COALESCE(
+                           NULLIF(v.voucher_number_snapshot, ''),
+                           NULLIF(v.canonical_snapshot->>'name', ''),
+                           NULLIF(v.canonical_snapshot->>'legalName', ''),
+                           NULLIF(v.canonical_snapshot->>'registrationName', ''),
+                           NULLIF(v.canonical_snapshot->>'sectionCode', ''),
+                           NULLIF(v.canonical_snapshot->>'symbol', ''),
+                           NULLIF(v.canonical_snapshot->>'code', ''),
+                           v.entity_id::text
+                       ) AS display_label,
+                       COUNT(*) OVER (PARTITION BY v.entity_type, v.entity_id) AS version_count,
+                       ROW_NUMBER() OVER (
+                           PARTITION BY v.entity_type, v.entity_id
+                           ORDER BY v.version_no DESC, v.occurred_at DESC
+                       ) AS rn
+                  FROM mc_edit_log_version v
+                 WHERE """ + innerWhere + """
+            )
+            SELECT entity_type, entity_id, display_label, voucher_number_snapshot,
+                   operation, version_no, version_count, alter_id, actor_username, occurred_at
+              FROM ranked
+             WHERE rn = 1
+             ORDER BY occurred_at DESC, alter_id DESC
+            """;
 
-        if ("ALL".equals(normType) || "STOCK_ITEM".equals(normType)) {
-            List<ExchangeDtos.EditLogSummaryItemDto> items = businessJdbcTemplate.query(
-                """
-                SELECT si.id, si.name, si.version_no, si.alter_id, si.updated_at,
-                       COALESCE((
-                           SELECT COUNT(*)
-                             FROM mc_edit_log_version el
-                            WHERE el.company_id = si.company_id
-                              AND el.entity_type = 'STOCK_ITEM'
-                              AND el.entity_id = si.id
-                       ), 1) AS el_count,
-                       COALESCE((
-                           SELECT el.actor_username
-                             FROM mc_edit_log_version el
-                            WHERE el.company_id = si.company_id
-                              AND el.entity_type = 'STOCK_ITEM'
-                              AND el.entity_id = si.id
-                            ORDER BY el.version_no DESC
-                            LIMIT 1
-                       ), 'owner') AS last_actor
-                  FROM mc_stock_item si
-                 WHERE si.company_id = ?
-                 ORDER BY si.alter_id DESC
-                """,
-                (rs, rowNum) -> {
-                    int vNo = Math.max(rs.getInt("version_no"), rs.getInt("el_count"));
-                    String act = vNo > 1 ? "ALTERED" : "CREATED";
-                    String dueTo = vNo > 1 ? "MASTER_ALTERATION" : "INITIAL_CREATION";
-                    return new ExchangeDtos.EditLogSummaryItemDto(
-                        "STOCK_ITEM",
-                        rs.getObject("id", UUID.class),
-                        rs.getString("name"),
-                        null,
-                        act,
-                        dueTo,
-                        vNo,
-                        rs.getLong("alter_id"),
-                        rs.getString("last_actor"),
-                        rs.getTimestamp("updated_at").toInstant()
-                    );
-                },
-                companyId
-            );
-            allItems.addAll(items);
-        }
+        List<ExchangeDtos.EditLogSummaryItemDto> allItems = businessJdbcTemplate.query(
+            sql,
+            (rs, rowNum) -> {
+                String eType = rs.getString("entity_type");
+                String op = rs.getString("operation");
+                int vCount = Math.max(rs.getInt("version_no"), rs.getInt("version_count"));
+                String activity = switch (op) {
+                    case "DELETE" -> "DELETED";
+                    case "CANCEL" -> "CANCELLED";
+                    case "REVERSE" -> "REVERSED";
+                    case "ALTER" -> "ALTERED";
+                    default -> vCount > 1 ? "ALTERED" : "CREATED";
+                };
+                String dueTo = switch (op) {
+                    case "DELETE" -> "ENTITY_DELETION";
+                    case "CANCEL" -> "VOUCHER_CANCELLATION";
+                    case "REVERSE" -> "VOUCHER_REVERSAL";
+                    case "ALTER" -> "VOUCHER".equals(eType) ? "USER_ALTERATION" : "MASTER_ALTERATION";
+                    default -> "INITIAL_CREATION";
+                };
+                Timestamp ts = rs.getTimestamp("occurred_at");
+                return new ExchangeDtos.EditLogSummaryItemDto(
+                    eType,
+                    rs.getObject("entity_id", UUID.class),
+                    rs.getString("display_label"),
+                    rs.getString("voucher_number_snapshot"),
+                    activity,
+                    dueTo,
+                    vCount,
+                    rs.getLong("alter_id"),
+                    rs.getString("actor_username"),
+                    ts == null ? Instant.now() : ts.toInstant()
+                );
+            },
+            params.toArray()
+        );
 
         int alteredCount = (int) allItems.stream().filter(i -> i.versionCount() > 1).count();
         List<ExchangeDtos.EditLogSummaryItemDto> filtered = allItems.stream()

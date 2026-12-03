@@ -103,6 +103,7 @@ public final class DesktopPrintCoordinator {
     private Function<String, Path> exportTargetResolver;
     private Path lastExportedPdfPath;
     private Path lastExportedExcelPath;
+    private Path lastExportedStatutoryPath;
     private byte[] lastDispatchedRawBytes;
 
     public DesktopPrintCoordinator(PrintAttemptLedger attemptLedger) {
@@ -161,6 +162,10 @@ public final class DesktopPrintCoordinator {
 
     public Optional<Path> lastExportedExcelPath() {
         return Optional.ofNullable(lastExportedExcelPath);
+    }
+
+    public Optional<Path> lastExportedStatutoryPath() {
+        return Optional.ofNullable(lastExportedStatutoryPath);
     }
 
     public Optional<byte[]> lastDispatchedRawBytes() {
@@ -225,6 +230,17 @@ public final class DesktopPrintCoordinator {
             case "STATEMENT:LEDGER_OUTSTANDINGS", "STATEMENT:GROUP_OUTSTANDINGS", "STATEMENT:AGEING" -> "ageing";
             case "STATEMENT:COST_CENTRES" -> "cost-centres";
             case "STATEMENT:STATISTICS" -> "statistics";
+            // Wave 6 Statutory & Audit PDF Slugs (GAP-W6-SWG-013)
+            case "STAT_REPORT:GSTR_1", "STAT_REPORT:HSN_SUMMARY", "STAT_REPORT:GST_UNCERTAIN" -> "gstr-1";
+            case "STAT_REPORT:GSTR_2B" -> "gstr-2b";
+            case "STAT_REPORT:GSTR_3B" -> "gstr-3b";
+            case "STAT_REPORT:GSTR_9" -> "gstr-9";
+            case "STAT_REPORT:IMS" -> "ims";
+            case "STAT_REPORT:EINVOICE" -> "einvoice-register";
+            case "STAT_REPORT:EWAY_BILL" -> "eway-bill-register";
+            case "STAT_REPORT:TDS_26Q", "STAT_REPORT:TDS_CHALLAN", "STAT_REPORT:TDS_OUTSTANDINGS" -> "tds-26q";
+            case "STAT_REPORT:TCS_27EQ" -> "tcs-27eq";
+            case "AUDIT:EDIT_LOG" -> "edit-log";
             default -> {
                 if (activeReportRoute.startsWith("BOOK:")) {
                     yield "account-book";
@@ -513,8 +529,11 @@ public final class DesktopPrintCoordinator {
         Files.write(target, bytes);
         if (isExcel) {
             this.lastExportedExcelPath = target;
-        } else {
+            this.lastExportedStatutoryPath = target;
+        } else if (safeName.toLowerCase(java.util.Locale.ROOT).endsWith(".pdf")) {
             this.lastExportedPdfPath = target;
+        } else {
+            this.lastExportedStatutoryPath = target;
         }
         return target;
     }

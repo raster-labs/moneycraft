@@ -52,8 +52,55 @@ public record GstComputePreviewDto(
         BigDecimal sgstUtgstAmount,
         BigDecimal igstAmount,
         BigDecimal cessAmount,
-        BigDecimal totalTaxAmount
+        BigDecimal totalTaxAmount,
+        BigDecimal cessPerUnit
     ) {
+        public LineBreakup(
+            int lineNo,
+            String description,
+            String hsnSacCode,
+            String uqcCode,
+            BigDecimal billedQty,
+            String rateSourceLevel,
+            BigDecimal gstRatePct,
+            BigDecimal cessRatePct,
+            BigDecimal commercialTaxableValue,
+            BigDecimal apportionedExpenseValue,
+            BigDecimal declaredMrp,
+            BigDecimal deemedMrpTaxableValue,
+            boolean isDeemedMrpValuation,
+            BigDecimal assessableValue,
+            BigDecimal cgstAmount,
+            BigDecimal sgstAmount,
+            BigDecimal sgstUtgstAmount,
+            BigDecimal igstAmount,
+            BigDecimal cessAmount,
+            BigDecimal totalTaxAmount
+        ) {
+            this(
+                lineNo,
+                description,
+                hsnSacCode,
+                uqcCode,
+                billedQty,
+                rateSourceLevel,
+                gstRatePct,
+                cessRatePct,
+                commercialTaxableValue,
+                apportionedExpenseValue,
+                declaredMrp,
+                deemedMrpTaxableValue,
+                isDeemedMrpValuation,
+                assessableValue,
+                cgstAmount,
+                sgstAmount,
+                sgstUtgstAmount,
+                igstAmount,
+                cessAmount,
+                totalTaxAmount,
+                BigDecimal.ZERO
+            );
+        }
     }
 
     @JsonIgnoreProperties(ignoreUnknown = true)

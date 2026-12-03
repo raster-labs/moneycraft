@@ -31,7 +31,8 @@ public record CreateCompanyCommand(
     Long versionNo,
     Boolean tcsEnabled,
     Boolean payrollEnabled,
-    Features features
+    Features features,
+    String tan
 ) {
 
     public CreateCompanyCommand {
@@ -40,6 +41,60 @@ public record CreateCompanyCommand(
         if (code.isBlank() || legalName.isBlank()) {
             throw new IllegalArgumentException("Company code and legalName must not be blank.");
         }
+    }
+
+    /**
+     * Backward-compatible 22-argument constructor preserving callers without TAN.
+     */
+    public CreateCompanyCommand(
+        String code,
+        String legalName,
+        String mailingName,
+        String addressLines,
+        String countryCode,
+        String stateCode,
+        String stateName,
+        String pinCode,
+        String telephone,
+        String email,
+        String website,
+        String pan,
+        String cin,
+        String baseCurrencyCode,
+        String currencySymbol,
+        int currencyScale,
+        LocalDate financialYearFrom,
+        LocalDate booksBeginningFrom,
+        Long versionNo,
+        Boolean tcsEnabled,
+        Boolean payrollEnabled,
+        Features features
+    ) {
+        this(
+            code,
+            legalName,
+            mailingName,
+            addressLines,
+            countryCode,
+            stateCode,
+            stateName,
+            pinCode,
+            telephone,
+            email,
+            website,
+            pan,
+            cin,
+            baseCurrencyCode,
+            currencySymbol,
+            currencyScale,
+            financialYearFrom,
+            booksBeginningFrom,
+            versionNo,
+            tcsEnabled,
+            payrollEnabled,
+            features,
+            null
+        );
     }
 
     /**
@@ -84,7 +139,8 @@ public record CreateCompanyCommand(
             versionNo,
             features != null ? features.tcsEnabled() : Boolean.FALSE,
             features != null ? features.payrollEnabled() : Boolean.FALSE,
-            features
+            features,
+            null
         );
     }
 

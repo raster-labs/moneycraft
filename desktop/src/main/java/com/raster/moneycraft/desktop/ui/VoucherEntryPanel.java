@@ -423,7 +423,7 @@ public final class VoucherEntryPanel extends JPanel {
             new Object[]{
                 "Name of Item", "Godown / Batch", "Qty", "Rate (\u20B9)",
                 "per (UOM)", "Disc %", "Disc Amt (\u20B9)", "Amount (\u20B9)", "HSN/SAC", "GST %",
-                "Order No.", "Tracking No.", "Due On"
+                "Order No.", "Tracking No.", "Due On", "Declared MRP (\u20B9)"
             },
             0
         ) {
@@ -1395,7 +1395,8 @@ public final class VoucherEntryPanel extends JPanel {
                         gst,
                         nonNull(inv.orderRefNo()),
                         nonNull(inv.trackingNo()),
-                        inv.dueOnDate() != null ? inv.dueOnDate().toString() : ""
+                        inv.dueOnDate() != null ? inv.dueOnDate().toString() : "",
+                        inv.declaredMrp() != null ? fmtAmt(inv.declaredMrp()) : ""
                     });
                     if (!inv.batchAllocations().isEmpty()) {
                         batchAllocationsByItemRow.put(idx, List.copyOf(inv.batchAllocations()));
@@ -1615,6 +1616,9 @@ public final class VoucherEntryPanel extends JPanel {
 
         updatingGrid = true;
         try {
+            String defaultMrp = (item != null && item.isTobaccoMrpItem() && item.mrpPerUnit() != null)
+                ? fmtAmt(item.mrpPerUnit())
+                : "";
             itemGridTableModel.addRow(new Object[]{
                 item != null ? item.name() : nonNull(stockItemName),
                 defaultGodown,
@@ -1628,7 +1632,8 @@ public final class VoucherEntryPanel extends JPanel {
                 gst,
                 nonNull(orderRefNo),
                 nonNull(trackingNo),
-                dueOnDate != null ? dueOnDate.toString() : ""
+                dueOnDate != null ? dueOnDate.toString() : "",
+                defaultMrp
             });
         } finally {
             updatingGrid = false;
@@ -2538,6 +2543,12 @@ public final class VoucherEntryPanel extends JPanel {
             String orderRefNo = itemGridTableModel.getColumnCount() > 10 ? blankToNull(strAt(itemGridTableModel, r, 10)) : null;
             String trackingNo = itemGridTableModel.getColumnCount() > 11 ? blankToNull(strAt(itemGridTableModel, r, 11)) : null;
             LocalDate dueOnDate = itemGridTableModel.getColumnCount() > 12 ? parseOptionalDate(strAt(itemGridTableModel, r, 12)) : null;
+            BigDecimal rowDeclaredMrp = itemGridTableModel.getColumnCount() > 13
+                ? parseNullableDecimal(strAt(itemGridTableModel, r, 13))
+                : null;
+            BigDecimal effectiveDeclaredMrp = (rowDeclaredMrp != null && rowDeclaredMrp.signum() > 0)
+                ? rowDeclaredMrp.setScale(2, RoundingMode.HALF_UP)
+                : (item.isTobaccoMrpItem() ? item.mrpPerUnit() : null);
             UUID linkedInwardAllocId = linkedInwardAllocIdByItemRow.get(r);
             Boolean allowOverFulfill = allowOverFulfillmentByItemRow.getOrDefault(
                 r, allowOverFulfillmentCheckBox.isSelected()
@@ -2557,7 +2568,7 @@ public final class VoucherEntryPanel extends JPanel {
                 discPct.setScale(2, RoundingMode.HALF_UP),
                 discAmt.setScale(2, RoundingMode.HALF_UP),
                 amount.setScale(2, RoundingMode.HALF_UP),
-                item.isTobaccoMrpItem() ? item.mrpPerUnit() : null,
+                effectiveDeclaredMrp,
                 orderRefNo,
                 trackingNo,
                 linkedInwardAllocId,
@@ -3128,13 +3139,57 @@ public final class VoucherEntryPanel extends JPanel {
     }
 
     // -------------------------------------------------------------------------
-    // Ctrl+I Tax Analysis & More Details Panel (GAP-W3-SWG-005)
+    // Ctrl+I Tax Analysis & Rel 7.2 Tobacco Deemed MRP Preview (GAP-W3-SWG-005, GAP-W6-SWG-012)
     // -------------------------------------------------------------------------
+
+    public record TobaccoMrpPreview(
+        BigDecimal grossMrp,
+        BigDecimal divisor,
+        BigDecimal deemedAssessableValue,
+        BigDecimal gstTaxAmount,
+        BigDecimal cessAmount,
+        BigDecimal totalTaxAmount
+    ) {
+    }
+
+    /**
+     * Computes exact Rel 7.2 Tobacco / Pan Masala Deemed MRP Valuation using {@link BigDecimal}
+     * exclusively: {@code divisor = 100 + gstRatePct + cessRatePct},
+     * {@code assessableValue = ROUND_HALF_UP(qty * declaredMrp * 100 / divisor, scale)},
+     * {@code cess = ROUND_HALF_UP(assessableValue * cessRatePct / 100, scale) + ROUND_HALF_UP(qty * cessPerUnit, scale)}
+     * ({@code ORACLE-STAT-003}, {@code GAP-W6-SWG-012}).
+     */
+    public static TobaccoMrpPreview computeTobaccoDeemedMrpPreview(
+        BigDecimal qty,
+        BigDecimal declaredMrp,
+        BigDecimal gstRatePct,
+        BigDecimal cessRatePct,
+        BigDecimal cessPerUnit,
+        int scale
+    ) {
+        BigDecimal safeQty = qty == null ? BigDecimal.ZERO : qty;
+        BigDecimal safeMrp = declaredMrp == null ? BigDecimal.ZERO : declaredMrp;
+        BigDecimal safeGst = gstRatePct == null ? BigDecimal.ZERO : gstRatePct;
+        BigDecimal safeCessPct = cessRatePct == null ? BigDecimal.ZERO : cessRatePct;
+        BigDecimal safeCessPerUnit = cessPerUnit == null ? BigDecimal.ZERO : cessPerUnit;
+        BigDecimal hundred = new BigDecimal("100");
+        BigDecimal grossMrp = safeQty.multiply(safeMrp).setScale(scale, RoundingMode.HALF_UP);
+        BigDecimal divisor = hundred.add(safeGst).add(safeCessPct);
+        BigDecimal assessable = divisor.signum() > 0
+            ? grossMrp.multiply(hundred).divide(divisor, scale, RoundingMode.HALF_UP)
+            : BigDecimal.ZERO.setScale(scale, RoundingMode.HALF_UP);
+        BigDecimal gstTax = assessable.multiply(safeGst).divide(hundred, scale, RoundingMode.HALF_UP);
+        BigDecimal adValoremCess = assessable.multiply(safeCessPct).divide(hundred, scale, RoundingMode.HALF_UP);
+        BigDecimal specificCess = safeQty.multiply(safeCessPerUnit).setScale(scale, RoundingMode.HALF_UP);
+        BigDecimal totalCess = adValoremCess.add(specificCess).setScale(scale, RoundingMode.HALF_UP);
+        BigDecimal totalTax = gstTax.add(totalCess).setScale(scale, RoundingMode.HALF_UP);
+        return new TobaccoMrpPreview(grossMrp, divisor, assessable, gstTax, totalCess, totalTax);
+    }
 
     public JPanel buildGstTaxAnalysisPanel(GstComputePreviewDto preview) {
         JPanel panel = new JPanel(new BorderLayout(8, 8));
         panel.setBackground(BrandSwingTheme.WHITE);
-        panel.setPreferredSize(new Dimension(780, 360));
+        panel.setPreferredSize(new Dimension(840, 380));
 
         String header = "Supply Nature: " + nonNull(preview.supplyNature())
             + " (" + nonNull(preview.detailedSupplyNature()) + ")"
@@ -3146,16 +3201,23 @@ public final class VoucherEntryPanel extends JPanel {
         panel.add(hdrLabel, BorderLayout.NORTH);
 
         DefaultTableModel breakupModel = new DefaultTableModel(
-            new Object[]{"Line / Description", "HSN/SAC", "Rate Source", "GST %", "Assessable (\u20B9)", "CGST (\u20B9)", "SGST (\u20B9)", "IGST (\u20B9)", "Cess (\u20B9)", "Total Tax (\u20B9)"},
+            new Object[]{"Line / Description", "HSN/SAC", "Rate Source", "GST / Cess %", "Assessable (\u20B9)", "CGST (\u20B9)", "SGST (\u20B9)", "IGST (\u20B9)", "Cess (\u20B9)", "Total Tax (\u20B9)"},
             0
         );
         for (GstComputePreviewDto.LineBreakup b : preview.lineBreakups()) {
             BigDecimal sgst = b.sgstUtgstAmount() != null ? b.sgstUtgstAmount() : b.sgstAmount();
+            String desc = nonNull(b.description());
+            if (b.isDeemedMrpValuation() && b.declaredMrp() != null) {
+                desc = desc + " [MRP \u20B9 " + fmtAmt(b.declaredMrp()) + "]";
+            }
+            String rateCol = (b.gstRatePct() != null ? b.gstRatePct().toPlainString() + "%" : "0%")
+                + (b.cessRatePct() != null && b.cessRatePct().signum() > 0
+                    ? " +" + b.cessRatePct().toPlainString() + "%C" : "");
             breakupModel.addRow(new Object[]{
-                nonNull(b.description()),
+                desc,
                 nonNull(b.hsnSacCode()),
                 nonNull(b.rateSourceLevel()),
-                b.gstRatePct() != null ? b.gstRatePct().toPlainString() + "%" : "0%",
+                rateCol,
                 fmtAmt(b.assessableValue()),
                 fmtAmt(b.cgstAmount()),
                 fmtAmt(sgst),
@@ -3868,6 +3930,12 @@ public final class VoucherEntryPanel extends JPanel {
                     if (parseDecimal(strAt(itemGridTableModel, row, 3)).signum() == 0
                         && item.standardSellingPrice() != null) {
                         itemGridTableModel.setValueAt(fmtAmt(item.standardSellingPrice()), row, 3);
+                    }
+                    if (itemGridTableModel.getColumnCount() > 13
+                        && item.isTobaccoMrpItem()
+                        && item.mrpPerUnit() != null
+                        && parseDecimal(strAt(itemGridTableModel, row, 13)).signum() == 0) {
+                        itemGridTableModel.setValueAt(fmtAmt(item.mrpPerUnit()), row, 13);
                     }
                 }
             }

@@ -106,6 +106,44 @@ public class TdsStatutoryController {
         return ResponseEntity.noContent().build();
     }
 
+    @GetMapping("/deductions")
+    public List<StatutoryDtos.TdsDeductionRowDto> listTdsDeductions(
+        @PathVariable UUID companyId,
+        @RequestParam(name = "fiscalYearId", required = false) String fiscalYearIdRaw,
+        @RequestParam(name = "quarter", required = false) String quarter,
+        @RequestParam(name = "sectionCode", required = false) String sectionCode,
+        @RequestParam(name = "status", required = false) String status,
+        @RequestParam(name = "isTcs", required = false) Boolean isTcs
+    ) {
+        MoneyCraftPrincipal principal = rbacAuthorizationService.requireAuthenticatedPrincipal();
+        return tdsAndEditLogService.listTdsDeductions(
+            principal,
+            companyId,
+            parseOptionalUuid(fiscalYearIdRaw),
+            quarter,
+            sectionCode,
+            status,
+            isTcs
+        );
+    }
+
+    @GetMapping("/challans")
+    public List<StatutoryDtos.TdsChallanDto> listTdsChallans(
+        @PathVariable UUID companyId,
+        @RequestParam(name = "fiscalYearId", required = false) String fiscalYearIdRaw,
+        @RequestParam(name = "quarter", required = false) String quarter,
+        @RequestParam(name = "sectionCode", required = false) String sectionCode
+    ) {
+        MoneyCraftPrincipal principal = rbacAuthorizationService.requireAuthenticatedPrincipal();
+        return tdsAndEditLogService.listTdsChallans(
+            principal,
+            companyId,
+            parseOptionalUuid(fiscalYearIdRaw),
+            quarter,
+            sectionCode
+        );
+    }
+
     @PostMapping("/challans")
     public ResponseEntity<StatutoryDtos.TdsChallanDto> createTdsChallan(
         @PathVariable UUID companyId,
@@ -119,7 +157,17 @@ public class TdsStatutoryController {
             .body(created);
     }
 
-    @GetMapping("/form26q")
+    @PostMapping("/challans/{challanId:[0-9a-fA-F-]{36}}/map")
+    public StatutoryDtos.TdsChallanDto mapDeductionsToChallan(
+        @PathVariable UUID companyId,
+        @PathVariable UUID challanId,
+        @RequestBody StatutoryDtos.MapChallanDeductionsRequest payload
+    ) {
+        MoneyCraftPrincipal actor = rbacAuthorizationService.requireAuthenticatedPrincipal();
+        return tdsAndEditLogService.mapDeductionsToChallan(actor, companyId, challanId, payload);
+    }
+
+    @GetMapping({"/form26q", "/form-26q"})
     public StatutoryDtos.TdsForm26qReportDto getForm26q(
         @PathVariable UUID companyId,
         @RequestParam(name = "quarter", required = false, defaultValue = "Q1") String quarter,
@@ -134,34 +182,87 @@ public class TdsStatutoryController {
         );
     }
 
+    @GetMapping({"/form-27eq", "/form27eq"})
+    public StatutoryDtos.TdsForm26qReportDto getForm27eq(
+        @PathVariable UUID companyId,
+        @RequestParam(name = "quarter", required = false, defaultValue = "Q1") String quarter,
+        @RequestParam(name = "fiscalYearId", required = false) String fiscalYearIdRaw
+    ) {
+        MoneyCraftPrincipal principal = rbacAuthorizationService.requireAuthenticatedPrincipal();
+        return tdsAndEditLogService.getForm27eq(
+            principal,
+            companyId,
+            quarter,
+            parseOptionalUuid(fiscalYearIdRaw)
+        );
+    }
+
+    @PostMapping("/validate-fvu")
+    public StatutoryDtos.TdsFvuValidationResponseDto validateFvu(
+        @PathVariable UUID companyId,
+        @RequestParam(name = "quarter", required = false) String quarterParam,
+        @RequestParam(name = "fiscalYearId", required = false) String fiscalYearIdParam,
+        @RequestParam(name = "formType", required = false) String formTypeParam,
+        @RequestBody(required = false) Map<String, Object> body
+    ) {
+        MoneyCraftPrincipal principal = rbacAuthorizationService.requireAuthenticatedPrincipal();
+        String quarter = extractString(quarterParam, body, "quarter", "Q1");
+        UUID fiscalYearId = extractUuid(fiscalYearIdParam, body, "fiscalYearId");
+        String formType = extractString(formTypeParam, body, "formType", "26Q");
+        return tdsAndEditLogService.validateFvu(principal, companyId, quarter, fiscalYearId, formType);
+    }
+
     @PostMapping("/export-fvu")
     public ResponseEntity<byte[]> exportForm26qFvu(
         @PathVariable UUID companyId,
         @RequestParam(name = "quarter", required = false) String quarterParam,
         @RequestParam(name = "fiscalYearId", required = false) String fiscalYearIdParam,
+        @RequestParam(name = "formType", required = false) String formTypeParam,
+        @RequestParam(name = "fileFormat", required = false) String fileFormatParam,
         @RequestBody(required = false) Map<String, Object> body
     ) {
         MoneyCraftPrincipal actor = rbacAuthorizationService.requireAuthenticatedPrincipal();
-        Object bodyQuarter = body == null ? null : body.get("quarter");
-        Object bodyFy = body == null ? null : body.get("fiscalYearId");
-        String quarter = quarterParam != null && !quarterParam.isBlank()
-            ? quarterParam
-            : (bodyQuarter instanceof String qStr && !qStr.isBlank() ? qStr : "Q1");
-        UUID fiscalYearId = parseOptionalUuid(fiscalYearIdParam) != null
-            ? parseOptionalUuid(fiscalYearIdParam)
-            : (bodyFy instanceof String fyStr ? parseOptionalUuid(fyStr) : null);
+        String quarter = extractString(quarterParam, body, "quarter", "Q1");
+        UUID fiscalYearId = extractUuid(fiscalYearIdParam, body, "fiscalYearId");
+        String formType = extractString(formTypeParam, body, "formType", "26Q");
+        String fileFormat = extractString(fileFormatParam, body, "fileFormat", "FVU");
 
-        byte[] fvuBytes = tdsAndEditLogService.exportForm26qFvu(
+        byte[] fvuBytes = tdsAndEditLogService.exportFormFvu(
             actor,
             companyId,
             quarter,
-            fiscalYearId
+            fiscalYearId,
+            formType,
+            fileFormat
         );
-        String filename = "Form26Q_" + quarter + "_" + (fiscalYearId != null ? fiscalYearId : "FY") + ".fvu";
+        String ext = "TXT".equalsIgnoreCase(fileFormat) ? "txt" : "fvu";
+        String filename = "Form" + formType + "_" + quarter + "_" + (fiscalYearId != null ? fiscalYearId : "FY")
+            + "." + ext;
         return ResponseEntity.ok()
             .contentType(FVU_TEXT_UTF8)
             .header(HttpHeaders.CONTENT_DISPOSITION, "attachment; filename=\"" + filename + "\"")
             .body(fvuBytes);
+    }
+
+    private static String extractString(String param, Map<String, Object> body, String key, String defaultValue) {
+        if (param != null && !param.isBlank()) {
+            return param.trim();
+        }
+        if (body != null && body.get(key) instanceof String s && !s.isBlank()) {
+            return s.trim();
+        }
+        return defaultValue;
+    }
+
+    private static UUID extractUuid(String param, Map<String, Object> body, String key) {
+        UUID direct = parseOptionalUuid(param);
+        if (direct != null) {
+            return direct;
+        }
+        if (body != null && body.get(key) instanceof String s) {
+            return parseOptionalUuid(s);
+        }
+        return null;
     }
 
     private static UUID parseOptionalUuid(String raw) {

@@ -59,13 +59,14 @@ public class GovernmentIntegrationController {
     public ResponseEntity<GovernmentIntegrationDtos.GovernmentIntegrationProfileDto> createProfile(
         @RequestHeader(value = "Idempotency-Key", required = false) String idempotencyKey,
         @RequestHeader(value = "X-Step-Up-Proof", required = false) String stepUpProofHeader,
+        @RequestHeader(value = "X-MoneyCraft-StepUp-Token", required = false) String stepUpTokenHeader,
         @RequestHeader(value = "X-Step-Up-Intent", required = false) String stepUpHeader,
         HttpServletRequest request
     ) throws IOException {
         byte[] rawBody = StreamUtils.copyToByteArray(request.getInputStream());
         GovernmentIntegrationService.ProfileMutationResult res = integrationService.createProfile(
             idempotencyKey,
-            resolveStepUpHeader(stepUpProofHeader, stepUpHeader),
+            resolveStepUpHeader(stepUpProofHeader, stepUpTokenHeader, stepUpHeader),
             rawBody
         );
         ResponseEntity.BodyBuilder builder = ResponseEntity.status(HttpStatus.CREATED)
@@ -94,6 +95,7 @@ public class GovernmentIntegrationController {
         @RequestHeader(value = HttpHeaders.IF_MATCH, required = false) String ifMatch,
         @RequestHeader(value = "Idempotency-Key", required = false) String idempotencyKey,
         @RequestHeader(value = "X-Step-Up-Proof", required = false) String stepUpProofHeader,
+        @RequestHeader(value = "X-MoneyCraft-StepUp-Token", required = false) String stepUpTokenHeader,
         @RequestHeader(value = "X-Step-Up-Intent", required = false) String stepUpHeader,
         HttpServletRequest request
     ) throws IOException {
@@ -102,7 +104,7 @@ public class GovernmentIntegrationController {
             profileId,
             ifMatch,
             idempotencyKey,
-            resolveStepUpHeader(stepUpProofHeader, stepUpHeader),
+            resolveStepUpHeader(stepUpProofHeader, stepUpTokenHeader, stepUpHeader),
             rawBody
         );
         ResponseEntity.BodyBuilder builder = ResponseEntity.ok()
@@ -129,6 +131,7 @@ public class GovernmentIntegrationController {
         @RequestHeader(value = HttpHeaders.IF_MATCH, required = false) String ifMatch,
         @RequestHeader(value = "Idempotency-Key", required = false) String idempotencyKey,
         @RequestHeader(value = "X-Step-Up-Proof", required = false) String stepUpProofHeader,
+        @RequestHeader(value = "X-MoneyCraft-StepUp-Token", required = false) String stepUpTokenHeader,
         @RequestHeader(value = "X-Step-Up-Intent", required = false) String stepUpHeader,
         HttpServletRequest request
     ) throws IOException {
@@ -137,7 +140,7 @@ public class GovernmentIntegrationController {
             profileId,
             ifMatch,
             idempotencyKey,
-            resolveStepUpHeader(stepUpProofHeader, stepUpHeader),
+            resolveStepUpHeader(stepUpProofHeader, stepUpTokenHeader, stepUpHeader),
             rawBody
         );
         ResponseEntity.BodyBuilder builder = ResponseEntity.status(HttpStatus.CREATED)
@@ -155,6 +158,7 @@ public class GovernmentIntegrationController {
         @RequestHeader(value = HttpHeaders.IF_MATCH, required = false) String ifMatch,
         @RequestHeader(value = "Idempotency-Key", required = false) String idempotencyKey,
         @RequestHeader(value = "X-Step-Up-Proof", required = false) String stepUpProofHeader,
+        @RequestHeader(value = "X-MoneyCraft-StepUp-Token", required = false) String stepUpTokenHeader,
         @RequestHeader(value = "X-Step-Up-Intent", required = false) String stepUpHeader,
         HttpServletRequest request
     ) throws IOException {
@@ -163,7 +167,7 @@ public class GovernmentIntegrationController {
             profileId,
             ifMatch,
             idempotencyKey,
-            resolveStepUpHeader(stepUpProofHeader, stepUpHeader),
+            resolveStepUpHeader(stepUpProofHeader, stepUpTokenHeader, stepUpHeader),
             rawBody
         );
         ResponseEntity.BodyBuilder builder = ResponseEntity.status(HttpStatus.ACCEPTED)
@@ -192,6 +196,7 @@ public class GovernmentIntegrationController {
         @RequestHeader(value = HttpHeaders.IF_MATCH, required = false) String ifMatch,
         @RequestHeader(value = "Idempotency-Key", required = false) String idempotencyKey,
         @RequestHeader(value = "X-Step-Up-Proof", required = false) String stepUpProofHeader,
+        @RequestHeader(value = "X-MoneyCraft-StepUp-Token", required = false) String stepUpTokenHeader,
         @RequestHeader(value = "X-Step-Up-Intent", required = false) String stepUpHeader,
         HttpServletRequest request
     ) throws IOException {
@@ -200,7 +205,7 @@ public class GovernmentIntegrationController {
             profileId,
             ifMatch,
             idempotencyKey,
-            resolveStepUpHeader(stepUpProofHeader, stepUpHeader),
+            resolveStepUpHeader(stepUpProofHeader, stepUpTokenHeader, stepUpHeader),
             rawBody
         );
         ResponseEntity.BodyBuilder builder = ResponseEntity.ok()
@@ -218,6 +223,7 @@ public class GovernmentIntegrationController {
         @RequestHeader(value = HttpHeaders.IF_MATCH, required = false) String ifMatch,
         @RequestHeader(value = "Idempotency-Key", required = false) String idempotencyKey,
         @RequestHeader(value = "X-Step-Up-Proof", required = false) String stepUpProofHeader,
+        @RequestHeader(value = "X-MoneyCraft-StepUp-Token", required = false) String stepUpTokenHeader,
         @RequestHeader(value = "X-Step-Up-Intent", required = false) String stepUpHeader,
         HttpServletRequest request
     ) throws IOException {
@@ -226,7 +232,7 @@ public class GovernmentIntegrationController {
             profileId,
             ifMatch,
             idempotencyKey,
-            resolveStepUpHeader(stepUpProofHeader, stepUpHeader),
+            resolveStepUpHeader(stepUpProofHeader, stepUpTokenHeader, stepUpHeader),
             rawBody
         );
         ResponseEntity.BodyBuilder builder = ResponseEntity.ok()
@@ -248,9 +254,16 @@ public class GovernmentIntegrationController {
             .body(integrationService.getProfileAudit(profileId, limit));
     }
 
-    private static String resolveStepUpHeader(String stepUpProofHeader, String stepUpIntentHeader) {
+    private static String resolveStepUpHeader(
+        String stepUpProofHeader,
+        String stepUpTokenHeader,
+        String stepUpIntentHeader
+    ) {
         if (stepUpProofHeader != null && !stepUpProofHeader.isBlank()) {
             return stepUpProofHeader.trim();
+        }
+        if (stepUpTokenHeader != null && !stepUpTokenHeader.isBlank()) {
+            return stepUpTokenHeader.trim();
         }
         if (stepUpIntentHeader != null && !stepUpIntentHeader.isBlank()) {
             return stepUpIntentHeader.trim();

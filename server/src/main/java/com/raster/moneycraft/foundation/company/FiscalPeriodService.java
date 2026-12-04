@@ -31,6 +31,11 @@ import org.springframework.transaction.support.TransactionTemplate;
 public class FiscalPeriodService {
 
     private static final Set<String> PERMITTED_STATES = Set.of("OPEN", "SOFT_LOCKED", "CLOSED");
+    private static final Set<CompanyRole> PERIOD_LOCK_ROLES = Set.of(
+        CompanyRole.COMPANY_ADMIN,
+        CompanyRole.AUDITOR_APPROVER
+    );
+    private static final int MIN_REASON_LENGTH = 5;
 
     private final AuthorityGuard authorityGuard;
     private final RbacAuthorizationService rbacGuard;
@@ -169,7 +174,7 @@ public class FiscalPeriodService {
         CompanyDtos.PatchPeriodStateRequest request
     ) {
         authorityGuard.assertWritable();
-        rbacGuard.requireCompanyRole(actor, companyId, Set.of(CompanyRole.COMPANY_ADMIN));
+        rbacGuard.requireCompanyRole(actor, companyId, PERIOD_LOCK_ROLES);
 
         if (request == null || request.state() == null || request.state().isBlank()) {
             throw new MoneyCraftException(
@@ -179,7 +184,7 @@ public class FiscalPeriodService {
                 "Specify state as OPEN, SOFT_LOCKED, or CLOSED."
             );
         }
-        String desiredState = request.state().trim().toUpperCase();
+        String desiredState = request.state().trim().toUpperCase(Locale.ROOT);
         if (!PERMITTED_STATES.contains(desiredState)) {
             throw new MoneyCraftException(
                 HttpStatus.BAD_REQUEST,
@@ -188,9 +193,8 @@ public class FiscalPeriodService {
                 "Accounting period state must be OPEN, SOFT_LOCKED, or CLOSED."
             );
         }
-        String lockNote = (request.reason() == null || request.reason().isBlank())
-            ? null
-            : request.reason().trim();
+        long expectedVer = requireIfMatchHeader(ifMatchHeader);
+        String lockNote = requireAuditReason(request.reason());
 
         CompanyDtos.AccountingPeriodDto result = businessTxTemplate.execute(tx -> {
             List<CompanyDtos.AccountingPeriodDto> periodRows = businessJdbcTemplate.query(
@@ -208,16 +212,13 @@ public class FiscalPeriodService {
 
             if (!periodRows.isEmpty()) {
                 CompanyDtos.AccountingPeriodDto before = periodRows.getFirst();
-                if (ifMatchHeader != null && !ifMatchHeader.isBlank()) {
-                    long expectedVer = CompanyService.parseExpectedVersion(ifMatchHeader, null);
-                    if (expectedVer != before.versionNo()) {
-                        throw new MoneyCraftException(
-                            HttpStatus.PRECONDITION_FAILED,
-                            "MC-CONCURRENCY-STALE-VERSION",
-                            "Stale Period Version",
-                            "Expected period version v" + expectedVer + " but found v" + before.versionNo() + "."
-                        );
-                    }
+                if (expectedVer != before.versionNo()) {
+                    throw new MoneyCraftException(
+                        HttpStatus.PRECONDITION_FAILED,
+                        "MC-CONCURRENCY-STALE-VERSION",
+                        "Stale Period Version",
+                        "Expected period version v" + expectedVer + " but found v" + before.versionNo() + "."
+                    );
                 }
 
                 long nextVer = before.versionNo() + 1L;
@@ -266,8 +267,11 @@ public class FiscalPeriodService {
                     null,
                     Map.of(
                         "code", after.code(),
+                        "periodCode", after.periodCode(),
                         "previousState", before.state(),
-                        "newState", desiredState
+                        "newState", desiredState,
+                        "reason", lockNote,
+                        "actorPrincipalId", actor.principalId().toString()
                     )
                 );
                 return after;
@@ -302,6 +306,14 @@ public class FiscalPeriodService {
             }
 
             LockedYearRow fy = fyRows.getFirst();
+            if (expectedVer != fy.versionNo()) {
+                throw new MoneyCraftException(
+                    HttpStatus.PRECONDITION_FAILED,
+                    "MC-CONCURRENCY-STALE-VERSION",
+                    "Stale Fiscal Year Version",
+                    "Expected fiscal year version v" + expectedVer + " but found v" + fy.versionNo() + "."
+                );
+            }
             long nextFyVer = fy.versionNo() + 1L;
             String effectiveReason = "OPEN".equals(desiredState) ? null : lockNote;
 
@@ -345,7 +357,13 @@ public class FiscalPeriodService {
                 fy.id().toString(),
                 "SUCCESS",
                 null,
-                Map.of("code", fy.code(), "newState", desiredState)
+                Map.of(
+                    "code", fy.code(),
+                    "periodCode", fy.code(),
+                    "newState", desiredState,
+                    "reason", lockNote,
+                    "actorPrincipalId", actor.principalId().toString()
+                )
             );
 
             return new CompanyDtos.AccountingPeriodDto(
@@ -373,6 +391,197 @@ public class FiscalPeriodService {
             )
         );
         return result;
+    }
+
+    public CompanyDtos.FiscalYearDto lockFiscalYear(
+        MoneyCraftPrincipal actor,
+        UUID companyId,
+        UUID fyId,
+        String ifMatchHeader,
+        CompanyDtos.LockFiscalYearRequest request
+    ) {
+        authorityGuard.assertWritable();
+        rbacGuard.requireCompanyRole(actor, companyId, PERIOD_LOCK_ROLES);
+        if (request == null) {
+            throw new MoneyCraftException(
+                HttpStatus.BAD_REQUEST,
+                "MC-FY-LOCK-PAYLOAD-REQUIRED",
+                "Fiscal Year Lock Payload Required",
+                "Provide closed/state and an audit reason (>= 5 characters)."
+            );
+        }
+
+        String desiredState;
+        if (request.state() != null && !request.state().isBlank()) {
+            desiredState = request.state().trim().toUpperCase(Locale.ROOT);
+            if (!PERMITTED_STATES.contains(desiredState)) {
+                throw new MoneyCraftException(
+                    HttpStatus.BAD_REQUEST,
+                    "MC-PERIOD-STATE-INVALID",
+                    "Invalid Fiscal Year Lock State",
+                    "state must be OPEN, SOFT_LOCKED, or CLOSED."
+                );
+            }
+        } else {
+            boolean shouldClose = request.closed() == null || request.closed();
+            desiredState = shouldClose ? "CLOSED" : "OPEN";
+        }
+        boolean closedFlag = "CLOSED".equals(desiredState);
+        long expectedVer = requireIfMatchHeader(ifMatchHeader);
+        String reason = requireAuditReason(request.reason());
+
+        CompanyDtos.FiscalYearDto updated = businessTxTemplate.execute(tx -> {
+            List<LockedYearRow> fyRows = businessJdbcTemplate.query(
+                """
+                SELECT id, code, display_label, start_date, end_date, version_no
+                  FROM mc_fiscal_year
+                 WHERE company_id = ? AND id = ?
+                   FOR UPDATE
+                """,
+                (rs, rowNum) -> new LockedYearRow(
+                    rs.getObject("id", UUID.class),
+                    rs.getString("code"),
+                    rs.getString("display_label"),
+                    rs.getObject("start_date", LocalDate.class),
+                    rs.getObject("end_date", LocalDate.class),
+                    rs.getLong("version_no")
+                ),
+                companyId,
+                fyId
+            );
+            if (fyRows.isEmpty()) {
+                throw new MoneyCraftException(
+                    HttpStatus.NOT_FOUND,
+                    "MC-FY-NOT-FOUND",
+                    "Fiscal Year Not Found",
+                    "Fiscal year " + fyId + " was not found in company " + companyId + "."
+                );
+            }
+            LockedYearRow fy = fyRows.getFirst();
+            if (expectedVer != fy.versionNo()) {
+                throw new MoneyCraftException(
+                    HttpStatus.PRECONDITION_FAILED,
+                    "MC-CONCURRENCY-STALE-VERSION",
+                    "Stale Fiscal Year Version",
+                    "Expected fiscal year version v" + expectedVer + " but found v" + fy.versionNo() + "."
+                );
+            }
+
+            long nextFyVer = fy.versionNo() + 1L;
+            String effectiveReason = "OPEN".equals(desiredState) ? null : reason;
+            businessJdbcTemplate.update(
+                """
+                UPDATE mc_fiscal_year
+                   SET is_closed = ?,
+                       version_no = ?,
+                       updated_at = clock_timestamp()
+                 WHERE company_id = ? AND id = ?
+                """,
+                closedFlag,
+                nextFyVer,
+                companyId,
+                fyId
+            );
+            businessJdbcTemplate.update(
+                """
+                UPDATE mc_period
+                   SET state = ?,
+                       locked_reason = ?,
+                       state_changed_by = ?,
+                       state_changed_at = clock_timestamp(),
+                       version_no = version_no + 1,
+                       updated_at = clock_timestamp()
+                 WHERE company_id = ? AND fiscal_year_id = ?
+                """,
+                desiredState,
+                effectiveReason,
+                actor.principalId(),
+                companyId,
+                fyId
+            );
+
+            mcAuditChainService.appendCompanyEvent(
+                companyId,
+                actor.principalId(),
+                actor.kind(),
+                "FISCAL_YEAR_LOCK_STATE_CHANGE",
+                "FISCAL_YEAR",
+                fyId.toString(),
+                "SUCCESS",
+                null,
+                Map.of(
+                    "code", fy.code(),
+                    "periodCode", fy.code(),
+                    "closed", closedFlag,
+                    "newState", desiredState,
+                    "reason", reason,
+                    "actorPrincipalId", actor.principalId().toString()
+                )
+            );
+
+            List<CompanyDtos.AccountingPeriodDto> periods = businessJdbcTemplate.query(
+                """
+                SELECT id, fiscal_year_id, period_no, code, name, start_date, end_date,
+                       state, locked_reason, version_no
+                  FROM mc_period
+                 WHERE company_id = ? AND fiscal_year_id = ?
+                 ORDER BY start_date ASC, period_no ASC
+                """,
+                this::mapPeriodRow,
+                companyId,
+                fyId
+            );
+            return new CompanyDtos.FiscalYearDto(
+                fy.id(),
+                fy.id(),
+                fy.code(),
+                fy.code(),
+                fy.displayLabel(),
+                fy.startDate(),
+                fy.endDate(),
+                closedFlag,
+                computeEffectiveYearState(closedFlag, periods),
+                nextFyVer,
+                periods
+            );
+        });
+
+        sseBroadcaster.broadcast(
+            "PERIOD_STATE_CHANGED",
+            companyId,
+            Map.of(
+                "companyId", companyId.toString(),
+                "fiscalYearId", updated.id().toString(),
+                "state", updated.state()
+            )
+        );
+        return updated;
+    }
+
+    public static long requireIfMatchHeader(String ifMatchHeader) {
+        if (ifMatchHeader == null || ifMatchHeader.isBlank()) {
+            throw new MoneyCraftException(
+                HttpStatus.PRECONDITION_FAILED,
+                "MC-CONCURRENCY-IF-MATCH-REQUIRED",
+                "If-Match Precondition Header Required",
+                "Supply the current resource ETag in If-Match (e.g. \"v1\") before modifying period or fiscal year lock state."
+            );
+        }
+        return CompanyService.parseExpectedVersion(ifMatchHeader, null);
+    }
+
+    public static String requireAuditReason(String rawReason) {
+        String trimmed = rawReason == null ? "" : rawReason.trim();
+        if (trimmed.length() < MIN_REASON_LENGTH) {
+            throw new MoneyCraftException(
+                HttpStatus.UNPROCESSABLE_ENTITY,
+                "MC-PERIOD-REASON-REQUIRED",
+                "Audit Reason Required",
+                "Provide a meaningful reason of at least " + MIN_REASON_LENGTH
+                    + " characters for period or fiscal year lock transitions."
+            );
+        }
+        return trimmed;
     }
 
     public CompanyDtos.FiscalYearDto seedFiscalYearWithMonthlyPeriodsInCurrentTx(

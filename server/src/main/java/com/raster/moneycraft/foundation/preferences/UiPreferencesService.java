@@ -166,7 +166,18 @@ public class UiPreferencesService {
         "banking.ocrReject",
         "government.vault",
         "government.credentialStage",
-        "government.bankLedgerLink"
+        "government.bankLedgerLink",
+        // Wave 8 Native .1800 Migration, Data Exchange, Spreadsheet, Extensions/TDL, Admin & Alt+Y Data Ops (+10)
+        "migration.stage1800",
+        "exchange.importExport",
+        "spreadsheet.wizard",
+        "extension.workbench",
+        "extension.tdlImport",
+        "admin.principals",
+        "admin.serviceKeys",
+        "admin.periodLocks",
+        "data.backupRestore",
+        "data.splitVerifyRepair"
     );
 
     /**
@@ -431,7 +442,36 @@ public class UiPreferencesService {
         "government.activateProfile",
         "government.linkBankLedger",
         "government.pullBankStatement",
-        "government.stagePayoutInstruction"
+        "government.stagePayoutInstruction",
+        // Wave 8 Native .1800 Migration, Data Exchange, Spreadsheet, Extensions/TDL, Admin & Alt+Y Data Ops (+28)
+        "migration.stage1800",
+        "migration.inspectProof",
+        "migration.commit",
+        "migration.cancel",
+        "exchange.exportXmlJson",
+        "exchange.importXmlJson",
+        "exchange.resolveException",
+        "spreadsheet.prepare",
+        "spreadsheet.saveTemplate",
+        "spreadsheet.execute",
+        "spreadsheet.downloadErrors",
+        "extension.createField",
+        "extension.createPackage",
+        "extension.evaluateFeelDmn",
+        "extension.toggleBinding",
+        "extension.retirePackage",
+        "extension.importTdl",
+        "admin.openConsole",
+        "admin.createPrincipal",
+        "admin.manageGrants",
+        "admin.issueServiceKey",
+        "admin.managePasskeys",
+        "admin.lockPeriod",
+        "data.backup",
+        "data.restore",
+        "data.splitFiscalYear",
+        "data.verifyCompany",
+        "data.repairCompany"
     );
 
     /**

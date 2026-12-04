@@ -142,6 +142,97 @@ public class TdlStaticImporterService {
         return rows.getFirst();
     }
 
+    public ExportedParityMatrix exportParityMatrix(
+        MoneyCraftPrincipal principal,
+        UUID companyId,
+        UUID projectId,
+        String rawFormat
+    ) {
+        ExtensionDtos.TdlImportProjectDto project = getProject(principal, companyId, projectId);
+        String format = rawFormat == null || rawFormat.isBlank()
+            ? "CSV"
+            : rawFormat.trim().toUpperCase(Locale.ROOT);
+        if ("JSON".equals(format)) {
+            Map<String, Object> payload = new LinkedHashMap<>();
+            payload.put("projectId", project.id().toString());
+            payload.put("projectName", project.projectName());
+            payload.put("fileName", project.fileName());
+            payload.put("sourceSha256Hex", project.sourceSha256Hex());
+            payload.put("status", project.status());
+            payload.put("summaryCounts", project.summaryCounts());
+            payload.put("parityMatrix", project.parityMatrix());
+            byte[] bytes = toJson(payload).getBytes(StandardCharsets.UTF_8);
+            return new ExportedParityMatrix(
+                bytes,
+                "application/json",
+                "tdl-parity-matrix-" + projectId + ".json"
+            );
+        }
+        if ("CSV".equals(format)) {
+            byte[] bytes = buildParityMatrixCsv(project).getBytes(StandardCharsets.UTF_8);
+            return new ExportedParityMatrix(
+                bytes,
+                "text/csv; charset=UTF-8",
+                "tdl-parity-matrix-" + projectId + ".csv"
+            );
+        }
+        throw new MoneyCraftException(
+            HttpStatus.BAD_REQUEST,
+            "MC-TDL-EXPORT-FORMAT-INVALID",
+            "Unsupported TDL Parity Export Format",
+            "format must be JSON or CSV."
+        );
+    }
+
+    public static String buildParityMatrixCsv(ExtensionDtos.TdlImportProjectDto project) {
+        StringBuilder csv = new StringBuilder();
+        csv.append("RowNo,SourceRef,ConstructIdentifier,RequiredBehaviour,TargetComponent,Disposition,")
+            .append("PlannedFixture,ExpectedResult,ExecutionStatus\n");
+        if (project.parityMatrix() != null) {
+            for (ExtensionDtos.TdlParityMatrixRowDto row : project.parityMatrix()) {
+                csv.append(row.rowNo()).append(',')
+                    .append(csvSafe(row.sourceRef())).append(',')
+                    .append(csvSafe(row.constructIdentifier())).append(',')
+                    .append(csvSafe(row.requiredBehaviour())).append(',')
+                    .append(csvSafe(row.targetComponent())).append(',')
+                    .append(csvSafe(row.disposition())).append(',')
+                    .append(csvSafe(row.plannedFixture())).append(',')
+                    .append(csvSafe(row.expectedResult())).append(',')
+                    .append(csvSafe(row.executionStatus())).append('\n');
+            }
+        }
+        return csv.toString();
+    }
+
+    public static String csvSafe(String raw) {
+        if (raw == null) {
+            return "\"\"";
+        }
+        String value = raw;
+        if (!value.isEmpty()) {
+            char first = value.charAt(0);
+            char firstNonSpace = first;
+            for (int i = 0; i < value.length(); i++) {
+                char c = value.charAt(i);
+                if (c != ' ') {
+                    firstNonSpace = c;
+                    break;
+                }
+            }
+            if (isFormulaTrigger(first) || isFormulaTrigger(firstNonSpace)) {
+                value = "'" + value;
+            }
+        }
+        return "\"" + value.replace("\"", "\"\"") + "\"";
+    }
+
+    private static boolean isFormulaTrigger(char ch) {
+        return ch == '=' || ch == '+' || ch == '-' || ch == '@' || ch == '\t' || ch == '\r';
+    }
+
+    public record ExportedParityMatrix(byte[] content, String contentType, String fileName) {
+    }
+
     public ExtensionDtos.TdlImportProjectDto importTdlProject(
         MoneyCraftPrincipal actor,
         UUID companyId,

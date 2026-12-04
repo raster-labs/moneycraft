@@ -265,6 +265,11 @@ public final class DesktopPrintCoordinator {
             }
             case "BANKING:POST_DATED" -> "post-dated-summary";
             case "BANKING:OCR_STAGING" -> "ocr-staging";
+            // Wave 8 Migration, Guided Spreadsheet, Static .tdl & Data Verification PDF Slugs (W8-SWG-007)
+            case "EXCHANGE:LEGACY_1800" -> "migration-reconciliation";
+            case "EXCHANGE:SPREADSHEET" -> "spreadsheet-reconciliation";
+            case "EXTENSION:TDL_IMPORTER" -> "tdl-parity-matrix";
+            case "DATA:VERIFY", "DATA:REPAIR" -> "data-verification";
             default -> {
                 if (activeReportRoute.startsWith("BANKING:")) {
                     yield "brs";

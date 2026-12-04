@@ -1,3 +1,4 @@
+import { DOCUMENT } from '@angular/common';
 import { HttpClient, HttpHeaders, HttpParams } from '@angular/common/http';
 import { Injectable, inject } from '@angular/core';
 import { firstValueFrom } from 'rxjs';
@@ -14,6 +15,7 @@ import {
   OdbcProjectionQueryRequest,
   OdbcProjectionQueryResponse,
   TdlImportProjectDto,
+  UpdateCustomFieldDefRequest,
   UpsertCustomFieldDefRequest,
   UpsertCustomFieldValuesRequest,
 } from './extension.models';
@@ -22,11 +24,16 @@ import {
 export class ExtensionService {
   private readonly http = inject(HttpClient);
   private readonly runtimeConfig = inject(RuntimeConfigService);
+  private readonly document = inject(DOCUMENT);
 
   private extUrl(companyId: string, suffix: string): string {
     return this.runtimeConfig.url(
       `/companies/${encodeURIComponent(companyId)}/extensions${suffix}`,
     );
+  }
+
+  private companyUrl(companyId: string, suffix: string): string {
+    return this.runtimeConfig.url(`/companies/${encodeURIComponent(companyId)}${suffix}`);
   }
 
   async listPackages(companyId: string): Promise<readonly ExtensionPackageDto[]> {
@@ -99,6 +106,22 @@ export class ExtensionService {
     );
   }
 
+  async retirePackage(
+    companyId: string,
+    packageId: string,
+    versionNo?: number,
+  ): Promise<ExtensionPackageDto> {
+    const headers =
+      versionNo !== undefined ? new HttpHeaders({ 'If-Match': `"v${versionNo}"` }) : undefined;
+    return firstValueFrom(
+      this.http.post<ExtensionPackageDto>(
+        this.extUrl(companyId, `/packages/${encodeURIComponent(packageId)}/retire`),
+        {},
+        { headers, withCredentials: true },
+      ),
+    );
+  }
+
   async listBindings(companyId: string): Promise<readonly ExtensionBindingDto[]> {
     return firstValueFrom(
       this.http.get<readonly ExtensionBindingDto[]>(this.extUrl(companyId, '/bindings'), {
@@ -131,6 +154,32 @@ export class ExtensionService {
       this.http.post<CustomFieldDefDto>(this.extUrl(companyId, '/custom-fields'), payload, {
         withCredentials: true,
       }),
+    );
+  }
+
+  async updateCustomField(
+    companyId: string,
+    fieldId: string,
+    payload: UpdateCustomFieldDefRequest,
+    versionNo?: number,
+  ): Promise<CustomFieldDefDto> {
+    const headers =
+      versionNo !== undefined ? new HttpHeaders({ 'If-Match': `"v${versionNo}"` }) : undefined;
+    return firstValueFrom(
+      this.http.put<CustomFieldDefDto>(
+        this.extUrl(companyId, `/custom-fields/${encodeURIComponent(fieldId)}`),
+        payload,
+        { headers, withCredentials: true },
+      ),
+    );
+  }
+
+  async deactivateCustomField(companyId: string, fieldId: string): Promise<void> {
+    await firstValueFrom(
+      this.http.delete<void>(
+        this.extUrl(companyId, `/custom-fields/${encodeURIComponent(fieldId)}`),
+        { withCredentials: true },
+      ),
     );
   }
 
@@ -209,6 +258,42 @@ export class ExtensionService {
     );
   }
 
+  async exportTdlParityMatrix(
+    companyId: string,
+    projectId: string,
+    format: 'JSON' | 'CSV',
+  ): Promise<Blob> {
+    const params = new HttpParams().set('format', format);
+    const blob = await firstValueFrom(
+      this.http.get(
+        this.extUrl(companyId, `/tdl-imports/${encodeURIComponent(projectId)}/export`),
+        { params, responseType: 'blob', withCredentials: true },
+      ),
+    );
+    const ext = format === 'JSON' ? 'json' : 'csv';
+    this.triggerDownload(blob, `tdl-parity-matrix-${projectId}.${ext}`);
+    return blob;
+  }
+
+  async downloadTdlParityMatrixPdf(companyId: string, projectId: string): Promise<Blob> {
+    const blob = await firstValueFrom(
+      this.http.post(
+        this.companyUrl(companyId, '/reports/tdl-parity-matrix/pdf'),
+        { projectId },
+        { responseType: 'blob', withCredentials: true },
+      ),
+    );
+    this.triggerDownload(blob, `tdl-parity-matrix-${projectId}.pdf`);
+    return blob;
+  }
+
+  downloadPackageJson(fileName: string, definition: unknown): void {
+    const blob = new Blob([JSON.stringify(definition, null, 2)], {
+      type: 'application/json;charset=utf-8',
+    });
+    this.triggerDownload(blob, fileName);
+  }
+
   async executeOdbcProjectionQuery(
     companyId: string,
     payload: OdbcProjectionQueryRequest,
@@ -218,5 +303,17 @@ export class ExtensionService {
         withCredentials: true,
       }),
     );
+  }
+
+  private triggerDownload(blob: Blob, fileName: string): void {
+    if (typeof URL === 'undefined' || typeof URL.createObjectURL !== 'function') {
+      return;
+    }
+    const url = URL.createObjectURL(blob);
+    const a = this.document.createElement('a');
+    a.href = url;
+    a.download = fileName;
+    a.click();
+    URL.revokeObjectURL(url);
   }
 }

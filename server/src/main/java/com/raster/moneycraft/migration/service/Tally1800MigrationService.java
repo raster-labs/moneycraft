@@ -7,6 +7,7 @@ import com.raster.moneycraft.foundation.audit.AuditChainService;
 import com.raster.moneycraft.foundation.audit.EditLogSnapshotService;
 import com.raster.moneycraft.foundation.authority.AuthorityGuard;
 import com.raster.moneycraft.foundation.company.FiscalPeriodService;
+import com.raster.moneycraft.foundation.config.MoneyCraftProperties;
 import com.raster.moneycraft.foundation.crypto.ExactMoneyValidator;
 import com.raster.moneycraft.foundation.crypto.JcsCanonicalizer;
 import com.raster.moneycraft.foundation.error.MoneyCraftException;
@@ -18,6 +19,7 @@ import com.raster.moneycraft.migration.dto.MigrationDtos;
 import com.raster.moneycraft.reader.api.Legacy1800SnapshotReader;
 import com.raster.moneycraft.reader.api.ReaderOptions;
 import com.raster.moneycraft.reader.model.ExtractedCompanySnapshot;
+import com.raster.moneycraft.reader.model.LedgerBalanceSummary;
 import com.raster.moneycraft.reader.model.RawBillAllocation;
 import com.raster.moneycraft.reader.model.RawCompanyProfile;
 import com.raster.moneycraft.reader.model.RawGodown;
@@ -35,7 +37,9 @@ import com.raster.moneycraft.reader.model.ReconciliationSummary;
 import com.raster.moneycraft.reader.model.StoreFileDescriptor;
 import com.raster.moneycraft.reporting.dto.ReportingDtos;
 import com.raster.moneycraft.reporting.service.FinancialStatementService;
+import java.io.ByteArrayInputStream;
 import java.io.IOException;
+import java.io.OutputStream;
 import java.math.BigDecimal;
 import java.math.RoundingMode;
 import java.nio.charset.StandardCharsets;
@@ -55,6 +59,10 @@ import java.util.Map;
 import java.util.Set;
 import java.util.TreeSet;
 import java.util.UUID;
+import java.util.stream.Stream;
+import java.util.zip.ZipEntry;
+import java.util.zip.ZipInputStream;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.beans.factory.annotation.Qualifier;
 import org.springframework.http.HttpStatus;
 import org.springframework.jdbc.core.JdbcTemplate;
@@ -62,6 +70,7 @@ import org.springframework.stereotype.Service;
 import org.springframework.transaction.PlatformTransactionManager;
 import org.springframework.transaction.support.TransactionTemplate;
 import tools.jackson.core.JacksonException;
+import tools.jackson.core.type.TypeReference;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
 
@@ -85,6 +94,7 @@ public class Tally1800MigrationService {
     private final ObjectMapper objectMapper;
     private final JdbcTemplate businessJdbcTemplate;
     private final TransactionTemplate businessTxTemplate;
+    private final MoneyCraftProperties properties;
 
     public Tally1800MigrationService(
         AuthorityGuard authorityGuard,
@@ -101,6 +111,41 @@ public class Tally1800MigrationService {
         @Qualifier("businessJdbcTemplate") JdbcTemplate businessJdbcTemplate,
         @Qualifier("transactionManager") PlatformTransactionManager businessTransactionManager
     ) {
+        this(
+            authorityGuard,
+            rbacGuard,
+            sequenceHelper,
+            fiscalPeriodService,
+            inventoryMasterService,
+            voucherService,
+            financialStatementService,
+            editLogSnapshotService,
+            auditChainService,
+            jcsCanonicalizer,
+            objectMapper,
+            businessJdbcTemplate,
+            businessTransactionManager,
+            new MoneyCraftProperties()
+        );
+    }
+
+    @Autowired
+    public Tally1800MigrationService(
+        AuthorityGuard authorityGuard,
+        RbacAuthorizationService rbacGuard,
+        CompanyMasterSequenceHelper sequenceHelper,
+        FiscalPeriodService fiscalPeriodService,
+        InventoryMasterService inventoryMasterService,
+        VoucherService voucherService,
+        FinancialStatementService financialStatementService,
+        EditLogSnapshotService editLogSnapshotService,
+        AuditChainService auditChainService,
+        JcsCanonicalizer jcsCanonicalizer,
+        ObjectMapper objectMapper,
+        @Qualifier("businessJdbcTemplate") JdbcTemplate businessJdbcTemplate,
+        @Qualifier("transactionManager") PlatformTransactionManager businessTransactionManager,
+        MoneyCraftProperties properties
+    ) {
         this.authorityGuard = authorityGuard;
         this.rbacGuard = rbacGuard;
         this.sequenceHelper = sequenceHelper;
@@ -114,6 +159,7 @@ public class Tally1800MigrationService {
         this.objectMapper = objectMapper;
         this.businessJdbcTemplate = businessJdbcTemplate;
         this.businessTxTemplate = new TransactionTemplate(businessTransactionManager);
+        this.properties = properties == null ? new MoneyCraftProperties() : properties;
     }
 
     public MigrationDtos.ImportJobProofDto stageLegacy1800(
@@ -122,6 +168,92 @@ public class Tally1800MigrationService {
         MigrationDtos.StageTally1800Request request
     ) {
         return stageTally1800(actor, companyId, request);
+    }
+
+    public MigrationDtos.ImportJobProofDto stageLegacy1800ZipUpload(
+        MoneyCraftPrincipal actor,
+        UUID companyId,
+        String fileName,
+        byte[] zipBytes,
+        String label
+    ) {
+        authorityGuard.assertWritable();
+        CompanyMasterSequenceHelper.requireMasterWriteRole(rbacGuard, actor, companyId);
+
+        long maxUploadBytes = properties.getMigration().getMaxUploadBytes();
+        if (zipBytes == null || zipBytes.length == 0) {
+            throw new MoneyCraftException(
+                HttpStatus.BAD_REQUEST,
+                "MC-MIG-UPLOAD-EMPTY",
+                "Snapshot Archive Required",
+                "Upload a non-empty .zip archive containing legacy .1800 snapshot files."
+            );
+        }
+        if (zipBytes.length > maxUploadBytes) {
+            throw new MoneyCraftException(
+                HttpStatus.UNPROCESSABLE_ENTITY,
+                "MC-MIG-UPLOAD-SIZE-LIMIT",
+                "Snapshot Archive Exceeds Size Limit",
+                "Uploaded archive size " + zipBytes.length + " exceeds maximum " + maxUploadBytes + " bytes."
+            );
+        }
+        if (zipBytes.length < 4 || zipBytes[0] != 'P' || zipBytes[1] != 'K') {
+            throw new MoneyCraftException(
+                HttpStatus.UNPROCESSABLE_ENTITY,
+                "MC-MIG-UPLOAD-NOT-ZIP",
+                "Invalid ZIP Archive",
+                "Uploaded migration snapshot must be a valid .zip archive."
+            );
+        }
+
+        String safeFileName = (fileName == null || fileName.isBlank()) ? "snapshot.zip" : Path.of(fileName).getFileName().toString();
+        if (isForbiddenLicenseFileName(safeFileName)) {
+            throw new MoneyCraftException(
+                HttpStatus.UNPROCESSABLE_ENTITY,
+                "MC-MIG-LICENSE-FILE-FORBIDDEN",
+                "License Artifact Rejected",
+                "Proprietary license files are strictly forbidden (SEC-015)."
+            );
+        }
+
+        Path tempRoot;
+        try {
+            tempRoot = Files.createTempDirectory("mc-mig-1800-");
+        } catch (IOException ex) {
+            throw new IllegalStateException("Failed to create ephemeral staging directory", ex);
+        }
+
+        try {
+            extractSnapshotZipSafely(
+                zipBytes,
+                tempRoot,
+                properties.getMigration().getMaxUploadEntries(),
+                properties.getMigration().getMaxUncompressedBytes()
+            );
+            Path resolvedSnapshotDir = locateExtractedSnapshotDir(tempRoot);
+            Path companionDir = locateCompanionXmlDir(tempRoot, resolvedSnapshotDir);
+
+            ExtractedCompanySnapshot snapshot;
+            try {
+                Legacy1800SnapshotReader reader = new Legacy1800SnapshotReader();
+                ReaderOptions options = companionDir == null
+                    ? ReaderOptions.strict(resolvedSnapshotDir)
+                    : ReaderOptions.strictWithCompanion(resolvedSnapshotDir, companionDir);
+                snapshot = reader.read(options);
+            } catch (IOException | RuntimeException ex) {
+                throw new MoneyCraftException(
+                    HttpStatus.UNPROCESSABLE_ENTITY,
+                    "MC-MIG-SNAPSHOT-INVALID",
+                    "Legacy .1800 Snapshot Verification Failed",
+                    "Snapshot reader rejected uploaded .1800 archive: " + ex.getMessage()
+                );
+            }
+
+            String displayPath = "upload://" + safeFileName;
+            return stageSnapshotInternal(actor, companyId, snapshot, displayPath, null, label);
+        } finally {
+            deleteDirectoryQuietly(tempRoot);
+        }
     }
 
     public MigrationDtos.ImportJobProofDto stageTally1800(
@@ -141,33 +273,13 @@ public class Tally1800MigrationService {
             );
         }
 
-        Path snapshotDir = Path.of(request.snapshotDirectoryPath().trim());
-        if (!Files.exists(snapshotDir)) {
-            throw new MoneyCraftException(
-                HttpStatus.NOT_FOUND,
-                "MC-MIG-PATH-NOT-FOUND",
-                "Snapshot Directory Not Found",
-                "Snapshot path does not exist: " + snapshotDir
-            );
-        }
-        if (Files.isRegularFile(snapshotDir)) {
-            snapshotDir = snapshotDir.getParent();
-        }
+        Path snapshotDir = validateAndResolveServerPath(request.snapshotDirectoryPath().trim(), false);
 
         Path companionDir = null;
         String companionPathStr = null;
         if (request.companionXmlDirectoryPath() != null && !request.companionXmlDirectoryPath().isBlank()) {
-            Path rawCompanion = Path.of(request.companionXmlDirectoryPath().trim());
-            if (!Files.exists(rawCompanion)) {
-                throw new MoneyCraftException(
-                    HttpStatus.NOT_FOUND,
-                    "MC-MIG-COMPANION-NOT-FOUND",
-                    "Companion XML Path Not Found",
-                    "Companion XML path does not exist: " + rawCompanion
-                );
-            }
-            companionDir = Files.isRegularFile(rawCompanion) ? rawCompanion.getParent() : rawCompanion;
-            companionPathStr = request.companionXmlDirectoryPath().trim();
+            companionDir = validateAndResolveServerPath(request.companionXmlDirectoryPath().trim(), true);
+            companionPathStr = companionDir.toString();
         }
 
         ExtractedCompanySnapshot snapshot;
@@ -186,9 +298,24 @@ public class Tally1800MigrationService {
             );
         }
 
-        Path finalSnapshotDir = snapshotDir;
-        String finalCompanionPath = companionPathStr;
+        return stageSnapshotInternal(
+            actor,
+            companyId,
+            snapshot,
+            snapshotDir.toString(),
+            companionPathStr,
+            request.label()
+        );
+    }
 
+    private MigrationDtos.ImportJobProofDto stageSnapshotInternal(
+        MoneyCraftPrincipal actor,
+        UUID companyId,
+        ExtractedCompanySnapshot snapshot,
+        String displaySnapshotPath,
+        String finalCompanionPath,
+        String label
+    ) {
         return businessTxTemplate.execute(tx -> {
             ensurePrincipalProjected(actor);
             int scale = sequenceHelper.readCompanyCurrencyMeta(companyId).currencyScale();
@@ -216,18 +343,38 @@ public class Tally1800MigrationService {
                 + snapshot.voucherTypes().size()
                 + nonDeletedVouchers.size();
 
+            BigDecimal srcDr = scaleNonNegative(rec.grossDebitTurnover(), scale);
+            BigDecimal srcCr = scaleNonNegative(rec.grossCreditTurnover(), scale);
+            BigDecimal srcTb = scaleNonNegative(rec.netTrialBalanceDebit(), scale);
+            BigDecimal srcStock = scaleNonNegative(rec.closingStockValue(), scale);
+            BigDecimal srcProfit = scaleSigned(rec.netProfit(), scale);
+            BigDecimal varDr = rec.netTrialBalanceDebit().subtract(rec.netTrialBalanceCredit()).abs()
+                .setScale(scale, RoundingMode.HALF_UP);
+            BigDecimal varCr = rec.grossDebitTurnover().subtract(rec.grossCreditTurnover()).abs()
+                .setScale(scale, RoundingMode.HALF_UP);
+            boolean zeroVar = rec.trialBalanceReconciled()
+                && rec.voucherDoubleEntryBalanced()
+                && varDr.signum() == 0
+                && varCr.signum() == 0;
+
+            List<MigrationDtos.LedgerLevelDiffItemDto> ledgerDiffRows = buildStagedLedgerLevelDiff(rec, scale);
+
             Map<String, Object> jobDiagnostics = new LinkedHashMap<>();
             jobDiagnostics.put("sourceCompanyName", snapshot.companyProfile().name());
             jobDiagnostics.put("sourceCompanyGuid", snapshot.companyProfile().guid());
             jobDiagnostics.put("snapshotSourceType", snapshot.snapshotSourceType());
-            jobDiagnostics.put("snapshotDirectoryPath", finalSnapshotDir.toString());
+            jobDiagnostics.put("snapshotDirectoryPath", displaySnapshotPath);
             jobDiagnostics.put("companionXmlDirectoryPath", finalCompanionPath);
+            if (label != null && !label.isBlank()) {
+                jobDiagnostics.put("label", label.trim());
+            }
             jobDiagnostics.put("warnings", warnings);
 
             boolean sector0Ok = !snapshot.storeFiles().isEmpty() || rec.trialBalanceReconciled();
             boolean cmpSaveOk = rec.shadowCommitVerified() || snapshot.storeFiles().isEmpty();
 
             String resolvedJobType = supportsNeutralLegacy1800JobType() ? "LEGACY_1800" : "TALLY_1800";
+            String initialJobStatus = zeroVar ? "READY_TO_COMMIT" : "STAGED";
 
             businessJdbcTemplate.update(
                 """
@@ -237,17 +384,19 @@ public class Tally1800MigrationService {
                     cmp_save_parity_verified, sector0_checksum_verified,
                     total_records_read, valid_records_count, error_records_count,
                     diagnostics_json, initiated_by
-                ) VALUES (?, ?, ?, 'READY_TO_COMMIT', ?, '7.2', ?, ?, ?, ?, ?, 0, ?::jsonb, ?)
+                ) VALUES (?, ?, ?, ?, ?, '7.2', ?, ?, ?, ?, ?, ?, ?::jsonb, ?)
                 """,
                 jobId,
                 companyId,
                 resolvedJobType,
+                initialJobStatus,
                 truncate(snapshot.companyProfile().companyNumber(), 32),
                 snapshotSha256,
                 cmpSaveOk,
                 sector0Ok,
                 totalRecords,
-                totalRecords,
+                zeroVar ? totalRecords : Math.max(0, totalRecords - 1),
+                zeroVar ? 0 : 1,
                 toJson(jobDiagnostics),
                 actor.principalId()
             );
@@ -323,15 +472,6 @@ public class Tally1800MigrationService {
                 );
             }
 
-            BigDecimal srcDr = scaleNonNegative(rec.grossDebitTurnover(), scale);
-            BigDecimal srcCr = scaleNonNegative(rec.grossCreditTurnover(), scale);
-            BigDecimal srcTb = scaleNonNegative(rec.netTrialBalanceDebit(), scale);
-            BigDecimal srcStock = scaleNonNegative(rec.closingStockValue(), scale);
-            BigDecimal srcProfit = scaleSigned(rec.netProfit(), scale);
-            BigDecimal varDr = rec.netTrialBalanceDebit().subtract(rec.netTrialBalanceCredit()).abs()
-                .setScale(scale, RoundingMode.HALF_UP);
-            boolean zeroVar = rec.trialBalanceReconciled() && varDr.signum() == 0;
-
             Map<String, Object> proofPayload = new LinkedHashMap<>();
             proofPayload.put("jobId", jobId.toString());
             proofPayload.put("companyNumber", snapshot.companyProfile().companyNumber());
@@ -372,7 +512,7 @@ public class Tally1800MigrationService {
                     ?, ?,
                     ?, ?,
                     ?, ?, ?,
-                    '[]'::jsonb, ?
+                    ?::jsonb, ?
                 )
                 """,
                 proofId,
@@ -397,8 +537,9 @@ public class Tally1800MigrationService {
                 srcProfit,
                 srcProfit,
                 varDr,
-                varDr,
+                varCr,
                 zeroVar,
+                toJson(ledgerDiffRows),
                 proofHash
             );
 
@@ -415,7 +556,8 @@ public class Tally1800MigrationService {
                     "sourceCompany", snapshot.companyProfile().name(),
                     "postedVoucherCount", rec.postedVoucherCount(),
                     "netTrialBalance", srcTb.toPlainString(),
-                    "isZeroVariance", zeroVar
+                    "isZeroVariance", zeroVar,
+                    "ledgerDiffCount", ledgerDiffRows.size()
                 )
             );
 
@@ -455,6 +597,188 @@ public class Tally1800MigrationService {
         return loadProofInternal(companyId, jobId, scale);
     }
 
+    public MigrationDtos.ImportStagingRecordsPageDto listStagingRecords(
+        MoneyCraftPrincipal principal,
+        UUID companyId,
+        UUID jobId,
+        String entityTypeFilter,
+        String statusFilter,
+        int limit,
+        int offset
+    ) {
+        rbacGuard.requireCompanyAccess(principal, companyId);
+        Integer exists = businessJdbcTemplate.queryForObject(
+            "SELECT COUNT(*) FROM mc_import_job WHERE company_id = ? AND id = ?",
+            Integer.class,
+            companyId,
+            jobId
+        );
+        if (exists == null || exists == 0) {
+            throw new MoneyCraftException(
+                HttpStatus.NOT_FOUND,
+                "MC-MIG-JOB-NOT-FOUND",
+                "Import Job Not Found",
+                "Import job " + jobId + " was not found in company " + companyId + "."
+            );
+        }
+
+        int safeLimit = Math.max(1, Math.min(500, limit <= 0 ? 100 : limit));
+        int safeOffset = Math.max(0, offset);
+        String normalizedEntity = normalizeEntityTypeFilter(entityTypeFilter);
+        String normalizedStatus = (statusFilter == null || statusFilter.isBlank())
+            ? null
+            : statusFilter.trim().toUpperCase(Locale.ROOT);
+
+        StringBuilder where = new StringBuilder("WHERE company_id = ? AND import_job_id = ?");
+        List<Object> params = new ArrayList<>();
+        params.add(companyId);
+        params.add(jobId);
+        if (normalizedEntity != null) {
+            where.append(" AND entity_type = ?");
+            params.add(normalizedEntity);
+        }
+        if (normalizedStatus != null) {
+            where.append(" AND validation_status = ?");
+            params.add(normalizedStatus);
+        }
+
+        Long totalCount = businessJdbcTemplate.queryForObject(
+            "SELECT COUNT(*) FROM mc_import_staging_record " + where,
+            Long.class,
+            params.toArray()
+        );
+
+        List<Object> pageParams = new ArrayList<>(params);
+        pageParams.add(safeLimit);
+        pageParams.add(safeOffset);
+        List<MigrationDtos.ImportStagingRecordDto> records = businessJdbcTemplate.query(
+            """
+            SELECT id, record_seq, source_store_name, entity_type, source_master_id, source_alter_id,
+                   source_guid, source_name, validation_status, validation_errors, promoted_entity_id,
+                   normalized_payload, created_at
+              FROM mc_import_staging_record
+            """ + " " + where + " ORDER BY record_seq ASC LIMIT ? OFFSET ?",
+            (rs, rowNum) -> {
+                java.sql.Timestamp createdTs = rs.getTimestamp("created_at");
+                return new MigrationDtos.ImportStagingRecordDto(
+                    rs.getObject("id", UUID.class),
+                    rs.getLong("record_seq"),
+                    rs.getString("source_store_name"),
+                    rs.getString("entity_type"),
+                    rs.getObject("source_master_id", Long.class),
+                    rs.getObject("source_alter_id", Long.class),
+                    rs.getString("source_guid"),
+                    rs.getString("source_name"),
+                    rs.getString("validation_status"),
+                    parseStringListJson(rs.getString("validation_errors")),
+                    rs.getObject("promoted_entity_id", UUID.class),
+                    parsePayloadMap(rs.getString("normalized_payload")),
+                    createdTs == null ? null : createdTs.toInstant()
+                );
+            },
+            pageParams.toArray()
+        );
+
+        return new MigrationDtos.ImportStagingRecordsPageDto(
+            jobId,
+            normalizedEntity,
+            normalizedStatus,
+            safeLimit,
+            safeOffset,
+            totalCount == null ? 0L : totalCount,
+            List.copyOf(records)
+        );
+    }
+
+    public MigrationDtos.ImportJobProofDto cancelImportJob(
+        MoneyCraftPrincipal actor,
+        UUID companyId,
+        UUID jobId,
+        String reason
+    ) {
+        authorityGuard.assertWritable();
+        CompanyMasterSequenceHelper.requireMasterWriteRole(rbacGuard, actor, companyId);
+
+        String cleanReason = (reason == null || reason.isBlank())
+            ? "Cancelled by operator prior to commit"
+            : reason.trim();
+
+        return businessTxTemplate.execute(tx -> {
+            ensurePrincipalProjected(actor);
+            int scale = sequenceHelper.readCompanyCurrencyMeta(companyId).currencyScale();
+
+            List<JobLockRow> rows = businessJdbcTemplate.query(
+                """
+                SELECT status, diagnostics_json
+                  FROM mc_import_job
+                 WHERE company_id = ? AND id = ?
+                   FOR UPDATE
+                """,
+                (rs, rowNum) -> new JobLockRow(
+                    rs.getString("status"),
+                    rs.getString("diagnostics_json")
+                ),
+                companyId,
+                jobId
+            );
+            if (rows.isEmpty()) {
+                throw new MoneyCraftException(
+                    HttpStatus.NOT_FOUND,
+                    "MC-MIG-JOB-NOT-FOUND",
+                    "Import Job Not Found",
+                    "Import job " + jobId + " was not found in company " + companyId + "."
+                );
+            }
+
+            JobLockRow locked = rows.getFirst();
+            if ("COMMITTED".equals(locked.status())) {
+                throw new MoneyCraftException(
+                    HttpStatus.CONFLICT,
+                    "MC-MIG-ALREADY-COMMITTED",
+                    "Import Job Already Committed",
+                    "Import job " + jobId + " has already been committed and cannot be cancelled."
+                );
+            }
+            if ("CANCELLED".equals(locked.status())) {
+                return loadProofInternal(companyId, jobId, scale);
+            }
+
+            Map<String, Object> updatedDiag = parsePayloadMap(locked.diagnosticsJson());
+            updatedDiag.put("cancelReason", cleanReason);
+
+            businessJdbcTemplate.update(
+                """
+                UPDATE mc_import_job
+                   SET status = 'CANCELLED',
+                       diagnostics_json = ?::jsonb,
+                       completed_at = clock_timestamp(),
+                       version_no = version_no + 1
+                 WHERE company_id = ? AND id = ?
+                """,
+                toJson(updatedDiag),
+                companyId,
+                jobId
+            );
+
+            auditChainService.appendCompanyEvent(
+                companyId,
+                actor.principalId(),
+                actor.kind(),
+                "MIGRATION_1800_CANCEL",
+                "IMPORT_JOB",
+                jobId.toString(),
+                "SUCCESS",
+                null,
+                Map.of(
+                    "previousStatus", locked.status(),
+                    "reason", cleanReason
+                )
+            );
+
+            return loadProofInternal(companyId, jobId, scale);
+        });
+    }
+
     public MigrationDtos.ImportJobProofDto commitImportJob(
         MoneyCraftPrincipal actor,
         UUID companyId,
@@ -491,12 +815,35 @@ public class Tally1800MigrationService {
             if ("COMMITTED".equals(currentStatus)) {
                 return loadProofInternal(companyId, jobId, scale);
             }
+            if ("CANCELLED".equals(currentStatus)) {
+                throw new MoneyCraftException(
+                    HttpStatus.CONFLICT,
+                    "MC-MIG-JOB-CANCELLED",
+                    "Import Job Cancelled",
+                    "Import job " + jobId + " has been cancelled and cannot be committed."
+                );
+            }
             if (!"READY_TO_COMMIT".equals(currentStatus) && !"STAGED".equals(currentStatus)) {
                 throw new MoneyCraftException(
                     HttpStatus.CONFLICT,
                     "MC-MIG-JOB-NOT-READY",
                     "Import Job Not Ready to Commit",
                     "Import job " + jobId + " is in status '" + currentStatus + "'."
+                );
+            }
+
+            // W8-SRV-001 Pre-Commit Hard ₹ 0.00 Variance Gate (blocks before any live write)
+            MigrationDtos.ImportJobProofDto preProof = loadProofInternal(companyId, jobId, scale);
+            BigDecimal preVarDr = new BigDecimal(preProof.varianceDebit());
+            BigDecimal preVarCr = new BigDecimal(preProof.varianceCredit());
+            if (!preProof.isZeroVariance() || preVarDr.signum() != 0 || preVarCr.signum() != 0) {
+                throw new MoneyCraftException(
+                    HttpStatus.UNPROCESSABLE_ENTITY,
+                    "MC-MIG-NONZERO-VARIANCE",
+                    "Non-Zero Migration Reconciliation Variance",
+                    "Commit blocked by hard ₹ 0.00 variance gate: pre-commit proof shows variance Dr "
+                        + preVarDr.toPlainString() + " / Cr " + preVarCr.toPlainString()
+                        + " for import job " + jobId + "."
                 );
             }
 
@@ -559,13 +906,13 @@ public class Tally1800MigrationService {
 
             ensureFiscalYearsCoverRange(companyId, actor.principalId(), minDate, maxDate);
 
-            // 1. Promote Account Groups (match existing by lower(name), create custom top-down)
-            Map<String, GroupRef> groupsByLowerName = promoteGroups(actor, companyId, rawGroups);
+            // 1. Promote Account Groups (match existing by lower(name), create custom top-down with MIGRATE_IN)
+            Map<String, GroupRef> groupsByLowerName = promoteGroups(actor, companyId, jobId, rawGroups);
 
-            // 2. Promote UOMs, Godowns, Stock Groups
-            Map<String, UUID> uomByLowerSymbol = promoteUoms(actor, companyId, rawUoms);
-            Map<String, UUID> godownByLowerName = promoteGodowns(actor, companyId, rawGodowns);
-            Map<String, UUID> stockGroupByLowerName = promoteStockGroups(actor, companyId, rawStockGroups);
+            // 2. Promote UOMs, Godowns, Stock Groups (W8-SRV-005: MIGRATE_IN v1 linked to jobId)
+            Map<String, UUID> uomByLowerSymbol = promoteUoms(actor, companyId, jobId, rawUoms);
+            Map<String, UUID> godownByLowerName = promoteGodowns(actor, companyId, jobId, rawGodowns);
+            Map<String, UUID> stockGroupByLowerName = promoteStockGroups(actor, companyId, jobId, rawStockGroups);
 
             // Identify ledgers referenced with bill allocations in any voucher
             Set<String> ledgersWithVoucherBills = new HashSet<>();
@@ -577,10 +924,11 @@ public class Tally1800MigrationService {
                 }
             }
 
-            // 3. Promote Ledgers
+            // 3. Promote Ledgers (with MIGRATE_IN v1 linked to jobId)
             Map<String, PromotedLedgerRef> ledgersByLowerName = promoteLedgers(
                 actor,
                 companyId,
+                jobId,
                 scale,
                 baseCurrency,
                 rawLedgers,
@@ -588,13 +936,14 @@ public class Tally1800MigrationService {
                 ledgersWithVoucherBills
             );
 
-            // 4. Promote Stock Items (linking default Sales/Purchase ledgers if present)
+            // 4. Promote Stock Items (W8-SRV-005: MIGRATE_IN v1 linked to jobId)
             UUID defaultSalesLedger = findFirstLedgerUnderNature(ledgersByLowerName, "Sales Account", "INCOME");
             UUID defaultPurchaseLedger = findFirstLedgerUnderNature(ledgersByLowerName, "Purchase Account", "EXPENSES");
             UUID mainGodownId = godownByLowerName.get("main location");
             Map<String, PromotedItemRef> stockItemsByLowerName = promoteStockItems(
                 actor,
                 companyId,
+                jobId,
                 scale,
                 rawStockItems,
                 uomByLowerSymbol,
@@ -622,6 +971,7 @@ public class Tally1800MigrationService {
                 promoteVoucher(
                     actor,
                     companyId,
+                    jobId,
                     scale,
                     baseCurrency,
                     rv,
@@ -642,7 +992,7 @@ public class Tally1800MigrationService {
                 jobId
             );
 
-            // 7. Recompute live post-commit Trial Balance & P&L to verify 0.00 variance
+            // 7. Recompute live post-commit Trial Balance & P&L inside same TX to enforce hard ₹ 0.00 gate
             ReportingDtos.TrialBalanceReportDto liveTb = financialStatementService.getTrialBalance(
                 actor,
                 companyId,
@@ -658,7 +1008,6 @@ public class Tally1800MigrationService {
                 false
             );
 
-            MigrationDtos.ImportJobProofDto preProof = loadProofInternal(companyId, jobId, scale);
             BigDecimal srcNetTb = new BigDecimal(preProof.sourceNetTrialBalance());
             BigDecimal liveGrossDr = new BigDecimal(liveTb.totalPeriodDebit());
             BigDecimal liveGrossCr = new BigDecimal(liveTb.totalPeriodCredit());
@@ -670,6 +1019,26 @@ public class Tally1800MigrationService {
             BigDecimal varDr = liveNetTbDr.subtract(srcNetTb).abs().setScale(scale, RoundingMode.HALF_UP);
             BigDecimal varCr = liveNetTbCr.subtract(srcNetTb).abs().setScale(scale, RoundingMode.HALF_UP);
             boolean zeroVar = varDr.signum() == 0 && varCr.signum() == 0 && liveTb.isBalanced();
+
+            // W8-SRV-001 Post-Commit Live Verification Gate: rollback entire transaction on ANY non-zero variance!
+            if (!zeroVar) {
+                throw new MoneyCraftException(
+                    HttpStatus.UNPROCESSABLE_ENTITY,
+                    "MC-MIG-POST-COMMIT-VARIANCE",
+                    "Post-Commit Trial Balance Variance Detected",
+                    "Live PostgreSQL Trial Balance after promotion (Dr " + liveNetTbDr.toPlainString()
+                        + " / Cr " + liveNetTbCr.toPlainString() + ", balanced=" + liveTb.isBalanced()
+                        + ") diverged from source net Trial Balance (" + srcNetTb.toPlainString()
+                        + ") by Dr " + varDr.toPlainString() + " / Cr " + varCr.toPlainString()
+                        + ". Full transaction rolled back; zero live rows committed."
+                );
+            }
+
+            List<MigrationDtos.LedgerLevelDiffItemDto> postCommitDiff = buildPostCommitLedgerLevelDiff(
+                preProof.ledgerLevelDiff(),
+                liveTb,
+                scale
+            );
 
             Map<String, Object> commitProofObj = new LinkedHashMap<>();
             commitProofObj.put("jobId", jobId.toString());
@@ -693,7 +1062,8 @@ public class Tally1800MigrationService {
                        staged_net_profit = ?,
                        variance_debit = ?,
                        variance_credit = ?,
-                       is_zero_variance = ?,
+                       is_zero_variance = true,
+                       ledger_level_diff_json = ?::jsonb,
                        proof_sha256 = ?,
                        verified_at = clock_timestamp()
                  WHERE company_id = ? AND import_job_id = ?
@@ -705,7 +1075,7 @@ public class Tally1800MigrationService {
                 liveSignedProfit,
                 varDr,
                 varCr,
-                zeroVar,
+                toJson(postCommitDiff),
                 postProofSha256,
                 companyId,
                 jobId
@@ -738,7 +1108,7 @@ public class Tally1800MigrationService {
                     "liveGrossDebit", liveGrossDr.toPlainString(),
                     "liveNetTrialBalance", liveNetTbDr.toPlainString(),
                     "liveNetProfit", liveSignedProfit.toPlainString(),
-                    "isZeroVariance", zeroVar
+                    "isZeroVariance", true
                 )
             );
 
@@ -810,6 +1180,7 @@ public class Tally1800MigrationService {
     private Map<String, GroupRef> promoteGroups(
         MoneyCraftPrincipal actor,
         UUID companyId,
+        UUID jobId,
         List<RawGroup> rawGroups
     ) {
         Map<String, GroupRef> byLowerName = loadExistingGroups(companyId);
@@ -823,7 +1194,12 @@ public class Tally1800MigrationService {
                     existing.id(),
                     existing.masterSeqId(),
                     actor,
-                    Map.of("id", existing.id().toString(), "name", existing.name(), "nature", existing.nature())
+                    Map.of(
+                        "id", existing.id().toString(),
+                        "name", existing.name(),
+                        "nature", existing.nature(),
+                        "sourceImportJobId", jobId.toString()
+                    )
                 );
             }
         }
@@ -891,7 +1267,12 @@ public class Tally1800MigrationService {
                     cleanName,
                     null,
                     null,
-                    Map.of("id", groupId.toString(), "name", cleanName, "nature", nature)
+                    Map.of(
+                        "id", groupId.toString(),
+                        "name", cleanName,
+                        "nature", nature,
+                        "sourceImportJobId", jobId.toString()
+                    )
                 );
             }
             pending = nextPass;
@@ -902,6 +1283,7 @@ public class Tally1800MigrationService {
     private Map<String, UUID> promoteUoms(
         MoneyCraftPrincipal actor,
         UUID companyId,
+        UUID jobId,
         List<RawUom> rawUoms
     ) {
         Map<String, UUID> map = new HashMap<>();
@@ -928,7 +1310,9 @@ public class Tally1800MigrationService {
                     null,
                     true,
                     null
-                )
+                ),
+                "MIGRATE_IN",
+                jobId
             );
             map.put(sym.toLowerCase(Locale.ROOT), created.id());
         }
@@ -938,6 +1322,7 @@ public class Tally1800MigrationService {
     private Map<String, UUID> promoteGodowns(
         MoneyCraftPrincipal actor,
         UUID companyId,
+        UUID jobId,
         List<RawGodown> rawGodowns
     ) {
         Map<String, UUID> map = new HashMap<>();
@@ -960,7 +1345,9 @@ public class Tally1800MigrationService {
                 companyId,
                 new InventoryMasterDtos.UpsertGodownRequest(
                     name, null, parentId, null, true, false, false, true, null
-                )
+                ),
+                "MIGRATE_IN",
+                jobId
             );
             map.put(name.toLowerCase(Locale.ROOT), created.id());
         }
@@ -970,6 +1357,7 @@ public class Tally1800MigrationService {
     private Map<String, UUID> promoteStockGroups(
         MoneyCraftPrincipal actor,
         UUID companyId,
+        UUID jobId,
         List<RawStockGroup> rawStockGroups
     ) {
         Map<String, UUID> map = new HashMap<>();
@@ -987,7 +1375,9 @@ public class Tally1800MigrationService {
                 companyId,
                 new InventoryMasterDtos.UpsertStockGroupRequest(
                     name, null, parentId, true, null, null, null, true, null
-                )
+                ),
+                "MIGRATE_IN",
+                jobId
             );
             map.put(name.toLowerCase(Locale.ROOT), created.id());
         }
@@ -997,6 +1387,7 @@ public class Tally1800MigrationService {
     private Map<String, PromotedLedgerRef> promoteLedgers(
         MoneyCraftPrincipal actor,
         UUID companyId,
+        UUID jobId,
         int scale,
         String baseCurrency,
         List<RawLedger> rawLedgers,
@@ -1057,7 +1448,8 @@ public class Tally1800MigrationService {
                         "id", existing.id().toString(),
                         "name", existing.name(),
                         "openingBalance", obAbs.toPlainString(),
-                        "openingSide", obSide
+                        "openingSide", obSide,
+                        "sourceImportJobId", jobId.toString()
                     )
                 );
                 continue;
@@ -1137,7 +1529,8 @@ public class Tally1800MigrationService {
                     "name", cleanName,
                     "groupId", groupId == null ? "" : groupId.toString(),
                     "openingBalance", obAbs.toPlainString(),
-                    "openingSide", obSide
+                    "openingSide", obSide,
+                    "sourceImportJobId", jobId.toString()
                 )
             );
         }
@@ -1147,6 +1540,7 @@ public class Tally1800MigrationService {
     private Map<String, PromotedItemRef> promoteStockItems(
         MoneyCraftPrincipal actor,
         UUID companyId,
+        UUID jobId,
         int scale,
         List<RawStockItem> rawItems,
         Map<String, UUID> uomByLowerSymbol,
@@ -1181,7 +1575,9 @@ public class Tally1800MigrationService {
                     companyId,
                     new InventoryMasterDtos.UpsertUomRequest(
                         "SIMPLE", sym, sym, null, 2, null, null, null, true, null
-                    )
+                    ),
+                    "MIGRATE_IN",
+                    jobId
                 );
                 baseUomId = autoUom.id();
                 uomByLowerSymbol.put(sym.toLowerCase(Locale.ROOT), baseUomId);
@@ -1239,7 +1635,9 @@ public class Tally1800MigrationService {
                     defaultPurchaseLedger,
                     true,
                     null
-                )
+                ),
+                "MIGRATE_IN",
+                jobId
             );
             map.put(cleanName.toLowerCase(Locale.ROOT), new PromotedItemRef(created.id(), cleanName, baseUomId));
         }
@@ -1249,6 +1647,7 @@ public class Tally1800MigrationService {
     private void promoteVoucher(
         MoneyCraftPrincipal actor,
         UUID companyId,
+        UUID jobId,
         int scale,
         String baseCurrency,
         RawVoucher rv,
@@ -1275,7 +1674,7 @@ public class Tally1800MigrationService {
         for (RawVoucherLine rl : rv.ledgerLines()) {
             String ledKey = rl.ledgerName().trim().toLowerCase(Locale.ROOT);
             PromotedLedgerRef ledRef = ensureLedgerExistsForVoucher(
-                actor, companyId, baseCurrency, rl.ledgerName().trim(), ledgersByLowerName
+                actor, companyId, jobId, baseCurrency, rl.ledgerName().trim(), ledgersByLowerName
             );
 
             String side = rl.amountSigned().signum() < 0 || rl.deemedPositive() ? "DR" : "CR";
@@ -1516,6 +1915,7 @@ public class Tally1800MigrationService {
     private PromotedLedgerRef ensureLedgerExistsForVoucher(
         MoneyCraftPrincipal actor,
         UUID companyId,
+        UUID jobId,
         String baseCurrency,
         String ledgerName,
         Map<String, PromotedLedgerRef> ledgersByLowerName
@@ -1560,7 +1960,7 @@ public class Tally1800MigrationService {
         editLogSnapshotService.recordVersion(
             companyId, "LEDGER", ledgerId, seq.masterSeqId(), seq.alterId(), 1L,
             "MIGRATE_IN", actor.principalId(), actor.username(), ledgerName, null, null,
-            Map.of("id", ledgerId.toString(), "name", ledgerName)
+            Map.of("id", ledgerId.toString(), "name", ledgerName, "sourceImportJobId", jobId.toString())
         );
         return created;
     }
@@ -1799,7 +2199,7 @@ public class Tally1800MigrationService {
     private MigrationDtos.ImportJobProofDto loadProofInternal(UUID companyId, UUID jobId, int scale) {
         List<MigrationDtos.ImportJobProofDto> rows = businessJdbcTemplate.query(
             """
-            SELECT j.id, j.status, j.source_company_number, j.cmp_save_parity_verified,
+            SELECT j.id, j.status, j.source_company_number, j.source_snapshot_sha256, j.cmp_save_parity_verified,
                    j.sector0_checksum_verified, j.diagnostics_json, j.started_at, j.completed_at,
                    p.source_group_count, p.staged_group_count,
                    p.source_ledger_count, p.staged_ledger_count,
@@ -1810,7 +2210,8 @@ public class Tally1800MigrationService {
                    p.source_net_trial_balance, p.staged_net_trial_balance,
                    p.source_closing_stock_value, p.staged_closing_stock_value,
                    p.source_net_profit, p.staged_net_profit,
-                   p.variance_debit, p.variance_credit, p.is_zero_variance, p.proof_sha256
+                   p.variance_debit, p.variance_credit, p.is_zero_variance,
+                   p.ledger_level_diff_json, p.proof_sha256
               FROM mc_import_job j
               JOIN mc_import_reconciliation_proof p
                 ON p.company_id = j.company_id AND p.import_job_id = j.id
@@ -1880,8 +2281,14 @@ public class Tally1800MigrationService {
         BigDecimal varCr = scaleNonNegative(rs.getBigDecimal("variance_credit"), scale);
         BigDecimal varMax = varDr.max(varCr);
         byte[] shaBytes = rs.getBytes("proof_sha256");
+        byte[] srcShaBytes = rs.getBytes("source_snapshot_sha256");
+        List<MigrationDtos.LedgerLevelDiffItemDto> ledgerDiffs = parseLedgerDiffJson(
+            rs.getString("ledger_level_diff_json")
+        );
         java.sql.Timestamp completedTs = rs.getTimestamp("completed_at");
         int baselineVer = 1;
+        String proofHex = shaBytes == null ? "" : JcsCanonicalizer.toHex(shaBytes);
+        String sourceHex = srcShaBytes == null ? proofHex : JcsCanonicalizer.toHex(srcShaBytes);
 
         return new MigrationDtos.ImportJobProofDto(
             id,
@@ -1916,7 +2323,9 @@ public class Tally1800MigrationService {
             varCr.toPlainString(),
             varMax.toPlainString(),
             rs.getBoolean("is_zero_variance"),
-            shaBytes == null ? "" : JcsCanonicalizer.toHex(shaBytes),
+            proofHex,
+            sourceHex,
+            ledgerDiffs,
             baselineVer,
             List.copyOf(warnings),
             rs.getTimestamp("started_at").toInstant(),
@@ -2025,6 +2434,394 @@ public class Tally1800MigrationService {
             return null;
         }
         return val.length() <= maxLen ? val : val.substring(0, maxLen);
+    }
+
+    public Path validateAndResolveServerPath(String rawPath, boolean companion) {
+        if (isForbiddenLicenseFileName(rawPath)) {
+            throw new MoneyCraftException(
+                HttpStatus.UNPROCESSABLE_ENTITY,
+                "MC-MIG-LICENSE-FILE-FORBIDDEN",
+                "License Artifact Rejected",
+                "Proprietary license files are strictly forbidden (SEC-015)."
+            );
+        }
+        Path candidate = Path.of(rawPath);
+        if (!Files.exists(candidate)) {
+            throw new MoneyCraftException(
+                HttpStatus.NOT_FOUND,
+                companion ? "MC-MIG-COMPANION-NOT-FOUND" : "MC-MIG-PATH-NOT-FOUND",
+                companion ? "Companion XML Path Not Found" : "Snapshot Directory Not Found",
+                (companion ? "Companion XML path" : "Snapshot path") + " does not exist: " + candidate
+            );
+        }
+        Path targetDir = Files.isRegularFile(candidate) ? candidate.getParent() : candidate;
+        Path canonicalDir;
+        try {
+            canonicalDir = targetDir.toRealPath();
+        } catch (IOException ex) {
+            throw new MoneyCraftException(
+                HttpStatus.UNPROCESSABLE_ENTITY,
+                "MC-MIG-PATH-UNRESOLVABLE",
+                "Snapshot Path Cannot Be Canonicalized",
+                "Failed to resolve canonical path for: " + rawPath
+            );
+        }
+
+        List<String> allowedRoots = properties.getMigration().getAllowedRoots();
+        if (allowedRoots != null && !allowedRoots.isEmpty()) {
+            boolean confined = false;
+            for (String rootStr : allowedRoots) {
+                if (rootStr == null || rootStr.isBlank()) {
+                    continue;
+                }
+                Path rootPath = Path.of(rootStr.trim());
+                try {
+                    Path canonicalRoot = Files.exists(rootPath)
+                        ? rootPath.toRealPath()
+                        : rootPath.toAbsolutePath().normalize();
+                    if (canonicalDir.startsWith(canonicalRoot)) {
+                        confined = true;
+                        break;
+                    }
+                } catch (IOException ignored) {
+                    // Skip unreadable configured root
+                }
+            }
+            if (!confined) {
+                throw new MoneyCraftException(
+                    HttpStatus.FORBIDDEN,
+                    "MC-MIG-PATH-OUTSIDE-ALLOWED-ROOTS",
+                    "Snapshot Path Outside Configured Allowed Roots",
+                    "Canonical path '" + canonicalDir
+                        + "' is outside moneycraft.migration.allowed-roots."
+                );
+            }
+        }
+        return canonicalDir;
+    }
+
+    public static void extractSnapshotZipSafely(
+        byte[] zipBytes,
+        Path targetRoot,
+        int maxEntries,
+        long maxUncompressedBytes
+    ) {
+        Path canonicalRoot;
+        try {
+            canonicalRoot = targetRoot.toRealPath();
+        } catch (IOException ex) {
+            throw new IllegalStateException("Failed to canonicalize staging root", ex);
+        }
+
+        int entryCount = 0;
+        long totalBytes = 0L;
+        byte[] buffer = new byte[8192];
+
+        try (ZipInputStream zis = new ZipInputStream(new ByteArrayInputStream(zipBytes))) {
+            ZipEntry entry;
+            while ((entry = zis.getNextEntry()) != null) {
+                entryCount++;
+                if (entryCount > maxEntries) {
+                    throw new MoneyCraftException(
+                        HttpStatus.UNPROCESSABLE_ENTITY,
+                        "MC-MIG-ZIP-BOMB",
+                        "Snapshot Archive Entry Limit Exceeded",
+                        "Archive contains more than " + maxEntries + " entries."
+                    );
+                }
+
+                String rawName = entry.getName();
+                if (rawName == null || rawName.isBlank()) {
+                    continue;
+                }
+                String normalizedEntryName = rawName.replace('\\', '/');
+                if (normalizedEntryName.startsWith("/")
+                    || normalizedEntryName.contains("../")
+                    || normalizedEntryName.equals("..")
+                    || normalizedEntryName.contains(":")) {
+                    throw new MoneyCraftException(
+                        HttpStatus.UNPROCESSABLE_ENTITY,
+                        "MC-MIG-ZIP-SLIP-REJECTED",
+                        "Archive Path Traversal Rejected",
+                        "Rejected unsafe archive entry path: " + rawName
+                    );
+                }
+                if (isForbiddenLicenseFileName(normalizedEntryName)) {
+                    throw new MoneyCraftException(
+                        HttpStatus.UNPROCESSABLE_ENTITY,
+                        "MC-MIG-LICENSE-FILE-FORBIDDEN",
+                        "License Artifact Rejected",
+                        "Archive contains forbidden license artifact (SEC-015): " + rawName
+                    );
+                }
+
+                Path resolved = canonicalRoot.resolve(normalizedEntryName).normalize();
+                if (!resolved.startsWith(canonicalRoot)) {
+                    throw new MoneyCraftException(
+                        HttpStatus.UNPROCESSABLE_ENTITY,
+                        "MC-MIG-ZIP-SLIP-REJECTED",
+                        "Archive Path Traversal Rejected",
+                        "Archive entry escapes target staging directory: " + rawName
+                    );
+                }
+
+                if (entry.isDirectory()) {
+                    Files.createDirectories(resolved);
+                } else {
+                    if (resolved.getParent() != null) {
+                        Files.createDirectories(resolved.getParent());
+                    }
+                    try (OutputStream out = Files.newOutputStream(resolved)) {
+                        int read;
+                        while ((read = zis.read(buffer)) != -1) {
+                            totalBytes += read;
+                            if (totalBytes > maxUncompressedBytes) {
+                                throw new MoneyCraftException(
+                                    HttpStatus.UNPROCESSABLE_ENTITY,
+                                    "MC-MIG-ZIP-BOMB",
+                                    "Snapshot Archive Uncompressed Size Limit Exceeded",
+                                    "Uncompressed archive size exceeds " + maxUncompressedBytes + " bytes."
+                                );
+                            }
+                            out.write(buffer, 0, read);
+                        }
+                    }
+                }
+                zis.closeEntry();
+            }
+        } catch (MoneyCraftException ex) {
+            throw ex;
+        } catch (IOException ex) {
+            throw new MoneyCraftException(
+                HttpStatus.UNPROCESSABLE_ENTITY,
+                "MC-MIG-UPLOAD-INVALID-ZIP",
+                "Corrupt ZIP Archive",
+                "Failed to extract uploaded snapshot archive: " + ex.getMessage()
+            );
+        }
+
+        if (entryCount == 0) {
+            throw new MoneyCraftException(
+                HttpStatus.UNPROCESSABLE_ENTITY,
+                "MC-MIG-UPLOAD-EMPTY",
+                "Empty Snapshot Archive",
+                "Uploaded .zip archive contains no entries."
+            );
+        }
+    }
+
+    public static boolean isForbiddenLicenseFileName(String rawName) {
+        if (rawName == null || rawName.isBlank()) {
+            return false;
+        }
+        String lower = rawName.replace('\\', '/').trim().toLowerCase(Locale.ROOT);
+        int lastSlash = lower.lastIndexOf('/');
+        String baseName = lastSlash >= 0 ? lower.substring(lastSlash + 1) : lower;
+        if (baseName.endsWith(".lic")) {
+            return true;
+        }
+        return baseName.contains("lic") && (baseName.endsWith(".tsf") || baseName.endsWith(".key"));
+    }
+
+    private static Path locateExtractedSnapshotDir(Path root) {
+        try (Stream<Path> walk = Files.walk(root, 4)) {
+            List<Path> binaryFiles = walk
+                .filter(Files::isRegularFile)
+                .filter(p -> p.getFileName().toString().toLowerCase(Locale.ROOT).endsWith(".1800"))
+                .toList();
+            if (!binaryFiles.isEmpty()) {
+                return binaryFiles.getFirst().getParent();
+            }
+        } catch (IOException ignored) {
+            // Fall through to root or single child directory
+        }
+        try (Stream<Path> children = Files.list(root)) {
+            List<Path> dirs = children
+                .filter(Files::isDirectory)
+                .filter(p -> !p.getFileName().toString().equals("__MACOSX"))
+                .toList();
+            if (dirs.size() == 1) {
+                return dirs.getFirst();
+            }
+        } catch (IOException ignored) {
+            // Fall back to root
+        }
+        return root;
+    }
+
+    private static Path locateCompanionXmlDir(Path root, Path snapshotDir) {
+        try (Stream<Path> walk = Files.walk(root, 4)) {
+            List<Path> xmlFiles = walk
+                .filter(Files::isRegularFile)
+                .filter(p -> p.getFileName().toString().toLowerCase(Locale.ROOT).endsWith(".xml"))
+                .filter(p -> !p.getParent().equals(snapshotDir))
+                .toList();
+            if (!xmlFiles.isEmpty()) {
+                return xmlFiles.getFirst().getParent();
+            }
+        } catch (IOException ignored) {
+            // No companion directory
+        }
+        return null;
+    }
+
+    private static void deleteDirectoryQuietly(Path dir) {
+        if (dir == null || !Files.exists(dir)) {
+            return;
+        }
+        try (Stream<Path> walk = Files.walk(dir)) {
+            walk.sorted(Comparator.reverseOrder()).forEach(path -> {
+                try {
+                    Files.deleteIfExists(path);
+                } catch (IOException ignored) {
+                    // Best-effort cleanup of ephemeral temp staging directory
+                }
+            });
+        } catch (IOException ignored) {
+            // Best-effort cleanup of ephemeral temp staging directory
+        }
+    }
+
+    public static List<MigrationDtos.LedgerLevelDiffItemDto> buildStagedLedgerLevelDiff(
+        ReconciliationSummary rec,
+        int scale
+    ) {
+        if (rec == null || rec.ledgerBalances() == null || rec.ledgerBalances().isEmpty()) {
+            return List.of();
+        }
+        String zeroStr = BigDecimal.ZERO.setScale(scale, RoundingMode.UNNECESSARY).toPlainString();
+        List<MigrationDtos.LedgerLevelDiffItemDto> items = new ArrayList<>(rec.ledgerBalances().size());
+        for (LedgerBalanceSummary lb : rec.ledgerBalances().values()) {
+            String openDr = scaleNonNegative(lb.openingDebit(), scale).toPlainString();
+            String openCr = scaleNonNegative(lb.openingCredit(), scale).toPlainString();
+            String perDr = scaleNonNegative(lb.periodDebit(), scale).toPlainString();
+            String perCr = scaleNonNegative(lb.periodCredit(), scale).toPlainString();
+            String closeDr = scaleNonNegative(lb.closingDebit(), scale).toPlainString();
+            String closeCr = scaleNonNegative(lb.closingCredit(), scale).toPlainString();
+            items.add(new MigrationDtos.LedgerLevelDiffItemDto(
+                lb.ledgerName(),
+                lb.groupName(),
+                openDr,
+                openCr,
+                perDr,
+                perCr,
+                closeDr,
+                closeCr,
+                closeDr,
+                closeCr,
+                zeroStr,
+                zeroStr,
+                true
+            ));
+        }
+        return List.copyOf(items);
+    }
+
+    private static List<MigrationDtos.LedgerLevelDiffItemDto> buildPostCommitLedgerLevelDiff(
+        List<MigrationDtos.LedgerLevelDiffItemDto> stagedDiff,
+        ReportingDtos.TrialBalanceReportDto liveTb,
+        int scale
+    ) {
+        if (stagedDiff == null || stagedDiff.isEmpty()) {
+            return List.of();
+        }
+        Map<String, ReportingDtos.TrialBalanceRowDto> liveByName = new HashMap<>();
+        if (liveTb != null && liveTb.ledgerRows() != null) {
+            for (ReportingDtos.TrialBalanceRowDto line : liveTb.ledgerRows()) {
+                if (line.ledgerName() != null) {
+                    liveByName.put(line.ledgerName().trim().toLowerCase(Locale.ROOT), line);
+                }
+            }
+        }
+        List<MigrationDtos.LedgerLevelDiffItemDto> updated = new ArrayList<>(stagedDiff.size());
+        for (MigrationDtos.LedgerLevelDiffItemDto src : stagedDiff) {
+            ReportingDtos.TrialBalanceRowDto live = liveByName.get(
+                src.ledgerName().trim().toLowerCase(Locale.ROOT)
+            );
+            BigDecimal srcDr = new BigDecimal(src.sourceClosingDebit());
+            BigDecimal srcCr = new BigDecimal(src.sourceClosingCredit());
+            BigDecimal liveDr = live == null
+                ? BigDecimal.ZERO.setScale(scale, RoundingMode.UNNECESSARY)
+                : scaleNonNegative(new BigDecimal(live.closingDebit()), scale);
+            BigDecimal liveCr = live == null
+                ? BigDecimal.ZERO.setScale(scale, RoundingMode.UNNECESSARY)
+                : scaleNonNegative(new BigDecimal(live.closingCredit()), scale);
+            BigDecimal vDr = srcDr.subtract(liveDr).abs().setScale(scale, RoundingMode.HALF_UP);
+            BigDecimal vCr = srcCr.subtract(liveCr).abs().setScale(scale, RoundingMode.HALF_UP);
+            updated.add(new MigrationDtos.LedgerLevelDiffItemDto(
+                src.ledgerName(),
+                src.groupName(),
+                src.openingDebit(),
+                src.openingCredit(),
+                src.periodDebit(),
+                src.periodCredit(),
+                src.sourceClosingDebit(),
+                src.sourceClosingCredit(),
+                liveDr.toPlainString(),
+                liveCr.toPlainString(),
+                vDr.toPlainString(),
+                vCr.toPlainString(),
+                vDr.signum() == 0 && vCr.signum() == 0
+            ));
+        }
+        return List.copyOf(updated);
+    }
+
+    private List<MigrationDtos.LedgerLevelDiffItemDto> parseLedgerDiffJson(String rawJson) {
+        if (rawJson == null || rawJson.isBlank()) {
+            return List.of();
+        }
+        try {
+            return objectMapper.readValue(
+                rawJson,
+                new TypeReference<List<MigrationDtos.LedgerLevelDiffItemDto>>() {
+                }
+            );
+        } catch (JacksonException ignored) {
+            return List.of();
+        }
+    }
+
+    private List<String> parseStringListJson(String rawJson) {
+        if (rawJson == null || rawJson.isBlank()) {
+            return List.of();
+        }
+        try {
+            return objectMapper.readValue(rawJson, new TypeReference<List<String>>() {
+            });
+        } catch (JacksonException ignored) {
+            return List.of();
+        }
+    }
+
+    private Map<String, Object> parsePayloadMap(String rawJson) {
+        if (rawJson == null || rawJson.isBlank()) {
+            return new LinkedHashMap<>();
+        }
+        try {
+            Map<String, Object> map = objectMapper.readValue(
+                rawJson,
+                new TypeReference<LinkedHashMap<String, Object>>() {
+                }
+            );
+            return map == null ? new LinkedHashMap<>() : map;
+        } catch (JacksonException ignored) {
+            return new LinkedHashMap<>();
+        }
+    }
+
+    private static String normalizeEntityTypeFilter(String raw) {
+        if (raw == null || raw.isBlank() || "ALL".equalsIgnoreCase(raw.trim())) {
+            return null;
+        }
+        String upper = raw.trim().toUpperCase(Locale.ROOT);
+        if ("GROUP".equals(upper)) {
+            return "ACCOUNT_GROUP";
+        }
+        return upper;
+    }
+
+    private record JobLockRow(String status, String diagnosticsJson) {
     }
 
     private record StagedRow(UUID id, String entityType, String json) {

@@ -1062,8 +1062,9 @@ class FoundationSecurityAndTenantIsolationTest extends DualPostgres18Testcontain
                 .cookie(ownerXsrfCookie)
                 .header("X-XSRF-TOKEN", ownerXsrfCookie.getValue())
                 .header("Idempotency-Key", UUID.randomUUID().toString())
+                .header("If-Match", "\"v2\"")
                 .contentType(MediaType.APPLICATION_JSON)
-                .content("{\"state\":\"OPEN\"}")
+                .content("{\"state\":\"OPEN\",\"reason\":\"Post-recovery period reopen\"}")
         )
             .andExpect(MockMvcResultMatchers.status().isOk())
             .andExpect(MockMvcResultMatchers.jsonPath("$.state").value("OPEN"));

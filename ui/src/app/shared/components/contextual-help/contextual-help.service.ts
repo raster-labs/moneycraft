@@ -389,6 +389,83 @@ export const BUNDLED_CONTEXTUAL_HELP_ITEMS_EN_GB: readonly ContextualHelpEntry[]
   },
 ]);
 
+/**
+ * Wave 8 local contextual F1 help topics (`SHORTCUT_SPEC §6.3`) kept separate from
+ * `BUNDLED_CONTEXTUAL_HELP_ITEMS_EN_GB` so baseline 26-item contracts remain intact.
+ */
+export const WAVE8_CONTEXTUAL_HELP_ITEMS_EN_GB: readonly ContextualHelpEntry[] = Object.freeze([
+  {
+    help_id: 'HELP-W8-001',
+    locale: 'en-GB',
+    content_revision: '1.1.0',
+    title: 'Native .1800 Company Migration & Zero-Variance Proof',
+    context_key: 'migration.stage1800',
+    short_text:
+      'Stage a read-only .1800 binary snapshot or .zip bundle, verify exact ₹ 0.00 Trial Balance parity, inspect staged records, and commit atomically.',
+    instructions:
+      'Upload a .zip archive or specify an allowlisted snapshot directory path (zero .lic files accepted). Inspect the 6-metric reconciliation proof and per-ledger variance schedule before clicking Commit Atomic Promotion. Commit is blocked fail-closed unless variance is ₹ 0.00 and writes MCA Edit Log v1 (MIGRATE_IN) on all accounting and inventory masters and vouchers. Use Cancel to discard an uncommitted batch, or export the Reconciliation Proof PDF/JSON.',
+    audience: 'Company Admin / Installation Owner',
+    content_status: 'AUTHORED_FOR_ITERATION',
+    implementation_status: 'BOUND_TO_UI_V1_1_0',
+  },
+  {
+    help_id: 'HELP-W8-002',
+    locale: 'en-GB',
+    content_revision: '1.1.0',
+    title: '7-Step Guided Spreadsheet Importer (.xlsx / .ods / .csv)',
+    context_key: 'spreadsheet.wizard',
+    short_text:
+      'Upload workbooks, choose sheet and header row, save/reuse/delete columnar templates, review 1900-02-29 date and formula safety gates, and commit valid units.',
+    instructions:
+      'Step 1: Upload .xlsx/.xls/.xlsm/.ods/.csv and pick target entity. Step 2: Select detected sheet and header row index. Step 3: Map detected headers to target fields and save/reuse/delete mapping templates. Step 4: Inspect dry-run validation preview—Excel 1900-02-29 leap-year dates are rejected and formula cells require explicit cachedFormulaConsent before commit. Step 5: Execute or resume batch. Steps 6–7: Download OWASP-neutralized errors.csv and reconciliation CSV/PDF.',
+    audience: 'Authorised import user',
+    content_status: 'AUTHORED_FOR_ITERATION',
+    implementation_status: 'BOUND_TO_UI_V1_1_0',
+  },
+  {
+    help_id: 'HELP-W8-003',
+    locale: 'en-GB',
+    content_revision: '1.1.0',
+    title: 'XML <ENVELOPE>, JSONEx Exchange, Exceptions & Sync Rules',
+    context_key: 'exchange.importExport',
+    short_text:
+      'Exchange lossless masters and vouchers using universal -Dr / +Cr signs, XXE-hardened XML parsing, exact string JSONEx decimals, and exception resolution.',
+    instructions:
+      'Use file pickers to import .xml, .json (JSONEx v1), or .xlsx files without pasting raw payloads. XML imports strictly block DOCTYPE/ENTITY declarations (XXE) and preserve company currency_scale. Use Import Exceptions to resolve skipped records, Client/Server Sync Rules (Alt+Z) for incremental AlterID synchronization, and Company Data Verification to confirm split/sync readiness and download the Verification Certificate PDF.',
+    audience: 'Authorised exchange user',
+    content_status: 'AUTHORED_FOR_ITERATION',
+    implementation_status: 'BOUND_TO_UI_V1_1_0',
+  },
+  {
+    help_id: 'HELP-W8-004',
+    locale: 'en-GB',
+    content_revision: '1.1.0',
+    title: 'Extension Workbench (MC-EXTENSION-PACKAGE-1), FEEL/DMN & Static .tdl',
+    context_key: 'extension.workbench',
+    short_text:
+      'Manage STANDARD and Tink-encrypted SELECTED_PRIVATE custom fields, pure-BigDecimal FEEL/DMN rules, static .tdl parity matrices, and read-only projections.',
+    instructions:
+      'Custom Fields support STANDARD and SELECTED_PRIVATE (AES-256-GCM encrypted and redacted) protection classes with edit and soft-deactivate controls. Build declarative JSON Schema 2020-12 packages with multi-row DMN Decision Tables (UNIQUE, FIRST, COLLECT) and test them via live dry-run preview. Static .tdl analysis never executes TDL at runtime—it classifies every construct into the 5-disposition Functional Parity Matrix exportable as JSON, CSV, or PDF. Retire packages immutably without deleting historical records.',
+    audience: 'Extension Author / Company Admin',
+    content_status: 'AUTHORED_FOR_ITERATION',
+    implementation_status: 'BOUND_TO_UI_V1_1_0',
+  },
+  {
+    help_id: 'HELP-W8-005',
+    locale: 'en-GB',
+    content_revision: '1.1.0',
+    title: 'Administration, Security Keys, Fiscal Locks & Alt+Y Data Operations',
+    context_key: 'admin.console',
+    short_text:
+      'Administer Protected Authority principals, RBAC grants, one-time Service API Keys, Passkeys/OIDC/TOTP MFA, Fiscal Period Locks, Backup/Restore, Split FY, and Quarantine.',
+    instructions:
+      'Authority DB isolates principals, Argon2id credentials, company grants, scoped Service API Keys (plaintext revealed exactly once on issue), WebAuthn Passkeys, OIDC issuers/links, and TOTP MFA from Business accounting books. Fiscal Period & FY Locks enforce If-Match ETags and mandatory audit reasons (>= 5 chars). Alt+Y Data Operations provide checksummed Backup/Restore (with optional Tink password encryption and Step-Up proof), Split Financial Year with ₹ 0.00 carry-forward preview, non-destructive Verify/Repair, and fail-closed MC-AUDIT-2 Quarantine.',
+    audience: 'Company Admin / Auditor / Installation Owner',
+    content_status: 'AUTHORED_FOR_ITERATION',
+    implementation_status: 'BOUND_TO_UI_V1_1_0',
+  },
+]);
+
 const CONTEXT_KEY_ALIASES: Readonly<Record<string, string>> = Object.freeze({
   shortcuts: 'HELP-110-026',
   tallyShortcuts: 'HELP-110-026',
@@ -396,6 +473,12 @@ const CONTEXT_KEY_ALIASES: Readonly<Record<string, string>> = Object.freeze({
   f1Help: 'HELP-110-026',
   textSize: 'HELP-110-002',
   theme: 'HELP-110-001',
+  'extension.tdlImport': 'HELP-W8-004',
+  'admin.principals': 'HELP-W8-005',
+  'admin.serviceKeys': 'HELP-W8-005',
+  'admin.periodLocks': 'HELP-W8-005',
+  'data.backupRestore': 'HELP-W8-005',
+  'data.splitVerifyRepair': 'HELP-W8-005',
 });
 
 @Injectable({ providedIn: 'root' })
@@ -403,9 +486,10 @@ export class ContextualHelpService {
   private readonly document = inject(DOCUMENT);
   private readonly destroyRef = inject(DestroyRef);
 
-  private readonly entriesSignal = signal<readonly ContextualHelpEntry[]>(
-    BUNDLED_CONTEXTUAL_HELP_ITEMS_EN_GB,
-  );
+  private readonly entriesSignal = signal<readonly ContextualHelpEntry[]>([
+    ...BUNDLED_CONTEXTUAL_HELP_ITEMS_EN_GB,
+    ...WAVE8_CONTEXTUAL_HELP_ITEMS_EN_GB,
+  ]);
   private readonly activeTooltipSignal = signal<ActiveTooltipSession | null>(null);
   private readonly panelOpenSignal = signal<boolean>(false);
   private readonly activePanelEntrySignal = signal<ContextualHelpEntry | null>(null);
@@ -530,8 +614,13 @@ export class ContextualHelpService {
         }
         const parsed = (await resp.json()) as Partial<ContextualHelpCatalogue>;
         if (Array.isArray(parsed.items) && parsed.items.length >= 25) {
-          this.entriesSignal.set(parsed.items);
-          return parsed.items;
+          const existingIds = new Set(parsed.items.map((item) => item.help_id));
+          const merged = [
+            ...parsed.items,
+            ...WAVE8_CONTEXTUAL_HELP_ITEMS_EN_GB.filter((item) => !existingIds.has(item.help_id)),
+          ];
+          this.entriesSignal.set(merged);
+          return merged;
         }
       } catch {
         // Offline / jsdom fallback uses BUNDLED_CONTEXTUAL_HELP_ITEMS_EN_GB seamlessly

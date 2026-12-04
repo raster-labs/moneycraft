@@ -140,6 +140,17 @@ public class InventoryMasterService {
         UUID companyId,
         InventoryMasterDtos.UpsertUomRequest request
     ) {
+        return createUom(actor, companyId, request, "CREATE", null);
+    }
+
+    public InventoryMasterDtos.UomDto createUom(
+        MoneyCraftPrincipal actor,
+        UUID companyId,
+        InventoryMasterDtos.UpsertUomRequest request,
+        String editLogOperation,
+        UUID sourceImportJobId
+    ) {
+        String effectiveOp = (editLogOperation == null || editLogOperation.isBlank()) ? "CREATE" : editLogOperation;
         authorityGuard.assertWritable();
         CompanyMasterSequenceHelper.requireInventoryWriteRole(rbacGuard, actor, companyId);
         NormalizedUomSpec spec = normalizeUom(request);
@@ -184,13 +195,13 @@ public class InventoryMasterService {
                 created.masterSeqId(),
                 created.alterId(),
                 created.versionNo(),
-                "CREATE",
+                effectiveOp,
                 actor.principalId(),
                 actor.username(),
                 created.symbol(),
                 null,
                 null,
-                created
+                enrichEditLogSnapshot(created, sourceImportJobId)
             );
             auditChainService.appendCompanyEvent(
                 companyId,
@@ -437,6 +448,17 @@ public class InventoryMasterService {
         UUID companyId,
         InventoryMasterDtos.UpsertGodownRequest request
     ) {
+        return createGodown(actor, companyId, request, "CREATE", null);
+    }
+
+    public InventoryMasterDtos.GodownDto createGodown(
+        MoneyCraftPrincipal actor,
+        UUID companyId,
+        InventoryMasterDtos.UpsertGodownRequest request,
+        String editLogOperation,
+        UUID sourceImportJobId
+    ) {
+        String effectiveOp = (editLogOperation == null || editLogOperation.isBlank()) ? "CREATE" : editLogOperation;
         authorityGuard.assertWritable();
         CompanyMasterSequenceHelper.requireInventoryWriteRole(rbacGuard, actor, companyId);
         NormalizedGodownSpec spec = normalizeGodown(request);
@@ -479,13 +501,13 @@ public class InventoryMasterService {
                 created.masterSeqId(),
                 created.alterId(),
                 created.versionNo(),
-                "CREATE",
+                effectiveOp,
                 actor.principalId(),
                 actor.username(),
                 created.name(),
                 null,
                 null,
-                created
+                enrichEditLogSnapshot(created, sourceImportJobId)
             );
             auditChainService.appendCompanyEvent(
                 companyId,
@@ -725,6 +747,17 @@ public class InventoryMasterService {
         UUID companyId,
         InventoryMasterDtos.UpsertStockGroupRequest request
     ) {
+        return createStockGroup(actor, companyId, request, "CREATE", null);
+    }
+
+    public InventoryMasterDtos.StockGroupDto createStockGroup(
+        MoneyCraftPrincipal actor,
+        UUID companyId,
+        InventoryMasterDtos.UpsertStockGroupRequest request,
+        String editLogOperation,
+        UUID sourceImportJobId
+    ) {
+        String effectiveOp = (editLogOperation == null || editLogOperation.isBlank()) ? "CREATE" : editLogOperation;
         authorityGuard.assertWritable();
         CompanyMasterSequenceHelper.requireInventoryWriteRole(rbacGuard, actor, companyId);
         NormalizedStockGroupSpec spec = normalizeStockGroup(request);
@@ -767,13 +800,13 @@ public class InventoryMasterService {
                 created.masterSeqId(),
                 created.alterId(),
                 created.versionNo(),
-                "CREATE",
+                effectiveOp,
                 actor.principalId(),
                 actor.username(),
                 created.name(),
                 null,
                 null,
-                created
+                enrichEditLogSnapshot(created, sourceImportJobId)
             );
             auditChainService.appendCompanyEvent(
                 companyId,
@@ -1305,6 +1338,17 @@ public class InventoryMasterService {
         UUID companyId,
         InventoryMasterDtos.UpsertStockItemRequest request
     ) {
+        return createStockItem(actor, companyId, request, "CREATE", null);
+    }
+
+    public InventoryMasterDtos.StockItemDto createStockItem(
+        MoneyCraftPrincipal actor,
+        UUID companyId,
+        InventoryMasterDtos.UpsertStockItemRequest request,
+        String editLogOperation,
+        UUID sourceImportJobId
+    ) {
+        String effectiveOp = (editLogOperation == null || editLogOperation.isBlank()) ? "CREATE" : editLogOperation;
         authorityGuard.assertWritable();
         CompanyMasterSequenceHelper.requireInventoryWriteRole(rbacGuard, actor, companyId);
 
@@ -1396,13 +1440,13 @@ public class InventoryMasterService {
                 created.masterSeqId(),
                 created.alterId(),
                 created.versionNo(),
-                "CREATE",
+                effectiveOp,
                 actor.principalId(),
                 actor.username(),
                 created.name(),
                 null,
                 null,
-                created
+                enrichEditLogSnapshot(created, sourceImportJobId)
             );
             auditChainService.appendCompanyEvent(
                 companyId,
@@ -4075,6 +4119,20 @@ public class InventoryMasterService {
         Instant createdAt,
         Instant updatedAt
     ) {
+    }
+
+    private Object enrichEditLogSnapshot(Object masterSnapshot, UUID sourceImportJobId) {
+        if (sourceImportJobId == null) {
+            return masterSnapshot;
+        }
+        Map<String, Object> enriched = new java.util.LinkedHashMap<>();
+        @SuppressWarnings("unchecked")
+        Map<String, Object> converted = objectMapper.convertValue(masterSnapshot, Map.class);
+        if (converted != null) {
+            enriched.putAll(converted);
+        }
+        enriched.put("sourceImportJobId", sourceImportJobId.toString());
+        return enriched;
     }
 
     private record TreePosition(String treePath, int depthLevel) {

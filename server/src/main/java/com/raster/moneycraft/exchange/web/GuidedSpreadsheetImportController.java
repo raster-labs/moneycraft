@@ -15,11 +15,13 @@ import org.springframework.http.HttpStatus;
 import org.springframework.http.MediaType;
 import org.springframework.http.ResponseEntity;
 import org.springframework.security.core.annotation.AuthenticationPrincipal;
+import org.springframework.web.bind.annotation.DeleteMapping;
 import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.PathVariable;
 import org.springframework.web.bind.annotation.PostMapping;
 import org.springframework.web.bind.annotation.RequestBody;
 import org.springframework.web.bind.annotation.RequestMapping;
+import org.springframework.web.bind.annotation.RequestMethod;
 import org.springframework.web.bind.annotation.RequestParam;
 import org.springframework.web.bind.annotation.RestController;
 import org.springframework.web.multipart.MultipartFile;
@@ -65,6 +67,16 @@ public class GuidedSpreadsheetImportController {
         return ResponseEntity.status(HttpStatus.CREATED)
             .eTag("\"v" + saved.versionNo() + "\"")
             .body(saved);
+    }
+
+    @DeleteMapping("/templates/{templateId}")
+    public ResponseEntity<Void> deleteTemplate(
+        @AuthenticationPrincipal MoneyCraftPrincipal principal,
+        @PathVariable UUID companyId,
+        @PathVariable UUID templateId
+    ) {
+        importService.deleteSpreadsheetTemplate(principal, companyId, templateId);
+        return ResponseEntity.noContent().build();
     }
 
     @GetMapping("/batches")
@@ -180,7 +192,7 @@ public class GuidedSpreadsheetImportController {
             .body(created);
     }
 
-    @PostMapping("/batches/{batchId}/remap")
+    @RequestMapping(path = "/batches/{batchId}/remap", method = {RequestMethod.POST, RequestMethod.PUT})
     public ResponseEntity<SpreadsheetImportDtos.SpreadsheetBatchDto> remapBatch(
         @AuthenticationPrincipal MoneyCraftPrincipal principal,
         @PathVariable UUID companyId,
@@ -233,6 +245,23 @@ public class GuidedSpreadsheetImportController {
         headers.setContentDisposition(
             ContentDisposition.attachment()
                 .filename("spreadsheet-import-errors-" + batchId + ".csv")
+                .build()
+        );
+        return new ResponseEntity<>(csv.getBytes(StandardCharsets.UTF_8), headers, HttpStatus.OK);
+    }
+
+    @GetMapping("/batches/{batchId}/reconciliation.csv")
+    public ResponseEntity<byte[]> downloadReconciliationCsv(
+        @AuthenticationPrincipal MoneyCraftPrincipal principal,
+        @PathVariable UUID companyId,
+        @PathVariable UUID batchId
+    ) {
+        String csv = importService.exportReconciliationCsv(principal, companyId, batchId);
+        HttpHeaders headers = new HttpHeaders();
+        headers.setContentType(CSV_UTF8_MEDIA_TYPE);
+        headers.setContentDisposition(
+            ContentDisposition.attachment()
+                .filename("spreadsheet-reconciliation-" + batchId + ".csv")
                 .build()
         );
         return new ResponseEntity<>(csv.getBytes(StandardCharsets.UTF_8), headers, HttpStatus.OK);

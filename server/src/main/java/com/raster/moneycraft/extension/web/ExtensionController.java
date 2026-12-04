@@ -12,11 +12,13 @@ import java.util.Base64;
 import java.util.List;
 import java.util.Map;
 import java.util.UUID;
+import org.springframework.http.ContentDisposition;
 import org.springframework.http.HttpHeaders;
 import org.springframework.http.HttpStatus;
 import org.springframework.http.MediaType;
 import org.springframework.http.ResponseEntity;
 import org.springframework.security.core.annotation.AuthenticationPrincipal;
+import org.springframework.web.bind.annotation.DeleteMapping;
 import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.PathVariable;
 import org.springframework.web.bind.annotation.PostMapping;
@@ -125,6 +127,20 @@ public class ExtensionController {
             .body(binding);
     }
 
+    @PostMapping("/packages/{packageId}/retire")
+    public ResponseEntity<ExtensionDtos.ExtensionPackageDto> retirePackage(
+        @AuthenticationPrincipal MoneyCraftPrincipal principal,
+        @PathVariable UUID companyId,
+        @PathVariable UUID packageId,
+        @RequestHeader(name = HttpHeaders.IF_MATCH, required = false) String ifMatch
+    ) {
+        ExtensionDtos.ExtensionPackageDto retired =
+            workbenchService.retirePackage(principal, companyId, packageId, ifMatch);
+        return ResponseEntity.ok()
+            .eTag("\"v" + retired.versionNo() + "\"")
+            .body(retired);
+    }
+
     @GetMapping("/bindings")
     public ResponseEntity<List<ExtensionDtos.ExtensionBindingDto>> listBindings(
         @AuthenticationPrincipal MoneyCraftPrincipal principal,
@@ -155,7 +171,35 @@ public class ExtensionController {
             .body(def);
     }
 
-    @GetMapping("/custom-fields/values/{entityType}/{entityId}")
+    @PutMapping("/custom-fields/{fieldId}")
+    public ResponseEntity<ExtensionDtos.CustomFieldDefDto> updateCustomField(
+        @AuthenticationPrincipal MoneyCraftPrincipal principal,
+        @PathVariable UUID companyId,
+        @PathVariable UUID fieldId,
+        @RequestHeader(name = HttpHeaders.IF_MATCH, required = false) String ifMatch,
+        @RequestBody ExtensionDtos.UpdateCustomFieldDefRequest request
+    ) {
+        ExtensionDtos.CustomFieldDefDto updated =
+            customFieldService.updateFieldDefinition(principal, companyId, fieldId, ifMatch, request);
+        return ResponseEntity.ok()
+            .eTag("\"v" + updated.versionNo() + "\"")
+            .body(updated);
+    }
+
+    @DeleteMapping("/custom-fields/{fieldId}")
+    public ResponseEntity<Void> deactivateCustomField(
+        @AuthenticationPrincipal MoneyCraftPrincipal principal,
+        @PathVariable UUID companyId,
+        @PathVariable UUID fieldId
+    ) {
+        customFieldService.deactivateFieldDefinition(principal, companyId, fieldId);
+        return ResponseEntity.noContent().build();
+    }
+
+    @GetMapping({
+        "/custom-fields/values/{entityType}/{entityId}",
+        "/custom-field-values/{entityType}/{entityId}"
+    })
     public ResponseEntity<List<ExtensionDtos.CustomFieldValueDto>> readCustomFieldValues(
         @AuthenticationPrincipal MoneyCraftPrincipal principal,
         @PathVariable UUID companyId,
@@ -168,7 +212,10 @@ public class ExtensionController {
         );
     }
 
-    @PutMapping("/custom-fields/values/{entityType}/{entityId}")
+    @PutMapping({
+        "/custom-fields/values/{entityType}/{entityId}",
+        "/custom-field-values/{entityType}/{entityId}"
+    })
     public ResponseEntity<List<ExtensionDtos.CustomFieldValueDto>> putCustomFieldValues(
         @AuthenticationPrincipal MoneyCraftPrincipal principal,
         @PathVariable UUID companyId,
@@ -181,7 +228,10 @@ public class ExtensionController {
         );
     }
 
-    @PostMapping("/custom-fields/values/{entityType}/{entityId}")
+    @PostMapping({
+        "/custom-fields/values/{entityType}/{entityId}",
+        "/custom-field-values/{entityType}/{entityId}"
+    })
     public ResponseEntity<List<ExtensionDtos.CustomFieldValueDto>> postCustomFieldValues(
         @AuthenticationPrincipal MoneyCraftPrincipal principal,
         @PathVariable UUID companyId,
@@ -218,6 +268,24 @@ public class ExtensionController {
         @PathVariable UUID projectId
     ) {
         return ResponseEntity.ok(tdlImporterService.getProject(principal, companyId, projectId));
+    }
+
+    @GetMapping("/tdl-imports/{projectId}/export")
+    public ResponseEntity<byte[]> exportTdlParityMatrix(
+        @AuthenticationPrincipal MoneyCraftPrincipal principal,
+        @PathVariable UUID companyId,
+        @PathVariable UUID projectId,
+        @RequestParam(name = "format", defaultValue = "CSV") String format
+    ) {
+        TdlStaticImporterService.ExportedParityMatrix exported =
+            tdlImporterService.exportParityMatrix(principal, companyId, projectId, format);
+        return ResponseEntity.ok()
+            .header(
+                HttpHeaders.CONTENT_DISPOSITION,
+                ContentDisposition.attachment().filename(exported.fileName()).build().toString()
+            )
+            .contentType(MediaType.parseMediaType(exported.contentType()))
+            .body(exported.content());
     }
 
     @PostMapping(
@@ -265,7 +333,7 @@ public class ExtensionController {
         return ResponseEntity.status(HttpStatus.CREATED).body(imported);
     }
 
-    @PostMapping("/odbc-query")
+    @PostMapping({"/odbc-query", "/odbc/query"})
     public ResponseEntity<ExtensionDtos.OdbcProjectionQueryResponse> executeOdbcQuery(
         @AuthenticationPrincipal MoneyCraftPrincipal principal,
         @PathVariable UUID companyId,

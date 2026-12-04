@@ -138,6 +138,9 @@ public class PrintPdfController {
         @RequestParam(required = false) List<UUID> journalIds,
         @RequestParam(required = false) List<UUID> leafIds,
         @RequestParam(required = false) Boolean omitDate,
+        @RequestParam(required = false) UUID jobId,
+        @RequestParam(required = false) UUID batchId,
+        @RequestParam(required = false) UUID projectId,
         @RequestBody(required = false) PrintDtos.ReportPrintRequest body
     ) {
         PrintDtos.ReportPrintRequest merged = new PrintDtos.ReportPrintRequest(
@@ -180,7 +183,10 @@ public class PrintPdfController {
             firstNonNull(slipType, body != null ? body.slipType() : null),
             firstNonNull(journalIds, body != null ? body.journalIds() : null),
             firstNonNull(leafIds, body != null ? body.leafIds() : null),
-            firstNonNull(omitDate, body != null ? body.omitDate() : null)
+            firstNonNull(omitDate, body != null ? body.omitDate() : null),
+            firstNonNull(jobId, body != null ? body.jobId() : null),
+            firstNonNull(batchId, body != null ? body.batchId() : null),
+            firstNonNull(projectId, body != null ? body.projectId() : null)
         );
         byte[] pdfBytes = printService.printReportPdf(principal, companyId, reportType, merged);
         HttpHeaders headers = new HttpHeaders();

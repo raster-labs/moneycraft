@@ -1,9 +1,9 @@
 import { Routes } from '@angular/router';
 import {
+  adminConsoleGuard,
   authenticatedGuard,
   setupRouteGuard,
   superAdminGuard,
-  systemRoleGuard,
 } from './core/auth/permission.guard';
 
 const MASTERS_CHILD_ROUTES: Routes = [
@@ -371,6 +371,14 @@ const EXCHANGE_CHILD_ROUTES: Routes = [
       ),
   },
   {
+    path: 'migration',
+    data: { exchangeTab: 'MIGRATE_1800' },
+    loadComponent: () =>
+      import('./features/exchange/migration-and-exchange.component').then(
+        (m) => m.MigrationAndExchangeComponent,
+      ),
+  },
+  {
     path: 'spreadsheet-import',
     data: { exchangeTab: 'SPREADSHEET_WIZARD' },
     loadComponent: () =>
@@ -379,7 +387,23 @@ const EXCHANGE_CHILD_ROUTES: Routes = [
       ),
   },
   {
+    path: 'spreadsheet',
+    data: { exchangeTab: 'SPREADSHEET_WIZARD' },
+    loadComponent: () =>
+      import('./features/exchange/migration-and-exchange.component').then(
+        (m) => m.MigrationAndExchangeComponent,
+      ),
+  },
+  {
     path: 'import-export',
+    data: { exchangeTab: 'IMPORT_EXPORT' },
+    loadComponent: () =>
+      import('./features/exchange/migration-and-exchange.component').then(
+        (m) => m.MigrationAndExchangeComponent,
+      ),
+  },
+  {
+    path: 'audit',
     data: { exchangeTab: 'IMPORT_EXPORT' },
     loadComponent: () =>
       import('./features/exchange/migration-and-exchange.component').then(
@@ -623,10 +647,7 @@ export const APP_ROUTES: Routes = [
   },
   {
     path: 'admin',
-    canActivate: [
-      authenticatedGuard,
-      systemRoleGuard(['INSTALLATION_OWNER', 'SECURITY_AUDITOR', 'SYSTEM_OPERATOR']),
-    ],
+    canActivate: [authenticatedGuard, adminConsoleGuard],
     loadComponent: () =>
       import('./shell/erp-shell.component').then((m) => m.ErpShellComponent),
     children: [
@@ -717,9 +738,7 @@ export const APP_ROUTES: Routes = [
       },
       {
         path: 'admin',
-        canActivate: [
-          systemRoleGuard(['INSTALLATION_OWNER', 'SECURITY_AUDITOR', 'SYSTEM_OPERATOR']),
-        ],
+        canActivate: [adminConsoleGuard],
         loadComponent: () =>
           import('./features/companies/admin-console.component').then(
             (m) => m.AdminConsoleComponent,

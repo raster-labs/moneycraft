@@ -93,6 +93,7 @@ public class QuarantineEnforcementFilter extends OncePerRequestFilter {
         }
         if ("POST".equals(method) && (
             "/api/v1/admin/quarantine/recover".equals(path)
+                || "/api/v1/auth/step-up/password".equals(path)
                 || "/api/v1/auth/login".equals(path)
                 || "/api/v1/auth/logout".equals(path)
                 || "/api/v1/auth/passkeys/authenticate/options".equals(path)

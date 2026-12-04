@@ -1,5 +1,6 @@
 package com.raster.moneycraft.extension.service;
 
+import com.raster.moneycraft.accounting.service.CompanyMasterSequenceHelper;
 import com.raster.moneycraft.extension.dto.ExtensionDtos;
 import com.raster.moneycraft.foundation.audit.AuditChainService;
 import com.raster.moneycraft.foundation.authority.AuthorityGuard;
@@ -121,6 +122,195 @@ public class CustomFieldService {
         return businessTxTemplate.execute(tx -> {
             accessHelper.ensurePrincipalProjected(actor);
             return upsertNormalizedInCurrentTx(actor, companyId, extensionPackageId, spec);
+        });
+    }
+
+    public ExtensionDtos.CustomFieldDefDto updateFieldDefinition(
+        MoneyCraftPrincipal actor,
+        UUID companyId,
+        UUID fieldId,
+        String ifMatchHeader,
+        ExtensionDtos.UpdateCustomFieldDefRequest request
+    ) {
+        authorityGuard.assertWritable();
+        accessHelper.requireExtensionAuthor(actor, companyId);
+        if (request == null) {
+            throw new MoneyCraftException(
+                HttpStatus.BAD_REQUEST,
+                "MC-EXT-FIELD-UPDATE-REQUIRED",
+                "Custom Field Update Payload Required",
+                "Provide label, requiredFlag, defaultValue, uiAnchor, or enumOptions to update."
+            );
+        }
+
+        return businessTxTemplate.execute(tx -> {
+            accessHelper.ensurePrincipalProjected(actor);
+            ExtensionDtos.CustomFieldDefDto cur = requireDefByIdForUpdate(companyId, fieldId);
+            if (ifMatchHeader != null && !ifMatchHeader.isBlank()) {
+                long expected = CompanyMasterSequenceHelper.requireIfMatchVersion(ifMatchHeader, null);
+                CompanyMasterSequenceHelper.assertExpectedVersion(expected, cur.versionNo(), "customFieldDef");
+            }
+
+            String nextLabel = request.label() == null
+                ? cur.label()
+                : request.label().trim();
+            if (nextLabel.isEmpty()) {
+                throw new MoneyCraftException(
+                    HttpStatus.UNPROCESSABLE_ENTITY,
+                    "MC-EXT-FIELD-LABEL-INVALID",
+                    "Custom Field Label Required",
+                    "label cannot be blank."
+                );
+            }
+
+            String nextUiAnchor = request.uiAnchor() == null
+                ? cur.uiAnchor()
+                : request.uiAnchor().trim();
+            if (nextUiAnchor.isEmpty() || nextUiAnchor.contains("<") || nextUiAnchor.contains(">")) {
+                throw new MoneyCraftException(
+                    HttpStatus.UNPROCESSABLE_ENTITY,
+                    "MC-EXT-ANCHOR-DOM-FORBIDDEN",
+                    "Invalid Custom Field UI Anchor",
+                    "uiAnchor must be a non-blank declarative MoneyCraft anchor identifier."
+                );
+            }
+
+            boolean nextRequired = request.requiredFlag() == null
+                ? cur.requiredFlag()
+                : request.requiredFlag();
+            boolean nextActive = request.active() == null
+                ? cur.active()
+                : request.active();
+
+            List<String> nextEnumOptions = cur.enumOptions();
+            if (request.enumOptions() != null) {
+                if (!"ENUM".equals(cur.dataType())) {
+                    nextEnumOptions = List.of();
+                } else {
+                    List<String> cleaned = new ArrayList<>();
+                    for (String opt : request.enumOptions()) {
+                        if (opt != null && !opt.isBlank()) {
+                            cleaned.add(opt.trim());
+                        }
+                    }
+                    if (cleaned.isEmpty()) {
+                        throw new MoneyCraftException(
+                            HttpStatus.UNPROCESSABLE_ENTITY,
+                            "MC-EXT-ENUM-OPTIONS-REQUIRED",
+                            "Enum Options Required",
+                            "ENUM custom fields must declare at least one enumOption."
+                        );
+                    }
+                    nextEnumOptions = List.copyOf(cleaned);
+                }
+            }
+
+            String nextDefault = request.defaultValue() == null
+                ? cur.defaultValue()
+                : (request.defaultValue().isBlank() ? null : request.defaultValue().trim());
+            if ("SELECTED_PRIVATE".equals(cur.protectionClass()) && nextDefault != null) {
+                throw new MoneyCraftException(
+                    HttpStatus.UNPROCESSABLE_ENTITY,
+                    "MC-EXT-PRIVATE-DEFAULT-FORBIDDEN",
+                    "Plaintext Default Forbidden on SELECTED_PRIVATE Field",
+                    "SELECTED_PRIVATE custom fields must not embed plaintext default literals."
+                );
+            }
+            if (nextDefault != null) {
+                ExtensionDtos.CustomFieldDefDto candidateDef = new ExtensionDtos.CustomFieldDefDto(
+                    cur.id(), cur.companyId(), cur.extensionPackageId(), cur.namespace(), cur.fieldUuid(),
+                    cur.ownerEntityType(), cur.fieldCode(), nextLabel, cur.dataType(), cur.decimalScale(),
+                    nextEnumOptions, nextDefault, cur.protectionClass(), nextUiAnchor,
+                    nextRequired, nextActive, cur.versionNo(), cur.createdAt()
+                );
+                nextDefault = validateAndCanonicalizeValue(candidateDef, nextDefault);
+            }
+
+            businessJdbcTemplate.update(
+                """
+                UPDATE mc_custom_field_def
+                   SET label = ?,
+                       required_flag = ?,
+                       default_value_text = ?,
+                       ui_anchor = ?,
+                       enum_options_json = ?::jsonb,
+                       active = ?,
+                       version_no = version_no + 1,
+                       updated_at = clock_timestamp()
+                 WHERE company_id = ? AND id = ?
+                """,
+                nextLabel,
+                nextRequired,
+                nextDefault,
+                nextUiAnchor,
+                toJson(nextEnumOptions),
+                nextActive,
+                companyId,
+                fieldId
+            );
+
+            auditChainService.appendCompanyEvent(
+                companyId,
+                actor.principalId(),
+                actor.kind(),
+                "CUSTOM_FIELD_DEF_UPDATE",
+                "CUSTOM_FIELD_DEF",
+                fieldId.toString(),
+                "SUCCESS",
+                null,
+                Map.of(
+                    "namespace", cur.namespace(),
+                    "fieldCode", cur.fieldCode(),
+                    "label", nextLabel,
+                    "uiAnchor", nextUiAnchor,
+                    "requiredFlag", nextRequired,
+                    "active", nextActive
+                )
+            );
+            return requireDefById(companyId, fieldId);
+        });
+    }
+
+    public void deactivateFieldDefinition(
+        MoneyCraftPrincipal actor,
+        UUID companyId,
+        UUID fieldId
+    ) {
+        authorityGuard.assertWritable();
+        accessHelper.requireExtensionAuthor(actor, companyId);
+
+        businessTxTemplate.executeWithoutResult(tx -> {
+            accessHelper.ensurePrincipalProjected(actor);
+            ExtensionDtos.CustomFieldDefDto cur = requireDefByIdForUpdate(companyId, fieldId);
+            if (!cur.active()) {
+                return;
+            }
+            businessJdbcTemplate.update(
+                """
+                UPDATE mc_custom_field_def
+                   SET active = false,
+                       version_no = version_no + 1,
+                       updated_at = clock_timestamp()
+                 WHERE company_id = ? AND id = ?
+                """,
+                companyId,
+                fieldId
+            );
+            auditChainService.appendCompanyEvent(
+                companyId,
+                actor.principalId(),
+                actor.kind(),
+                "CUSTOM_FIELD_DEF_DEACTIVATE",
+                "CUSTOM_FIELD_DEF",
+                fieldId.toString(),
+                "SUCCESS",
+                null,
+                Map.of(
+                    "namespace", cur.namespace(),
+                    "fieldCode", cur.fieldCode(),
+                    "ownerEntityType", cur.ownerEntityType()
+                )
+            );
         });
     }
 
@@ -939,15 +1129,24 @@ public class CustomFieldService {
     }
 
     private ExtensionDtos.CustomFieldDefDto requireDefById(UUID companyId, UUID id) {
-        List<ExtensionDtos.CustomFieldDefDto> rows = businessJdbcTemplate.query(
-            """
+        return loadDefById(companyId, id, false);
+    }
+
+    private ExtensionDtos.CustomFieldDefDto requireDefByIdForUpdate(UUID companyId, UUID id) {
+        return loadDefById(companyId, id, true);
+    }
+
+    private ExtensionDtos.CustomFieldDefDto loadDefById(UUID companyId, UUID id, boolean lockForUpdate) {
+        String sql = """
             SELECT id, company_id, extension_package_id, namespace, field_uuid,
                    owner_entity_type, field_code, label, data_type, decimal_scale,
                    enum_options_json, default_value_text, protection_class, ui_anchor,
                    required_flag, active, version_no, created_at
               FROM mc_custom_field_def
              WHERE company_id = ? AND id = ?
-            """,
+            """ + (lockForUpdate ? " FOR UPDATE" : "");
+        List<ExtensionDtos.CustomFieldDefDto> rows = businessJdbcTemplate.query(
+            sql,
             (rs, rowNum) -> mapFieldDefRow(rs),
             companyId,
             id

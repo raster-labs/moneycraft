@@ -38,6 +38,15 @@ export interface UpsertCustomFieldDefRequest {
   readonly requiredFlag?: boolean;
 }
 
+export interface UpdateCustomFieldDefRequest {
+  readonly label?: string | null;
+  readonly requiredFlag?: boolean | null;
+  readonly defaultValue?: string | null;
+  readonly uiAnchor?: string | null;
+  readonly enumOptions?: readonly string[] | null;
+  readonly active?: boolean | null;
+}
+
 export interface CustomFieldDefDto {
   readonly id: string;
   readonly companyId: string;

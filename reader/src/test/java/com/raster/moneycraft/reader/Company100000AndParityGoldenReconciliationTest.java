@@ -4,6 +4,7 @@ import com.raster.moneycraft.reader.api.ReaderOptions;
 import com.raster.moneycraft.reader.api.TallySnapshotReader;
 import com.raster.moneycraft.reader.cli.MoneyCraftReaderCli;
 import com.raster.moneycraft.reader.model.ExtractedCompanySnapshot;
+import com.raster.moneycraft.reader.model.LedgerBalanceSummary;
 import com.raster.moneycraft.reader.model.RawBillAllocation;
 import com.raster.moneycraft.reader.model.RawVoucher;
 import com.raster.moneycraft.reader.model.ReconciliationSummary;
@@ -80,6 +81,27 @@ class Company100000AndParityGoldenReconciliationTest {
         assertEquals(new BigDecimal("80155.70"), rec.grossProfit());
         assertEquals(new BigDecimal("80155.41"), rec.netProfit());
 
+        assertEquals(24, rec.ledgerBalances().size());
+        BigDecimal sumLedgerClosingDr = rec.ledgerBalances().values().stream()
+                .map(LedgerBalanceSummary::closingDebit)
+                .reduce(BigDecimal.ZERO, BigDecimal::add);
+        BigDecimal sumLedgerClosingCr = rec.ledgerBalances().values().stream()
+                .map(LedgerBalanceSummary::closingCredit)
+                .reduce(BigDecimal.ZERO, BigDecimal::add);
+        BigDecimal sumLedgerPeriodDr = rec.ledgerBalances().values().stream()
+                .map(LedgerBalanceSummary::periodDebit)
+                .reduce(BigDecimal.ZERO, BigDecimal::add);
+        BigDecimal sumLedgerPeriodCr = rec.ledgerBalances().values().stream()
+                .map(LedgerBalanceSummary::periodCredit)
+                .reduce(BigDecimal.ZERO, BigDecimal::add);
+        assertEquals(new BigDecimal("338580.00"), sumLedgerClosingDr);
+        assertEquals(new BigDecimal("338580.00"), sumLedgerClosingCr);
+        assertEquals(new BigDecimal("365376.00"), sumLedgerPeriodDr);
+        assertEquals(new BigDecimal("365376.00"), sumLedgerPeriodCr);
+        assertEquals(new BigDecimal("199900.35"), rec.ledgerBalances().get("Sales Account").closingCredit());
+        assertEquals(new BigDecimal("119744.65"), rec.ledgerBalances().get("Purchase Account").closingDebit());
+        assertEquals(new BigDecimal("0.29"), rec.ledgerBalances().get("Rounded Off").closingDebit());
+
         List<String> extractedBillRefs = snapshot.vouchers().stream()
                 .filter(RawVoucher::isPostedAccounting)
                 .flatMap(v -> v.ledgerLines().stream())
@@ -114,6 +136,8 @@ class Company100000AndParityGoldenReconciliationTest {
         assertEquals(new BigDecimal("338580.00"), xmlOnly.reconciliation().netTrialBalanceDebit());
         assertEquals(new BigDecimal("80155.70"), xmlOnly.reconciliation().grossProfit());
         assertEquals(new BigDecimal("80155.41"), xmlOnly.reconciliation().netProfit());
+        assertEquals(24, hybrid.reconciliation().ledgerBalances().size());
+        assertEquals(hybrid.reconciliation().ledgerBalances(), xmlOnly.reconciliation().ledgerBalances());
     }
 
     @Test

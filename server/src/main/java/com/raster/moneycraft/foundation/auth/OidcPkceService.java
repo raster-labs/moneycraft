@@ -243,12 +243,56 @@ public class OidcPkceService {
     }
 
     public List<AuthDtos.OidcIssuerDto> listIssuers() {
+        return listIssuers(false);
+    }
+
+    public List<AuthDtos.OidcIssuerDto> listIssuers(boolean includeDisabled) {
+        String sql = includeDisabled
+            ? """
+              SELECT id, registration_id, display_name, issuer_uri, client_id, pkce_required, state
+                FROM ma_issuer
+               ORDER BY display_name ASC
+              """
+            : """
+              SELECT id, registration_id, display_name, issuer_uri, client_id, pkce_required, state
+                FROM ma_issuer
+               WHERE state = 'ENABLED'
+               ORDER BY display_name ASC
+              """;
         return authorityJdbcTemplate.query(
+            sql,
+            (rs, rowNum) -> new AuthDtos.OidcIssuerDto(
+                rs.getObject("id", UUID.class),
+                rs.getString("registration_id"),
+                rs.getString("display_name"),
+                rs.getString("issuer_uri"),
+                rs.getString("client_id"),
+                rs.getBoolean("pkce_required"),
+                rs.getString("state")
+            )
+        );
+    }
+
+    public AuthDtos.OidcIssuerDto updateIssuer(
+        MoneyCraftPrincipal actor,
+        UUID issuerId,
+        AuthDtos.UpdateOidcIssuerRequest request
+    ) {
+        authorityGuard.assertWritable();
+        if (request == null) {
+            throw new MoneyCraftException(
+                HttpStatus.BAD_REQUEST,
+                "MC-OIDC-ISSUER-UPDATE-INVALID",
+                "OIDC Issuer Update Required",
+                "Provide state, displayName, or scopes to update."
+            );
+        }
+
+        List<AuthDtos.OidcIssuerDto> existing = authorityJdbcTemplate.query(
             """
-            SELECT id, registration_id, display_name, issuer_uri, client_id, pkce_required
+            SELECT id, registration_id, display_name, issuer_uri, client_id, pkce_required, state
               FROM ma_issuer
-             WHERE state = 'ENABLED'
-             ORDER BY display_name ASC
+             WHERE id = ?
             """,
             (rs, rowNum) -> new AuthDtos.OidcIssuerDto(
                 rs.getObject("id", UUID.class),
@@ -256,9 +300,347 @@ public class OidcPkceService {
                 rs.getString("display_name"),
                 rs.getString("issuer_uri"),
                 rs.getString("client_id"),
-                rs.getBoolean("pkce_required")
+                rs.getBoolean("pkce_required"),
+                rs.getString("state")
+            ),
+            issuerId
+        );
+        if (existing.isEmpty()) {
+            throw new MoneyCraftException(
+                HttpStatus.NOT_FOUND,
+                "MC-OIDC-ISSUER-NOT-FOUND",
+                "OIDC Issuer Not Found",
+                "OIDC issuer " + issuerId + " was not found."
+            );
+        }
+        AuthDtos.OidcIssuerDto cur = existing.getFirst();
+        String nextState = cur.state();
+        if (request.state() != null && !request.state().isBlank()) {
+            String normalized = request.state().trim().toUpperCase(java.util.Locale.ROOT);
+            if (!"ENABLED".equals(normalized) && !"DISABLED".equals(normalized)) {
+                throw new MoneyCraftException(
+                    HttpStatus.BAD_REQUEST,
+                    "MC-OIDC-ISSUER-STATE-INVALID",
+                    "Invalid OIDC Issuer State",
+                    "state must be ENABLED or DISABLED."
+                );
+            }
+            nextState = normalized;
+        }
+        String nextDisplayName = (request.displayName() != null && !request.displayName().isBlank())
+            ? request.displayName().trim()
+            : cur.displayName();
+        String nextScopes = (request.scopes() != null && !request.scopes().isBlank())
+            ? request.scopes().trim()
+            : null;
+
+        String finalState = nextState;
+        authorityTxTemplate.executeWithoutResult(status -> {
+            if (nextScopes != null) {
+                authorityJdbcTemplate.update(
+                    """
+                    UPDATE ma_issuer
+                       SET state = ?,
+                           display_name = ?,
+                           scopes = ?,
+                           version_no = version_no + 1,
+                           updated_at = clock_timestamp()
+                     WHERE id = ?
+                    """,
+                    finalState,
+                    nextDisplayName,
+                    nextScopes,
+                    issuerId
+                );
+            } else {
+                authorityJdbcTemplate.update(
+                    """
+                    UPDATE ma_issuer
+                       SET state = ?,
+                           display_name = ?,
+                           version_no = version_no + 1,
+                           updated_at = clock_timestamp()
+                     WHERE id = ?
+                    """,
+                    finalState,
+                    nextDisplayName,
+                    issuerId
+                );
+            }
+        });
+
+        UUID installationId = authService.requireActiveInstallationId();
+        TenantContextHolder.callWithSystemBypass("oidc-issuer-update-audit", () -> {
+            businessTxTemplate.executeWithoutResult(status -> {
+                adminReceiptService.recordAndMirrorAdminReceipt(
+                    installationId,
+                    actor.principalId(),
+                    null,
+                    "OIDC_ISSUER_UPDATE",
+                    "OIDC_ISSUER",
+                    issuerId.toString(),
+                    null,
+                    null,
+                    Map.of("state", finalState, "displayName", nextDisplayName)
+                );
+                auditChainService.appendInstallationEvent(
+                    installationId,
+                    actor.principalId(),
+                    actor.kind(),
+                    "OIDC_ISSUER_UPDATE",
+                    "OIDC_ISSUER",
+                    issuerId.toString(),
+                    "SUCCESS",
+                    null,
+                    Map.of("registrationId", cur.registrationId(), "state", finalState)
+                );
+            });
+            return null;
+        });
+
+        return new AuthDtos.OidcIssuerDto(
+            cur.issuerId(),
+            cur.registrationId(),
+            nextDisplayName,
+            cur.issuerUri(),
+            cur.clientId(),
+            cur.pkceRequired(),
+            finalState
+        );
+    }
+
+    public List<AuthDtos.OidcLinkDto> listOidcLinks() {
+        return authorityJdbcTemplate.query(
+            """
+            SELECT l.id, l.principal_id, COALESCE(p.username::text, p.display_name) AS username,
+                   l.issuer_id, i.registration_id, l.subject, l.external_email::text AS external_email,
+                   l.state, l.linked_at, l.last_verified_at
+              FROM ma_oidc_link l
+              JOIN ma_principal p ON p.principal_id = l.principal_id
+              JOIN ma_issuer i ON i.id = l.issuer_id
+             ORDER BY l.linked_at DESC
+            """,
+            (rs, rowNum) -> new AuthDtos.OidcLinkDto(
+                rs.getObject("id", UUID.class),
+                rs.getObject("principal_id", UUID.class),
+                rs.getString("username"),
+                rs.getObject("issuer_id", UUID.class),
+                rs.getString("registration_id"),
+                rs.getString("subject"),
+                rs.getString("external_email"),
+                rs.getString("state"),
+                rs.getObject("linked_at", OffsetDateTime.class),
+                rs.getObject("last_verified_at", OffsetDateTime.class)
             )
         );
+    }
+
+    public AuthDtos.OidcLinkDto createOidcLink(
+        MoneyCraftPrincipal actor,
+        AuthDtos.CreateOidcLinkRequest request
+    ) {
+        authorityGuard.assertWritable();
+        if (request == null
+            || request.principalRef() == null || request.principalRef().isBlank()
+            || request.issuerId() == null
+            || request.subject() == null || request.subject().isBlank()) {
+            throw new MoneyCraftException(
+                HttpStatus.BAD_REQUEST,
+                "MC-OIDC-LINK-INVALID",
+                "Invalid OIDC Link Payload",
+                "principalRef, issuerId, and subject are required."
+            );
+        }
+
+        UUID principalId = resolvePrincipalIdForLink(request.principalRef().trim());
+        Integer issuerExists = authorityJdbcTemplate.queryForObject(
+            "SELECT COUNT(*) FROM ma_issuer WHERE id = ?",
+            Integer.class,
+            request.issuerId()
+        );
+        if (issuerExists == null || issuerExists == 0) {
+            throw new MoneyCraftException(
+                HttpStatus.NOT_FOUND,
+                "MC-OIDC-ISSUER-NOT-FOUND",
+                "OIDC Issuer Not Found",
+                "OIDC issuer " + request.issuerId() + " was not found."
+            );
+        }
+
+        String subject = request.subject().trim();
+        String externalEmail = (request.externalEmail() == null || request.externalEmail().isBlank())
+            ? null
+            : request.externalEmail().trim();
+
+        UUID linkId = authorityTxTemplate.execute(status -> {
+            List<UUID> existing = authorityJdbcTemplate.query(
+                "SELECT id FROM ma_oidc_link WHERE issuer_id = ? AND subject = ?",
+                (rs, rowNum) -> rs.getObject("id", UUID.class),
+                request.issuerId(),
+                subject
+            );
+            if (!existing.isEmpty()) {
+                UUID existingId = existing.getFirst();
+                authorityJdbcTemplate.update(
+                    """
+                    UPDATE ma_oidc_link
+                       SET principal_id = ?,
+                           external_email = COALESCE(?, external_email),
+                           state = 'ACTIVE',
+                           version_no = version_no + 1
+                     WHERE id = ?
+                    """,
+                    principalId,
+                    externalEmail,
+                    existingId
+                );
+                return existingId;
+            }
+            UUID createdId = UUID.randomUUID();
+            authorityJdbcTemplate.update(
+                """
+                INSERT INTO ma_oidc_link (id, principal_id, issuer_id, subject, external_email, state)
+                VALUES (?, ?, ?, ?, ?, 'ACTIVE')
+                """,
+                createdId,
+                principalId,
+                request.issuerId(),
+                subject,
+                externalEmail
+            );
+            return createdId;
+        });
+
+        UUID installationId = authService.requireActiveInstallationId();
+        TenantContextHolder.callWithSystemBypass("oidc-link-create-audit", () -> {
+            businessTxTemplate.executeWithoutResult(status -> {
+                adminReceiptService.recordAndMirrorAdminReceipt(
+                    installationId,
+                    actor.principalId(),
+                    null,
+                    "OIDC_LINK_CREATE",
+                    "OIDC_LINK",
+                    linkId.toString(),
+                    null,
+                    null,
+                    Map.of(
+                        "principalId", principalId.toString(),
+                        "issuerId", request.issuerId().toString(),
+                        "subject", subject
+                    )
+                );
+                auditChainService.appendInstallationEvent(
+                    installationId,
+                    actor.principalId(),
+                    actor.kind(),
+                    "OIDC_LINK_CREATE",
+                    "OIDC_LINK",
+                    linkId.toString(),
+                    "SUCCESS",
+                    null,
+                    Map.of(
+                        "principalId", principalId.toString(),
+                        "issuerId", request.issuerId().toString()
+                    )
+                );
+            });
+            return null;
+        });
+
+        return listOidcLinks().stream()
+            .filter(l -> l.id().equals(linkId))
+            .findFirst()
+            .orElseThrow();
+    }
+
+    public void revokeOidcLink(MoneyCraftPrincipal actor, UUID linkId) {
+        authorityGuard.assertWritable();
+        int updated = authorityTxTemplate.execute(status ->
+            authorityJdbcTemplate.update(
+                """
+                UPDATE ma_oidc_link
+                   SET state = 'REVOKED',
+                       version_no = version_no + 1
+                 WHERE id = ? AND state = 'ACTIVE'
+                """,
+                linkId
+            )
+        );
+        if (updated == 0) {
+            Integer exists = authorityJdbcTemplate.queryForObject(
+                "SELECT COUNT(*) FROM ma_oidc_link WHERE id = ?",
+                Integer.class,
+                linkId
+            );
+            if (exists == null || exists == 0) {
+                throw new MoneyCraftException(
+                    HttpStatus.NOT_FOUND,
+                    "MC-OIDC-LINK-NOT-FOUND",
+                    "OIDC Link Not Found",
+                    "OIDC subject link " + linkId + " was not found."
+                );
+            }
+            return;
+        }
+
+        UUID installationId = authService.requireActiveInstallationId();
+        TenantContextHolder.callWithSystemBypass("oidc-link-revoke-audit", () -> {
+            businessTxTemplate.executeWithoutResult(status -> {
+                adminReceiptService.recordAndMirrorAdminReceipt(
+                    installationId,
+                    actor.principalId(),
+                    null,
+                    "OIDC_LINK_REVOKE",
+                    "OIDC_LINK",
+                    linkId.toString(),
+                    null,
+                    null,
+                    Map.of("linkId", linkId.toString())
+                );
+                auditChainService.appendInstallationEvent(
+                    installationId,
+                    actor.principalId(),
+                    actor.kind(),
+                    "OIDC_LINK_REVOKE",
+                    "OIDC_LINK",
+                    linkId.toString(),
+                    "SUCCESS",
+                    null,
+                    Map.of("linkId", linkId.toString())
+                );
+            });
+            return null;
+        });
+    }
+
+    private UUID resolvePrincipalIdForLink(String ref) {
+        try {
+            UUID parsed = UUID.fromString(ref);
+            List<UUID> byId = authorityJdbcTemplate.query(
+                "SELECT principal_id FROM ma_principal WHERE principal_id = ?",
+                (rs, rowNum) -> rs.getObject("principal_id", UUID.class),
+                parsed
+            );
+            if (!byId.isEmpty()) {
+                return byId.getFirst();
+            }
+        } catch (IllegalArgumentException ignored) {
+            // Fall through to username lookup
+        }
+        List<UUID> byUsername = authorityJdbcTemplate.query(
+            "SELECT principal_id FROM ma_principal WHERE username = ?",
+            (rs, rowNum) -> rs.getObject("principal_id", UUID.class),
+            ref
+        );
+        if (byUsername.isEmpty()) {
+            throw new MoneyCraftException(
+                HttpStatus.NOT_FOUND,
+                "MC-PRINCIPAL-NOT-FOUND",
+                "Principal Not Found",
+                "No principal found matching '" + ref + "'."
+            );
+        }
+        return byUsername.getFirst();
     }
 
     public List<AuthDtos.PublicOidcIssuerDto> listPublicIssuers() {

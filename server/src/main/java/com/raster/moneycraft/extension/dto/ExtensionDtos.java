@@ -33,6 +33,16 @@ public final class ExtensionDtos {
     ) {
     }
 
+    public record UpdateCustomFieldDefRequest(
+        String label,
+        Boolean requiredFlag,
+        String defaultValue,
+        String uiAnchor,
+        List<String> enumOptions,
+        Boolean active
+    ) {
+    }
+
     public record CustomFieldDefDto(
         UUID id,
         UUID companyId,

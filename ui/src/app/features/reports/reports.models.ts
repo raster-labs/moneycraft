@@ -51,7 +51,11 @@ export type PrintableReportType =
   | 'cash-deposit-slip'
   | 'cheque-deposit-slip'
   | 'post-dated-summary'
-  | 'ocr-staging';
+  | 'ocr-staging'
+  | 'migration-reconciliation'
+  | 'spreadsheet-reconciliation'
+  | 'tdl-parity-matrix'
+  | 'data-verification';
 
 export type BalanceSheetFormat = 'HORIZONTAL' | 'VERTICAL';
 export type ScheduleIiiEntityFormat = 'DIVISION_I' | 'NCE';

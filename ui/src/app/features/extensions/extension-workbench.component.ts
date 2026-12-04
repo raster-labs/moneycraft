@@ -1,13 +1,17 @@
 import {
   ChangeDetectionStrategy,
   Component,
+  DestroyRef,
   OnInit,
   computed,
+  effect,
   inject,
   input,
   signal,
 } from '@angular/core';
 import { FormsModule } from '@angular/forms';
+import { ActivatedRoute } from '@angular/router';
+import { ShortcutCommandRegistry } from '../../core/keyboard/shortcut-command.registry';
 import { CodeBadgeComponent } from '../../shared/components/code-badge/code-badge.component';
 import { SemanticIconComponent } from '../../shared/components/semantic-icon/semantic-icon.component';
 import { CompanyContextStore } from '../../state/company-context.store';
@@ -17,6 +21,7 @@ import {
   CustomFieldEntityType,
   CustomFieldProtectionClass,
   CustomFieldValueDto,
+  DmnDecisionTableDto,
   DmnHitPolicy,
   EvaluatePreviewResponse,
   ExtensionBindingDto,
@@ -28,6 +33,13 @@ import {
   TdlImportProjectDto,
 } from './extension.models';
 import { ExtensionService } from './extension.service';
+
+export interface EditableDmnRuleRow {
+  ruleId: string;
+  inputEntriesCsv: string;
+  outcome: string;
+  message: string;
+}
 
 @Component({
   selector: 'mc-extension-workbench',
@@ -288,7 +300,7 @@ import { ExtensionService } from './extension.service';
             </button>
           </div>
           <div class="mc-ext-table-wrap">
-            <table class="mc-ext-table">
+            <table class="mc-ext-table" data-testid="ext-cf-table">
               <thead>
                 <tr>
                   <th scope="col">Namespace :: Code</th>
@@ -297,6 +309,8 @@ import { ExtensionService } from './extension.service';
                   <th scope="col">Type</th>
                   <th scope="col">Protection</th>
                   <th scope="col">UI Anchor</th>
+                  <th scope="col">Status</th>
+                  <th scope="col">Actions</th>
                 </tr>
               </thead>
               <tbody>
@@ -316,15 +330,110 @@ import { ExtensionService } from './extension.service';
                       </span>
                     </td>
                     <td class="mc-code">{{ cf.uiAnchor }}</td>
+                    <td>
+                      <span
+                        class="mc-badge"
+                        [class.mc-badge-jade]="cf.active"
+                        [class.mc-badge-slate]="!cf.active"
+                      >
+                        {{ cf.active ? 'ACTIVE' : 'INACTIVE' }}
+                      </span>
+                    </td>
+                    <td>
+                      <div class="mc-ext-inline-row">
+                        <button
+                          type="button"
+                          class="mc-btn"
+                          data-testid="ext-cf-edit-btn"
+                          [disabled]="busy() || companyContext.quarantined()"
+                          (click)="beginEditCustomField(cf)"
+                        >
+                          Edit
+                        </button>
+                        <button
+                          type="button"
+                          class="mc-btn mc-btn-danger"
+                          data-testid="ext-cf-deactivate-btn"
+                          [disabled]="busy() || !cf.active || companyContext.quarantined()"
+                          (click)="deactivateFieldDefinition(cf)"
+                        >
+                          Deactivate
+                        </button>
+                      </div>
+                    </td>
                   </tr>
                 } @empty {
                   <tr>
-                    <td colspan="6" class="mc-empty-records">No matching records</td>
+                    <td colspan="8" class="mc-empty-records">No matching records</td>
                   </tr>
                 }
               </tbody>
             </table>
           </div>
+
+          @if (editingField(); as ef) {
+            <div class="mc-ext-body-stack mc-ext-edit-panel" data-testid="ext-cf-edit-panel">
+              <strong>Edit Custom Field — {{ ef.namespace }}::{{ ef.fieldCode }} (v{{ ef.versionNo }})</strong>
+              <div class="mc-ext-grid-4">
+                <div>
+                  <label class="mc-field-label" for="mc-cf-edit-label">Display Label</label>
+                  <input
+                    id="mc-cf-edit-label"
+                    type="text"
+                    class="mc-input"
+                    data-testid="ext-cf-edit-label"
+                    [(ngModel)]="editCfLabel"
+                  />
+                </div>
+                <div>
+                  <label class="mc-field-label" for="mc-cf-edit-default">Default Value</label>
+                  <input
+                    id="mc-cf-edit-default"
+                    type="text"
+                    class="mc-input mc-code"
+                    data-testid="ext-cf-edit-default"
+                    [(ngModel)]="editCfDefaultValue"
+                  />
+                </div>
+                <div>
+                  <label class="mc-field-label" for="mc-cf-edit-anchor">Semantic UI Anchor</label>
+                  <select
+                    id="mc-cf-edit-anchor"
+                    class="mc-select mc-code"
+                    data-testid="ext-cf-edit-anchor"
+                    [(ngModel)]="editCfUiAnchor"
+                  >
+                    <option value="voucher.header.extra">voucher.header.extra</option>
+                    <option value="voucher.line.extra">voucher.line.extra</option>
+                    <option value="ledger.profile.extra">ledger.profile.extra</option>
+                    <option value="stockItem.compliance.extra">stockItem.compliance.extra</option>
+                  </select>
+                </div>
+                <div class="mc-ext-check-align">
+                  <label class="mc-ext-check">
+                    <input
+                      type="checkbox"
+                      data-testid="ext-cf-edit-required"
+                      [(ngModel)]="editCfRequiredFlag"
+                    />
+                    <span>Mandatory field</span>
+                  </label>
+                </div>
+              </div>
+              <div class="mc-ext-bar">
+                <button type="button" class="mc-btn" (click)="cancelEditCustomField()">Cancel</button>
+                <button
+                  type="button"
+                  class="mc-btn mc-btn-primary"
+                  data-testid="ext-cf-edit-save-btn"
+                  [disabled]="busy() || !editCfLabel.trim() || companyContext.quarantined()"
+                  (click)="saveEditedCustomField()"
+                >
+                  Save Changes
+                </button>
+              </div>
+            </div>
+          }
         </section>
 
         <section class="mc-card mc-ext-card" aria-label="Entity Custom Field Value Inspector">
@@ -447,7 +556,12 @@ import { ExtensionService } from './extension.service';
               <div class="mc-ext-grid-2">
                 <div>
                   <label class="mc-field-label" for="mc-dmn-policy">DMN Hit Policy</label>
-                  <select id="mc-dmn-policy" class="mc-select" [(ngModel)]="dmnHitPolicy">
+                  <select
+                    id="mc-dmn-policy"
+                    class="mc-select"
+                    data-testid="ext-dmn-hit-policy"
+                    [(ngModel)]="dmnHitPolicy"
+                  >
                     <option value="UNIQUE">UNIQUE</option>
                     <option value="FIRST">FIRST</option>
                     <option value="COLLECT">COLLECT</option>
@@ -465,16 +579,28 @@ import { ExtensionService } from './extension.service';
                 </div>
               </div>
 
-              <button
-                type="button"
-                class="mc-btn mc-btn-primary"
-                data-testid="ext-feel-eval-btn"
-                [disabled]="busy() || !previewExpression.trim()"
-                (click)="runFeelPreview()"
-              >
-                <mc-icon name="approve-shield" [size]="16" />
-                <span>Evaluate Bounded Rule</span>
-              </button>
+              <div class="mc-ext-inline-row">
+                <button
+                  type="button"
+                  class="mc-btn mc-btn-primary"
+                  data-testid="ext-feel-eval-btn"
+                  [disabled]="busy() || !previewExpression.trim()"
+                  (click)="runFeelPreview()"
+                >
+                  <mc-icon name="approve-shield" [size]="16" />
+                  <span>Evaluate FEEL Expression</span>
+                </button>
+                <button
+                  type="button"
+                  class="mc-btn"
+                  data-testid="ext-dmn-eval-btn"
+                  [disabled]="busy() || dmnRules().length === 0"
+                  (click)="runDmnTablePreview()"
+                >
+                  <mc-icon name="approve-shield" [size]="16" />
+                  <span>Evaluate DMN Decision Table</span>
+                </button>
+              </div>
 
               @if (previewResult(); as res) {
                 <div class="mc-ext-preview-box" data-testid="ext-feel-result">
@@ -488,6 +614,16 @@ import { ExtensionService } from './extension.service';
                     </span>
                     <span class="mc-code">Type: {{ res.resultType }}</span>
                     <span class="mc-code">Result: {{ res.resultValue }}</span>
+                    @if (res.outcome) {
+                      <span class="mc-badge mc-badge-jade" data-testid="ext-dmn-outcome">
+                        Outcome: {{ res.outcome }}
+                      </span>
+                    }
+                    @if (res.matchedRuleIds.length > 0) {
+                      <span class="mc-code" data-testid="ext-dmn-matched-rules">
+                        Matched Rules: {{ res.matchedRuleIds.join(', ') }}
+                      </span>
+                    }
                     <span class="mc-code">
                       AST Depth: {{ res.astDepth }} | Steps: {{ res.stepsConsumed }}
                     </span>
@@ -502,10 +638,36 @@ import { ExtensionService } from './extension.service';
 
           <section class="mc-card mc-ext-card" aria-label="Create Extension Package">
             <div class="mc-ext-section-head">
-              <span>Create Draft Extension Package (JSON Schema 2020-12)</span>
+              <span>Create / Import Draft Extension Package (JSON Schema 2020-12)</span>
               <span class="mc-code">EXT-001</span>
             </div>
             <div class="mc-ext-body-stack">
+              <div class="mc-ext-grid-2">
+                <div>
+                  <label class="mc-field-label" for="mc-pkg-import-json">
+                    Import Package Definition (.json)
+                  </label>
+                  <input
+                    id="mc-pkg-import-json"
+                    type="file"
+                    accept=".json,application/json"
+                    class="mc-input"
+                    data-testid="ext-pkg-import-json-input"
+                    (change)="onPackageJsonFileSelected($event)"
+                  />
+                </div>
+                <div class="mc-ext-check-align">
+                  <button
+                    type="button"
+                    class="mc-btn"
+                    data-testid="ext-pkg-export-json-btn"
+                    (click)="exportDraftPackageJson()"
+                  >
+                    <mc-icon name="export" [size]="16" />
+                    <span>Export Draft JSON</span>
+                  </button>
+                </div>
+              </div>
               <div class="mc-ext-grid-2">
                 <div>
                   <label class="mc-field-label" for="mc-pkg-ns">Package Namespace</label>
@@ -563,6 +725,124 @@ import { ExtensionService } from './extension.service';
             </div>
           </section>
         </div>
+
+        <!-- Interactive Multi-Row DMN Decision Table Editor -->
+        <section class="mc-card mc-ext-card" aria-label="Interactive DMN Decision Table Editor" data-testid="ext-dmn-editor-card">
+          <div class="mc-ext-section-head">
+            <span>Interactive Multi-Row DMN 1.6 Decision Table Editor ({{ dmnHitPolicy }})</span>
+            <button
+              type="button"
+              class="mc-btn"
+              data-testid="ext-dmn-add-row-btn"
+              (click)="addDmnRuleRow()"
+            >
+              + Add Decision Rule Row
+            </button>
+          </div>
+          <div class="mc-ext-body-stack">
+            <div class="mc-ext-grid-4">
+              <div>
+                <label class="mc-field-label" for="mc-dmn-code">Decision Table Code</label>
+                <input
+                  id="mc-dmn-code"
+                  type="text"
+                  class="mc-input mc-code"
+                  data-testid="ext-dmn-table-code"
+                  [(ngModel)]="dmnTableCode"
+                />
+              </div>
+              <div>
+                <label class="mc-field-label" for="mc-dmn-label">Table Label</label>
+                <input
+                  id="mc-dmn-label"
+                  type="text"
+                  class="mc-input"
+                  [(ngModel)]="dmnTableLabel"
+                />
+              </div>
+              <div>
+                <label class="mc-field-label" for="mc-dmn-inputs">Input Expressions (comma-separated)</label>
+                <input
+                  id="mc-dmn-inputs"
+                  type="text"
+                  class="mc-input mc-code"
+                  data-testid="ext-dmn-input-exprs"
+                  [(ngModel)]="dmnInputExpressionsCsv"
+                />
+              </div>
+              <div>
+                <label class="mc-field-label" for="mc-dmn-target">Target Entity</label>
+                <select id="mc-dmn-target" class="mc-select" [(ngModel)]="dmnTargetEntityType">
+                  <option value="VOUCHER">VOUCHER</option>
+                  <option value="LEDGER">LEDGER</option>
+                  <option value="STOCK_ITEM">STOCK_ITEM</option>
+                </select>
+              </div>
+            </div>
+
+            <div class="mc-ext-table-wrap">
+              <table class="mc-ext-table" data-testid="ext-dmn-rules-table">
+                <thead>
+                  <tr>
+                    <th scope="col">Rule ID</th>
+                    <th scope="col">Input Conditions (comma-separated per input)</th>
+                    <th scope="col">Outcome</th>
+                    <th scope="col">Diagnostic Message</th>
+                    <th scope="col">Action</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  @for (row of dmnRules(); track $index; let idx = $index) {
+                    <tr>
+                      <td>
+                        <input
+                          type="text"
+                          class="mc-input mc-code"
+                          [attr.aria-label]="'DMN rule id ' + (idx + 1)"
+                          [(ngModel)]="row.ruleId"
+                        />
+                      </td>
+                      <td>
+                        <input
+                          type="text"
+                          class="mc-input mc-code"
+                          [attr.aria-label]="'DMN rule inputs ' + (idx + 1)"
+                          [(ngModel)]="row.inputEntriesCsv"
+                        />
+                      </td>
+                      <td>
+                        <input
+                          type="text"
+                          class="mc-input mc-code"
+                          [attr.aria-label]="'DMN rule outcome ' + (idx + 1)"
+                          [(ngModel)]="row.outcome"
+                        />
+                      </td>
+                      <td>
+                        <input
+                          type="text"
+                          class="mc-input"
+                          [attr.aria-label]="'DMN rule message ' + (idx + 1)"
+                          [(ngModel)]="row.message"
+                        />
+                      </td>
+                      <td>
+                        <button
+                          type="button"
+                          class="mc-btn mc-btn-danger"
+                          [disabled]="dmnRules().length <= 1"
+                          (click)="removeDmnRuleRow(idx)"
+                        >
+                          Remove
+                        </button>
+                      </td>
+                    </tr>
+                  }
+                </tbody>
+              </table>
+            </div>
+          </div>
+        </section>
       }
 
       <!-- ================================================================= -->
@@ -689,6 +969,36 @@ import { ExtensionService } from './extension.service';
                     NOT_APPLICABLE_WITH_EXPLANATION
                   </option>
                 </select>
+                <button
+                  type="button"
+                  class="mc-btn"
+                  data-testid="ext-tdl-export-json-btn"
+                  [disabled]="busy()"
+                  (click)="exportActiveTdlMatrix('JSON')"
+                >
+                  <mc-icon name="export" [size]="16" />
+                  <span>Export JSON</span>
+                </button>
+                <button
+                  type="button"
+                  class="mc-btn"
+                  data-testid="ext-tdl-export-csv-btn"
+                  [disabled]="busy()"
+                  (click)="exportActiveTdlMatrix('CSV')"
+                >
+                  <mc-icon name="export" [size]="16" />
+                  <span>Export CSV</span>
+                </button>
+                <button
+                  type="button"
+                  class="mc-btn"
+                  data-testid="ext-tdl-export-pdf-btn"
+                  [disabled]="busy()"
+                  (click)="exportActiveTdlMatrixPdf()"
+                >
+                  <mc-icon name="print" [size]="16" />
+                  <span>Parity Matrix PDF</span>
+                </button>
                 @if (proj.draftExtensionId) {
                   <button
                     type="button"
@@ -831,6 +1141,25 @@ import { ExtensionService } from './extension.service';
                           (click)="suspendPkg(pkg)"
                         >
                           Suspend
+                        </button>
+                        <button
+                          type="button"
+                          class="mc-btn mc-btn-danger"
+                          data-testid="ext-pkg-retire-btn"
+                          [disabled]="
+                            busy() || pkg.status === 'RETIRED' || companyContext.quarantined()
+                          "
+                          (click)="retirePkg(pkg)"
+                        >
+                          {{ pkg.status === 'RETIRED' ? 'Retired' : 'Retire' }}
+                        </button>
+                        <button
+                          type="button"
+                          class="mc-btn"
+                          data-testid="ext-pkg-row-export-btn"
+                          (click)="exportExistingPackageJson(pkg)"
+                        >
+                          Export JSON
                         </button>
                       </div>
                     </td>
@@ -1125,13 +1454,22 @@ import { ExtensionService } from './extension.service';
       color: var(--mc-color-warning-700, #6F4E00);
       border: 1px solid #FCD34D;
     }
+
+    .mc-ext-edit-panel {
+      background: var(--mc-color-canvas);
+      border-top: var(--mc-border-subtle);
+    }
   `,
 })
 export class ExtensionWorkbenchComponent implements OnInit {
   readonly companyContext = inject(CompanyContextStore);
   private readonly extensionService = inject(ExtensionService);
+  private readonly shortcutRegistry = inject(ShortcutCommandRegistry);
+  private readonly route = inject(ActivatedRoute, { optional: true });
+  private readonly destroyRef = inject(DestroyRef);
 
   readonly embeddedOverlay = input<boolean>(false);
+  readonly initialTab = input<string | null>(null);
 
   readonly activeTab = signal<ExtensionWorkbenchTab>('CUSTOM_FIELDS');
   readonly busy = signal<boolean>(false);
@@ -1141,6 +1479,12 @@ export class ExtensionWorkbenchComponent implements OnInit {
   // Tab 1: Custom Fields State
   readonly customFields = signal<readonly CustomFieldDefDto[]>([]);
   readonly entityFieldValues = signal<readonly CustomFieldValueDto[]>([]);
+  readonly editingField = signal<CustomFieldDefDto | null>(null);
+  editCfLabel = '';
+  editCfDefaultValue = '';
+  editCfUiAnchor = 'voucher.header.extra';
+  editCfRequiredFlag = false;
+
   cfNamespace = 'com.acme.logistics';
   cfEntityType: CustomFieldEntityType = 'VOUCHER';
   cfFieldCode = '';
@@ -1161,6 +1505,24 @@ export class ExtensionWorkbenchComponent implements OnInit {
   // Tab 2: Bounded FEEL / DMN & Draft Package State
   previewExpression = 'amount <= 500000 and gstRegistered = true';
   dmnHitPolicy: DmnHitPolicy = 'FIRST';
+  dmnTableCode = 'APPROVAL_ROUTING_DMN';
+  dmnTableLabel = 'Voucher Approval & Compliance Routing';
+  dmnTargetEntityType: CustomFieldEntityType = 'VOUCHER';
+  dmnInputExpressionsCsv = 'amount, gstRegistered';
+  readonly dmnRules = signal<EditableDmnRuleRow[]>([
+    {
+      ruleId: 'R1',
+      inputEntriesCsv: '> 500000, true',
+      outcome: 'REQUIRE_CHECKER_APPROVAL',
+      message: 'High-value GST voucher requires Four-Eyes checker sign-off',
+    },
+    {
+      ruleId: 'R2',
+      inputEntriesCsv: '<= 500000, true',
+      outcome: 'AUTO_ALLOW',
+      message: 'Standard GST voucher within maker threshold',
+    },
+  ]);
   previewInputsJson = '{"amount":"125000.00","gstRegistered":true}';
   readonly previewResult = signal<EvaluatePreviewResponse | null>(null);
 
@@ -1168,6 +1530,7 @@ export class ExtensionWorkbenchComponent implements OnInit {
   pkgDisplayName = 'Logistics Compliance Extension';
   pkgRuleCode = 'VCH_EWAYBILL_CHECK';
   pkgRuleErrorMessage = 'Vehicle registration number is required above threshold.';
+  pkgImportedRawJson: string | null = null;
 
   // Tab 3: Static TDL Importer State
   tdlProjectName = 'Legacy Logistics Customization';
@@ -1199,8 +1562,89 @@ export class ExtensionWorkbenchComponent implements OnInit {
   odbcIncludeOptional = false;
   readonly odbcResult = signal<OdbcProjectionQueryResponse | null>(null);
 
+  constructor() {
+    effect(() => {
+      const tab = this.initialTab();
+      if (tab) {
+        this.applyTabParam(tab);
+      }
+    });
+  }
+
   ngOnInit(): void {
+    if (this.route?.queryParamMap) {
+      const sub = this.route.queryParamMap.subscribe((qp) => {
+        const tab = qp.get('tab');
+        if (tab) {
+          this.applyTabParam(tab);
+        }
+      });
+      this.destroyRef.onDestroy(() => sub.unsubscribe());
+    }
+
+    const unbinds = [
+      this.shortcutRegistry.bindHandler('extension.createField', 'EXTENSION', () => {
+        this.switchTab('CUSTOM_FIELDS');
+        return true;
+      }),
+      this.shortcutRegistry.bindHandler('extension.createPackage', 'EXTENSION', () => {
+        this.switchTab('RULES_PACKAGES');
+        return true;
+      }),
+      this.shortcutRegistry.bindHandler('extension.evaluateFeelDmn', 'EXTENSION', () => {
+        if (this.activeTab() === 'RULES_PACKAGES') {
+          void this.runDmnTablePreview();
+          return true;
+        }
+        if (this.activeTab() === 'LIFECYCLE_ODBC') {
+          void this.runOdbcProjection();
+          return true;
+        }
+        return false;
+      }),
+      this.shortcutRegistry.bindHandler('extension.toggleBinding', 'EXTENSION', () => {
+        const first = this.packages()[0];
+        if (!first) return false;
+        if (first.bindingState === 'ACTIVE') {
+          void this.suspendPkg(first);
+        } else {
+          void this.activatePkg(first);
+        }
+        return true;
+      }),
+      this.shortcutRegistry.bindHandler('extension.retirePackage', 'EXTENSION', () => {
+        const first = this.packages().find((p) => p.status !== 'RETIRED');
+        if (!first) return false;
+        void this.retirePkg(first);
+        return true;
+      }),
+      this.shortcutRegistry.bindHandler('extension.importTdl', 'TDL', () => {
+        this.switchTab('TDL_IMPORTER');
+        if (this.tdlSourceText.trim()) {
+          void this.analyzeTdlProject();
+        }
+        return true;
+      }),
+    ];
+    this.destroyRef.onDestroy(() => {
+      for (const unbind of unbinds) {
+        unbind();
+      }
+    });
+
     void this.loadActiveTabData();
+  }
+
+  private applyTabParam(rawTab: string): void {
+    const up = rawTab.trim().toUpperCase();
+    if (
+      up === 'CUSTOM_FIELDS' ||
+      up === 'RULES_PACKAGES' ||
+      up === 'TDL_IMPORTER' ||
+      up === 'LIFECYCLE_ODBC'
+    ) {
+      this.activeTab.set(up);
+    }
   }
 
   switchTab(tab: ExtensionWorkbenchTab): void {
@@ -1366,6 +1810,223 @@ export class ExtensionWorkbenchComponent implements OnInit {
     }
   }
 
+  beginEditCustomField(cf: CustomFieldDefDto): void {
+    this.editingField.set(cf);
+    this.editCfLabel = cf.label;
+    this.editCfDefaultValue = cf.defaultValue ?? '';
+    this.editCfUiAnchor = cf.uiAnchor;
+    this.editCfRequiredFlag = cf.requiredFlag;
+  }
+
+  cancelEditCustomField(): void {
+    this.editingField.set(null);
+  }
+
+  async saveEditedCustomField(): Promise<void> {
+    const cid = this.companyContext.activeCompany()?.id;
+    const ef = this.editingField();
+    if (!cid || !ef || !this.editCfLabel.trim()) return;
+
+    this.busy.set(true);
+    this.errorBanner.set(null);
+    try {
+      const updated = await this.extensionService.updateCustomField(
+        cid,
+        ef.id,
+        {
+          label: this.editCfLabel.trim(),
+          defaultValue: this.editCfDefaultValue.trim() || null,
+          uiAnchor: this.editCfUiAnchor,
+          requiredFlag: this.editCfRequiredFlag,
+        },
+        ef.versionNo,
+      );
+      this.customFields.update((prev) => prev.map((f) => (f.id === updated.id ? updated : f)));
+      this.editingField.set(null);
+      this.statusBanner.set(`Updated custom field "${updated.namespace}::${updated.fieldCode}".`);
+    } catch (err: unknown) {
+      this.errorBanner.set(err instanceof Error ? err.message : 'Unable to update custom field');
+    } finally {
+      this.busy.set(false);
+    }
+  }
+
+  async deactivateFieldDefinition(cf: CustomFieldDefDto): Promise<void> {
+    const cid = this.companyContext.activeCompany()?.id;
+    if (!cid) return;
+
+    this.busy.set(true);
+    this.errorBanner.set(null);
+    try {
+      await this.extensionService.deactivateCustomField(cid, cf.id);
+      this.customFields.update((prev) =>
+        prev.map((f) => (f.id === cf.id ? { ...f, active: false } : f)),
+      );
+      if (this.editingField()?.id === cf.id) {
+        this.editingField.set(null);
+      }
+      this.statusBanner.set(`Deactivated custom field "${cf.namespace}::${cf.fieldCode}".`);
+    } catch (err: unknown) {
+      this.errorBanner.set(
+        err instanceof Error ? err.message : 'Unable to deactivate custom field',
+      );
+    } finally {
+      this.busy.set(false);
+    }
+  }
+
+  addDmnRuleRow(): void {
+    const nextIdx = this.dmnRules().length + 1;
+    this.dmnRules.update((rows) => [
+      ...rows,
+      {
+        ruleId: `R${nextIdx}`,
+        inputEntriesCsv: '-, -',
+        outcome: 'ALLOW',
+        message: `Decision rule R${nextIdx}`,
+      },
+    ]);
+  }
+
+  removeDmnRuleRow(index: number): void {
+    if (this.dmnRules().length <= 1) return;
+    this.dmnRules.update((rows) => rows.filter((_, i) => i !== index));
+  }
+
+  buildDmnDecisionTable(): DmnDecisionTableDto {
+    const inputExpressions = this.dmnInputExpressionsCsv
+      .split(',')
+      .map((s) => s.trim())
+      .filter((s) => s.length > 0);
+    return {
+      tableCode: this.dmnTableCode.trim() || 'CUSTOM_DMN_TABLE',
+      label: this.dmnTableLabel.trim() || 'Decision Table',
+      targetEntityType: this.dmnTargetEntityType,
+      hitPolicy: this.dmnHitPolicy,
+      inputExpressions: inputExpressions.length > 0 ? inputExpressions : ['amount'],
+      rules: this.dmnRules().map((r, idx) => ({
+        ruleId: r.ruleId.trim() || `R${idx + 1}`,
+        inputEntries: r.inputEntriesCsv.split(',').map((entry) => entry.trim()),
+        outcome: r.outcome.trim() || 'ALLOW',
+        message: r.message.trim(),
+      })),
+    };
+  }
+
+  async runDmnTablePreview(): Promise<void> {
+    const cid = this.companyContext.activeCompany()?.id;
+    if (!cid) return;
+    let parsedInputs: Record<string, unknown>;
+    try {
+      parsedInputs = JSON.parse(this.previewInputsJson) as Record<string, unknown>;
+    } catch {
+      this.errorBanner.set('Sample inputs must be valid JSON.');
+      return;
+    }
+
+    this.busy.set(true);
+    this.errorBanner.set(null);
+    try {
+      const res = await this.extensionService.evaluatePreview(cid, {
+        decisionTable: this.buildDmnDecisionTable(),
+        inputs: parsedInputs,
+      });
+      this.previewResult.set(res);
+    } catch (err: unknown) {
+      this.errorBanner.set(
+        err instanceof Error ? err.message : 'Unable to evaluate DMN decision table',
+      );
+    } finally {
+      this.busy.set(false);
+    }
+  }
+
+  onPackageJsonFileSelected(event: Event): void {
+    const inputEl = event.target as HTMLInputElement | null;
+    const file = inputEl?.files?.[0];
+    if (!file) return;
+    const reader = new FileReader();
+    reader.onload = () => {
+      if (typeof reader.result !== 'string') return;
+      this.applyImportedPackageJson(reader.result);
+    };
+    reader.readAsText(file);
+  }
+
+  applyImportedPackageJson(rawJson: string): void {
+    try {
+      const parsed = JSON.parse(rawJson) as Record<string, unknown>;
+      if (typeof parsed['namespace'] === 'string' && parsed['namespace'].trim()) {
+        this.pkgNamespace = parsed['namespace'].trim();
+      }
+      if (typeof parsed['displayName'] === 'string' && parsed['displayName'].trim()) {
+        this.pkgDisplayName = parsed['displayName'].trim();
+      }
+      if (Array.isArray(parsed['decisionTables']) && parsed['decisionTables'].length > 0) {
+        const dt = parsed['decisionTables'][0] as Record<string, unknown>;
+        if (typeof dt['tableCode'] === 'string') this.dmnTableCode = dt['tableCode'];
+        if (typeof dt['label'] === 'string') this.dmnTableLabel = dt['label'];
+        if (dt['hitPolicy'] === 'UNIQUE' || dt['hitPolicy'] === 'FIRST' || dt['hitPolicy'] === 'COLLECT') {
+          this.dmnHitPolicy = dt['hitPolicy'];
+        }
+        if (Array.isArray(dt['inputExpressions'])) {
+          this.dmnInputExpressionsCsv = (dt['inputExpressions'] as unknown[]).map(String).join(', ');
+        }
+        if (Array.isArray(dt['rules']) && dt['rules'].length > 0) {
+          this.dmnRules.set(
+            (dt['rules'] as Record<string, unknown>[]).map((r, i) => ({
+              ruleId: String(r['ruleId'] ?? `R${i + 1}`),
+              inputEntriesCsv: Array.isArray(r['inputEntries'])
+                ? (r['inputEntries'] as unknown[]).map(String).join(', ')
+                : '-',
+              outcome: String(r['outcome'] ?? 'ALLOW'),
+              message: String(r['message'] ?? ''),
+            })),
+          );
+        }
+      }
+      this.pkgImportedRawJson = rawJson;
+      this.statusBanner.set(`Loaded MC-EXTENSION-PACKAGE-1 JSON (${this.pkgNamespace}).`);
+    } catch {
+      this.errorBanner.set('Selected file is not valid MC-EXTENSION-PACKAGE-1 JSON.');
+    }
+  }
+
+  exportDraftPackageJson(): void {
+    const def = {
+      schemaDialect: JSON_SCHEMA_2020_12,
+      contractVersion: 'MC-EXTENSION-PACKAGE-1',
+      namespace: this.pkgNamespace.trim(),
+      displayName: this.pkgDisplayName.trim(),
+      targetProfiles: ['BROWSER', 'DESKTOP_SWING'],
+      feelRules: [
+        {
+          ruleCode: this.pkgRuleCode.trim() || 'CUSTOM_RULE_1',
+          label: this.pkgDisplayName.trim(),
+          targetEntityType: 'VOUCHER',
+          severity: 'ERROR',
+          conditionExpression: this.previewExpression.trim(),
+          errorMessage: this.pkgRuleErrorMessage.trim(),
+          orderNo: 1,
+        },
+      ],
+      decisionTables: [this.buildDmnDecisionTable()],
+    };
+    this.extensionService.downloadPackageJson(
+      `${(this.pkgNamespace.trim() || 'extension').replace(/[^a-z0-9._-]/gi, '_')}.mc-ext.json`,
+      def,
+    );
+    this.statusBanner.set('Exported MC-EXTENSION-PACKAGE-1 JSON definition.');
+  }
+
+  exportExistingPackageJson(pkg: ExtensionPackageDto): void {
+    this.extensionService.downloadPackageJson(
+      `${pkg.namespace.replace(/[^a-z0-9._-]/gi, '_')}-r${pkg.revisionNo}.mc-ext.json`,
+      pkg.definition ?? pkg,
+    );
+    this.statusBanner.set(`Exported package "${pkg.displayName}" JSON.`);
+  }
+
   async createDraftExtensionPackage(): Promise<void> {
     const cid = this.companyContext.activeCompany()?.id;
     if (!cid || !this.pkgNamespace.trim() || !this.pkgDisplayName.trim()) return;
@@ -1389,24 +2050,10 @@ export class ExtensionWorkbenchComponent implements OnInit {
             orderNo: 1,
           },
         ],
-        decisionTables: [
-          {
-            tableCode: 'APPROVAL_ROUTING_DMN',
-            label: 'Threshold Decision Table',
-            targetEntityType: 'VOUCHER',
-            hitPolicy: this.dmnHitPolicy,
-            inputExpressions: ['amount'],
-            rules: [
-              {
-                ruleId: 'R1',
-                inputEntries: ['> 500000'],
-                outcome: 'REQUIRE_APPROVAL',
-                message: 'High-value voucher requires checker sign-off',
-              },
-            ],
-          },
-        ],
+        decisionTables: [this.buildDmnDecisionTable()],
+        ...(this.pkgImportedRawJson ? { rawDefinitionJson: this.pkgImportedRawJson } : {}),
       });
+      this.pkgImportedRawJson = null;
       this.packages.update((prev) => [created, ...prev.filter((p) => p.id !== created.id)]);
       this.statusBanner.set(
         `Created inactive DRAFT extension package "${created.displayName}" (r${created.revisionNo}).`,
@@ -1507,6 +2154,64 @@ export class ExtensionWorkbenchComponent implements OnInit {
       this.statusBanner.set(`Suspended "${pkg.displayName}" cleanly without losing stored values.`);
     } catch (err: unknown) {
       this.errorBanner.set(err instanceof Error ? err.message : 'Suspension failed');
+    } finally {
+      this.busy.set(false);
+    }
+  }
+
+  async exportActiveTdlMatrix(format: 'JSON' | 'CSV'): Promise<void> {
+    const cid = this.companyContext.activeCompany()?.id;
+    const proj = this.activeTdlProject();
+    if (!cid || !proj) return;
+    this.busy.set(true);
+    this.errorBanner.set(null);
+    try {
+      await this.extensionService.exportTdlParityMatrix(cid, proj.id, format);
+      this.statusBanner.set(`Exported TDL Parity Matrix (${format}) for "${proj.projectName}".`);
+    } catch (err: unknown) {
+      this.errorBanner.set(
+        err instanceof Error ? err.message : `Unable to export TDL matrix as ${format}`,
+      );
+    } finally {
+      this.busy.set(false);
+    }
+  }
+
+  async exportActiveTdlMatrixPdf(): Promise<void> {
+    const cid = this.companyContext.activeCompany()?.id;
+    const proj = this.activeTdlProject();
+    if (!cid || !proj) return;
+    this.busy.set(true);
+    this.errorBanner.set(null);
+    try {
+      await this.extensionService.downloadTdlParityMatrixPdf(cid, proj.id);
+      this.statusBanner.set(`Downloaded TDL Parity Matrix PDF for "${proj.projectName}".`);
+    } catch (err: unknown) {
+      this.errorBanner.set(err instanceof Error ? err.message : 'Unable to export TDL matrix PDF');
+    } finally {
+      this.busy.set(false);
+    }
+  }
+
+  async retirePkg(pkg: ExtensionPackageDto): Promise<void> {
+    const cid = this.companyContext.activeCompany()?.id;
+    if (!cid) return;
+    this.busy.set(true);
+    this.errorBanner.set(null);
+    try {
+      const retired = await this.extensionService.retirePackage(cid, pkg.id, pkg.versionNo);
+      this.packages.update((prev) =>
+        prev.map((p) =>
+          p.id === pkg.id
+            ? { ...p, ...retired, status: 'RETIRED', bindingState: retired.bindingState ?? 'SUSPENDED' }
+            : p,
+        ),
+      );
+      this.statusBanner.set(
+        `Retired package "${pkg.displayName}" immutably (active bindings suspended).`,
+      );
+    } catch (err: unknown) {
+      this.errorBanner.set(err instanceof Error ? err.message : 'Retirement failed');
     } finally {
       this.busy.set(false);
     }

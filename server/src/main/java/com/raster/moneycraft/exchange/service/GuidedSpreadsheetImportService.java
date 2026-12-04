@@ -258,6 +258,51 @@ public class GuidedSpreadsheetImportService {
         });
     }
 
+    public void deleteSpreadsheetTemplate(
+        MoneyCraftPrincipal actor,
+        UUID companyId,
+        UUID templateId
+    ) {
+        authorityGuard.assertWritable();
+        requireTemplateManage(actor, companyId);
+        businessTxTemplate.executeWithoutResult(tx -> {
+            ensurePrincipalProjected(actor);
+            int updated = businessJdbcTemplate.update(
+                """
+                UPDATE mc_exchange_mapping_template
+                   SET active = false,
+                       version_no = version_no + 1,
+                       updated_at = clock_timestamp()
+                 WHERE company_id = ?
+                   AND id = ?
+                   AND active = true
+                   AND COALESCE(sheet_name, '') <> '__MC_SYNC_RULE__'
+                """,
+                companyId,
+                templateId
+            );
+            if (updated == 0) {
+                throw new MoneyCraftException(
+                    HttpStatus.NOT_FOUND,
+                    "MC-SHEET-TEMPLATE-NOT-FOUND",
+                    "Spreadsheet Mapping Template Not Found",
+                    "Template " + templateId + " does not exist or is already deleted in company " + companyId + "."
+                );
+            }
+            auditChainService.appendCompanyEvent(
+                companyId,
+                actor.principalId(),
+                actor.kind(),
+                "SHEET_TEMPLATE_DELETE",
+                "EXCHANGE_TEMPLATE",
+                templateId.toString(),
+                "SUCCESS",
+                null,
+                Map.of("templateId", templateId.toString(), "action", "DEACTIVATE")
+            );
+        });
+    }
+
     // =========================================================================
     // 2. Prepare / Freeze Snapshot / Dry-Run Validate (Zero Accounting Writes)
     // =========================================================================
@@ -859,6 +904,73 @@ public class GuidedSpreadsheetImportService {
                     "execution",
                     "",
                     u.executionErrorMessage()
+                );
+            }
+        }
+        return csv.toString();
+    }
+
+    public String exportReconciliationCsv(
+        MoneyCraftPrincipal principal,
+        UUID companyId,
+        UUID batchId
+    ) {
+        SpreadsheetImportDtos.SpreadsheetBatchDto batch = getBatch(principal, companyId, batchId);
+        StringBuilder csv = new StringBuilder(2048);
+        appendCsvRow(csv, "Section", "Field", "Value");
+        appendCsvRow(csv, "SUMMARY", "BatchId", batch.id().toString());
+        appendCsvRow(csv, "SUMMARY", "SourceFileName", batch.sourceFileName());
+        appendCsvRow(csv, "SUMMARY", "FormatProfile", batch.formatProfile());
+        appendCsvRow(csv, "SUMMARY", "TargetType", batch.targetType());
+        appendCsvRow(csv, "SUMMARY", "SheetName", batch.sheetName());
+        appendCsvRow(csv, "SUMMARY", "Status", batch.status());
+        appendCsvRow(csv, "SUMMARY", "SourceSha256Hex", batch.sourceSha256Hex());
+        appendCsvRow(csv, "SUMMARY", "TotalUnits", Integer.toString(batch.totalUnits()));
+        appendCsvRow(csv, "SUMMARY", "ValidUnits", Integer.toString(batch.validUnits()));
+        appendCsvRow(csv, "SUMMARY", "InvalidUnits", Integer.toString(batch.invalidUnits()));
+        appendCsvRow(csv, "SUMMARY", "CommittedUnits", Integer.toString(batch.committedUnits()));
+        appendCsvRow(csv, "SUMMARY", "FailedUnits", Integer.toString(batch.failedUnits()));
+        appendCsvRow(csv, "SUMMARY", "SkippedUnits", Integer.toString(batch.skippedUnits()));
+        appendCsvRow(csv, "SUMMARY", "UncertainUnits", Integer.toString(batch.uncertainUnits()));
+        appendCsvRow(csv, "SUMMARY", "TotalDebit", batch.totalDebit());
+        appendCsvRow(csv, "SUMMARY", "TotalCredit", batch.totalCredit());
+        csv.append("\r\n");
+
+        appendCsvRow(
+            csv,
+            "UnitSeq",
+            "UnitKey",
+            "TargetType",
+            "ValidationStatus",
+            "ExecutionStatus",
+            "UnitDebit",
+            "UnitCredit",
+            "ResultingEntityId",
+            "ResultingReference",
+            "ErrorCode",
+            "ErrorMessage"
+        );
+        if (batch.units() != null) {
+            for (SpreadsheetImportDtos.SpreadsheetUnitDto u : batch.units()) {
+                String errCode = u.executionErrorCode() != null ? u.executionErrorCode() : "";
+                String errMsg = u.executionErrorMessage() != null ? u.executionErrorMessage() : "";
+                if (errCode.isEmpty() && u.validationErrors() != null && !u.validationErrors().isEmpty()) {
+                    errCode = u.validationErrors().getFirst().code();
+                    errMsg = u.validationErrors().getFirst().message();
+                }
+                appendCsvRow(
+                    csv,
+                    Integer.toString(u.unitSeq()),
+                    u.unitKey(),
+                    u.targetType(),
+                    u.validationStatus(),
+                    u.executionStatus(),
+                    u.unitDebit(),
+                    u.unitCredit(),
+                    u.resultingEntityId() == null ? "" : u.resultingEntityId().toString(),
+                    u.resultingReference() == null ? "" : u.resultingReference(),
+                    errCode,
+                    errMsg
                 );
             }
         }

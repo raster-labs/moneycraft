@@ -533,4 +533,11 @@ public final class CompanyDtos {
         String reason
     ) {
     }
+
+    public record LockFiscalYearRequest(
+        Boolean closed,
+        String state,
+        String reason
+    ) {
+    }
 }

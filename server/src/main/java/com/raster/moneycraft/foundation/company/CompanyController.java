@@ -136,6 +136,26 @@ public class CompanyController {
             .body(created);
     }
 
+    @PostMapping("/{companyId}/fiscal-years/{fyId}/lock")
+    public ResponseEntity<CompanyDtos.FiscalYearDto> lockCompanyFiscalYear(
+        @PathVariable("companyId") UUID companyId,
+        @PathVariable("fyId") UUID fyId,
+        @RequestHeader(value = "If-Match", required = false) String ifMatchHeader,
+        @RequestBody CompanyDtos.LockFiscalYearRequest payload
+    ) {
+        MoneyCraftPrincipal actor = rbacGuard.requireAuthenticatedPrincipal();
+        CompanyDtos.FiscalYearDto updated = fiscalPeriodService.lockFiscalYear(
+            actor,
+            companyId,
+            fyId,
+            ifMatchHeader,
+            payload
+        );
+        return ResponseEntity.ok()
+            .eTag("\"v" + updated.versionNo() + "\"")
+            .body(updated);
+    }
+
     @GetMapping("/{companyId}/periods")
     public List<CompanyDtos.AccountingPeriodDto> listCompanyAccountingPeriods(
         @PathVariable("companyId") UUID companyId

@@ -393,6 +393,7 @@ export class CompanyContextStore {
     readSessionValue(SESSION_ACTIVE_COMPANY_KEY),
   );
   private readonly periodsSignal = signal<readonly FiscalPeriodSummary[]>([]);
+  private readonly fiscalYearsSignal = signal<readonly FiscalYearSummary[]>([]);
 
   private readonly periodFromSignal = signal<string>('2025-04-01');
   private readonly periodToSignal = signal<string>('2026-03-31');
@@ -417,6 +418,7 @@ export class CompanyContextStore {
   });
   readonly activeCompanyId = this.activeCompanyIdSignal.asReadonly();
   readonly periods = this.periodsSignal.asReadonly();
+  readonly fiscalYears = this.fiscalYearsSignal.asReadonly();
   readonly periodFrom = this.periodFromSignal.asReadonly();
   readonly periodTo = this.periodToSignal.asReadonly();
   readonly workingDate = this.workingDateSignal.asReadonly();
@@ -530,6 +532,7 @@ export class CompanyContextStore {
     this.activeCompanyIdSignal.set(null);
     this.companiesLoadedSignal.set(false);
     this.periodsSignal.set([]);
+    this.fiscalYearsSignal.set([]);
     this.periodFromSignal.set('2025-04-01');
     this.periodToSignal.set('2026-03-31');
     this.workingDateSignal.set('2025-04-01');
@@ -681,6 +684,7 @@ export class CompanyContextStore {
         this.f12ConfigSignal.set(DEFAULT_COMPANY_F12_CONFIG);
         this.f12EtagSignal.set(null);
         this.periodsSignal.set([]);
+        this.fiscalYearsSignal.set([]);
         removeSessionValue(SESSION_ACTIVE_COMPANY_KEY);
       }
     }
@@ -946,12 +950,14 @@ export class CompanyContextStore {
   }
 
   async loadFiscalYears(companyId: string): Promise<readonly FiscalYearSummary[]> {
-    return firstValueFrom(
+    const list = await firstValueFrom(
       this.http.get<readonly FiscalYearSummary[]>(
         this.runtimeConfig.url(`/companies/${encodeURIComponent(companyId)}/fiscal-years`),
         { withCredentials: true },
       ),
     );
+    this.fiscalYearsSignal.set(list);
+    return list;
   }
 
   async createFiscalYear(
@@ -965,8 +971,49 @@ export class CompanyContextStore {
         { withCredentials: true },
       ),
     );
+    this.fiscalYearsSignal.set([...this.fiscalYearsSignal(), created]);
     await this.loadFiscalPeriods(companyId);
     return created;
+  }
+
+  async lockFiscalYear(
+    companyId: string,
+    fyId: string,
+    closed: boolean,
+    reason: string,
+    versionNoOverride?: number,
+  ): Promise<FiscalYearSummary> {
+    const existing = this.fiscalYearsSignal().find((fy) => fy.id === fyId || fy.fiscalYearId === fyId);
+    const versionNo = versionNoOverride ?? existing?.versionNo;
+    const headers: Record<string, string> =
+      versionNo !== undefined ? { 'If-Match': `"v${versionNo}"` } : {};
+
+    const updated = await firstValueFrom(
+      this.http.post<FiscalYearSummary>(
+        this.runtimeConfig.url(
+          `/companies/${encodeURIComponent(companyId)}/fiscal-years/${encodeURIComponent(fyId)}/lock`,
+        ),
+        {
+          closed,
+          state: closed ? 'CLOSED' : 'OPEN',
+          reason: reason.trim(),
+        },
+        { headers, withCredentials: true },
+      ),
+    );
+    const current = this.fiscalYearsSignal();
+    const existsInList = current.some((fy) => fy.id === updated.id);
+    this.fiscalYearsSignal.set(
+      existsInList
+        ? current.map((fy) => (fy.id === updated.id ? updated : fy))
+        : [...current, updated],
+    );
+    if (Array.isArray(updated.periods) && updated.periods.length > 0) {
+      const updatedPeriodMap = new Map(updated.periods.map((p) => [p.id, p]));
+      const mergedPeriods = this.periodsSignal().map((p) => updatedPeriodMap.get(p.id) ?? p);
+      this.periodsSignal.set(mergedPeriods.length > 0 ? mergedPeriods : updated.periods);
+    }
+    return updated;
   }
 
   async changePeriodState(
@@ -974,17 +1021,19 @@ export class CompanyContextStore {
     periodId: string,
     state: FiscalPeriodState,
     reason?: string,
+    versionNoOverride?: number,
   ): Promise<FiscalPeriodSummary> {
     const existing = this.periodsSignal().find((p) => p.id === periodId);
+    const versionNo = versionNoOverride ?? existing?.versionNo;
     const headers: Record<string, string> =
-      existing?.versionNo !== undefined ? { 'If-Match': `"v${existing.versionNo}"` } : {};
+      versionNo !== undefined ? { 'If-Match': `"v${versionNo}"` } : {};
 
     const updated = await firstValueFrom(
       this.http.patch<FiscalPeriodSummary>(
         this.runtimeConfig.url(
           `/companies/${encodeURIComponent(companyId)}/periods/${encodeURIComponent(periodId)}`,
         ),
-        { state, reason: reason ?? `Period transitioned to ${state}` },
+        { state, reason: reason?.trim() || `Period transitioned to ${state}` },
         { headers, withCredentials: true },
       ),
     );

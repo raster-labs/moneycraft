@@ -179,6 +179,101 @@ paths:
               schema:
                 $ref: '#/components/schemas/AuthenticatedPrincipalDto'
 
+  /auth/passkeys:
+    get:
+      operationId: listMyPasskeys
+      tags: [Passkeys]
+      summary: List WebAuthn passkeys registered for the authenticated person principal
+      responses:
+        '200':
+          description: Enrolled passkey metadata
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  $ref: '#/components/schemas/PasskeySummaryDto'
+
+  /auth/passkeys/{passkeyId}:
+    delete:
+      operationId: revokeMyPasskey
+      tags: [Passkeys]
+      summary: Revoke an active WebAuthn passkey credential
+      parameters:
+        - name: passkeyId
+          in: path
+          required: true
+          schema:
+            type: string
+            format: uuid
+      responses:
+        '204':
+          description: Passkey revoked
+
+  /auth/mfa/totp:
+    get:
+      operationId: getTotpMfaStatus
+      tags: [Auth]
+      summary: Read TOTP MFA enrollment status for authenticated person principal
+      responses:
+        '200':
+          description: TOTP MFA status
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/TotpStatusDto'
+    delete:
+      operationId: disableTotpMfa
+      tags: [Auth]
+      summary: Revoke active TOTP MFA factor (requires TOTP_DISABLE step-up proof or current password)
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/TotpDisableRequest'
+      responses:
+        '204':
+          description: TOTP MFA disabled
+
+  /auth/mfa/totp/enroll:
+    post:
+      operationId: enrollTotpMfa
+      tags: [Auth]
+      summary: Enroll Tink AEAD-encrypted RFC 6238 TOTP MFA factor and generate 8 one-time recovery codes
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/TotpEnrollRequest'
+      responses:
+        '201':
+          description: Pending TOTP factor enrollment secret and recovery codes
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/TotpEnrollResponse'
+
+  /auth/mfa/totp/verify:
+    post:
+      operationId: verifyTotpMfa
+      tags: [Auth]
+      summary: Verify 6-digit RFC 6238 TOTP code or recovery code to activate/validate TOTP factor
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/TotpVerifyRequest'
+      responses:
+        '200':
+          description: Verified TOTP status
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/TotpStatusDto'
+
   /auth/oidc/issuers:
     get:
       operationId: listPublicOidcIssuers
@@ -852,7 +947,52 @@ paths:
               schema:
                 $ref: '#/components/schemas/AdminPrincipalRecordDto'
 
+  /admin/principals/{principalRef}/status:
+    patch:
+      operationId: updateOperatorPrincipalStatus
+      tags: [Administration]
+      summary: Suspend, disable, lock, enable, or unlock a principal and revoke active sessions/tokens
+      parameters:
+        - name: principalRef
+          in: path
+          required: true
+          schema:
+            type: string
+        - $ref: '#/components/parameters/OptionalIdempotencyKey'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/UpdatePrincipalStatusRequest'
+      responses:
+        '200':
+          description: Updated principal status
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/AdminPrincipalRecordDto'
+
   /admin/principals/{principalRef}/grants:
+    get:
+      operationId: listPrincipalCompanyGrants
+      tags: [Administration]
+      summary: List active MC-OBJECT-1 company role grants for a principal
+      parameters:
+        - name: principalRef
+          in: path
+          required: true
+          schema:
+            type: string
+      responses:
+        '200':
+          description: Active company role grants
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  $ref: '#/components/schemas/CompanyGrantSummaryDto'
     put:
       operationId: upsertPrincipalCompanyGrant
       tags: [Administration]
@@ -877,8 +1017,87 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/CompanyGrantSummaryDto'
+    post:
+      operationId: createPrincipalCompanyGrant
+      tags: [Administration]
+      summary: Assign MC-OBJECT-1 company role grant (alias of PUT)
+      parameters:
+        - name: principalRef
+          in: path
+          required: true
+          schema:
+            type: string
+        - $ref: '#/components/parameters/OptionalIdempotencyKey'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/AssignCompanyGrantRequest'
+      responses:
+        '200':
+          description: Updated company role grant
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/CompanyGrantSummaryDto'
+
+  /admin/principals/{principalRef}/grants/{companyId}:
+    delete:
+      operationId: revokePrincipalCompanyGrant
+      tags: [Administration]
+      summary: Revoke MC-OBJECT-1 company role grant for a principal
+      parameters:
+        - name: principalRef
+          in: path
+          required: true
+          schema:
+            type: string
+        - $ref: '#/components/parameters/CompanyIdPath'
+      responses:
+        '204':
+          description: Company grant revoked
+
+  /admin/principals/{principalRef}/reset-password:
+    post:
+      operationId: resetOperatorPrincipalPassword
+      tags: [Administration]
+      summary: Rotate principal Argon2id password with PRINCIPAL_PASSWORD_RESET step-up proof and revoke sessions
+      parameters:
+        - name: principalRef
+          in: path
+          required: true
+          schema:
+            type: string
+        - $ref: '#/components/parameters/OptionalIdempotencyKey'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/ResetPrincipalPasswordRequest'
+      responses:
+        '200':
+          description: Password reset completed
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/PasswordResetResultDto'
 
   /admin/service-keys:
+    get:
+      operationId: listScopedServiceApiKeys
+      tags: [Administration]
+      summary: List scoped machine-to-machine API keys with masked keyPrefix only (never plaintext or secret hash)
+      responses:
+        '200':
+          description: Scoped service API key summaries
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  $ref: '#/components/schemas/ServiceKeySummaryDto'
     post:
       operationId: issueScopedServiceApiKey
       tags: [Administration]
@@ -898,6 +1117,101 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/CreatedServiceKeyResponse'
+
+  /admin/service-keys/{keyId}/revoke:
+    post:
+      operationId: revokeScopedServiceApiKey
+      tags: [Administration]
+      summary: Revoke scoped service API key and disable backing SERVICE principal (requires SERVICE_KEY_REVOKE step-up)
+      parameters:
+        - name: keyId
+          in: path
+          required: true
+          schema:
+            type: string
+            format: uuid
+        - $ref: '#/components/parameters/OptionalIdempotencyKey'
+      responses:
+        '200':
+          description: Revoked service key summary
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ServiceKeySummaryDto'
+
+  /admin/oidc/issuers/{issuerId}:
+    patch:
+      operationId: updateEnterpriseOidcIssuer
+      tags: [Administration]
+      summary: Enable, disable, or update enterprise OIDC issuer configuration
+      parameters:
+        - name: issuerId
+          in: path
+          required: true
+          schema:
+            type: string
+            format: uuid
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/UpdateOidcIssuerRequest'
+      responses:
+        '200':
+          description: Updated OIDC issuer
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/OidcIssuerDto'
+
+  /admin/oidc/links:
+    get:
+      operationId: listEnterpriseOidcLinks
+      tags: [Administration]
+      summary: List enterprise OIDC subject-to-principal links
+      responses:
+        '200':
+          description: OIDC subject links
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  $ref: '#/components/schemas/OidcLinkDto'
+    post:
+      operationId: createEnterpriseOidcLink
+      tags: [Administration]
+      summary: Bind an enterprise OIDC subject to a MoneyCraft principal
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/CreateOidcLinkRequest'
+      responses:
+        '201':
+          description: Created OIDC subject link
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/OidcLinkDto'
+
+  /admin/oidc/links/{linkId}:
+    delete:
+      operationId: revokeEnterpriseOidcLink
+      tags: [Administration]
+      summary: Revoke an active enterprise OIDC subject link
+      parameters:
+        - name: linkId
+          in: path
+          required: true
+          schema:
+            type: string
+            format: uuid
+      responses:
+        '204':
+          description: OIDC subject link revoked
 
   /admin/oidc-issuers:
     get:
@@ -1212,6 +1526,43 @@ paths:
       responses:
         '201':
           description: Created fiscal year
+          headers:
+            ETag:
+              schema:
+                type: string
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/FiscalYearDto'
+
+  /companies/{companyId}/fiscal-years/{fyId}/lock:
+    post:
+      operationId: lockCompanyFiscalYear
+      tags: [FiscalPeriods]
+      summary: Lock or reopen a fiscal year and cascade state across its periods (requires If-Match ETag and >=5-char audit reason)
+      parameters:
+        - $ref: '#/components/parameters/CompanyIdPath'
+        - name: fyId
+          in: path
+          required: true
+          schema:
+            type: string
+            format: uuid
+        - name: If-Match
+          in: header
+          required: true
+          schema:
+            type: string
+        - $ref: '#/components/parameters/RequiredIdempotencyKey'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/LockFiscalYearRequest'
+      responses:
+        '200':
+          description: Updated fiscal year lock state
           headers:
             ETag:
               schema:
@@ -6744,6 +7095,106 @@ paths:
               schema:
                 $ref: '#/components/schemas/ImportJobProofDto'
 
+  /companies/{companyId}/imports/legacy-1800/stage-upload:
+    post:
+      operationId: stageLegacy1800ZipUpload
+      tags: [Migration]
+      summary: Upload a .zip archive of a read-only legacy .1800 company folder with zip-slip and zero-licensing guardrails
+      parameters:
+        - $ref: '#/components/parameters/CompanyIdPath'
+        - $ref: '#/components/parameters/RequiredIdempotencyKey'
+      requestBody:
+        required: true
+        content:
+          multipart/form-data:
+            schema:
+              type: object
+              required: [file]
+              properties:
+                file:
+                  type: string
+                  format: binary
+                label:
+                  type: string
+      responses:
+        '201':
+          description: Staged legacy .1800 job and reconciliation proof
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ImportJobProofDto'
+
+  /companies/{companyId}/imports/{jobId}/records:
+    get:
+      operationId: listMigrationStagingRecords
+      tags: [Migration]
+      summary: Paginated preview of staged .1800 masters, vouchers, and validation diagnostics
+      parameters:
+        - $ref: '#/components/parameters/CompanyIdPath'
+        - name: jobId
+          in: path
+          required: true
+          schema:
+            type: string
+            format: uuid
+        - name: entityType
+          in: query
+          required: false
+          schema:
+            type: string
+        - name: status
+          in: query
+          required: false
+          schema:
+            type: string
+        - name: limit
+          in: query
+          required: false
+          schema:
+            type: integer
+            default: 100
+        - name: offset
+          in: query
+          required: false
+          schema:
+            type: integer
+            default: 0
+      responses:
+        '200':
+          description: Paginated staged records
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ImportStagingRecordsPageDto'
+
+  /companies/{companyId}/imports/{jobId}/cancel:
+    post:
+      operationId: cancelMigrationImportJob
+      tags: [Migration]
+      summary: Cancel a non-committed .1800 migration staging job (rejects COMMITTED jobs with 409)
+      parameters:
+        - $ref: '#/components/parameters/CompanyIdPath'
+        - name: jobId
+          in: path
+          required: true
+          schema:
+            type: string
+            format: uuid
+        - $ref: '#/components/parameters/RequiredIdempotencyKey'
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/CancelImportJobRequest'
+      responses:
+        '200':
+          description: Cancelled migration job proof
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ImportJobProofDto'
+
   /companies/{companyId}/imports/{jobId}/proof:
     get:
       operationId: getMigrationReconciliationProof
@@ -6785,6 +7236,52 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/ImportJobProofDto'
+
+  /companies/{companyId}/exchange/data-verification:
+    get:
+      operationId: verifyCompanyDataGet
+      tags: [DataExchange]
+      summary: Run read-only company data verification checks (TB variance, unbalanced vouchers, UOM/HSN/GSTIN, import exceptions)
+      parameters:
+        - $ref: '#/components/parameters/CompanyIdPath'
+      responses:
+        '200':
+          description: Company data verification report
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/DataVerificationReportDto'
+
+  /companies/{companyId}/exchange/verify-data:
+    post:
+      operationId: verifyCompanyDataPost
+      tags: [DataExchange]
+      summary: Run company data verification checks (POST alias)
+      parameters:
+        - $ref: '#/components/parameters/CompanyIdPath'
+      responses:
+        '200':
+          description: Company data verification report
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/DataVerificationReportDto'
+
+  /companies/{companyId}/exchange/import-exceptions:
+    get:
+      operationId: listExchangeImportExceptions
+      tags: [DataExchange]
+      summary: List pending and resolved data exchange import exceptions
+      parameters:
+        - $ref: '#/components/parameters/CompanyIdPath'
+        - name: status
+          in: query
+          required: false
+          schema:
+            type: string
+      responses:
+        '200':
+          description: Import exceptions list
 
   /companies/{companyId}/exchange/edit-log-summary:
     get:
@@ -7132,6 +7629,10 @@ paths:
               - cheque-deposit-slip
               - post-dated-summary
               - ocr-staging
+              - migration-reconciliation
+              - spreadsheet-reconciliation
+              - tdl-parity-matrix
+              - data-verification
         - name: sections
           in: query
           required: false
@@ -7171,6 +7672,24 @@ paths:
           required: false
           schema:
             type: boolean
+        - name: jobId
+          in: query
+          required: false
+          schema:
+            type: string
+            format: uuid
+        - name: batchId
+          in: query
+          required: false
+          schema:
+            type: string
+            format: uuid
+        - name: projectId
+          in: query
+          required: false
+          schema:
+            type: string
+            format: uuid
         - $ref: '#/components/parameters/RequiredIdempotencyKey'
       requestBody:
         required: false
@@ -7481,6 +8000,23 @@ paths:
         '201':
           description: Saved template
 
+  /companies/{companyId}/spreadsheet-imports/templates/{templateId}:
+    delete:
+      operationId: deleteSpreadsheetImportTemplate
+      tags: [SpreadsheetImport]
+      summary: Soft-deactivate a saved guided spreadsheet mapping template with MC-AUDIT-2 logging
+      parameters:
+        - $ref: '#/components/parameters/CompanyIdPath'
+        - name: templateId
+          in: path
+          required: true
+          schema:
+            type: string
+            format: uuid
+      responses:
+        '204':
+          description: Mapping template deactivated
+
   /companies/{companyId}/spreadsheet-imports/batches:
     get:
       operationId: listSpreadsheetImportBatches
@@ -7635,6 +8171,27 @@ paths:
         '200':
           description: Error report CSV
 
+  /companies/{companyId}/spreadsheet-imports/batches/{batchId}/reconciliation.csv:
+    get:
+      operationId: downloadSpreadsheetBatchReconciliationCsv
+      tags: [SpreadsheetImport]
+      summary: Download OWASP-safe spreadsheet batch reconciliation CSV report
+      parameters:
+        - $ref: '#/components/parameters/CompanyIdPath'
+        - name: batchId
+          in: path
+          required: true
+          schema:
+            type: string
+            format: uuid
+      responses:
+        '200':
+          description: OWASP formula-neutralized reconciliation CSV
+          content:
+            text/csv:
+              schema:
+                type: string
+
   /companies/{companyId}/extensions/packages:
     get:
       operationId: listExtensionPackages
@@ -7733,6 +8290,24 @@ paths:
         '200':
           description: Suspended extension package
 
+  /companies/{companyId}/extensions/packages/{packageId}/retire:
+    post:
+      operationId: retireExtensionPackage
+      tags: [Extensions]
+      summary: Retire an extension package revision (auto-suspending active binding and appending MC-AUDIT-2)
+      parameters:
+        - $ref: '#/components/parameters/CompanyIdPath'
+        - name: packageId
+          in: path
+          required: true
+          schema:
+            type: string
+            format: uuid
+        - $ref: '#/components/parameters/RequiredIdempotencyKey'
+      responses:
+        '200':
+          description: Retired extension package
+
   /companies/{companyId}/extensions/bindings:
     get:
       operationId: listExtensionBindings
@@ -7770,6 +8345,44 @@ paths:
       responses:
         '201':
           description: Created custom field definition
+
+  /companies/{companyId}/extensions/custom-fields/{fieldId}:
+    put:
+      operationId: updateCustomFieldDefinition
+      tags: [Extensions]
+      summary: Update custom field label, requiredFlag, defaultValue, uiAnchor, or enumOptions
+      parameters:
+        - $ref: '#/components/parameters/CompanyIdPath'
+        - name: fieldId
+          in: path
+          required: true
+          schema:
+            type: string
+            format: uuid
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/UpdateCustomFieldDefRequest'
+      responses:
+        '200':
+          description: Updated custom field definition
+    delete:
+      operationId: deactivateCustomFieldDefinition
+      tags: [Extensions]
+      summary: Soft-deactivate custom field definition (active = false)
+      parameters:
+        - $ref: '#/components/parameters/CompanyIdPath'
+        - name: fieldId
+          in: path
+          required: true
+          schema:
+            type: string
+            format: uuid
+      responses:
+        '204':
+          description: Custom field deactivated
 
   /companies/{companyId}/extensions/custom-fields/values/{entityType}/{entityId}:
     get:
@@ -7885,6 +8498,30 @@ paths:
         '200':
           description: TDL project detail
 
+  /companies/{companyId}/extensions/tdl-imports/{projectId}/export:
+    get:
+      operationId: exportTdlParityMatrix
+      tags: [Extensions]
+      summary: Export static .tdl functional parity matrix in JSON or OWASP-safe CSV format
+      parameters:
+        - $ref: '#/components/parameters/CompanyIdPath'
+        - name: projectId
+          in: path
+          required: true
+          schema:
+            type: string
+            format: uuid
+        - name: format
+          in: query
+          required: false
+          schema:
+            type: string
+            enum: [CSV, JSON]
+            default: CSV
+      responses:
+        '200':
+          description: Exported parity matrix payload
+
   /companies/{companyId}/extensions/odbc-query:
     post:
       operationId: executeBoundedProjectionQuery
@@ -7902,6 +8539,205 @@ paths:
       responses:
         '200':
           description: Projection query rows
+
+  /companies/{companyId}/data/backups:
+    get:
+      operationId: listCompanyBackups
+      tags: [CompanyDataOps]
+      summary: List air-gapped logical company backup snapshots
+      parameters:
+        - $ref: '#/components/parameters/CompanyIdPath'
+      responses:
+        '200':
+          description: Company backup snapshots
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  $ref: '#/components/schemas/BackupSnapshotDto'
+    post:
+      operationId: createCompanyBackup
+      tags: [CompanyDataOps]
+      summary: Capture consistent REPEATABLE READ logical company .mcbak.zip backup with optional Argon2id+AES-256-GCM encryption
+      parameters:
+        - $ref: '#/components/parameters/CompanyIdPath'
+        - $ref: '#/components/parameters/RequiredIdempotencyKey'
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/CreateBackupRequest'
+      responses:
+        '201':
+          description: Created backup snapshot metadata with X-MoneyCraft-SHA256 header
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/BackupSnapshotDto'
+
+  /companies/{companyId}/data/backups/{backupId}/download:
+    get:
+      operationId: downloadCompanyBackup
+      tags: [CompanyDataOps]
+      summary: Download verified .mcbak.zip backup archive with X-MoneyCraft-SHA256 digest header
+      parameters:
+        - $ref: '#/components/parameters/CompanyIdPath'
+        - name: backupId
+          in: path
+          required: true
+          schema:
+            type: string
+            format: uuid
+      responses:
+        '200':
+          description: Verified ZIP backup archive
+          content:
+            application/zip:
+              schema:
+                type: string
+                format: binary
+
+  /companies/{companyId}/data/restore:
+    post:
+      operationId: restoreCompanyData
+      tags: [CompanyDataOps]
+      summary: Restore company from verified .mcbak.zip archive into NEW_COMPANY or REPLACE_TARGET with DATA_RESTORE step-up proof
+      parameters:
+        - $ref: '#/components/parameters/CompanyIdPath'
+        - $ref: '#/components/parameters/RequiredIdempotencyKey'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/RestoreCompanyRequest'
+          multipart/form-data:
+            schema:
+              type: object
+              required: [file]
+              properties:
+                file:
+                  type: string
+                  format: binary
+                mode:
+                  type: string
+                  enum: [NEW_COMPANY, REPLACE_TARGET]
+                targetCompanyCode:
+                  type: string
+                decryptionPassword:
+                  type: string
+                confirmOverwriteCode:
+                  type: string
+                expectedSha256Hex:
+                  type: string
+      responses:
+        '200':
+          description: Restored company summary and ₹ 0.00 TB check
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/RestoreCompanyResultDto'
+
+  /companies/{companyId}/data/split/preview:
+    post:
+      operationId: previewCompanySplit
+      tags: [CompanyDataOps]
+      summary: Preview financial year split carry-forward balances and pre-split verification checks
+      parameters:
+        - $ref: '#/components/parameters/CompanyIdPath'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/SplitPreviewRequest'
+      responses:
+        '200':
+          description: Split preview job and carry-forward ledger balances
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/SplitJobDto'
+
+  /companies/{companyId}/data/split:
+    post:
+      operationId: executeCompanySplit
+      tags: [CompanyDataOps]
+      summary: Execute financial year split with DATA_SPLIT step-up proof and ₹ 0.00 opening TB variance check
+      parameters:
+        - $ref: '#/components/parameters/CompanyIdPath'
+        - $ref: '#/components/parameters/RequiredIdempotencyKey'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/SplitExecuteRequest'
+      responses:
+        '201':
+          description: Completed financial year split job
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/SplitJobDto'
+
+  /companies/{companyId}/data/splits:
+    get:
+      operationId: listCompanySplits
+      tags: [CompanyDataOps]
+      summary: List company financial year split preview and execution jobs
+      parameters:
+        - $ref: '#/components/parameters/CompanyIdPath'
+      responses:
+        '200':
+          description: Company split jobs
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  $ref: '#/components/schemas/SplitJobDto'
+
+  /companies/{companyId}/data/repair:
+    post:
+      operationId: runCompanyDataRepair
+      tags: [CompanyDataOps]
+      summary: Execute non-destructive data verification or safe rollup/sequence repair (never mutating append-only ledger or audit rows)
+      parameters:
+        - $ref: '#/components/parameters/CompanyIdPath'
+        - $ref: '#/components/parameters/RequiredIdempotencyKey'
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/DataRepairRequest'
+      responses:
+        '201':
+          description: Data verification / repair audit run
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/DataRepairRunDto'
+
+  /companies/{companyId}/data/repairs:
+    get:
+      operationId: listCompanyDataRepairs
+      tags: [CompanyDataOps]
+      summary: List historical company data verification and safe repair runs
+      parameters:
+        - $ref: '#/components/parameters/CompanyIdPath'
+      responses:
+        '200':
+          description: Data repair runs
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  $ref: '#/components/schemas/DataRepairRunDto'
 
 components:
   securitySchemes:
@@ -8154,6 +8990,8 @@ components:
         expectedRevision:
           type: [integer, 'null']
           format: int64
+        targetResourceRef:
+          type: [string, 'null']
 
     PasswordStepUpResponse:
       type: object
@@ -8173,6 +9011,8 @@ components:
         expectedRevision:
           type: [integer, 'null']
           format: int64
+        targetResourceRef:
+          type: [string, 'null']
 
     NativeOidcDiscoveryDto:
       type: object
@@ -15040,6 +15880,15 @@ components:
             format: uuid
         omitDate:
           type: [boolean, 'null']
+        jobId:
+          type: [string, 'null']
+          format: uuid
+        batchId:
+          type: [string, 'null']
+          format: uuid
+        projectId:
+          type: [string, 'null']
+          format: uuid
 
     SmartFindHitDto:
       type: object
@@ -16822,3 +17671,672 @@ components:
         updatedAt:
           type: [string, 'null']
           format: date-time
+
+    CancelImportJobRequest:
+      type: object
+      properties:
+        reason:
+          type: [string, 'null']
+
+    LedgerLevelDiffItemDto:
+      type: object
+      properties:
+        ledgerName:
+          type: string
+        groupName:
+          type: [string, 'null']
+        openingDebit:
+          type: string
+        openingCredit:
+          type: string
+        periodDebit:
+          type: string
+        periodCredit:
+          type: string
+        sourceClosingDebit:
+          type: string
+        sourceClosingCredit:
+          type: string
+        stagedClosingDebit:
+          type: string
+        stagedClosingCredit:
+          type: string
+        varianceDebit:
+          type: string
+        varianceCredit:
+          type: string
+        zeroVariance:
+          type: boolean
+
+    ImportStagingRecordDto:
+      type: object
+      properties:
+        id:
+          type: string
+          format: uuid
+        recordSeq:
+          type: integer
+          format: int64
+        sourceStoreName:
+          type: string
+        entityType:
+          type: string
+        sourceMasterId:
+          type: [integer, 'null']
+          format: int64
+        sourceAlterId:
+          type: [integer, 'null']
+          format: int64
+        sourceGuid:
+          type: [string, 'null']
+        sourceName:
+          type: [string, 'null']
+        validationStatus:
+          type: string
+        validationErrors:
+          type: array
+          items:
+            type: string
+        promotedEntityId:
+          type: [string, 'null']
+          format: uuid
+        payload:
+          type: object
+        createdAt:
+          type: string
+          format: date-time
+
+    ImportStagingRecordsPageDto:
+      type: object
+      properties:
+        jobId:
+          type: string
+          format: uuid
+        entityTypeFilter:
+          type: [string, 'null']
+        statusFilter:
+          type: [string, 'null']
+        limit:
+          type: integer
+        offset:
+          type: integer
+        totalCount:
+          type: integer
+          format: int64
+        records:
+          type: array
+          items:
+            $ref: '#/components/schemas/ImportStagingRecordDto'
+
+    UpdateCustomFieldDefRequest:
+      type: object
+      properties:
+        label:
+          type: [string, 'null']
+        requiredFlag:
+          type: [boolean, 'null']
+        defaultValue:
+          type: [string, 'null']
+        uiAnchor:
+          type: [string, 'null']
+        enumOptions:
+          type: array
+          items:
+            type: string
+        active:
+          type: [boolean, 'null']
+
+    UpdatePrincipalStatusRequest:
+      type: object
+      required: [status]
+      properties:
+        status:
+          type: string
+          enum: [ENABLED, DISABLED, SUSPENDED, LOCKED, UNLOCK]
+        reason:
+          type: [string, 'null']
+
+    ResetPrincipalPasswordRequest:
+      type: object
+      required: [newPassword]
+      properties:
+        newPassword:
+          type: string
+          minLength: 12
+        mustChangePassword:
+          type: [boolean, 'null']
+        reason:
+          type: [string, 'null']
+
+    PasswordResetResultDto:
+      type: object
+      properties:
+        principalId:
+          type: string
+          format: uuid
+        username:
+          type: string
+        mustChangePassword:
+          type: boolean
+        sessionsRevoked:
+          type: integer
+        resetAt:
+          type: string
+          format: date-time
+
+    ServiceKeySummaryDto:
+      type: object
+      properties:
+        keyId:
+          type: string
+          format: uuid
+        principalId:
+          type: string
+          format: uuid
+        label:
+          type: string
+        keyPrefix:
+          type: string
+        maskedPrefix:
+          type: string
+        scopes:
+          type: array
+          items:
+            type: string
+        companyAllowlist:
+          type: array
+          items:
+            type: string
+            format: uuid
+        endpointAllowlist:
+          type: array
+          items:
+            type: string
+        state:
+          type: string
+          enum: [ACTIVE, REVOKED, EXPIRED]
+        expiresAt:
+          type: string
+          format: date-time
+        lastUsedAt:
+          type: [string, 'null']
+          format: date-time
+        revokedAt:
+          type: [string, 'null']
+          format: date-time
+        createdAt:
+          type: string
+          format: date-time
+
+    PasskeySummaryDto:
+      type: object
+      properties:
+        id:
+          type: string
+          format: uuid
+        label:
+          type: string
+        aaguid:
+          type: [string, 'null']
+          format: uuid
+        signCount:
+          type: integer
+          format: int64
+        backupEligible:
+          type: boolean
+        backupState:
+          type: boolean
+        state:
+          type: string
+          enum: [ACTIVE, REVOKED]
+        createdAt:
+          type: string
+          format: date-time
+        lastUsedAt:
+          type: [string, 'null']
+          format: date-time
+        revokedAt:
+          type: [string, 'null']
+          format: date-time
+
+    UpdateOidcIssuerRequest:
+      type: object
+      properties:
+        state:
+          type: [string, 'null']
+          enum: [ENABLED, DISABLED, null]
+        displayName:
+          type: [string, 'null']
+        scopes:
+          type: [string, 'null']
+
+    OidcLinkDto:
+      type: object
+      properties:
+        id:
+          type: string
+          format: uuid
+        principalId:
+          type: string
+          format: uuid
+        username:
+          type: string
+        issuerId:
+          type: string
+          format: uuid
+        issuerRegistrationId:
+          type: string
+        subject:
+          type: string
+        externalEmail:
+          type: [string, 'null']
+        state:
+          type: string
+          enum: [ACTIVE, REVOKED]
+        linkedAt:
+          type: string
+          format: date-time
+        lastVerifiedAt:
+          type: [string, 'null']
+          format: date-time
+
+    CreateOidcLinkRequest:
+      type: object
+      required: [principalRef, issuerId, subject]
+      properties:
+        principalRef:
+          type: string
+        issuerId:
+          type: string
+          format: uuid
+        subject:
+          type: string
+        externalEmail:
+          type: [string, 'null']
+
+    TotpEnrollRequest:
+      type: object
+      properties:
+        label:
+          type: [string, 'null']
+
+    TotpEnrollResponse:
+      type: object
+      properties:
+        factorId:
+          type: string
+          format: uuid
+        label:
+          type: string
+        issuerName:
+          type: string
+        base32Secret:
+          type: string
+        otpauthUri:
+          type: string
+        recoveryCodesOnce:
+          type: array
+          items:
+            type: string
+        digits:
+          type: integer
+        periodSeconds:
+          type: integer
+        state:
+          type: string
+
+    TotpVerifyRequest:
+      type: object
+      required: [code]
+      properties:
+        factorId:
+          type: [string, 'null']
+          format: uuid
+        code:
+          type: string
+
+    TotpDisableRequest:
+      type: object
+      properties:
+        password:
+          type: [string, 'null']
+
+    TotpStatusDto:
+      type: object
+      properties:
+        enrolled:
+          type: boolean
+        factorId:
+          type: [string, 'null']
+          format: uuid
+        label:
+          type: [string, 'null']
+        state:
+          type: string
+        remainingRecoveryCodes:
+          type: integer
+        enrolledAt:
+          type: [string, 'null']
+          format: date-time
+        activatedAt:
+          type: [string, 'null']
+          format: date-time
+
+    LockFiscalYearRequest:
+      type: object
+      required: [reason]
+      properties:
+        closed:
+          type: [boolean, 'null']
+        state:
+          type: [string, 'null']
+          enum: [OPEN, SOFT_LOCKED, CLOSED, null]
+        reason:
+          type: string
+          minLength: 5
+
+    CreateBackupRequest:
+      type: object
+      properties:
+        label:
+          type: [string, 'null']
+        includeEditLog:
+          type: [boolean, 'null']
+        encryptWithPassword:
+          type: [string, 'null']
+
+    BackupSnapshotDto:
+      type: object
+      properties:
+        id:
+          type: string
+          format: uuid
+        companyId:
+          type: string
+          format: uuid
+        label:
+          type: string
+        format:
+          type: string
+          enum: [MONEYCRAFT_ZIP_V1]
+        includeEditLog:
+          type: boolean
+        encrypted:
+          type: boolean
+        sha256Hex:
+          type: string
+        sizeBytes:
+          type: integer
+          format: int64
+        recordCounts:
+          type: object
+          additionalProperties:
+            type: integer
+        status:
+          type: string
+          enum: [COMPLETED, FAILED, RESTORED]
+        createdBy:
+          type: [string, 'null']
+          format: uuid
+        createdAt:
+          type: string
+          format: date-time
+
+    RestoreCompanyRequest:
+      type: object
+      properties:
+        backupId:
+          type: [string, 'null']
+          format: uuid
+        backupZipBase64:
+          type: [string, 'null']
+        mode:
+          type: string
+          enum: [NEW_COMPANY, REPLACE_TARGET]
+        targetCompanyCode:
+          type: [string, 'null']
+        targetCompanyLegalName:
+          type: [string, 'null']
+        decryptionPassword:
+          type: [string, 'null']
+        confirmOverwriteCode:
+          type: [string, 'null']
+        expectedSha256Hex:
+          type: [string, 'null']
+
+    RestoreCompanyResultDto:
+      type: object
+      properties:
+        restoredCompanyId:
+          type: string
+          format: uuid
+        restoredCompanyCode:
+          type: string
+        mode:
+          type: string
+        verifiedSha256Hex:
+          type: string
+        safetyPreRestoreBackupId:
+          type: [string, 'null']
+          format: uuid
+        importedGroups:
+          type: integer
+        importedLedgers:
+          type: integer
+        importedStockItems:
+          type: integer
+        importedVouchers:
+          type: integer
+        trialBalanceDifference:
+          type: string
+        balanced:
+          type: boolean
+        restoredAt:
+          type: string
+          format: date-time
+
+    SplitPreviewRequest:
+      type: object
+      required: [splitDate]
+      properties:
+        splitDate:
+          type: string
+          format: date
+        period1CompanyCode:
+          type: [string, 'null']
+        period2CompanyCode:
+          type: [string, 'null']
+        period1LegalName:
+          type: [string, 'null']
+        period2LegalName:
+          type: [string, 'null']
+
+    SplitExecuteRequest:
+      type: object
+      required: [splitDate]
+      properties:
+        splitDate:
+          type: string
+          format: date
+        period1CompanyCode:
+          type: [string, 'null']
+        period2CompanyCode:
+          type: [string, 'null']
+        period1LegalName:
+          type: [string, 'null']
+        period2LegalName:
+          type: [string, 'null']
+        previewJobId:
+          type: [string, 'null']
+          format: uuid
+
+    CarryForwardLedgerDto:
+      type: object
+      properties:
+        sourceLedgerId:
+          type: [string, 'null']
+          format: uuid
+        ledgerName:
+          type: string
+        groupName:
+          type: string
+        nature:
+          type: string
+        openingDebit:
+          type: string
+        openingCredit:
+          type: string
+
+    SplitJobDto:
+      type: object
+      properties:
+        id:
+          type: string
+          format: uuid
+        companyId:
+          type: string
+          format: uuid
+        splitDate:
+          type: string
+          format: date
+        period1CompanyId:
+          type: [string, 'null']
+          format: uuid
+        period1CompanyCode:
+          type: [string, 'null']
+        period2CompanyId:
+          type: [string, 'null']
+          format: uuid
+        period2CompanyCode:
+          type: [string, 'null']
+        carryForwardLedgerCount:
+          type: integer
+        carryForwardBillCount:
+          type: integer
+        carryForwardBatchCount:
+          type: integer
+        openingTbDr:
+          type: string
+        openingTbCr:
+          type: string
+        varianceAmount:
+          type: string
+        status:
+          type: string
+          enum: [PREVIEWED, COMPLETED, FAILED]
+        preCheckPassed:
+          type: boolean
+        carryForwardLedgers:
+          type: array
+          items:
+            $ref: '#/components/schemas/CarryForwardLedgerDto'
+        summary:
+          type: object
+        createdBy:
+          type: [string, 'null']
+          format: uuid
+        createdAt:
+          type: string
+          format: date-time
+        completedAt:
+          type: [string, 'null']
+          format: date-time
+
+    DataRepairRequest:
+      type: object
+      properties:
+        mode:
+          type: string
+          enum: [VERIFY_ONLY, SAFE_REPAIR]
+
+    DataRepairFindingDto:
+      type: object
+      properties:
+        code:
+          type: string
+        severity:
+          type: string
+        category:
+          type: string
+        message:
+          type: string
+        repairable:
+          type: boolean
+        repaired:
+          type: boolean
+
+    DataRepairRunDto:
+      type: object
+      properties:
+        id:
+          type: string
+          format: uuid
+        companyId:
+          type: string
+          format: uuid
+        mode:
+          type: string
+          enum: [VERIFY_ONLY, SAFE_REPAIR]
+        issuesFoundCount:
+          type: integer
+        issuesRepairedCount:
+          type: integer
+        unfixableCount:
+          type: integer
+        status:
+          type: string
+          enum: [CLEAN, REPAIRED, ISSUES_REMAINING, FAILED]
+        auditChainVerified:
+          type: boolean
+        findings:
+          type: array
+          items:
+            $ref: '#/components/schemas/DataRepairFindingDto'
+        createdBy:
+          type: [string, 'null']
+          format: uuid
+        createdAt:
+          type: string
+          format: date-time
+        completedAt:
+          type: [string, 'null']
+          format: date-time
+
+    DataVerificationCheckDto:
+      type: object
+      properties:
+        checkCode:
+          type: string
+        checkTitle:
+          type: string
+        status:
+          type: string
+        issueCount:
+          type: integer
+        detail:
+          type: string
+
+    DataVerificationReportDto:
+      type: object
+      properties:
+        companyId:
+          type: string
+          format: uuid
+        companyName:
+          type: string
+        trialBalanceDifference:
+          type: string
+        unbalancedVoucherCount:
+          type: integer
+        unitMismatchCount:
+          type: integer
+        missingHsnOrGstinCount:
+          type: integer
+        pendingImportExceptionCount:
+          type: integer
+        readyForSplitOrSync:
+          type: boolean
+        checks:
+          type: array
+          items:
+            $ref: '#/components/schemas/DataVerificationCheckDto'

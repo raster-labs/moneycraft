@@ -1,4 +1,4 @@
-import { HttpClient } from '@angular/common/http';
+import { HttpClient, HttpParams } from '@angular/common/http';
 import { Injectable, inject, signal } from '@angular/core';
 import { firstValueFrom } from 'rxjs';
 import { RuntimeConfigService } from '../../core/http/runtime-config.service';
@@ -20,6 +20,8 @@ import {
   ImportJobProofDto,
   ImportJobStatus,
   ImportJobSummaryDto,
+  ImportStagingRecordsPageDto,
+  LedgerLevelDiffItemDto,
   MultiAccountReportExportRequest,
   MultiAccountReportExportResponse,
   PrepareSpreadsheetBatchRequest,
@@ -150,6 +152,36 @@ function normalizeJobProof(raw: RawRecord): ImportJobProofDto {
       : varDec !== null && varDec.isZero();
 
   const rawWarnings = Array.isArray(raw['warnings']) ? (raw['warnings'] as unknown[]) : [];
+  const rawDiff = Array.isArray(raw['ledgerLevelDiff'])
+    ? (raw['ledgerLevelDiff'] as RawRecord[])
+    : [];
+  const ledgerLevelDiff: LedgerLevelDiffItemDto[] = rawDiff.map((item) => ({
+    ledgerName: String(item['ledgerName'] ?? ''),
+    groupName: String(item['groupName'] ?? ''),
+    openingDebit: strWire(item['openingDebit'], '0.00'),
+    openingCredit: strWire(item['openingCredit'], '0.00'),
+    periodDebit: strWire(item['periodDebit'], '0.00'),
+    periodCredit: strWire(item['periodCredit'], '0.00'),
+    sourceClosingDebit: strWire(item['sourceClosingDebit'], '0.00'),
+    sourceClosingCredit: strWire(item['sourceClosingCredit'], '0.00'),
+    stagedClosingDebit: strWire(item['stagedClosingDebit'], '0.00'),
+    stagedClosingCredit: strWire(item['stagedClosingCredit'], '0.00'),
+    varianceDebit: strWire(item['varianceDebit'], '0.00'),
+    varianceCredit: strWire(item['varianceCredit'], '0.00'),
+    zeroVariance:
+      item['zeroVariance'] !== undefined
+        ? Boolean(item['zeroVariance'])
+        : (ExactDecimal.tryParse(strWire(item['varianceDebit'], '0.00'), 6, 'HALF_UP')?.isZero() ??
+            true) &&
+          (ExactDecimal.tryParse(strWire(item['varianceCredit'], '0.00'), 6, 'HALF_UP')?.isZero() ??
+            true),
+  }));
+  const proofSha256Hex = String(
+    raw['proofSha256Hex'] ?? raw['proofHash'] ?? raw['sha256Hex'] ?? '',
+  );
+  const sourceSha256Hex = String(raw['sourceSha256Hex'] ?? proofSha256Hex);
+  const varianceDebit = strWire(raw['varianceDebit'] ?? raw['varianceDr'], '0.00');
+  const varianceCredit = strWire(raw['varianceCredit'] ?? raw['varianceCr'], '0.00');
 
   return {
     jobId: String(raw['jobId'] ?? raw['id'] ?? ''),
@@ -157,6 +189,8 @@ function normalizeJobProof(raw: RawRecord): ImportJobProofDto {
     sourceCompanyName: String(
       raw['sourceCompanyName'] ?? srcObj['companyName'] ?? 'ABC & Co (100000)',
     ),
+    sourceCompanyNumber: raw['sourceCompanyNumber'] ? String(raw['sourceCompanyNumber']) : null,
+    snapshotSourceType: raw['snapshotSourceType'] ? String(raw['snapshotSourceType']) : null,
     snapshotDirectoryPath: String(raw['snapshotDirectoryPath'] ?? ''),
     companionXmlDirectoryPath: raw['companionXmlDirectoryPath']
       ? String(raw['companionXmlDirectoryPath'])
@@ -228,11 +262,13 @@ function normalizeJobProof(raw: RawRecord): ImportJobProofDto {
       raw['stagedNetProfit'] ?? stgObj['netProfit'] ?? raw['sourceNetProfit'] ?? '0.00',
       '0.00',
     ),
+    varianceDebit,
+    varianceCredit,
     varianceAmount,
     isZeroVariance,
-    proofSha256Hex: String(
-      raw['proofSha256Hex'] ?? raw['proofHash'] ?? raw['sha256Hex'] ?? '',
-    ),
+    proofSha256Hex,
+    sourceSha256Hex,
+    ledgerLevelDiff,
     editLogBaselineVersion: intVal(raw['editLogBaselineVersion'], 1),
     warnings: rawWarnings.map((w) => String(w)),
     stagedAt: raw['stagedAt'] ? String(raw['stagedAt']) : null,
@@ -345,6 +381,29 @@ export class ExchangeService {
     return stagedProof;
   }
 
+  async stageLegacy1800ZipUpload(
+    companyId: string,
+    file: File,
+    label?: string | null,
+  ): Promise<ImportJobProofDto> {
+    const formData = new FormData();
+    formData.append('file', file, file.name);
+    if (label && label.trim().length > 0) {
+      formData.append('label', label.trim());
+    }
+    const raw = await firstValueFrom(
+      this.http.post<RawRecord>(
+        this.companyBase(companyId, '/imports/legacy-1800/stage-upload'),
+        formData,
+        {
+          headers: { 'Idempotency-Key': this.newIdempotencyKey('mig-stage-upload') },
+          withCredentials: true,
+        },
+      ),
+    );
+    return normalizeJobProof(raw);
+  }
+
   /** Backward-compatible delegate to `stageLegacy1800`. */
   async stageTally1800(
     companyId: string,
@@ -363,15 +422,90 @@ export class ExchangeService {
     return normalizeJobProof(raw);
   }
 
+  async listImportStagingRecords(
+    companyId: string,
+    jobId: string,
+    options?: {
+      readonly entityType?: string | null;
+      readonly status?: string | null;
+      readonly limit?: number;
+      readonly offset?: number;
+    },
+  ): Promise<ImportStagingRecordsPageDto> {
+    let params = new HttpParams()
+      .set('limit', String(options?.limit ?? 100))
+      .set('offset', String(options?.offset ?? 0));
+    if (options?.entityType && options.entityType !== 'ALL') {
+      params = params.set('entityType', options.entityType);
+    }
+    if (options?.status && options.status !== 'ALL') {
+      params = params.set('status', options.status);
+    }
+    return firstValueFrom(
+      this.http.get<ImportStagingRecordsPageDto>(
+        this.companyBase(companyId, `/imports/${encodeURIComponent(jobId)}/records`),
+        { params, withCredentials: true },
+      ),
+    );
+  }
+
   async commitImportJob(companyId: string, jobId: string): Promise<ImportJobProofDto> {
     const raw = await firstValueFrom(
       this.http.post<RawRecord>(
         this.companyBase(companyId, `/imports/${encodeURIComponent(jobId)}/commit`),
         {},
-        { withCredentials: true },
+        {
+          headers: { 'Idempotency-Key': this.newIdempotencyKey('mig-commit') },
+          withCredentials: true,
+        },
       ),
     );
     return normalizeJobProof(raw);
+  }
+
+  async cancelImportJob(
+    companyId: string,
+    jobId: string,
+    reason?: string | null,
+  ): Promise<ImportJobProofDto> {
+    const raw = await firstValueFrom(
+      this.http.post<RawRecord>(
+        this.companyBase(companyId, `/imports/${encodeURIComponent(jobId)}/cancel`),
+        reason && reason.trim().length > 0 ? { reason: reason.trim() } : {},
+        {
+          headers: { 'Idempotency-Key': this.newIdempotencyKey('mig-cancel') },
+          withCredentials: true,
+        },
+      ),
+    );
+    return normalizeJobProof(raw);
+  }
+
+  private newIdempotencyKey(prefix: string): string {
+    const rand =
+      typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function'
+        ? crypto.randomUUID()
+        : `${Date.now()}-${Math.random().toString(36).slice(2, 10)}`;
+    return `${prefix}-${rand}`;
+  }
+
+  async downloadMigrationReconciliationPdf(companyId: string, jobId: string): Promise<Blob> {
+    const blob = await firstValueFrom(
+      this.http.post(
+        this.companyBase(companyId, '/reports/migration-reconciliation/pdf'),
+        { jobId },
+        { responseType: 'blob', withCredentials: true },
+      ),
+    );
+    this.triggerDownload(blob, `migration-reconciliation-${jobId}.pdf`);
+    return blob;
+  }
+
+  downloadMigrationProofJson(proof: ImportJobProofDto): void {
+    const blob = new Blob([JSON.stringify(proof, null, 2)], {
+      type: 'application/json;charset=utf-8',
+    });
+    this.triggerDownload(blob, `migration-proof-${proof.jobId}.json`);
   }
 
   async exportXml(companyId: string, payload: ExportDataRequest): Promise<ExportDataResultDto> {
@@ -395,6 +529,9 @@ export class ExchangeService {
           masterDuplicateRule: payload.masterDuplicateRule ?? 'MODIFY_WITH_NEW_DATA',
           overwriteVoucherByGuid: Boolean(payload.overwriteVoucherByGuid),
           exceptionBehavior: payload.exceptionBehavior ?? 'STOP_AT_FIRST_EXCEPTION',
+          ...(payload.cachedFormulaConsent !== undefined
+            ? { cachedFormulaConsent: Boolean(payload.cachedFormulaConsent) }
+            : {}),
         },
         { withCredentials: true },
       ),
@@ -428,6 +565,9 @@ export class ExchangeService {
           masterDuplicateRule: payload.masterDuplicateRule ?? 'MODIFY_WITH_NEW_DATA',
           overwriteVoucherByGuid: Boolean(payload.overwriteVoucherByGuid),
           exceptionBehavior: payload.exceptionBehavior ?? 'STOP_AT_FIRST_EXCEPTION',
+          ...(payload.cachedFormulaConsent !== undefined
+            ? { cachedFormulaConsent: Boolean(payload.cachedFormulaConsent) }
+            : {}),
         },
         { withCredentials: true },
       ),
@@ -527,6 +667,9 @@ export class ExchangeService {
           masterDuplicateRule: payload.masterDuplicateRule ?? 'MODIFY_WITH_NEW_DATA',
           overwriteVoucherByGuid: Boolean(payload.overwriteVoucherByGuid),
           exceptionBehavior: payload.exceptionBehavior ?? 'STOP_AT_FIRST_EXCEPTION',
+          ...(payload.cachedFormulaConsent !== undefined
+            ? { cachedFormulaConsent: Boolean(payload.cachedFormulaConsent) }
+            : {}),
         },
         { withCredentials: true },
       ),
@@ -607,6 +750,18 @@ export class ExchangeService {
       this.http.post<SpreadsheetTemplateDto>(
         this.companyBase(companyId, '/spreadsheet-imports/templates'),
         payload,
+        { withCredentials: true },
+      ),
+    );
+  }
+
+  async deleteSpreadsheetTemplate(companyId: string, templateId: string): Promise<void> {
+    await firstValueFrom(
+      this.http.delete<void>(
+        this.companyBase(
+          companyId,
+          `/spreadsheet-imports/templates/${encodeURIComponent(templateId)}`,
+        ),
         { withCredentials: true },
       ),
     );
@@ -707,6 +862,33 @@ export class ExchangeService {
     return csvText;
   }
 
+  async downloadSpreadsheetReconciliationCsv(companyId: string, batchId: string): Promise<string> {
+    const csvText = await firstValueFrom(
+      this.http.get(
+        this.companyBase(
+          companyId,
+          `/spreadsheet-imports/batches/${encodeURIComponent(batchId)}/reconciliation.csv`,
+        ),
+        { responseType: 'text', withCredentials: true },
+      ),
+    );
+    const blob = new Blob([csvText], { type: 'text/csv;charset=utf-8' });
+    this.triggerDownload(blob, `spreadsheet-reconciliation-${batchId}.csv`);
+    return csvText;
+  }
+
+  async downloadSpreadsheetReconciliationPdf(companyId: string, batchId: string): Promise<Blob> {
+    const blob = await firstValueFrom(
+      this.http.post(
+        this.companyBase(companyId, '/reports/spreadsheet-reconciliation/pdf'),
+        { batchId },
+        { responseType: 'blob', withCredentials: true },
+      ),
+    );
+    this.triggerDownload(blob, `spreadsheet-reconciliation-${batchId}.pdf`);
+    return blob;
+  }
+
   triggerTextDownload(result: ExportDataResultDto): void {
     const blob = new Blob([result.content], { type: result.mimeType });
     this.triggerDownload(blob, result.fileName);
@@ -764,6 +946,28 @@ export class ExchangeService {
         { withCredentials: true },
       ),
     );
+  }
+
+  async verifyCompanyDataPost(companyId: string): Promise<DataVerificationReportDto> {
+    return firstValueFrom(
+      this.http.post<DataVerificationReportDto>(
+        this.companyBase(companyId, '/exchange/verify-data'),
+        {},
+        { withCredentials: true },
+      ),
+    );
+  }
+
+  async downloadDataVerificationPdf(companyId: string): Promise<Blob> {
+    const blob = await firstValueFrom(
+      this.http.post(
+        this.companyBase(companyId, '/reports/data-verification/pdf'),
+        {},
+        { responseType: 'blob', withCredentials: true },
+      ),
+    );
+    this.triggerDownload(blob, `data-verification-${companyId}.pdf`);
+    return blob;
   }
 
   private normalizeExportResult(

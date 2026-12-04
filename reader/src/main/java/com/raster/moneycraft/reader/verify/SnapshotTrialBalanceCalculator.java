@@ -1,5 +1,6 @@
 package com.raster.moneycraft.reader.verify;
 
+import com.raster.moneycraft.reader.model.LedgerBalanceSummary;
 import com.raster.moneycraft.reader.model.RawGroup;
 import com.raster.moneycraft.reader.model.RawInventoryLine;
 import com.raster.moneycraft.reader.model.RawLedger;
@@ -14,22 +15,23 @@ import java.math.BigDecimal;
 import java.math.MathContext;
 import java.math.RoundingMode;
 import java.time.LocalDate;
-import java.util.ArrayDeque;
 import java.util.ArrayList;
 import java.util.Comparator;
-import java.util.Deque;
 import java.util.HashMap;
 import java.util.LinkedHashMap;
 import java.util.List;
+import java.util.Locale;
 import java.util.Map;
 
 /**
  * Computes exact fixed-point double-entry turnover, ledger & top-group Trial Balance,
- * perpetual Avg. Cost / FIFO closing stock, Gross Profit, and Net Profit using BigDecimal exclusively.
+ * perpetual Avg. Cost / FIFO closing stock (with Purchase Return Debit Note cost-layer reversal),
+ * Gross Profit, and Net Profit using BigDecimal exclusively.
  */
 public final class SnapshotTrialBalanceCalculator {
 
     private static final BigDecimal ZERO_2DP = BigDecimal.ZERO.setScale(2, RoundingMode.UNNECESSARY);
+    private static final int RATE_COMPARE_SCALE = 6;
 
     public ReconciliationSummary calculate(
             List<RawGroup> groups,
@@ -102,6 +104,7 @@ public final class SnapshotTrialBalanceCalculator {
         }
 
         List<TrialBalanceLine> tbLines = new ArrayList<>();
+        Map<String, LedgerBalanceSummary> ledgerBalances = new LinkedHashMap<>();
         BigDecimal netTbDebit = ZERO_2DP;
         BigDecimal netTbCredit = ZERO_2DP;
         Map<String, BigDecimal> topGroupSignedTotals = new HashMap<>();
@@ -114,6 +117,8 @@ public final class SnapshotTrialBalanceCalculator {
         sortedAccumulators.sort(Comparator.comparing(a -> a.ledgerName));
 
         for (LedgerAccumulator acc : sortedAccumulators) {
+            BigDecimal openingDr = acc.openingSigned.signum() < 0 ? acc.openingSigned.negate() : ZERO_2DP;
+            BigDecimal openingCr = acc.openingSigned.signum() > 0 ? acc.openingSigned : ZERO_2DP;
             BigDecimal closingSigned = acc.openingSigned
                     .subtract(acc.debitTurnover)
                     .add(acc.creditTurnover);
@@ -132,6 +137,18 @@ public final class SnapshotTrialBalanceCalculator {
                     closingDr,
                     closingCr,
                     closingSigned));
+
+            ledgerBalances.put(
+                    acc.ledgerName,
+                    new LedgerBalanceSummary(
+                            acc.ledgerName,
+                            acc.parentGroupName,
+                            openingDr,
+                            openingCr,
+                            acc.debitTurnover,
+                            acc.creditTurnover,
+                            closingDr,
+                            closingCr));
 
             RawGroup topGroup = resolveTopGroup(acc.parentGroupName, groupsByName);
             String topGroupName = topGroup != null ? topGroup.name() : acc.parentGroupName;
@@ -166,7 +183,7 @@ public final class SnapshotTrialBalanceCalculator {
             }
         }
 
-        BigDecimal closingStockValue = computeClosingStockValue(stockItems, vouchers);
+        BigDecimal closingStockValue = computeClosingStockValue(stockItems, voucherTypes, vouchers);
         BigDecimal grossProfit = scale2(directTradingNetSigned.add(closingStockValue).subtract(openingStockTotal));
         BigDecimal netProfit = scale2(grossProfit.add(indirectRevenueNetSigned));
 
@@ -195,7 +212,8 @@ public final class SnapshotTrialBalanceCalculator {
                 shadowCommitVerified,
                 allVouchersBalanced,
                 tbReconciled,
-                tbLines);
+                tbLines,
+                ledgerBalances);
     }
 
     private static RawGroup resolveTopGroup(String groupName, Map<String, RawGroup> groupsByName) {
@@ -215,49 +233,97 @@ public final class SnapshotTrialBalanceCalculator {
         return current;
     }
 
-    private static BigDecimal computeClosingStockValue(List<RawStockItem> stockItems, List<RawVoucher> vouchers) {
+    private static BigDecimal computeClosingStockValue(
+            List<RawStockItem> stockItems,
+            List<RawVoucherType> voucherTypes,
+            List<RawVoucher> vouchers) {
         Map<String, RawStockItem> itemsByName = new HashMap<>();
         for (RawStockItem item : stockItems) {
             itemsByName.put(item.name(), item);
         }
 
-        List<RawVoucher> activeVouchers = new ArrayList<>();
-        for (RawVoucher v : vouchers) {
-            if (!v.deleted() && !v.cancelled() && !v.optional() && !v.inventoryLines().isEmpty()) {
-                activeVouchers.add(v);
+        Map<String, String> voucherTypeParentsByLower = new HashMap<>();
+        if (voucherTypes != null) {
+            for (RawVoucherType vt : voucherTypes) {
+                if (vt.name() != null && !vt.name().isBlank() && vt.parentName() != null && !vt.parentName().isBlank()) {
+                    voucherTypeParentsByLower.put(vt.name().trim().toLowerCase(Locale.ROOT), vt.parentName().trim());
+                }
             }
         }
-        if (activeVouchers.isEmpty() && stockItems.isEmpty()) {
+
+        List<StockMovement> movements = new ArrayList<>();
+        for (RawVoucher v : vouchers) {
+            if (v.deleted() || v.cancelled() || v.optional() || v.inventoryLines().isEmpty()) {
+                continue;
+            }
+            LocalDate sortDate = v.date() != null ? v.date() : LocalDate.MIN;
+            boolean purchaseReturnVoucher = isPurchaseReturnVoucher(v, voucherTypeParentsByLower);
+            List<RawInventoryLine> lines = v.inventoryLines();
+            for (int i = 0; i < lines.size(); i++) {
+                RawInventoryLine inv = lines.get(i);
+                int inwardPriority = inv.deemedPositive() ? 0 : 1;
+                boolean isPurchaseReturn = purchaseReturnVoucher && !inv.deemedPositive();
+                movements.add(new StockMovement(sortDate, inwardPriority, v.masterId(), i, v, inv, isPurchaseReturn));
+            }
+        }
+        if (movements.isEmpty() && stockItems.isEmpty()) {
             return ZERO_2DP;
         }
 
-        activeVouchers.sort(Comparator
-                .comparing((RawVoucher v) -> v.date() != null ? v.date() : LocalDate.MIN)
-                .thenComparingInt(RawVoucher::masterId));
+        movements.sort(Comparator
+                .comparing(StockMovement::date)
+                .thenComparingInt(StockMovement::inwardPriority)
+                .thenComparingInt(StockMovement::masterId)
+                .thenComparingInt(StockMovement::lineIndex));
 
         Map<String, ItemValuationState> states = new LinkedHashMap<>();
         for (RawStockItem item : stockItems) {
-            states.put(item.name(), new ItemValuationState(item.costingMethod(), item.openingQty(), item.openingValueSigned().abs()));
+            states.put(
+                    item.name(),
+                    new ItemValuationState(item.costingMethod(), item.openingQty(), item.openingValueSigned().abs()));
         }
 
-        for (RawVoucher v : activeVouchers) {
-            for (RawInventoryLine inv : v.inventoryLines()) {
-                RawStockItem meta = itemsByName.get(inv.stockItemName());
-                String method = meta != null ? meta.costingMethod() : "Avg. Cost";
-                ItemValuationState state = states.computeIfAbsent(
-                        inv.stockItemName(),
-                        k -> new ItemValuationState(method, BigDecimal.ZERO, BigDecimal.ZERO));
+        for (StockMovement movement : movements) {
+            RawVoucher v = movement.voucher();
+            RawInventoryLine inv = movement.line();
+            RawStockItem meta = itemsByName.get(inv.stockItemName());
+            String method = meta != null ? meta.costingMethod() : "Avg. Cost";
+            ItemValuationState state = states.computeIfAbsent(
+                    inv.stockItemName(),
+                    k -> new ItemValuationState(method, BigDecimal.ZERO, BigDecimal.ZERO));
 
-                BigDecimal qty = inv.actualQty().signum() > 0 ? inv.actualQty() : inv.billedQty();
-                if (qty.signum() <= 0) {
-                    continue;
+            BigDecimal qty = inv.actualQty().signum() > 0 ? inv.actualQty() : inv.billedQty();
+            if (qty.signum() <= 0) {
+                continue;
+            }
+            if (inv.deemedPositive()) {
+                BigDecimal inwardValue = inv.amountSigned().abs();
+                if (inwardValue.signum() == 0 && inv.ratePerUnit().signum() > 0) {
+                    inwardValue = qty.multiply(inv.ratePerUnit(), MathContext.DECIMAL128);
                 }
-                if (inv.deemedPositive()) {
-                    BigDecimal inwardValue = inv.amountSigned().abs();
-                    state.recordInward(qty, inwardValue);
-                } else {
-                    state.recordOutward(qty);
+                state.recordInward(
+                        qty,
+                        inwardValue,
+                        v.partyLedgerName(),
+                        v.voucherNumber(),
+                        v.reference(),
+                        inv.batchName(),
+                        inv.godownName());
+            } else if (movement.purchaseReturn()) {
+                BigDecimal returnValue = inv.amountSigned().abs();
+                if (returnValue.signum() == 0 && inv.ratePerUnit().signum() > 0) {
+                    returnValue = qty.multiply(inv.ratePerUnit(), MathContext.DECIMAL128);
                 }
+                state.recordPurchaseReturn(
+                        qty,
+                        returnValue,
+                        inv.ratePerUnit(),
+                        v.partyLedgerName(),
+                        v.reference(),
+                        inv.batchName(),
+                        inv.godownName());
+            } else {
+                state.recordOutward(qty);
             }
         }
 
@@ -268,11 +334,57 @@ public final class SnapshotTrialBalanceCalculator {
         return totalClosing;
     }
 
+    private static boolean isPurchaseReturnVoucher(
+            RawVoucher voucher,
+            Map<String, String> voucherTypeParentsByLower) {
+        String current = voucher.voucherTypeName();
+        int safety = 0;
+        while (current != null && !current.isBlank() && safety < 16) {
+            String lower = current.trim().toLowerCase(Locale.ROOT);
+            if ("debit note".equals(lower)
+                    || "purchase return".equals(lower)
+                    || "rejections out".equals(lower)
+                    || lower.contains("debit note")
+                    || lower.contains("purchase return")) {
+                return true;
+            }
+            String parent = voucherTypeParentsByLower.get(lower);
+            if (parent == null || parent.equalsIgnoreCase(current)) {
+                break;
+            }
+            current = parent;
+            safety++;
+        }
+        return false;
+    }
+
+    private static boolean equalsIgnoreCaseNonBlank(String a, String b) {
+        return a != null && !a.isBlank() && b != null && !b.isBlank()
+                && a.trim().equalsIgnoreCase(b.trim());
+    }
+
+    private static boolean isSpecificBatch(String batchName) {
+        return batchName != null
+                && !batchName.isBlank()
+                && !"Primary Batch".equalsIgnoreCase(batchName.trim());
+    }
+
     private static BigDecimal scale2(BigDecimal val) {
         if (val == null) {
             return ZERO_2DP;
         }
         return val.setScale(2, RoundingMode.HALF_UP);
+    }
+
+    private record StockMovement(
+            LocalDate date,
+            int inwardPriority,
+            int masterId,
+            int lineIndex,
+            RawVoucher voucher,
+            RawInventoryLine line,
+            boolean purchaseReturn
+    ) {
     }
 
     private static final class LedgerAccumulator {
@@ -293,37 +405,199 @@ public final class SnapshotTrialBalanceCalculator {
         private final boolean fifo;
         private BigDecimal avgPoolQty = BigDecimal.ZERO;
         private BigDecimal avgPoolValue = BigDecimal.ZERO;
-        private final Deque<FifoLot> fifoLots = new ArrayDeque<>();
+        private final List<FifoLot> fifoLots = new ArrayList<>();
 
         ItemValuationState(String costingMethod, BigDecimal openingQty, BigDecimal openingValue) {
-            this.fifo = costingMethod != null && costingMethod.toUpperCase().contains("FIFO");
+            this.fifo = costingMethod != null && costingMethod.toUpperCase(Locale.ROOT).contains("FIFO");
             if (openingQty.signum() > 0) {
-                recordInward(openingQty, openingValue);
+                recordInward(openingQty, openingValue, "", "", "", "", "");
             }
         }
 
-        void recordInward(BigDecimal qty, BigDecimal value) {
+        void recordInward(
+                BigDecimal qty,
+                BigDecimal value,
+                String partyLedgerName,
+                String voucherNumber,
+                String reference,
+                String batchName,
+                String godownName) {
             if (fifo) {
                 BigDecimal unitCost = value.divide(qty, MathContext.DECIMAL128);
-                fifoLots.addLast(new FifoLot(qty, unitCost));
+                fifoLots.add(new FifoLot(
+                        partyLedgerName,
+                        voucherNumber,
+                        reference,
+                        batchName,
+                        godownName,
+                        qty,
+                        value,
+                        unitCost));
             } else {
                 avgPoolQty = avgPoolQty.add(qty, MathContext.DECIMAL128);
                 avgPoolValue = avgPoolValue.add(value, MathContext.DECIMAL128);
             }
         }
 
+        void recordPurchaseReturn(
+                BigDecimal qty,
+                BigDecimal returnValue,
+                BigDecimal explicitUnitRate,
+                String partyLedgerName,
+                String reference,
+                String batchName,
+                String godownName) {
+            if (!fifo) {
+                if (avgPoolQty.compareTo(qty) <= 0) {
+                    avgPoolQty = BigDecimal.ZERO;
+                    avgPoolValue = BigDecimal.ZERO;
+                } else {
+                    BigDecimal deduction = returnValue.signum() > 0
+                            ? returnValue
+                            : qty.multiply(avgPoolValue.divide(avgPoolQty, MathContext.DECIMAL128), MathContext.DECIMAL128);
+                    avgPoolQty = avgPoolQty.subtract(qty, MathContext.DECIMAL128);
+                    avgPoolValue = avgPoolValue.subtract(deduction, MathContext.DECIMAL128);
+                    if (avgPoolValue.signum() < 0) {
+                        avgPoolValue = BigDecimal.ZERO;
+                    }
+                }
+                return;
+            }
+
+            BigDecimal returnUnitRate = null;
+            if (returnValue.signum() > 0 && qty.signum() > 0) {
+                returnUnitRate = returnValue.divide(qty, MathContext.DECIMAL128)
+                        .setScale(RATE_COMPARE_SCALE, RoundingMode.HALF_UP);
+            } else if (explicitUnitRate != null && explicitUnitRate.signum() > 0) {
+                returnUnitRate = explicitUnitRate.setScale(RATE_COMPARE_SCALE, RoundingMode.HALF_UP);
+            }
+
+            BigDecimal remaining = qty;
+
+            // Pass 1: Match original supplier invoice / voucher number reference (same party first, then any)
+            if (reference != null && !reference.isBlank()) {
+                for (int pass = 0; pass < 2 && remaining.signum() > 0; pass++) {
+                    boolean requireSameParty = pass == 0 && partyLedgerName != null && !partyLedgerName.isBlank();
+                    for (int i = fifoLots.size() - 1; i >= 0 && remaining.signum() > 0; i--) {
+                        FifoLot lot = fifoLots.get(i);
+                        if (lot.qtyRemaining.signum() <= 0) {
+                            continue;
+                        }
+                        if (requireSameParty && !equalsIgnoreCaseNonBlank(partyLedgerName, lot.partyLedgerName)) {
+                            continue;
+                        }
+                        if (equalsIgnoreCaseNonBlank(reference, lot.reference)
+                                || equalsIgnoreCaseNonBlank(reference, lot.voucherNumber)) {
+                            remaining = deductFromLot(lot, remaining, returnValue, qty);
+                        }
+                    }
+                }
+            }
+
+            // Pass 2: Match explicit non-default batch (same godown first, then any)
+            if (remaining.signum() > 0 && isSpecificBatch(batchName)) {
+                for (int pass = 0; pass < 2 && remaining.signum() > 0; pass++) {
+                    boolean requireSameGodown = pass == 0 && godownName != null && !godownName.isBlank();
+                    for (int i = fifoLots.size() - 1; i >= 0 && remaining.signum() > 0; i--) {
+                        FifoLot lot = fifoLots.get(i);
+                        if (lot.qtyRemaining.signum() <= 0) {
+                            continue;
+                        }
+                        if (requireSameGodown && !equalsIgnoreCaseNonBlank(godownName, lot.godownName)) {
+                            continue;
+                        }
+                        if (equalsIgnoreCaseNonBlank(batchName, lot.batchName)) {
+                            remaining = deductFromLot(lot, remaining, returnValue, qty);
+                        }
+                    }
+                }
+            }
+
+            // Pass 3 & 4: Match same supplier + matching unit cost, then matching unit cost across inward lots
+            if (remaining.signum() > 0 && returnUnitRate != null) {
+                for (int pass = 0; pass < 2 && remaining.signum() > 0; pass++) {
+                    boolean requireSameParty = pass == 0 && partyLedgerName != null && !partyLedgerName.isBlank();
+                    for (int i = fifoLots.size() - 1; i >= 0 && remaining.signum() > 0; i--) {
+                        FifoLot lot = fifoLots.get(i);
+                        if (lot.qtyRemaining.signum() <= 0) {
+                            continue;
+                        }
+                        if (requireSameParty && !equalsIgnoreCaseNonBlank(partyLedgerName, lot.partyLedgerName)) {
+                            continue;
+                        }
+                        BigDecimal lotUnit = lot.unitCost.setScale(RATE_COMPARE_SCALE, RoundingMode.HALF_UP);
+                        if (lotUnit.compareTo(returnUnitRate) == 0) {
+                            remaining = deductFromLot(lot, remaining, returnValue, qty);
+                        }
+                    }
+                }
+            }
+
+            // Pass 5: Same supplier latest inward lot
+            if (remaining.signum() > 0 && partyLedgerName != null && !partyLedgerName.isBlank()) {
+                for (int i = fifoLots.size() - 1; i >= 0 && remaining.signum() > 0; i--) {
+                    FifoLot lot = fifoLots.get(i);
+                    if (lot.qtyRemaining.signum() > 0
+                            && equalsIgnoreCaseNonBlank(partyLedgerName, lot.partyLedgerName)) {
+                        remaining = deductFromLot(lot, remaining, returnValue, qty);
+                    }
+                }
+            }
+
+            // Pass 6: Fallback adjusts latest available inward lot(s) rather than oldest FIFO lot
+            for (int i = fifoLots.size() - 1; i >= 0 && remaining.signum() > 0; i--) {
+                FifoLot lot = fifoLots.get(i);
+                if (lot.qtyRemaining.signum() > 0) {
+                    remaining = deductFromLot(lot, remaining, returnValue, qty);
+                }
+            }
+
+            fifoLots.removeIf(lot -> lot.qtyRemaining.signum() <= 0);
+        }
+
+        private BigDecimal deductFromLot(
+                FifoLot lot,
+                BigDecimal remainingReturnQty,
+                BigDecimal totalReturnValue,
+                BigDecimal totalReturnQty) {
+            BigDecimal take = remainingReturnQty.min(lot.qtyRemaining);
+            BigDecimal takeVal = totalReturnValue.signum() > 0 && totalReturnQty.signum() > 0
+                    ? totalReturnValue.multiply(take, MathContext.DECIMAL128)
+                            .divide(totalReturnQty, MathContext.DECIMAL128)
+                    : take.multiply(lot.unitCost, MathContext.DECIMAL128);
+            lot.qtyRemaining = lot.qtyRemaining.subtract(take, MathContext.DECIMAL128);
+            if (lot.qtyRemaining.signum() <= 0) {
+                lot.qtyRemaining = BigDecimal.ZERO;
+                lot.valueRemaining = BigDecimal.ZERO;
+            } else {
+                lot.valueRemaining = lot.valueRemaining.subtract(takeVal, MathContext.DECIMAL128);
+                if (lot.valueRemaining.signum() < 0) {
+                    lot.valueRemaining = BigDecimal.ZERO;
+                }
+                lot.unitCost = lot.valueRemaining.divide(lot.qtyRemaining, MathContext.DECIMAL128);
+            }
+            return remainingReturnQty.subtract(take, MathContext.DECIMAL128);
+        }
+
         void recordOutward(BigDecimal qty) {
             if (fifo) {
                 BigDecimal remainingToIssue = qty;
-                while (remainingToIssue.signum() > 0 && !fifoLots.isEmpty()) {
-                    FifoLot head = fifoLots.peekFirst();
+                int index = 0;
+                while (remainingToIssue.signum() > 0 && index < fifoLots.size()) {
+                    FifoLot head = fifoLots.get(index);
                     if (head.qtyRemaining.compareTo(remainingToIssue) <= 0) {
                         remainingToIssue = remainingToIssue.subtract(head.qtyRemaining, MathContext.DECIMAL128);
-                        fifoLots.removeFirst();
+                        head.qtyRemaining = BigDecimal.ZERO;
+                        head.valueRemaining = BigDecimal.ZERO;
+                        index++;
                     } else {
                         head.qtyRemaining = head.qtyRemaining.subtract(remainingToIssue, MathContext.DECIMAL128);
+                        head.valueRemaining = head.qtyRemaining.multiply(head.unitCost, MathContext.DECIMAL128);
                         remainingToIssue = BigDecimal.ZERO;
                     }
+                }
+                if (index > 0) {
+                    fifoLots.subList(0, index).clear();
                 }
             } else {
                 if (avgPoolQty.compareTo(qty) <= 0) {
@@ -341,7 +615,9 @@ public final class SnapshotTrialBalanceCalculator {
             if (fifo) {
                 BigDecimal sum = BigDecimal.ZERO;
                 for (FifoLot lot : fifoLots) {
-                    sum = sum.add(lot.qtyRemaining.multiply(lot.unitCost, MathContext.DECIMAL128), MathContext.DECIMAL128);
+                    if (lot.qtyRemaining.signum() > 0) {
+                        sum = sum.add(lot.valueRemaining, MathContext.DECIMAL128);
+                    }
                 }
                 return sum.setScale(2, RoundingMode.HALF_UP);
             }
@@ -353,11 +629,31 @@ public final class SnapshotTrialBalanceCalculator {
     }
 
     private static final class FifoLot {
+        private final String partyLedgerName;
+        private final String voucherNumber;
+        private final String reference;
+        private final String batchName;
+        private final String godownName;
         private BigDecimal qtyRemaining;
-        private final BigDecimal unitCost;
+        private BigDecimal valueRemaining;
+        private BigDecimal unitCost;
 
-        FifoLot(BigDecimal qtyRemaining, BigDecimal unitCost) {
+        FifoLot(
+                String partyLedgerName,
+                String voucherNumber,
+                String reference,
+                String batchName,
+                String godownName,
+                BigDecimal qtyRemaining,
+                BigDecimal valueRemaining,
+                BigDecimal unitCost) {
+            this.partyLedgerName = partyLedgerName == null ? "" : partyLedgerName;
+            this.voucherNumber = voucherNumber == null ? "" : voucherNumber;
+            this.reference = reference == null ? "" : reference;
+            this.batchName = batchName == null ? "" : batchName;
+            this.godownName = godownName == null ? "" : godownName;
             this.qtyRemaining = qtyRemaining;
+            this.valueRemaining = valueRemaining;
             this.unitCost = unitCost;
         }
     }

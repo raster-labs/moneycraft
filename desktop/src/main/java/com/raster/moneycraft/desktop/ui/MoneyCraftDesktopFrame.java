@@ -35,6 +35,8 @@ import com.raster.moneycraft.desktop.client.dto.UnusedVoucherNumberDto;
 import com.raster.moneycraft.desktop.client.dto.UpsertVoucherCommand;
 import com.raster.moneycraft.desktop.client.dto.VoucherDto;
 import com.raster.moneycraft.desktop.client.dto.VoucherSummaryDto;
+import com.raster.moneycraft.desktop.client.dto.Wave8AdminDataOpsDtos;
+import com.raster.moneycraft.desktop.client.dto.Wave8MigrationExchangeDtos;
 import com.raster.moneycraft.desktop.device.DeviceAuthorityContext;
 import com.raster.moneycraft.desktop.device.DeviceProfile;
 import com.raster.moneycraft.desktop.device.PrintAttemptLedger;
@@ -418,6 +420,7 @@ public final class MoneyCraftDesktopFrame {
     private JPanel activeStatutoryDialogPanel;
     private JPanel activeBankingDialogPanel;
     private JPanel activeVaultDialogPanel;
+    private JPanel activeWave8DialogPanel;
     private JMenuItem companyVaultMenuItem;
     private JMenuItem exchangeVaultMenuItem;
     private StrictMasterComboBox.SpellingErrorEvent activeSpellingErrorEvent;
@@ -550,7 +553,7 @@ public final class MoneyCraftDesktopFrame {
         this.companyTableSorter = new TableRowSorter<>(companyTableModel);
         this.companyTable.setRowSorter(companyTableSorter);
 
-        this.companyFormHeadingLabel = new JLabel("Create Company — TallyPrime Classic Master Setup");
+        this.companyFormHeadingLabel = new JLabel("Create Company — MoneyCraft Master Setup");
         this.companyFormHeadingLabel.setFont(theme.headingFont(15));
         this.companyFormHeadingLabel.setForeground(BrandSwingTheme.INK);
         this.companyFormErrorLabel = new JLabel(" ");
@@ -1514,7 +1517,7 @@ public final class MoneyCraftDesktopFrame {
     public void openCreateCompanyView() {
         this.companyFormAlterMode = false;
         this.companyBeingAltered = null;
-        this.companyFormHeadingLabel.setText("Create Company — TallyPrime Classic Master Setup");
+        this.companyFormHeadingLabel.setText("Create Company — MoneyCraft Master Setup");
         this.companyFormAcceptButton.setText("Accept [Ctrl+A]");
         this.companyFormErrorLabel.setText(" ");
         this.createCompanyTanField.setText("");
@@ -2867,7 +2870,68 @@ public final class MoneyCraftDesktopFrame {
             ),
             new GoToDestination("devices", "Utility", "Local Print & Device Console", "printer scale barcode spooler", () ->
                 showView(VIEW_DEVICE_CONSOLE)
-            )
+            ),
+            // Wave 8 Alt+G Go To Destinations (SHORTCUT_SPEC §4, W8-SWG-006)
+            new GoToDestination("goto.migration.1800", "Data Exchange", "Native .1800 Company Migration",
+                "1800 migrate legacy proof zero variance", () -> {
+                    reportsExplorerPanel.activateRoute("EXCHANGE:LEGACY_1800", this::loadTrialBalanceFromServerIfConnected);
+                    showView(VIEW_REPORTS_EXPLORER);
+                }),
+            new GoToDestination("goto.exchange.spreadsheet", "Data Exchange", "7-Step Guided Spreadsheet Importer",
+                "excel xlsx csv ods template map", () -> {
+                    reportsExplorerPanel.activateRoute("EXCHANGE:SPREADSHEET", this::loadTrialBalanceFromServerIfConnected);
+                    showView(VIEW_REPORTS_EXPLORER);
+                }),
+            new GoToDestination("goto.exchange.xmlJson", "Data Exchange", "XML <ENVELOPE> & JSONEx Exchange",
+                "xml jsonex envelope export import", () -> {
+                    reportsExplorerPanel.activateRoute("EXCHANGE:XML_JSON", this::loadTrialBalanceFromServerIfConnected);
+                    showView(VIEW_REPORTS_EXPLORER);
+                }),
+            new GoToDestination("goto.exchange.exceptions", "Data Exchange", "Import Exceptions & Sync Rules",
+                "exception sync retry resolve", () -> {
+                    reportsExplorerPanel.activateRoute("EXCHANGE:EXCEPTIONS", this::loadTrialBalanceFromServerIfConnected);
+                    showView(VIEW_REPORTS_EXPLORER);
+                }),
+            new GoToDestination("goto.extension.workbench", "Extensions", "Extensions & FEEL / DMN Workbench",
+                "custom field dmn feel package odbc", () -> {
+                    reportsExplorerPanel.activateRoute("EXTENSION:WORKBENCH", this::loadTrialBalanceFromServerIfConnected);
+                    showView(VIEW_REPORTS_EXPLORER);
+                }),
+            new GoToDestination("goto.extension.tdl", "Extensions", "Static .tdl Importer & Parity Matrix",
+                "tdl parity matrix static analyze", () -> {
+                    reportsExplorerPanel.activateRoute("EXTENSION:TDL_IMPORTER", this::loadTrialBalanceFromServerIfConnected);
+                    showView(VIEW_REPORTS_EXPLORER);
+                }),
+            new GoToDestination("goto.admin.users", "Admin & Security", "Users, Roles & Security Console",
+                "principal rbac grant user password", () -> {
+                    reportsExplorerPanel.activateRoute("ADMIN:CONSOLE", this::loadTrialBalanceFromServerIfConnected);
+                    showView(VIEW_REPORTS_EXPLORER);
+                }),
+            new GoToDestination("goto.admin.serviceKeys", "Admin & Security", "Service API Keys, Passkeys & OIDC",
+                "api key passkey webauthn oidc totp mfa", () -> {
+                    reportsExplorerPanel.activateRoute("ADMIN:SECURITY_KEYS", this::loadTrialBalanceFromServerIfConnected);
+                    showView(VIEW_REPORTS_EXPLORER);
+                }),
+            new GoToDestination("goto.admin.periodLocks", "Admin & Security", "Fiscal Years & Period Locks",
+                "lock period soft closed fy reopen", () -> {
+                    reportsExplorerPanel.activateRoute("ADMIN:PERIOD_LOCKS", this::loadTrialBalanceFromServerIfConnected);
+                    showView(VIEW_REPORTS_EXPLORER);
+                }),
+            new GoToDestination("goto.data.backup", "Data Operations", "Company Backup & Restore",
+                "backup restore mcbak sha256", () -> {
+                    reportsExplorerPanel.activateRoute("DATA:BACKUP", this::loadTrialBalanceFromServerIfConnected);
+                    showView(VIEW_REPORTS_EXPLORER);
+                }),
+            new GoToDestination("goto.data.split", "Data Operations", "Split Financial Year",
+                "split fy carry forward opening", () -> {
+                    reportsExplorerPanel.activateRoute("DATA:SPLIT", this::loadTrialBalanceFromServerIfConnected);
+                    showView(VIEW_REPORTS_EXPLORER);
+                }),
+            new GoToDestination("goto.data.verify", "Data Operations", "Verify & Repair Company Data",
+                "verify repair rewrite integrity audit", () -> {
+                    reportsExplorerPanel.activateRoute("DATA:VERIFY", this::loadTrialBalanceFromServerIfConnected);
+                    showView(VIEW_REPORTS_EXPLORER);
+                })
         ));
         if (isSessionSuperAdmin()) {
             destinations.add(new GoToDestination(
@@ -3263,8 +3327,32 @@ public final class MoneyCraftDesktopFrame {
                     "banking.ocrStaging", "banking.ocrReview", "banking.ocrReject",
                     "government.vault", "government.stepUp", "government.profileEditor", "government.credentialStage",
                     "government.disableConfirm", "government.bankLedgerLink" -> "HELP-110-018";
+                case "migration.stage1800" -> "HELP-W8-001";
+                case "spreadsheet.wizard" -> "HELP-W8-002";
+                case "exchange.importExport" -> "HELP-W8-003";
+                case "extension.workbench", "extension.tdlImport" -> "HELP-W8-004";
+                case "admin.principals", "admin.serviceKeys", "admin.periodLocks",
+                    "data.backupRestore", "data.splitVerifyRepair" -> "HELP-W8-005";
                 default -> "HELP-110-026";
             };
+        }
+        if (VIEW_REPORTS_EXPLORER.equals(activeViewName)) {
+            String route = reportsExplorerPanel.currentRoute();
+            if ("EXCHANGE:LEGACY_1800".equals(route)) {
+                return "HELP-W8-001";
+            }
+            if ("EXCHANGE:SPREADSHEET".equals(route) || "EXCHANGE:TEMPLATES".equals(route)) {
+                return "HELP-W8-002";
+            }
+            if (route.startsWith("EXCHANGE:")) {
+                return "HELP-W8-003";
+            }
+            if (route.startsWith("EXTENSION:")) {
+                return "HELP-W8-004";
+            }
+            if (route.startsWith("ADMIN:") || route.startsWith("DATA:") || "AUDIT:SECURITY_ROLES".equals(route)) {
+                return "HELP-W8-005";
+            }
         }
         if (VIEW_REPORTS_EXPLORER.equals(activeViewName)
             && reportsExplorerPanel.currentRoute().startsWith("STAT_REPORT:")) {
@@ -4209,6 +4297,7 @@ public final class MoneyCraftDesktopFrame {
         activeStatutoryDialogPanel = null;
         activeBankingDialogPanel = null;
         activeVaultDialogPanel = null;
+        activeWave8DialogPanel = null;
         activeSpellingErrorEvent = null;
         activeOtherVouchersPickerWidget = null;
         activeBillWiseDialog = null;
@@ -4553,7 +4642,8 @@ public final class MoneyCraftDesktopFrame {
             || target.startsWith("INV_") || target.startsWith("STAT_REPORT:")
             || target.startsWith("EXCEPTION:") || target.startsWith("REPORT:")
             || target.startsWith("AUDIT:") || target.startsWith("BANKING:")
-            || target.startsWith("EXCHANGE:") || target.startsWith("EXTENSION:")) {
+            || target.startsWith("EXCHANGE:") || target.startsWith("EXTENSION:")
+            || target.startsWith("ADMIN:") || target.startsWith("DATA:")) {
             this.reportsExplorerPanel.activateRoute(target, this::loadTrialBalanceFromServerIfConnected);
             showView(VIEW_REPORTS_EXPLORER);
             statusBannerLabel.setText("Loaded " + target);
@@ -4886,23 +4976,31 @@ public final class MoneyCraftDesktopFrame {
         JMenuBar bar = new JMenuBar();
         topMenusByKey.clear();
 
-        this.companyVaultMenuItem = menuItem(
-            "Government & Banking Integrations (SUPER_ADMIN)",
+        this.companyVaultMenuItem = menuItemWithMnemonic(
+            "Connected Portals & Banking Vault (SUPER_ADMIN) [V]",
+            KeyEvent.VK_V,
             this::openGovernmentVaultIfSuperAdmin
         );
         List<JMenuItem> companyItems = new ArrayList<>(List.of(
-            menuItem("Create Company", this::openCreateCompanyView),
-            menuItem("Alter Company", this::openAlterCompanyView),
-            menuItem("Change Company [F3]", () -> showView(VIEW_COMPANY_SELECTOR)),
-            menuItem("Select Company [Alt+F3]", () -> showView(VIEW_COMPANY_SELECTOR)),
-            menuItem("Shut Company [Ctrl+F3]", this::triggerShutActiveCompany),
-            menuItem("Features [F11]", this::openF11CompanyFeaturesModal),
-            menuItem("Configure [F12]", this::openF12ConfigureModal),
-            menuItem("Security & Roles", () -> {
-                reportsExplorerPanel.activateRoute("AUDIT:SECURITY_ROLES", this::loadTrialBalanceFromServerIfConnected);
+            menuItemWithMnemonic("Create Company [C]", KeyEvent.VK_C, this::openCreateCompanyView),
+            menuItemWithMnemonic("Alter Company [A]", KeyEvent.VK_A, this::openAlterCompanyView),
+            menuItemWithMnemonic("Change Company [F3] [G]", KeyEvent.VK_G, () -> showView(VIEW_COMPANY_SELECTOR)),
+            menuItemWithMnemonic("Select Company [Alt+F3] [S]", KeyEvent.VK_S, () -> showView(VIEW_COMPANY_SELECTOR)),
+            menuItemWithMnemonic("Shut Company [Ctrl+F3] [H]", KeyEvent.VK_H, this::triggerShutActiveCompany),
+            menuItemWithMnemonic("Features [F11] [F]", KeyEvent.VK_F, this::openF11CompanyFeaturesModal),
+            menuItemWithMnemonic("Fiscal Years & Period Locks [P]", KeyEvent.VK_P, () -> {
+                reportsExplorerPanel.activateRoute("ADMIN:PERIOD_LOCKS", this::loadTrialBalanceFromServerIfConnected);
                 showView(VIEW_REPORTS_EXPLORER);
             }),
-            menuItem("Users & Passwords", () -> showView(VIEW_PREFERENCES_AND_HELP)),
+            menuItemWithMnemonic("Users, Roles & Security Console [U]", KeyEvent.VK_U, () -> {
+                reportsExplorerPanel.activateRoute("ADMIN:CONSOLE", this::loadTrialBalanceFromServerIfConnected);
+                showView(VIEW_REPORTS_EXPLORER);
+            }),
+            menuItemWithMnemonic("Service API Keys, Passkeys & OIDC [K]", KeyEvent.VK_K, () -> {
+                reportsExplorerPanel.activateRoute("ADMIN:SECURITY_KEYS", this::loadTrialBalanceFromServerIfConnected);
+                showView(VIEW_REPORTS_EXPLORER);
+            }),
+            menuItem("Configure [F12]", this::openF12ConfigureModal),
             menuItem("MCA Edit Log [Alt+Q]", () -> {
                 reportsExplorerPanel.activateRoute("AUDIT:EDIT_LOG", this::loadTrialBalanceFromServerIfConnected);
                 showView(VIEW_REPORTS_EXPLORER);
@@ -4917,33 +5015,58 @@ public final class MoneyCraftDesktopFrame {
         bar.add(registerTopMenu("COMPANY", "K: Company", KeyEvent.VK_K, companyItems));
 
         bar.add(registerTopMenu("DATA", "Y: Data", KeyEvent.VK_Y, List.of(
-            menuItem("Backup Company Data", () -> {
+            menuItemWithMnemonic("Backup Company Data [B]", KeyEvent.VK_B, () -> {
+                reportsExplorerPanel.activateRoute("DATA:BACKUP", this::loadTrialBalanceFromServerIfConnected);
+                showView(VIEW_REPORTS_EXPLORER);
+            }),
+            menuItemWithMnemonic("Restore Company Data [R]", KeyEvent.VK_R, () -> {
+                reportsExplorerPanel.activateRoute("DATA:RESTORE", this::loadTrialBalanceFromServerIfConnected);
+                showView(VIEW_REPORTS_EXPLORER);
+            }),
+            menuItemWithMnemonic("Split Financial Year [S]", KeyEvent.VK_S, () -> {
+                reportsExplorerPanel.activateRoute("DATA:SPLIT", this::loadTrialBalanceFromServerIfConnected);
+                showView(VIEW_REPORTS_EXPLORER);
+            }),
+            menuItemWithMnemonic("Verify Company Data [V]", KeyEvent.VK_V, () -> {
+                reportsExplorerPanel.activateRoute("DATA:VERIFY", this::loadTrialBalanceFromServerIfConnected);
+                showView(VIEW_REPORTS_EXPLORER);
+            }),
+            menuItemWithMnemonic("Repair / Rewrite Company Data [D]", KeyEvent.VK_D, () -> {
+                reportsExplorerPanel.activateRoute("DATA:REPAIR", this::loadTrialBalanceFromServerIfConnected);
+                showView(VIEW_REPORTS_EXPLORER);
+            }),
+            menuItemWithMnemonic("Fiscal Period Locks [L]", KeyEvent.VK_L, () -> {
+                reportsExplorerPanel.activateRoute("ADMIN:PERIOD_LOCKS", this::loadTrialBalanceFromServerIfConnected);
+                showView(VIEW_REPORTS_EXPLORER);
+            }),
+            menuItemWithMnemonic("MC-AUDIT-2 Cryptographic Hash-Chain & Quarantine Console [Q]", KeyEvent.VK_Q, () -> {
                 reportsExplorerPanel.activateRoute("AUDIT:HASH_CHAIN", this::loadTrialBalanceFromServerIfConnected);
                 showView(VIEW_REPORTS_EXPLORER);
-                statusBannerLabel.setText("Server backup & MC-AUDIT-2 status verified");
-            }),
-            menuItem("Restore Backup", () -> {
-                reportsExplorerPanel.activateRoute("AUDIT:HASH_CHAIN", this::loadTrialBalanceFromServerIfConnected);
-                showView(VIEW_REPORTS_EXPLORER);
-                statusBannerLabel.setText("Restore verification status loaded");
-            }),
-            menuItem("Split / Verify Company Data", () -> {
-                reportsExplorerPanel.activateRoute("AUDIT:OPENING_DIFF", this::loadTrialBalanceFromServerIfConnected);
-                showView(VIEW_REPORTS_EXPLORER);
-                statusBannerLabel.setText("Data verification view");
-            }),
-            menuItem("MC-AUDIT-2 Cryptographic Hash-Chain & Quarantine Console", () -> {
-                reportsExplorerPanel.activateRoute("AUDIT:HASH_CHAIN", this::loadTrialBalanceFromServerIfConnected);
-                showView(VIEW_REPORTS_EXPLORER);
-            }),
-            menuItem("Data Path & Integrity Status", () -> showView(VIEW_PREFERENCES_AND_HELP))
+            })
         )));
 
-        this.exchangeVaultMenuItem = menuItem(
-            "Government & Connected Banking Vault (SUPER_ADMIN)",
+        this.exchangeVaultMenuItem = menuItemWithMnemonic(
+            "Connected Portals & Banking Vault (SUPER_ADMIN) [V]",
+            KeyEvent.VK_V,
             this::openGovernmentVaultIfSuperAdmin
         );
         List<JMenuItem> exchangeItems = new ArrayList<>(List.of(
+            menuItemWithMnemonic("Synchronization Rules & Offline Sync Log [S]", KeyEvent.VK_S, () -> {
+                reportsExplorerPanel.activateRoute("EXCHANGE:SYNC_RULES", this::loadTrialBalanceFromServerIfConnected);
+                showView(VIEW_REPORTS_EXPLORER);
+            }),
+            menuItemWithMnemonic("Import Exceptions Queue [X]", KeyEvent.VK_X, () -> {
+                reportsExplorerPanel.activateRoute("EXCHANGE:EXCEPTIONS", this::loadTrialBalanceFromServerIfConnected);
+                showView(VIEW_REPORTS_EXPLORER);
+            }),
+            menuItemWithMnemonic("Extension Workbench (MC-EXTENSION-PACKAGE-1 / FEEL / DMN) [E]", KeyEvent.VK_E, () -> {
+                reportsExplorerPanel.activateRoute("EXTENSION:WORKBENCH", this::loadTrialBalanceFromServerIfConnected);
+                showView(VIEW_REPORTS_EXPLORER);
+            }),
+            menuItemWithMnemonic("Read-Only ODBC Projection Query [O]", KeyEvent.VK_O, () -> {
+                reportsExplorerPanel.activateRoute("EXTENSION:ODBC", this::loadTrialBalanceFromServerIfConnected);
+                showView(VIEW_REPORTS_EXPLORER);
+            }),
             menuItem("Bank Reconciliation / Connected Statement Sync", () -> {
                 reportsExplorerPanel.activateRoute("BANKING:BRS", this::loadTrialBalanceFromServerIfConnected);
                 showView(VIEW_REPORTS_EXPLORER);
@@ -4956,14 +5079,7 @@ public final class MoneyCraftDesktopFrame {
                 reportsExplorerPanel.activateRoute("STAT_REPORT:IMS", this::loadTrialBalanceFromServerIfConnected);
                 showView(VIEW_REPORTS_EXPLORER);
             }),
-            menuItem("GSTIN Lookup (Sandbox / Air-Gap Safe) [Shift+F9]", () -> openGstinLookupModal("")),
-            menuItem("Data Synchronisation & Profiles", () -> {
-                reportsExplorerPanel.activateRoute("EXCHANGE:XML_JSONEX", this::loadTrialBalanceFromServerIfConnected);
-                showView(VIEW_REPORTS_EXPLORER);
-                statusBannerLabel.setText("Exchange profiles");
-            }),
-            menuItem("Synchronisation Configuration", () -> showView(VIEW_PREFERENCES_AND_HELP)),
-            menuItem("Backend API Server (IP & Port)", () -> showView(VIEW_PREFERENCES_AND_HELP))
+            menuItem("GSTIN Lookup (Sandbox / Air-Gap Safe) [Shift+F9]", () -> openGstinLookupModal(""))
         ));
         if (isSessionSuperAdmin()) {
             exchangeItems.add(0, exchangeVaultMenuItem);
@@ -4982,10 +5098,41 @@ public final class MoneyCraftDesktopFrame {
         )));
 
         bar.add(registerTopMenu("IMPORT", "O: Import", KeyEvent.VK_O, List.of(
-            menuItem("Import GSTR-2B Portal JSON", () -> {
+            menuItemWithMnemonic("Import Masters (XML / JSONEx) [M]", KeyEvent.VK_M, () -> {
+                reportsExplorerPanel.activateRoute("EXCHANGE:XML_JSON", this::loadTrialBalanceFromServerIfConnected);
+                showView(VIEW_REPORTS_EXPLORER);
+                openXmlJsonExModal("IMPORT", "XML", "MASTERS");
+            }),
+            menuItemWithMnemonic("Import Transactions (XML / JSONEx) [T]", KeyEvent.VK_T, () -> {
+                reportsExplorerPanel.activateRoute("EXCHANGE:XML_JSON", this::loadTrialBalanceFromServerIfConnected);
+                showView(VIEW_REPORTS_EXPLORER);
+                openXmlJsonExModal("IMPORT", "XML", "VOUCHERS");
+            }),
+            menuItemWithMnemonic("7-Step Guided Spreadsheet Importer (.xlsx/.ods/.csv) [S]", KeyEvent.VK_S, () -> {
+                reportsExplorerPanel.activateRoute("EXCHANGE:SPREADSHEET", this::loadTrialBalanceFromServerIfConnected);
+                showView(VIEW_REPORTS_EXPLORER);
+            }),
+            menuItemWithMnemonic("Native .1800 Company Migration [N]", KeyEvent.VK_N, () -> {
+                reportsExplorerPanel.activateRoute("EXCHANGE:LEGACY_1800", this::loadTrialBalanceFromServerIfConnected);
+                showView(VIEW_REPORTS_EXPLORER);
+            }),
+            menuItemWithMnemonic("Import Bank Statement (CSV / MT940 / CAMT.053 / Excel) [B]", KeyEvent.VK_B, () -> {
+                reportsExplorerPanel.activateRoute("BANKING:BRS", this::loadTrialBalanceFromServerIfConnected);
+                showView(VIEW_REPORTS_EXPLORER);
+                openBankStatementImportModal();
+            }),
+            menuItemWithMnemonic("Import GSTR-2B Portal JSON [G]", KeyEvent.VK_G, () -> {
                 reportsExplorerPanel.activateRoute("STAT_REPORT:GSTR_2B", this::loadTrialBalanceFromServerIfConnected);
                 showView(VIEW_REPORTS_EXPLORER);
                 openGstr2bImportModal();
+            }),
+            menuItemWithMnemonic("Static .tdl Importer & Parity Matrix [L]", KeyEvent.VK_L, () -> {
+                reportsExplorerPanel.activateRoute("EXTENSION:TDL_IMPORTER", this::loadTrialBalanceFromServerIfConnected);
+                showView(VIEW_REPORTS_EXPLORER);
+            }),
+            menuItemWithMnemonic("Manage Mapping Templates [E]", KeyEvent.VK_E, () -> {
+                reportsExplorerPanel.activateRoute("EXCHANGE:TEMPLATES", this::loadTrialBalanceFromServerIfConnected);
+                showView(VIEW_REPORTS_EXPLORER);
             }),
             menuItem("Import Rel 7.2 IMS Portal JSON", () -> {
                 reportsExplorerPanel.activateRoute("STAT_REPORT:IMS", this::loadTrialBalanceFromServerIfConnected);
@@ -4997,54 +5144,36 @@ public final class MoneyCraftDesktopFrame {
                 showView(VIEW_REPORTS_EXPLORER);
                 openNicOfflineImportModal(false);
             }),
-            menuItem("Import Masters (XML / JSON)", () -> {
-                reportsExplorerPanel.activateRoute("EXCHANGE:XML_JSONEX", this::loadTrialBalanceFromServerIfConnected);
-                showView(VIEW_REPORTS_EXPLORER);
-                statusBannerLabel.setText("Import Masters workspace");
-            }),
-            menuItem("Import Transactions (XML / JSON)", () -> {
-                reportsExplorerPanel.activateRoute("EXCHANGE:XML_JSONEX", this::loadTrialBalanceFromServerIfConnected);
-                showView(VIEW_REPORTS_EXPLORER);
-                statusBannerLabel.setText("Import Transactions workspace");
-            }),
-            menuItem("Import Bank Statement (CSV / MT940 / CAMT.053 / Excel)", () -> {
-                reportsExplorerPanel.activateRoute("BANKING:BRS", this::loadTrialBalanceFromServerIfConnected);
-                showView(VIEW_REPORTS_EXPLORER);
-                openBankStatementImportModal();
-            }),
             menuItem("Stage Document for OCR Review", () -> {
                 reportsExplorerPanel.activateRoute("BANKING:OCR_STAGING", this::loadTrialBalanceFromServerIfConnected);
                 showView(VIEW_REPORTS_EXPLORER);
                 openOcrStageDocumentModal();
             }),
-            menuItem("Guided Spreadsheet Import (.xlsx/.ods/.csv)", () -> {
-                reportsExplorerPanel.activateRoute("EXCHANGE:SPREADSHEET", this::loadTrialBalanceFromServerIfConnected);
-                showView(VIEW_REPORTS_EXPLORER);
-                statusBannerLabel.setText("Spreadsheet wizard");
-            }),
-            menuItem("Migrate Legacy .1800 Snapshot", () -> {
-                reportsExplorerPanel.activateRoute("EXCHANGE:LEGACY_1800", this::loadTrialBalanceFromServerIfConnected);
-                showView(VIEW_REPORTS_EXPLORER);
-                statusBannerLabel.setText("Legacy .1800 migration");
-            }),
             menuItem("Import Configuration", this::openF12ConfigureModal)
         )));
 
         bar.add(registerTopMenu("EXPORT", "E: Export", KeyEvent.VK_E, List.of(
-            menuItem("Export Current Statement PDF", () -> openReportOutputModal(
+            menuItemWithMnemonic("Export Current Report / Statement PDF [C]", KeyEvent.VK_C, () -> openReportOutputModal(
                 this::executeDefaultPrintDispatch,
                 this::executeDefaultPdfExportDispatch
             )),
+            menuItemWithMnemonic("Export Masters (XML / JSONEx) [M]", KeyEvent.VK_M, () -> {
+                reportsExplorerPanel.activateRoute("EXCHANGE:XML_JSON", this::loadTrialBalanceFromServerIfConnected);
+                showView(VIEW_REPORTS_EXPLORER);
+                openXmlJsonExModal("EXPORT", "XML", "MASTERS");
+            }),
+            menuItemWithMnemonic("Export Transactions (XML / JSONEx) [T]", KeyEvent.VK_T, () -> {
+                reportsExplorerPanel.activateRoute("EXCHANGE:XML_JSON", this::loadTrialBalanceFromServerIfConnected);
+                showView(VIEW_REPORTS_EXPLORER);
+                openXmlJsonExModal("EXPORT", "XML", "VOUCHERS");
+            }),
+            menuItemWithMnemonic("Export Spreadsheet (.xlsx / CSV / HTML) [X]", KeyEvent.VK_X, () -> {
+                reportsExplorerPanel.activateRoute("EXCHANGE:XML_JSON", this::loadTrialBalanceFromServerIfConnected);
+                showView(VIEW_REPORTS_EXPLORER);
+                openXmlJsonExModal("EXPORT", "EXCEL", "ALL");
+            }),
             menuItem("Export Schedule III Excel (.xlsx)", this::executeScheduleIiiExcelExport),
-            menuItem("Export Masters (JSON / XML)", () -> {
-                reportsExplorerPanel.activateRoute("EXCHANGE:XML_JSONEX", this::loadTrialBalanceFromServerIfConnected);
-                showView(VIEW_REPORTS_EXPLORER);
-            }),
-            menuItem("Export Transactions (JSON / XML)", () -> {
-                reportsExplorerPanel.activateRoute("EXCHANGE:XML_JSONEX", this::loadTrialBalanceFromServerIfConnected);
-                showView(VIEW_REPORTS_EXPLORER);
-            }),
-            menuItem("Export GST Returns (GSTR-1 / 3B / 9)", () -> {
+            menuItemWithMnemonic("Export Statutory Return (GSTR-1 / 3B / 9) [R]", KeyEvent.VK_R, () -> {
                 reportsExplorerPanel.activateRoute("STAT_REPORT:GSTR_1", this::loadTrialBalanceFromServerIfConnected);
                 showView(VIEW_REPORTS_EXPLORER);
             }),
@@ -5112,6 +5241,13 @@ public final class MoneyCraftDesktopFrame {
 
     private static JMenuItem menuItem(String label, Runnable action) {
         JMenuItem item = new JMenuItem(label);
+        item.addActionListener(e -> action.run());
+        return item;
+    }
+
+    private static JMenuItem menuItemWithMnemonic(String label, int mnemonicVk, Runnable action) {
+        JMenuItem item = new JMenuItem(label);
+        item.setMnemonic(mnemonicVk);
         item.addActionListener(e -> action.run());
         return item;
     }
@@ -5758,6 +5894,28 @@ public final class MoneyCraftDesktopFrame {
         panel.setOnRequestVaultDisableModal(this::openVaultDisableModal);
         panel.setOnRequestConnectedBankPullModal(this::openConnectedBankPullModal);
         panel.setOnRequestConnectedBankPayoutModal(this::openConnectedBankPayoutModal);
+        // Wave 8 Native .1800 Migration, 7-Step Spreadsheet, Exchange, Extensions/TDL, Admin & Alt+Y Data Ops callbacks
+        panel.setOnRequestStageLegacy1800Modal(this::openStageLegacy1800Modal);
+        panel.setOnRequestGuidedSpreadsheetModal(this::openGuidedSpreadsheetWizardModal);
+        panel.setOnRequestXmlJsonExModal(() -> openXmlJsonExModal("EXPORT", "XML", "ALL"));
+        panel.setOnRequestResolveExceptionModal(this::openResolveExceptionModal);
+        panel.setOnRequestCreateSyncRuleModal(this::openCreateSyncRuleModal);
+        panel.setOnRequestCustomFieldModal(this::openCustomFieldModal);
+        panel.setOnRequestExtensionPackageModal(this::openExtensionPackageModal);
+        panel.setOnRequestFeelDmnSandboxModal(this::openFeelDmnSandboxModal);
+        panel.setOnRequestAnalyzeTdlModal(this::openAnalyzeTdlModal);
+        panel.setOnRequestOdbcQueryModal(this::openOdbcQueryModal);
+        panel.setOnRequestCreatePrincipalModal(this::openCreatePrincipalModal);
+        panel.setOnRequestPrincipalStatusOrResetModal(this::openPrincipalStatusOrResetModal);
+        panel.setOnRequestPrincipalGrantsModal(this::openPrincipalGrantsModal);
+        panel.setOnRequestIssueServiceKeyModal(this::openIssueServiceKeyModal);
+        panel.setOnRequestRevokeServiceKeyAction(this::triggerRevokeServiceKeyWithStepUp);
+        panel.setOnRequestTotpMfaModal(this::openTotpMfaModal);
+        panel.setOnRequestLockPeriodModal(this::openLockPeriodModal);
+        panel.setOnRequestLockFiscalYearModal(this::openLockFiscalYearModal);
+        panel.setOnRequestCompanyBackupModal(this::openCompanyBackupModal);
+        panel.setOnRequestCompanyRestoreModal(this::openCompanyRestoreModal);
+        panel.setOnRequestSplitFiscalYearModal(this::openSplitFiscalYearModal);
         return panel;
     }
 
@@ -7262,18 +7420,27 @@ public final class MoneyCraftDesktopFrame {
                 updateSystemQuarantineState(false, null, null);
                 return;
             }
-            ContextEpochGuard.EpochSnapshot snap = epochGuard.captureSnapshot();
-            DesktopApiClient.deliverOnEdtIfCurrent(
-                epochGuard, snap,
-                sessionCoordinator.apiClient().recoverQuarantine(receipt, UUID.randomUUID()),
-                resp -> {
-                    closeModal("admin.quarantineRecover");
-                    updateSystemQuarantineState(false, null, null);
-                    statusBannerLabel.setText("System recovered from QUARANTINE via receipt " + receipt);
-                    reportsExplorerPanel.loadRouteFromServerIfConnected("AUDIT:HASH_CHAIN", null);
-                },
-                err -> statusBannerLabel.setText("Quarantine recovery failed: " + extractErrorMessage(err)),
-                null
+            closeModal("admin.quarantineRecover");
+            openWave8StepUpAndRun(
+                "QUARANTINE_RECOVER",
+                "INSTALLATION",
+                "Recover System From Quarantine (" + receipt + ")",
+                stepUpProof -> {
+                    ContextEpochGuard.EpochSnapshot snap = epochGuard.captureSnapshot();
+                    DesktopApiClient.deliverOnEdtIfCurrent(
+                        epochGuard, snap,
+                        sessionCoordinator.apiClient().recoverQuarantineWithStepUp(
+                            receipt, stepUpProof, UUID.randomUUID()
+                        ),
+                        resp -> {
+                            updateSystemQuarantineState(false, null, null);
+                            statusBannerLabel.setText("System recovered from QUARANTINE via receipt " + receipt);
+                            reportsExplorerPanel.loadRouteFromServerIfConnected("AUDIT:HASH_CHAIN", null);
+                        },
+                        err -> statusBannerLabel.setText("Quarantine recovery failed: " + extractErrorMessage(err)),
+                        null
+                    );
+                }
             );
         };
         List<ModalActionSpec> specs = List.of(
@@ -7351,6 +7518,19 @@ public final class MoneyCraftDesktopFrame {
         } else if (activeVaultDialogPanel instanceof GovernmentVaultDialog.ConnectedBankPayoutPanel payoutPanel) {
             payoutPanel.wipeSecrets();
         }
+        if (activeWave8DialogPanel instanceof Wave8AdminDataOpsDialogs.Wave8StepUpAuthPanel w8StepUp) {
+            w8StepUp.wipeSecrets();
+        } else if (activeWave8DialogPanel instanceof Wave8AdminDataOpsDialogs.OneTimeSecretRevealPanel reveal) {
+            reveal.clearSecretDisplay();
+        }
+    }
+
+    public JPanel activeWave8DialogPanel() {
+        return activeWave8DialogPanel;
+    }
+
+    public JLabel companyFormHeadingLabel() {
+        return companyFormHeadingLabel;
     }
 
     public JPanel activeBankingDialogPanel() {
@@ -8720,6 +8900,1363 @@ public final class MoneyCraftDesktopFrame {
             "Stage Connected Banking Payout Instruction [F9] — " + nonNull(profile.providerCode()),
             panel, specs, doStagePayout
         );
+    }
+
+    // =========================================================================
+    // Wave 8: Native .1800 Migration, 7-Step Spreadsheet Wizard, XML/JSONEx/Excel,
+    //         Extensions/TDL/FEEL/DMN/ODBC, Admin/RBAC/ServiceKeys/Passkeys/OIDC/TOTP,
+    //         Fiscal Period Locks & Alt+Y Company Data Ops Modals
+    // =========================================================================
+
+    private String resolveAuthenticatedPrincipalUuidOrNull() {
+        if (sessionCoordinator == null) {
+            return null;
+        }
+        String raw = sessionCoordinator.authenticatedPrincipalId().orElse(null);
+        if (raw == null || raw.isBlank()) {
+            return null;
+        }
+        try {
+            return UUID.fromString(raw.trim()).toString();
+        } catch (IllegalArgumentException ignored) {
+            return null;
+        }
+    }
+
+    public long openWave8StepUpAndRun(
+        String action,
+        String targetResourceRef,
+        String summaryDescription,
+        Consumer<String> onStepUpProof
+    ) {
+        Wave8AdminDataOpsDialogs.Wave8StepUpAuthPanel panel = new Wave8AdminDataOpsDialogs.Wave8StepUpAuthPanel(
+            theme, action, targetResourceRef, summaryDescription
+        );
+        this.activeWave8DialogPanel = panel;
+        Runnable doVerify = () -> {
+            Wave8AdminDataOpsDtos.Wave8StepUpRequest req;
+            try {
+                req = panel.consumeAndBuildRequest();
+            } catch (IllegalArgumentException ex) {
+                statusBannerLabel.setText(ex.getMessage());
+                return;
+            }
+            if (sessionCoordinator == null) {
+                closeModal("government.stepUp");
+                return;
+            }
+            ContextEpochGuard.EpochSnapshot snap = epochGuard.captureSnapshot();
+            DesktopApiClient.deliverOnEdtIfCurrent(
+                epochGuard, snap,
+                sessionCoordinator.apiClient().issueStepUpProof(req),
+                resp -> {
+                    Wave8AdminDataOpsDtos.Wave8StepUpResponse body = resp.body();
+                    closeModal("government.stepUp");
+                    if (body == null || body.stepUpIntentId() == null) {
+                        statusBannerLabel.setText("Step-Up verification returned no proof token.");
+                        return;
+                    }
+                    reportsExplorerPanel.updateActiveStepUpExpiry(body.expiresAt());
+                    statusBannerLabel.setText("Step-Up verified for " + action + " (5-min single-use proof)");
+                    if (onStepUpProof != null) {
+                        onStepUpProof.accept(body.stepUpIntentId().toString());
+                    }
+                },
+                err -> statusBannerLabel.setText("Step-Up auth failed: " + extractErrorMessage(err)),
+                null
+            );
+        };
+        List<ModalActionSpec> specs = List.of(
+            new ModalActionSpec(
+                "government.stepUp", "en-GB", "stepUp.verify", "Verify Step-Up", 'v', 'V',
+                KeyStroke.getKeyStroke("ctrl shift V"), StateTokenRole.ACTION_PRIMARY,
+                "mc.icon.confirmed", "authenticated", () -> true, doVerify
+            ),
+            new ModalActionSpec(
+                "government.stepUp", "en-GB", "editor.close", "Cancel", 'c', 'C',
+                KeyStroke.getKeyStroke("ctrl shift C"), StateTokenRole.ACTION_SECONDARY,
+                "mc.icon.close", "authenticated", () -> true, () -> closeModal("government.stepUp")
+            )
+        );
+        return openModal(
+            "government.stepUp",
+            "Password Step-Up Verification (5-Min Proof) — " + action,
+            panel, specs, doVerify
+        );
+    }
+
+    public long openStageLegacy1800Modal() {
+        Wave8MigrationExchangeDialogs.StageLegacy1800Panel panel =
+            new Wave8MigrationExchangeDialogs.StageLegacy1800Panel(theme);
+        this.activeWave8DialogPanel = panel;
+        Runnable doStage = () -> {
+            UUID cid = epochGuard.activeCompanyId();
+            if (sessionCoordinator == null || cid == null) {
+                closeModal("migration.stage1800");
+                return;
+            }
+            ContextEpochGuard.EpochSnapshot snap = epochGuard.captureSnapshot();
+            DesktopApiClient api = sessionCoordinator.apiClient();
+            try {
+                var fut = panel.isZipUploadMode()
+                    ? api.stageLegacy1800ZipUpload(
+                        cid, panel.zipFileName(), panel.zipBytes(),
+                        blankToNull(panel.labelField().getText()), UUID.randomUUID()
+                    )
+                    : api.stageLegacy1800Path(cid, panel.buildServerPathRequest(), UUID.randomUUID());
+                DesktopApiClient.deliverOnEdtIfCurrent(
+                    epochGuard, snap, fut,
+                    resp -> {
+                        closeModal("migration.stage1800");
+                        if (resp != null && resp.body() != null) {
+                            reportsExplorerPanel.setActiveMigrationProof(resp.body());
+                            reportsExplorerPanel.loadMigrationProofAndRecords(resp.body().effectiveJobId());
+                        }
+                        reportsExplorerPanel.loadRouteFromServerIfConnected("EXCHANGE:LEGACY_1800", null);
+                        statusBannerLabel.setText("Staged Legacy .1800 snapshot & loaded 6-metric proof");
+                    },
+                    err -> statusBannerLabel.setText("Stage .1800 failed: " + extractErrorMessage(err)),
+                    null
+                );
+            } catch (IllegalArgumentException ex) {
+                statusBannerLabel.setText(ex.getMessage());
+            }
+        };
+        List<ModalActionSpec> specs = List.of(
+            new ModalActionSpec(
+                "migration.stage1800", "en-GB", "migration.stage1800", "Stage .1800", 's', 'S',
+                KeyStroke.getKeyStroke("alt shift S"), StateTokenRole.ACTION_PRIMARY,
+                "mc.icon.import", "company.admin", () -> !systemQuarantined, doStage
+            ),
+            new ModalActionSpec(
+                "migration.stage1800", "en-GB", "editor.close", "Cancel", 'c', 'C',
+                KeyStroke.getKeyStroke("ctrl shift C"), StateTokenRole.ACTION_SECONDARY,
+                "mc.icon.close", "authenticated", () -> true, () -> closeModal("migration.stage1800")
+            )
+        );
+        return openModal("migration.stage1800", "Stage Legacy .1800 Company Snapshot (Read-Only)", panel, specs, doStage);
+    }
+
+    public long openGuidedSpreadsheetWizardModal() {
+        final Wave8MigrationExchangeDialogs.GuidedSpreadsheetWizardPanel[] holder =
+            new Wave8MigrationExchangeDialogs.GuidedSpreadsheetWizardPanel[1];
+        Runnable onPrepare = () -> {
+            UUID cid = epochGuard.activeCompanyId();
+            if (sessionCoordinator == null || cid == null || holder[0] == null) {
+                return;
+            }
+            Wave8MigrationExchangeDtos.PrepareSpreadsheetBatchRequest req;
+            try {
+                req = holder[0].buildPrepareRequest();
+            } catch (IllegalArgumentException ex) {
+                statusBannerLabel.setText(ex.getMessage());
+                return;
+            }
+            ContextEpochGuard.EpochSnapshot snap = epochGuard.captureSnapshot();
+            DesktopApiClient.deliverOnEdtIfCurrent(
+                epochGuard, snap,
+                sessionCoordinator.apiClient().prepareSpreadsheetBatch(cid, req, UUID.randomUUID()),
+                resp -> {
+                    if (resp != null && resp.body() != null) {
+                        holder[0].applyBatchState(resp.body());
+                        reportsExplorerPanel.setActiveSpreadsheetBatch(resp.body());
+                    }
+                    statusBannerLabel.setText("Prepared spreadsheet batch via /spreadsheet-imports/prepare");
+                },
+                err -> statusBannerLabel.setText("Prepare spreadsheet failed: " + extractErrorMessage(err)),
+                null
+            );
+        };
+        Runnable onRemap = () -> {
+            UUID cid = epochGuard.activeCompanyId();
+            Wave8MigrationExchangeDtos.SpreadsheetBatchDto batch = holder[0] != null ? holder[0].currentBatch() : null;
+            if (sessionCoordinator == null || cid == null || batch == null || batch.id() == null) {
+                statusBannerLabel.setText("Prepare a spreadsheet batch before remapping");
+                return;
+            }
+            ContextEpochGuard.EpochSnapshot snap = epochGuard.captureSnapshot();
+            DesktopApiClient.deliverOnEdtIfCurrent(
+                epochGuard, snap,
+                sessionCoordinator.apiClient().remapSpreadsheetBatch(
+                    cid, batch.id(), holder[0].buildRemapRequest(), UUID.randomUUID()
+                ),
+                resp -> {
+                    if (resp != null && resp.body() != null) {
+                        holder[0].applyBatchState(resp.body());
+                        reportsExplorerPanel.setActiveSpreadsheetBatch(resp.body());
+                    }
+                    statusBannerLabel.setText("Remapped spreadsheet sheet/header/columns & refreshed preview");
+                },
+                err -> statusBannerLabel.setText("Remap spreadsheet failed: " + extractErrorMessage(err)),
+                null
+            );
+        };
+        Runnable onSaveTemplate = () -> {
+            UUID cid = epochGuard.activeCompanyId();
+            if (sessionCoordinator == null || cid == null || holder[0] == null) {
+                return;
+            }
+            try {
+                Wave8MigrationExchangeDtos.SaveSpreadsheetTemplateRequest req = holder[0].buildSaveTemplateRequest();
+                ContextEpochGuard.EpochSnapshot snap = epochGuard.captureSnapshot();
+                DesktopApiClient.deliverOnEdtIfCurrent(
+                    epochGuard, snap,
+                    sessionCoordinator.apiClient().saveSpreadsheetTemplate(cid, req, UUID.randomUUID()),
+                    resp -> statusBannerLabel.setText("Saved spreadsheet mapping template '" + req.name() + "'"),
+                    err -> statusBannerLabel.setText("Save template failed: " + extractErrorMessage(err)),
+                    null
+                );
+            } catch (IllegalArgumentException ex) {
+                statusBannerLabel.setText(ex.getMessage());
+            }
+        };
+        Consumer<UUID> onDeleteTemplate = tid -> {
+            UUID cid = epochGuard.activeCompanyId();
+            if (sessionCoordinator == null || cid == null || tid == null) {
+                return;
+            }
+            ContextEpochGuard.EpochSnapshot snap = epochGuard.captureSnapshot();
+            DesktopApiClient.deliverOnEdtIfCurrent(
+                epochGuard, snap,
+                sessionCoordinator.apiClient().deleteSpreadsheetTemplate(cid, tid),
+                ignored -> statusBannerLabel.setText("Deleted spreadsheet mapping template"),
+                err -> statusBannerLabel.setText("Delete template failed: " + extractErrorMessage(err)),
+                null
+            );
+        };
+        Runnable onErrCsv = () -> reportsExplorerPanel.triggerDownloadSelectedSpreadsheetCsv(false);
+        Runnable onReconCsv = () -> reportsExplorerPanel.triggerDownloadSelectedSpreadsheetCsv(true);
+
+        Wave8MigrationExchangeDialogs.GuidedSpreadsheetWizardPanel panel =
+            new Wave8MigrationExchangeDialogs.GuidedSpreadsheetWizardPanel(
+                theme,
+                reportsExplorerPanel.cachedSpreadsheetTemplates(),
+                reportsExplorerPanel.activeSpreadsheetBatch(),
+                onPrepare, onRemap, onSaveTemplate, onDeleteTemplate, onErrCsv, onReconCsv
+            );
+        holder[0] = panel;
+        this.activeWave8DialogPanel = panel;
+
+        Runnable doExecute = () -> {
+            UUID cid = epochGuard.activeCompanyId();
+            Wave8MigrationExchangeDtos.SpreadsheetBatchDto batch = panel.currentBatch();
+            if (sessionCoordinator == null || cid == null || batch == null || batch.id() == null) {
+                statusBannerLabel.setText("Click Prepare (/prepare) first before executing batch");
+                return;
+            }
+            Wave8MigrationExchangeDtos.ExecuteSpreadsheetBatchRequest req;
+            try {
+                req = panel.buildExecuteRequest(false);
+            } catch (IllegalArgumentException ex) {
+                statusBannerLabel.setText(ex.getMessage());
+                return;
+            }
+            ContextEpochGuard.EpochSnapshot snap = epochGuard.captureSnapshot();
+            DesktopApiClient.deliverOnEdtIfCurrent(
+                epochGuard, snap,
+                sessionCoordinator.apiClient().executeSpreadsheetBatchTyped(cid, batch.id(), req, UUID.randomUUID()),
+                resp -> {
+                    if (resp != null && resp.body() != null) {
+                        panel.applyBatchState(resp.body());
+                        reportsExplorerPanel.setActiveSpreadsheetBatch(resp.body());
+                    }
+                    closeModal("spreadsheet.wizard");
+                    reportsExplorerPanel.loadRouteFromServerIfConnected("EXCHANGE:SPREADSHEET", null);
+                    statusBannerLabel.setText("Executed 7-Step Guided Spreadsheet Import batch");
+                },
+                err -> statusBannerLabel.setText("Execute spreadsheet batch failed: " + extractErrorMessage(err)),
+                null
+            );
+        };
+        List<ModalActionSpec> specs = List.of(
+            new ModalActionSpec(
+                "spreadsheet.wizard", "en-GB", "spreadsheet.prepare", "Prepare", 'u', 'U',
+                KeyStroke.getKeyStroke("alt shift U"), StateTokenRole.ACTION_SECONDARY,
+                "mc.icon.import", "voucher.create", () -> !systemQuarantined, onPrepare
+            ),
+            new ModalActionSpec(
+                "spreadsheet.wizard", "en-GB", "spreadsheet.execute", "Execute", 'x', 'X',
+                KeyStroke.getKeyStroke("ctrl shift E"), StateTokenRole.ACTION_PRIMARY,
+                "mc.icon.post-ledger", "voucher.create", () -> !systemQuarantined, doExecute
+            ),
+            new ModalActionSpec(
+                "spreadsheet.wizard", "en-GB", "editor.close", "Close", 'c', 'C',
+                KeyStroke.getKeyStroke("ctrl shift C"), StateTokenRole.ACTION_SECONDARY,
+                "mc.icon.close", "authenticated", () -> true, () -> closeModal("spreadsheet.wizard")
+            )
+        );
+        return openModal("spreadsheet.wizard", "7-Step Guided Spreadsheet Importer (.xlsx / .ods / .csv)", panel, specs, doExecute);
+    }
+
+    public long openXmlJsonExModal(String initialDirection, String initialFormat, String initialScope) {
+        LocalDate from = sessionCoordinator != null ? sessionCoordinator.activePeriodFrom() : activeReportFromDate;
+        LocalDate to = sessionCoordinator != null ? sessionCoordinator.activePeriodTo() : activeReportToDate;
+        Wave8MigrationExchangeDialogs.XmlJsonExExchangePanel panel =
+            new Wave8MigrationExchangeDialogs.XmlJsonExExchangePanel(
+                theme, initialDirection, initialFormat, initialScope, from, to
+            );
+        this.activeWave8DialogPanel = panel;
+        Runnable doRun = () -> {
+            UUID cid = epochGuard.activeCompanyId();
+            if (sessionCoordinator == null || cid == null) {
+                closeModal("exchange.importExport");
+                return;
+            }
+            ContextEpochGuard.EpochSnapshot snap = epochGuard.captureSnapshot();
+            DesktopApiClient api = sessionCoordinator.apiClient();
+            String dir = panel.direction();
+            String fmt = panel.format();
+            try {
+                if ("EXPORT".equals(dir)) {
+                    if ("SAMPLE_EXCEL".equals(fmt)) {
+                        DesktopApiClient.deliverOnEdtIfCurrent(
+                            epochGuard, snap,
+                            api.downloadSampleExcel(cid, panel.scope()),
+                            bytes -> {
+                                closeModal("exchange.importExport");
+                                saveExportedBytesAndNotify("moneycraft-sample.xlsx", bytes, true, "Sample Excel");
+                            },
+                            err -> statusBannerLabel.setText("Sample Excel download failed: " + extractErrorMessage(err)),
+                            null
+                        );
+                    } else if ("EXCEL".equals(fmt)) {
+                        DesktopApiClient.deliverOnEdtIfCurrent(
+                            epochGuard, snap,
+                            api.exportExcel(cid, panel.buildExportRequest(), UUID.randomUUID()),
+                            bytes -> {
+                                closeModal("exchange.importExport");
+                                saveExportedBytesAndNotify("moneycraft-export.xlsx", bytes, true, "Excel Workbook");
+                            },
+                            err -> statusBannerLabel.setText("Excel export failed: " + extractErrorMessage(err)),
+                            null
+                        );
+                    } else if ("JSONEX".equals(fmt)) {
+                        DesktopApiClient.deliverOnEdtIfCurrent(
+                            epochGuard, snap,
+                            api.exportJsonExTyped(cid, panel.buildExportRequest(), UUID.randomUUID()),
+                            resp -> {
+                                closeModal("exchange.importExport");
+                                Wave8MigrationExchangeDtos.JsonExExportResponseDto dto = resp.body();
+                                String content = dto != null && dto.content() != null ? dto.content() : "{}";
+                                String fname = dto != null && dto.fileName() != null ? dto.fileName() : "moneycraft-jsonex.json";
+                                saveExportedBytesAndNotify(fname, content.getBytes(StandardCharsets.UTF_8), false, "JSONEx");
+                                reportsExplorerPanel.setLastExchangeSummary("Exported JSONEx (" + (dto != null ? dto.recordCount() : 0) + " records)");
+                            },
+                            err -> statusBannerLabel.setText("JSONEx export failed: " + extractErrorMessage(err)),
+                            null
+                        );
+                    } else {
+                        DesktopApiClient.deliverOnEdtIfCurrent(
+                            epochGuard, snap,
+                            api.exportXml(cid, panel.buildExportRequest(), UUID.randomUUID()),
+                            resp -> {
+                                closeModal("exchange.importExport");
+                                Wave8MigrationExchangeDtos.ExportDataResultDto dto = resp.body();
+                                String xml = dto != null ? dto.effectivePayload() : "";
+                                String fname = dto != null && dto.fileName() != null ? dto.fileName() : "moneycraft-export.xml";
+                                saveExportedBytesAndNotify(fname, xml.getBytes(StandardCharsets.UTF_8), false, "Canonical XML");
+                                reportsExplorerPanel.setLastExchangeSummary("Exported Canonical XML (" + (dto != null ? dto.recordCount() : 0) + " records)");
+                            },
+                            err -> statusBannerLabel.setText("XML export failed: " + extractErrorMessage(err)),
+                            null
+                        );
+                    }
+                } else {
+                    Wave8MigrationExchangeDtos.ImportDataRequest req = panel.buildImportRequest();
+                    var fut = "JSONEX".equals(fmt)
+                        ? api.importJsonExTyped(cid, req, UUID.randomUUID())
+                        : ("EXCEL".equals(fmt)
+                            ? api.importExcel(cid, req, UUID.randomUUID())
+                            : api.importXml(cid, req, UUID.randomUUID()));
+                    DesktopApiClient.deliverOnEdtIfCurrent(
+                        epochGuard, snap, fut,
+                        resp -> {
+                            closeModal("exchange.importExport");
+                            Wave8MigrationExchangeDtos.ImportDataResultDto res = resp.body();
+                            String msg = res != null
+                                ? "Imported " + fmt + ": Ledgers=" + res.ledgersImported()
+                                    + ", Vouchers=" + res.vouchersImported() + ", Exceptions=" + res.exceptionsRecorded()
+                                : "Import completed";
+                            reportsExplorerPanel.setLastExchangeSummary(msg);
+                            statusBannerLabel.setText(msg);
+                            reportsExplorerPanel.loadRouteFromServerIfConnected("EXCHANGE:EXCEPTIONS", null);
+                        },
+                        err -> statusBannerLabel.setText("Import " + fmt + " failed: " + extractErrorMessage(err)),
+                        null
+                    );
+                }
+            } catch (IllegalArgumentException ex) {
+                statusBannerLabel.setText(ex.getMessage());
+            }
+        };
+        List<ModalActionSpec> specs = List.of(
+            new ModalActionSpec(
+                "exchange.importExport", "en-GB", "exchange.exportXmlJson", "Run Exchange", 'e', 'E',
+                KeyStroke.getKeyStroke("ctrl shift E"), StateTokenRole.ACTION_PRIMARY,
+                "mc.icon.export", "authenticated", () -> !systemQuarantined || "EXPORT".equals(panel.direction()), doRun
+            ),
+            new ModalActionSpec(
+                "exchange.importExport", "en-GB", "editor.close", "Close", 'c', 'C',
+                KeyStroke.getKeyStroke("ctrl shift C"), StateTokenRole.ACTION_SECONDARY,
+                "mc.icon.close", "authenticated", () -> true, () -> closeModal("exchange.importExport")
+            )
+        );
+        return openModal("exchange.importExport", "Canonical XML <ENVELOPE>, JSONEx v1 & Excel Exchange", panel, specs, doRun);
+    }
+
+    public long openResolveExceptionModal(Wave8MigrationExchangeDtos.ImportExceptionItemDto exItem) {
+        Wave8MigrationExchangeDialogs.ResolveExceptionPanel panel =
+            new Wave8MigrationExchangeDialogs.ResolveExceptionPanel(theme, exItem);
+        this.activeWave8DialogPanel = panel;
+        Runnable doResolve = () -> {
+            UUID cid = epochGuard.activeCompanyId();
+            if (sessionCoordinator == null || cid == null) {
+                closeModal("exchange.importExport");
+                return;
+            }
+            try {
+                Wave8MigrationExchangeDtos.ResolveImportExceptionRequest req = panel.buildRequest();
+                ContextEpochGuard.EpochSnapshot snap = epochGuard.captureSnapshot();
+                DesktopApiClient.deliverOnEdtIfCurrent(
+                    epochGuard, snap,
+                    sessionCoordinator.apiClient().resolveImportException(
+                        cid, exItem.exceptionId(), req, UUID.randomUUID()
+                    ),
+                    resp -> {
+                        closeModal("exchange.importExport");
+                        statusBannerLabel.setText("Resolved import exception " + exItem.exceptionId());
+                        reportsExplorerPanel.loadRouteFromServerIfConnected("EXCHANGE:EXCEPTIONS", null);
+                    },
+                    err -> statusBannerLabel.setText("Resolve exception failed: " + extractErrorMessage(err)),
+                    null
+                );
+            } catch (IllegalArgumentException ex) {
+                statusBannerLabel.setText(ex.getMessage());
+            }
+        };
+        List<ModalActionSpec> specs = List.of(
+            new ModalActionSpec(
+                "exchange.importExport", "en-GB", "exchange.resolveException", "Resolve", 'r', 'R',
+                KeyStroke.getKeyStroke("ctrl shift R"), StateTokenRole.ACTION_PRIMARY,
+                "mc.icon.post-ledger", "voucher.create", () -> !systemQuarantined, doResolve
+            ),
+            new ModalActionSpec(
+                "exchange.importExport", "en-GB", "editor.close", "Cancel", 'c', 'C',
+                KeyStroke.getKeyStroke("ctrl shift C"), StateTokenRole.ACTION_SECONDARY,
+                "mc.icon.close", "authenticated", () -> true, () -> closeModal("exchange.importExport")
+            )
+        );
+        return openModal("exchange.importExport", "Resolve Import Exception — " + nonNull(exItem.exceptionId()), panel, specs, doResolve);
+    }
+
+    public long openCreateSyncRuleModal() {
+        Wave8MigrationExchangeDialogs.CreateSyncRulePanel panel =
+            new Wave8MigrationExchangeDialogs.CreateSyncRulePanel(theme);
+        this.activeWave8DialogPanel = panel;
+        Runnable doSave = () -> {
+            UUID cid = epochGuard.activeCompanyId();
+            if (sessionCoordinator == null || cid == null) {
+                closeModal("exchange.importExport");
+                return;
+            }
+            try {
+                Wave8MigrationExchangeDtos.SyncRuleRequest req = panel.buildRequest(cid);
+                ContextEpochGuard.EpochSnapshot snap = epochGuard.captureSnapshot();
+                DesktopApiClient.deliverOnEdtIfCurrent(
+                    epochGuard, snap,
+                    sessionCoordinator.apiClient().createSyncRule(cid, req, UUID.randomUUID()),
+                    resp -> {
+                        closeModal("exchange.importExport");
+                        statusBannerLabel.setText("Created sync rule '" + req.ruleName() + "'");
+                        reportsExplorerPanel.loadRouteFromServerIfConnected("EXCHANGE:SYNC_RULES", null);
+                    },
+                    err -> statusBannerLabel.setText("Create sync rule failed: " + extractErrorMessage(err)),
+                    null
+                );
+            } catch (IllegalArgumentException ex) {
+                statusBannerLabel.setText(ex.getMessage());
+            }
+        };
+        List<ModalActionSpec> specs = List.of(
+            new ModalActionSpec(
+                "exchange.importExport", "en-GB", "exchange.resolveException", "Save Rule", 's', 'S',
+                KeyStroke.getKeyStroke("ctrl shift S"), StateTokenRole.ACTION_PRIMARY,
+                "mc.icon.save-document", "company.admin", () -> !systemQuarantined, doSave
+            ),
+            new ModalActionSpec(
+                "exchange.importExport", "en-GB", "editor.close", "Cancel", 'c', 'C',
+                KeyStroke.getKeyStroke("ctrl shift C"), StateTokenRole.ACTION_SECONDARY,
+                "mc.icon.close", "authenticated", () -> true, () -> closeModal("exchange.importExport")
+            )
+        );
+        return openModal("exchange.importExport", "Create Branch Synchronization Rule", panel, specs, doSave);
+    }
+
+    public long openCustomFieldModal(Wave8MigrationExchangeDtos.CustomFieldDefDto existing) {
+        Wave8ExtensionWorkbenchDialogs.CustomFieldEditorPanel panel =
+            new Wave8ExtensionWorkbenchDialogs.CustomFieldEditorPanel(theme, existing);
+        this.activeWave8DialogPanel = panel;
+        Runnable doSave = () -> {
+            UUID cid = epochGuard.activeCompanyId();
+            if (sessionCoordinator == null || cid == null) {
+                closeModal("extension.workbench");
+                return;
+            }
+            ContextEpochGuard.EpochSnapshot snap = epochGuard.captureSnapshot();
+            try {
+                var fut = existing == null
+                    ? sessionCoordinator.apiClient().createCustomField(cid, panel.buildCreateRequest(), UUID.randomUUID())
+                    : sessionCoordinator.apiClient().updateCustomField(
+                        cid, existing.id(), panel.buildUpdateRequest(), existing.resolvedIfMatchEtag(), UUID.randomUUID()
+                    );
+                DesktopApiClient.deliverOnEdtIfCurrent(
+                    epochGuard, snap, fut,
+                    resp -> {
+                        closeModal("extension.workbench");
+                        statusBannerLabel.setText(existing == null ? "Created custom field" : "Updated custom field");
+                        reportsExplorerPanel.loadExtensionTabFromServer();
+                    },
+                    err -> statusBannerLabel.setText("Save custom field failed: " + extractErrorMessage(err)),
+                    null
+                );
+            } catch (IllegalArgumentException ex) {
+                statusBannerLabel.setText(ex.getMessage());
+            }
+        };
+        List<ModalActionSpec> specs = List.of(
+            new ModalActionSpec(
+                "extension.workbench", "en-GB", "extension.createField", "Save Field", 'f', 'F',
+                KeyStroke.getKeyStroke("alt shift F"), StateTokenRole.ACTION_PRIMARY,
+                "mc.icon.save-document", "company.admin", () -> !systemQuarantined, doSave
+            ),
+            new ModalActionSpec(
+                "extension.workbench", "en-GB", "editor.close", "Cancel", 'c', 'C',
+                KeyStroke.getKeyStroke("ctrl shift C"), StateTokenRole.ACTION_SECONDARY,
+                "mc.icon.close", "authenticated", () -> true, () -> closeModal("extension.workbench")
+            )
+        );
+        return openModal(
+            "extension.workbench",
+            existing == null ? "Create Custom Field Definition" : "Edit Custom Field — " + nonNull(existing.fieldCode()),
+            panel, specs, doSave
+        );
+    }
+
+    public long openExtensionPackageModal() {
+        Wave8ExtensionWorkbenchDialogs.ExtensionPackageEditorPanel panel =
+            new Wave8ExtensionWorkbenchDialogs.ExtensionPackageEditorPanel(theme);
+        this.activeWave8DialogPanel = panel;
+        Runnable doSave = () -> {
+            UUID cid = epochGuard.activeCompanyId();
+            if (sessionCoordinator == null || cid == null) {
+                closeModal("extension.workbench");
+                return;
+            }
+            try {
+                Wave8MigrationExchangeDtos.CreateExtensionPackageRequest req = panel.buildRequest();
+                ContextEpochGuard.EpochSnapshot snap = epochGuard.captureSnapshot();
+                DesktopApiClient.deliverOnEdtIfCurrent(
+                    epochGuard, snap,
+                    sessionCoordinator.apiClient().createExtensionPackage(cid, req, UUID.randomUUID()),
+                    resp -> {
+                        closeModal("extension.workbench");
+                        statusBannerLabel.setText("Created MC-EXTENSION-PACKAGE-1 draft '" + req.displayName() + "'");
+                        reportsExplorerPanel.loadExtensionTabFromServer();
+                    },
+                    err -> statusBannerLabel.setText("Create extension package failed: " + extractErrorMessage(err)),
+                    null
+                );
+            } catch (IllegalArgumentException ex) {
+                statusBannerLabel.setText(ex.getMessage());
+            }
+        };
+        List<ModalActionSpec> specs = List.of(
+            new ModalActionSpec(
+                "extension.workbench", "en-GB", "extension.createPackage", "Create Package", 'n', 'N',
+                KeyStroke.getKeyStroke("alt shift N"), StateTokenRole.ACTION_PRIMARY,
+                "mc.icon.save-document", "company.admin", () -> !systemQuarantined, doSave
+            ),
+            new ModalActionSpec(
+                "extension.workbench", "en-GB", "editor.close", "Cancel", 'c', 'C',
+                KeyStroke.getKeyStroke("ctrl shift C"), StateTokenRole.ACTION_SECONDARY,
+                "mc.icon.close", "authenticated", () -> true, () -> closeModal("extension.workbench")
+            )
+        );
+        return openModal("extension.workbench", "Create / Upload MC-EXTENSION-PACKAGE-1", panel, specs, doSave);
+    }
+
+    public long openFeelDmnSandboxModal() {
+        Wave8ExtensionWorkbenchDialogs.FeelDmnSandboxPanel panel =
+            new Wave8ExtensionWorkbenchDialogs.FeelDmnSandboxPanel(theme);
+        this.activeWave8DialogPanel = panel;
+        Runnable doEval = () -> {
+            UUID cid = epochGuard.activeCompanyId();
+            if (sessionCoordinator == null || cid == null) {
+                return;
+            }
+            try {
+                Wave8MigrationExchangeDtos.EvaluatePreviewRequest req = panel.buildRequest();
+                ContextEpochGuard.EpochSnapshot snap = epochGuard.captureSnapshot();
+                DesktopApiClient.deliverOnEdtIfCurrent(
+                    epochGuard, snap,
+                    sessionCoordinator.apiClient().evaluateExtensionPreviewTyped(cid, req, UUID.randomUUID()),
+                    resp -> {
+                        if (resp != null && resp.body() != null) {
+                            panel.showEvaluationResult(resp.body());
+                            reportsExplorerPanel.setLastFeelDmnResponse(resp.body());
+                            statusBannerLabel.setText(
+                                "FEEL/DMN evaluated: " + nonNull(resp.body().resultValue())
+                                    + " (" + nonNull(resp.body().outcome()) + ")"
+                            );
+                        }
+                    },
+                    err -> statusBannerLabel.setText("FEEL/DMN evaluation failed: " + extractErrorMessage(err)),
+                    null
+                );
+            } catch (IllegalArgumentException ex) {
+                statusBannerLabel.setText(ex.getMessage());
+            }
+        };
+        List<ModalActionSpec> specs = List.of(
+            new ModalActionSpec(
+                "extension.workbench", "en-GB", "extension.evaluateFeelDmn", "Evaluate", 'v', 'V',
+                KeyStroke.getKeyStroke("alt shift V"), StateTokenRole.ACTION_PRIMARY,
+                "mc.icon.search", "report.read", () -> true, doEval
+            ),
+            new ModalActionSpec(
+                "extension.workbench", "en-GB", "editor.close", "Close", 'c', 'C',
+                KeyStroke.getKeyStroke("ctrl shift C"), StateTokenRole.ACTION_SECONDARY,
+                "mc.icon.close", "authenticated", () -> true, () -> closeModal("extension.workbench")
+            )
+        );
+        return openModal("extension.workbench", "Pure-BigDecimal FEEL & Multi-Row DMN Sandbox", panel, specs, doEval);
+    }
+
+    public long openAnalyzeTdlModal() {
+        Wave8ExtensionWorkbenchDialogs.TdlStaticImporterPanel panel =
+            new Wave8ExtensionWorkbenchDialogs.TdlStaticImporterPanel(theme);
+        this.activeWave8DialogPanel = panel;
+        Runnable doAnalyze = () -> {
+            UUID cid = epochGuard.activeCompanyId();
+            if (sessionCoordinator == null || cid == null) {
+                closeModal("extension.tdlImport");
+                return;
+            }
+            try {
+                Wave8MigrationExchangeDtos.ImportTdlProjectRequest req = panel.buildRequest();
+                ContextEpochGuard.EpochSnapshot snap = epochGuard.captureSnapshot();
+                DesktopApiClient.deliverOnEdtIfCurrent(
+                    epochGuard, snap,
+                    sessionCoordinator.apiClient().analyzeTdlImport(cid, req, UUID.randomUUID()),
+                    resp -> {
+                        closeModal("extension.tdlImport");
+                        if (resp != null && resp.body() != null) {
+                            reportsExplorerPanel.setActiveTdlProject(resp.body());
+                        }
+                        reportsExplorerPanel.loadExtensionTabFromServer();
+                        statusBannerLabel.setText("Analyzed static .tdl -> generated 5-Disposition Parity Matrix");
+                    },
+                    err -> statusBannerLabel.setText("Static .tdl analysis failed: " + extractErrorMessage(err)),
+                    null
+                );
+            } catch (IllegalArgumentException ex) {
+                statusBannerLabel.setText(ex.getMessage());
+            }
+        };
+        List<ModalActionSpec> specs = List.of(
+            new ModalActionSpec(
+                "extension.tdlImport", "en-GB", "extension.importTdl", "Analyze .tdl", 't', 'T',
+                KeyStroke.getKeyStroke("alt shift T"), StateTokenRole.ACTION_PRIMARY,
+                "mc.icon.import", "company.admin", () -> !systemQuarantined, doAnalyze
+            ),
+            new ModalActionSpec(
+                "extension.tdlImport", "en-GB", "editor.close", "Cancel", 'c', 'C',
+                KeyStroke.getKeyStroke("ctrl shift C"), StateTokenRole.ACTION_SECONDARY,
+                "mc.icon.close", "authenticated", () -> true, () -> closeModal("extension.tdlImport")
+            )
+        );
+        return openModal("extension.tdlImport", "Static .tdl Importer & 5-Disposition Parity Matrix", panel, specs, doAnalyze);
+    }
+
+    public long openOdbcQueryModal() {
+        LocalDate from = sessionCoordinator != null ? sessionCoordinator.activePeriodFrom() : activeReportFromDate;
+        LocalDate to = sessionCoordinator != null ? sessionCoordinator.activePeriodTo() : activeReportToDate;
+        Wave8ExtensionWorkbenchDialogs.OdbcProjectionQueryPanel panel =
+            new Wave8ExtensionWorkbenchDialogs.OdbcProjectionQueryPanel(theme, from, to);
+        this.activeWave8DialogPanel = panel;
+        Runnable doQuery = () -> {
+            UUID cid = epochGuard.activeCompanyId();
+            if (sessionCoordinator == null || cid == null) {
+                closeModal("extension.workbench");
+                return;
+            }
+            ContextEpochGuard.EpochSnapshot snap = epochGuard.captureSnapshot();
+            DesktopApiClient.deliverOnEdtIfCurrent(
+                epochGuard, snap,
+                sessionCoordinator.apiClient().runOdbcProjectionQuery(cid, panel.buildRequest(), UUID.randomUUID()),
+                resp -> {
+                    closeModal("extension.workbench");
+                    if (resp != null && resp.body() != null) {
+                        reportsExplorerPanel.setLastOdbcResponse(resp.body());
+                        statusBannerLabel.setText(
+                            "ODBC projection '" + resp.body().projection() + "' returned " + resp.body().rowCount() + " rows"
+                        );
+                    }
+                },
+                err -> statusBannerLabel.setText("ODBC projection query failed: " + extractErrorMessage(err)),
+                null
+            );
+        };
+        List<ModalActionSpec> specs = List.of(
+            new ModalActionSpec(
+                "extension.workbench", "en-GB", "extension.evaluateFeelDmn", "Run Query", 'v', 'V',
+                KeyStroke.getKeyStroke("alt shift V"), StateTokenRole.ACTION_PRIMARY,
+                "mc.icon.search", "report.read", () -> true, doQuery
+            ),
+            new ModalActionSpec(
+                "extension.workbench", "en-GB", "editor.close", "Cancel", 'c', 'C',
+                KeyStroke.getKeyStroke("ctrl shift C"), StateTokenRole.ACTION_SECONDARY,
+                "mc.icon.close", "authenticated", () -> true, () -> closeModal("extension.workbench")
+            )
+        );
+        return openModal("extension.workbench", "Read-Only ODBC Projection Query Runner", panel, specs, doQuery);
+    }
+
+    public long openCreatePrincipalModal() {
+        Wave8AdminDataOpsDialogs.CreatePrincipalPanel panel = new Wave8AdminDataOpsDialogs.CreatePrincipalPanel(theme);
+        this.activeWave8DialogPanel = panel;
+        Runnable doCreate = () -> {
+            if (sessionCoordinator == null) {
+                closeModal("admin.principals");
+                return;
+            }
+            Wave8AdminDataOpsDtos.CreatePrincipalRequest req;
+            try {
+                req = panel.consumeAndBuildRequest();
+            } catch (IllegalArgumentException ex) {
+                statusBannerLabel.setText(ex.getMessage());
+                return;
+            }
+            ContextEpochGuard.EpochSnapshot snap = epochGuard.captureSnapshot();
+            DesktopApiClient.deliverOnEdtIfCurrent(
+                epochGuard, snap,
+                sessionCoordinator.apiClient().createAdminPrincipal(req, UUID.randomUUID()),
+                resp -> {
+                    closeModal("admin.principals");
+                    statusBannerLabel.setText("Created operator principal '" + req.username() + "'");
+                    reportsExplorerPanel.loadAdminConsoleFromServer();
+                },
+                err -> statusBannerLabel.setText("Create principal failed: " + extractErrorMessage(err)),
+                null
+            );
+        };
+        List<ModalActionSpec> specs = List.of(
+            new ModalActionSpec(
+                "admin.principals", "en-GB", "admin.createPrincipal", "Create", 'n', 'N',
+                KeyStroke.getKeyStroke("alt shift N"), StateTokenRole.ACTION_PRIMARY,
+                "mc.icon.save-document", "admin.owner", () -> !systemQuarantined, doCreate
+            ),
+            new ModalActionSpec(
+                "admin.principals", "en-GB", "editor.close", "Cancel", 'c', 'C',
+                KeyStroke.getKeyStroke("ctrl shift C"), StateTokenRole.ACTION_SECONDARY,
+                "mc.icon.close", "authenticated", () -> true, () -> closeModal("admin.principals")
+            )
+        );
+        return openModal("admin.principals", "Create Operator Principal (Protected Authority DB)", panel, specs, doCreate);
+    }
+
+    public long openPrincipalStatusOrResetModal(
+        Wave8AdminDataOpsDtos.AdminPrincipalRecordDto target,
+        boolean resetPasswordMode
+    ) {
+        Wave8AdminDataOpsDialogs.PrincipalStatusAndResetPanel panel =
+            new Wave8AdminDataOpsDialogs.PrincipalStatusAndResetPanel(theme, target, resetPasswordMode);
+        this.activeWave8DialogPanel = panel;
+        Runnable doApply = () -> {
+            if (sessionCoordinator == null || target == null) {
+                closeModal("admin.principals");
+                return;
+            }
+            try {
+                if (resetPasswordMode) {
+                    Wave8AdminDataOpsDtos.ResetPrincipalPasswordRequest req = panel.consumeAndBuildResetRequest();
+                    closeModal("admin.principals");
+                    String targetPrincipalUuid = target.id() != null ? target.id().toString() : null;
+                    openWave8StepUpAndRun(
+                        "PRINCIPAL_PASSWORD_RESET",
+                        targetPrincipalUuid,
+                        "Reset password for " + target.username(),
+                        stepUpProof -> {
+                            ContextEpochGuard.EpochSnapshot snap = epochGuard.captureSnapshot();
+                            DesktopApiClient.deliverOnEdtIfCurrent(
+                                epochGuard, snap,
+                                sessionCoordinator.apiClient().resetPrincipalPassword(
+                                    target.username(), req, stepUpProof, UUID.randomUUID()
+                                ),
+                                resp -> {
+                                    statusBannerLabel.setText("Reset password & revoked sessions for " + target.username());
+                                    reportsExplorerPanel.loadAdminConsoleFromServer();
+                                },
+                                err -> statusBannerLabel.setText("Reset password failed: " + extractErrorMessage(err)),
+                                null
+                            );
+                        }
+                    );
+                } else {
+                    Wave8AdminDataOpsDtos.UpdatePrincipalStatusRequest req = panel.buildStatusRequest();
+                    closeModal("admin.principals");
+                    boolean needsStepUp = !"ENABLED".equalsIgnoreCase(req.status());
+                    Consumer<String> exec = proof -> {
+                        ContextEpochGuard.EpochSnapshot snap = epochGuard.captureSnapshot();
+                        DesktopApiClient.deliverOnEdtIfCurrent(
+                            epochGuard, snap,
+                            sessionCoordinator.apiClient().updatePrincipalStatus(
+                                target.username(), req, proof, UUID.randomUUID()
+                            ),
+                            resp -> {
+                                statusBannerLabel.setText("Updated principal " + target.username() + " -> " + req.status());
+                                reportsExplorerPanel.loadAdminConsoleFromServer();
+                            },
+                            err -> statusBannerLabel.setText("Status update failed: " + extractErrorMessage(err)),
+                            null
+                        );
+                    };
+                    if (needsStepUp) {
+                        String targetPrincipalUuid = target.id() != null ? target.id().toString() : null;
+                        openWave8StepUpAndRun("PRINCIPAL_SUSPEND", targetPrincipalUuid,
+                            "Set status " + req.status() + " for " + target.username(), exec);
+                    } else {
+                        exec.accept(null);
+                    }
+                }
+            } catch (IllegalArgumentException ex) {
+                statusBannerLabel.setText(ex.getMessage());
+            }
+        };
+        List<ModalActionSpec> specs = List.of(
+            new ModalActionSpec(
+                "admin.principals", "en-GB", "admin.manageGrants", resetPasswordMode ? "Reset & Step-Up" : "Apply Status", 'g', 'G',
+                KeyStroke.getKeyStroke("alt shift G"), StateTokenRole.ACTION_PRIMARY,
+                "mc.icon.save-document", "admin.owner", () -> !systemQuarantined, doApply
+            ),
+            new ModalActionSpec(
+                "admin.principals", "en-GB", "editor.close", "Cancel", 'c', 'C',
+                KeyStroke.getKeyStroke("ctrl shift C"), StateTokenRole.ACTION_SECONDARY,
+                "mc.icon.close", "authenticated", () -> true, () -> closeModal("admin.principals")
+            )
+        );
+        return openModal(
+            "admin.principals",
+            (resetPasswordMode ? "Reset Principal Password" : "Update Principal Status") + " — " + target.username(),
+            panel, specs, doApply
+        );
+    }
+
+    public long openPrincipalGrantsModal(Wave8AdminDataOpsDtos.AdminPrincipalRecordDto target) {
+        UUID cid = epochGuard.activeCompanyId();
+        Wave8AdminDataOpsDialogs.ManagePrincipalGrantsPanel panel =
+            new Wave8AdminDataOpsDialogs.ManagePrincipalGrantsPanel(theme, target, cid);
+        this.activeWave8DialogPanel = panel;
+        Runnable doSaveGrant = () -> {
+            if (sessionCoordinator == null || cid == null || target == null) {
+                closeModal("admin.principals");
+                return;
+            }
+            ContextEpochGuard.EpochSnapshot snap = epochGuard.captureSnapshot();
+            DesktopApiClient api = sessionCoordinator.apiClient();
+            Wave8AdminDataOpsDtos.AssignCompanyGrantRequest req = panel.buildGrantRequest(cid);
+            DesktopApiClient.deliverOnEdtIfCurrent(
+                epochGuard, snap,
+                api.upsertPrincipalGrant(target.username(), req, UUID.randomUUID()),
+                resp -> {
+                    if (panel.superAdminCheck().isSelected() != target.superAdmin() && target.id() != null) {
+                        var saFut = panel.superAdminCheck().isSelected()
+                            ? api.designateSuperAdmin(target.id(), panel.reasonText(), UUID.randomUUID())
+                            : api.revokeSuperAdmin(target.id(), panel.reasonText(), UUID.randomUUID());
+                        DesktopApiClient.deliverOnEdtIfCurrent(
+                            epochGuard, snap, saFut,
+                            saResp -> reportsExplorerPanel.loadAdminConsoleFromServer(),
+                            err -> statusBannerLabel.setText("SUPER_ADMIN update failed: " + extractErrorMessage(err)),
+                            null
+                        );
+                    }
+                    closeModal("admin.principals");
+                    statusBannerLabel.setText("Assigned " + req.roleCode() + " grant to " + target.username());
+                    reportsExplorerPanel.loadAdminConsoleFromServer();
+                },
+                err -> statusBannerLabel.setText("Assign RBAC grant failed: " + extractErrorMessage(err)),
+                null
+            );
+        };
+        Runnable doRevokeGrant = () -> {
+            if (sessionCoordinator == null || cid == null || target == null) {
+                return;
+            }
+            ContextEpochGuard.EpochSnapshot snap = epochGuard.captureSnapshot();
+            DesktopApiClient.deliverOnEdtIfCurrent(
+                epochGuard, snap,
+                sessionCoordinator.apiClient().revokePrincipalGrant(target.username(), cid),
+                ignored -> {
+                    closeModal("admin.principals");
+                    statusBannerLabel.setText("Revoked company RBAC grant for " + target.username());
+                    reportsExplorerPanel.loadAdminConsoleFromServer();
+                },
+                err -> statusBannerLabel.setText("Revoke RBAC grant failed: " + extractErrorMessage(err)),
+                null
+            );
+        };
+        List<ModalActionSpec> specs = List.of(
+            new ModalActionSpec(
+                "admin.principals", "en-GB", "admin.manageGrants", "Assign Grant", 'g', 'G',
+                KeyStroke.getKeyStroke("alt shift G"), StateTokenRole.ACTION_PRIMARY,
+                "mc.icon.save-document", "admin.owner", () -> !systemQuarantined, doSaveGrant
+            ),
+            new ModalActionSpec(
+                "admin.principals", "en-GB", "editor.discard", "Revoke Grant", 'r', 'R',
+                KeyStroke.getKeyStroke("ctrl shift R"), StateTokenRole.ACTION_DANGER,
+                "mc.icon.delete", "admin.owner", () -> !systemQuarantined, doRevokeGrant
+            ),
+            new ModalActionSpec(
+                "admin.principals", "en-GB", "editor.close", "Close", 'c', 'C',
+                KeyStroke.getKeyStroke("ctrl shift C"), StateTokenRole.ACTION_SECONDARY,
+                "mc.icon.close", "authenticated", () -> true, () -> closeModal("admin.principals")
+            )
+        );
+        return openModal("admin.principals", "Company RBAC Grants & SUPER_ADMIN — " + target.username(), panel, specs, doSaveGrant);
+    }
+
+    public long openIssueServiceKeyModal() {
+        Wave8AdminDataOpsDialogs.IssueServiceKeyPanel panel = new Wave8AdminDataOpsDialogs.IssueServiceKeyPanel(theme);
+        this.activeWave8DialogPanel = panel;
+        Runnable doIssue = () -> {
+            if (sessionCoordinator == null) {
+                closeModal("admin.serviceKeys");
+                return;
+            }
+            Wave8AdminDataOpsDtos.CreateServiceKeyRequest req;
+            try {
+                req = panel.buildRequest(epochGuard.activeCompanyId());
+            } catch (IllegalArgumentException ex) {
+                statusBannerLabel.setText(ex.getMessage());
+                return;
+            }
+            closeModal("admin.serviceKeys");
+            openWave8StepUpAndRun("SERVICE_KEY_ISSUE", req.label(), "Issue Scoped Service API Key", stepUpProof -> {
+                ContextEpochGuard.EpochSnapshot snap = epochGuard.captureSnapshot();
+                DesktopApiClient.deliverOnEdtIfCurrent(
+                    epochGuard, snap,
+                    sessionCoordinator.apiClient().issueServiceKey(req, stepUpProof, UUID.randomUUID()),
+                    resp -> {
+                        if (resp != null && resp.body() != null) {
+                            openOneTimeServiceKeyRevealModal(resp.body());
+                        }
+                        reportsExplorerPanel.loadAdminConsoleFromServer();
+                    },
+                    err -> statusBannerLabel.setText("Issue service key failed: " + extractErrorMessage(err)),
+                    null
+                );
+            });
+        };
+        List<ModalActionSpec> specs = List.of(
+            new ModalActionSpec(
+                "admin.serviceKeys", "en-GB", "admin.issueServiceKey", "Issue & Step-Up", 'k', 'K',
+                KeyStroke.getKeyStroke("alt shift K"), StateTokenRole.ACTION_PRIMARY,
+                "mc.icon.save-document", "admin.owner", () -> !systemQuarantined, doIssue
+            ),
+            new ModalActionSpec(
+                "admin.serviceKeys", "en-GB", "editor.close", "Cancel", 'c', 'C',
+                KeyStroke.getKeyStroke("ctrl shift C"), StateTokenRole.ACTION_SECONDARY,
+                "mc.icon.close", "authenticated", () -> true, () -> closeModal("admin.serviceKeys")
+            )
+        );
+        return openModal("admin.serviceKeys", "Issue Scoped Service API Key (Step-Up Guarded)", panel, specs, doIssue);
+    }
+
+    public long openOneTimeServiceKeyRevealModal(Wave8AdminDataOpsDtos.CreatedServiceKeyResponse created) {
+        Wave8AdminDataOpsDialogs.OneTimeSecretRevealPanel panel =
+            new Wave8AdminDataOpsDialogs.OneTimeSecretRevealPanel(theme, created);
+        this.activeWave8DialogPanel = panel;
+        Runnable doClose = () -> {
+            panel.clearSecretDisplay();
+            closeModal("admin.serviceKeys");
+            statusBannerLabel.setText("Service API Key issued — plaintext cleared from display (masked in directory)");
+        };
+        List<ModalActionSpec> specs = List.of(
+            new ModalActionSpec(
+                "admin.serviceKeys", "en-GB", "editor.close", "I Copied Key — Close", 'c', 'C',
+                KeyStroke.getKeyStroke("ctrl shift C"), StateTokenRole.ACTION_PRIMARY,
+                "mc.icon.confirmed", "authenticated", () -> true, doClose
+            )
+        );
+        return openModal("admin.serviceKeys", "One-Time Service API Key Reveal (Shown Once)", panel, specs, doClose);
+    }
+
+    public void triggerRevokeServiceKeyWithStepUp(Wave8AdminDataOpsDtos.ServiceKeySummaryDto key) {
+        if (sessionCoordinator == null || key == null) {
+            return;
+        }
+        openWave8StepUpAndRun(
+            "SERVICE_KEY_REVOKE",
+            key.keyId().toString(),
+            "Revoke Service Key " + key.effectiveMaskedPrefix(),
+            stepUpProof -> {
+                ContextEpochGuard.EpochSnapshot snap = epochGuard.captureSnapshot();
+                DesktopApiClient.deliverOnEdtIfCurrent(
+                    epochGuard, snap,
+                    sessionCoordinator.apiClient().revokeServiceKey(key.keyId(), stepUpProof, UUID.randomUUID()),
+                    resp -> {
+                        statusBannerLabel.setText("Revoked Service API Key " + key.effectiveMaskedPrefix());
+                        reportsExplorerPanel.loadAdminConsoleFromServer();
+                    },
+                    err -> statusBannerLabel.setText("Revoke service key failed: " + extractErrorMessage(err)),
+                    null
+                );
+            }
+        );
+    }
+
+    public long openTotpMfaModal() {
+        final Wave8AdminDataOpsDialogs.TotpMfaPanel[] holder = new Wave8AdminDataOpsDialogs.TotpMfaPanel[1];
+        Runnable onEnroll = () -> {
+            if (sessionCoordinator == null || holder[0] == null) {
+                return;
+            }
+            ContextEpochGuard.EpochSnapshot snap = epochGuard.captureSnapshot();
+            DesktopApiClient.deliverOnEdtIfCurrent(
+                epochGuard, snap,
+                sessionCoordinator.apiClient().enrollTotp(holder[0].labelText(), UUID.randomUUID()),
+                resp -> {
+                    if (resp != null && resp.body() != null) {
+                        holder[0].applyEnrollment(resp.body());
+                        statusBannerLabel.setText("Enrolled TOTP MFA — verify 6-digit code to activate");
+                    }
+                },
+                err -> statusBannerLabel.setText("TOTP enroll failed: " + extractErrorMessage(err)),
+                null
+            );
+        };
+        Runnable onVerify = () -> {
+            if (sessionCoordinator == null || holder[0] == null) {
+                return;
+            }
+            ContextEpochGuard.EpochSnapshot snap = epochGuard.captureSnapshot();
+            DesktopApiClient.deliverOnEdtIfCurrent(
+                epochGuard, snap,
+                sessionCoordinator.apiClient().verifyTotp(
+                    holder[0].pendingFactorId(), holder[0].totpCodeText(), UUID.randomUUID()
+                ),
+                resp -> {
+                    statusBannerLabel.setText("Verified and activated TOTP MFA");
+                    reportsExplorerPanel.loadAdminConsoleFromServer();
+                },
+                err -> statusBannerLabel.setText("TOTP verify failed: " + extractErrorMessage(err)),
+                null
+            );
+        };
+        Runnable onDisable = () -> {
+            if (sessionCoordinator == null) {
+                return;
+            }
+            closeModal("admin.serviceKeys");
+            String actorUuidRef = resolveAuthenticatedPrincipalUuidOrNull();
+            openWave8StepUpAndRun("TOTP_DISABLE", actorUuidRef, "Disable TOTP MFA", stepUpProof -> {
+                ContextEpochGuard.EpochSnapshot snap = epochGuard.captureSnapshot();
+                DesktopApiClient.deliverOnEdtIfCurrent(
+                    epochGuard, snap,
+                    sessionCoordinator.apiClient().disableTotp(null, stepUpProof, UUID.randomUUID()),
+                    ignored -> {
+                        statusBannerLabel.setText("Disabled TOTP MFA factor");
+                        reportsExplorerPanel.loadAdminConsoleFromServer();
+                    },
+                    err -> statusBannerLabel.setText("Disable TOTP failed: " + extractErrorMessage(err)),
+                    null
+                );
+            });
+        };
+        Wave8AdminDataOpsDialogs.TotpMfaPanel panel = new Wave8AdminDataOpsDialogs.TotpMfaPanel(
+            theme, reportsExplorerPanel.cachedTotpStatus(), onEnroll, onVerify, onDisable
+        );
+        holder[0] = panel;
+        this.activeWave8DialogPanel = panel;
+        List<ModalActionSpec> specs = List.of(
+            new ModalActionSpec(
+                "admin.serviceKeys", "en-GB", "admin.managePasskeys", "Close", 'c', 'C',
+                KeyStroke.getKeyStroke("ctrl shift C"), StateTokenRole.ACTION_SECONDARY,
+                "mc.icon.close", "authenticated", () -> true, () -> closeModal("admin.serviceKeys")
+            )
+        );
+        return openModal("admin.serviceKeys", "TOTP MFA Management (Tink AEAD)", panel, specs);
+    }
+
+    public long openLockPeriodModal(Wave8AdminDataOpsDtos.AccountingPeriodDto period) {
+        Wave8AdminDataOpsDialogs.PeriodLockActionPanel panel = new Wave8AdminDataOpsDialogs.PeriodLockActionPanel(
+            theme, period.effectiveCode() + " (" + nonNull(period.name()) + ")",
+            period.state(), period.resolvedIfMatchEtag(), false
+        );
+        this.activeWave8DialogPanel = panel;
+        Runnable doLock = () -> {
+            UUID cid = epochGuard.activeCompanyId();
+            if (sessionCoordinator == null || cid == null) {
+                closeModal("admin.periodLocks");
+                return;
+            }
+            Wave8AdminDataOpsDtos.PatchPeriodStateRequest req;
+            try {
+                req = panel.buildPeriodRequest();
+            } catch (IllegalArgumentException ex) {
+                statusBannerLabel.setText(ex.getMessage());
+                return;
+            }
+            ContextEpochGuard.EpochSnapshot snap = epochGuard.captureSnapshot();
+            DesktopApiClient.deliverOnEdtIfCurrent(
+                epochGuard, snap,
+                sessionCoordinator.apiClient().lockFiscalPeriod(
+                    cid, period.id(), req, panel.ifMatchEtag(), UUID.randomUUID()
+                ),
+                resp -> {
+                    closeModal("admin.periodLocks");
+                    statusBannerLabel.setText("Period " + period.effectiveCode() + " transitioned -> " + req.state());
+                    reportsExplorerPanel.loadRouteFromServerIfConnected("ADMIN:PERIOD_LOCKS", null);
+                },
+                err -> statusBannerLabel.setText("Period lock failed: " + extractErrorMessage(err)),
+                null
+            );
+        };
+        List<ModalActionSpec> specs = List.of(
+            new ModalActionSpec(
+                "admin.periodLocks", "en-GB", "admin.lockPeriod", "Apply Lock", 'l', 'L',
+                KeyStroke.getKeyStroke("alt shift L"), StateTokenRole.ACTION_PRIMARY,
+                "mc.icon.save-document", "company.admin", () -> !systemQuarantined, doLock
+            ),
+            new ModalActionSpec(
+                "admin.periodLocks", "en-GB", "editor.close", "Cancel", 'c', 'C',
+                KeyStroke.getKeyStroke("ctrl shift C"), StateTokenRole.ACTION_SECONDARY,
+                "mc.icon.close", "authenticated", () -> true, () -> closeModal("admin.periodLocks")
+            )
+        );
+        return openModal("admin.periodLocks", "Lock / Soft-Lock / Reopen Period — " + period.effectiveCode(), panel, specs, doLock);
+    }
+
+    public long openLockFiscalYearModal(Wave8AdminDataOpsDtos.FiscalYearLockDto fy) {
+        Wave8AdminDataOpsDialogs.PeriodLockActionPanel panel = new Wave8AdminDataOpsDialogs.PeriodLockActionPanel(
+            theme, nonNull(fy.displayLabel()) + " [" + nonNull(fy.code()) + "]",
+            fy.closed() ? "CLOSED" : fy.state(), fy.resolvedIfMatchEtag(), true
+        );
+        this.activeWave8DialogPanel = panel;
+        Runnable doLock = () -> {
+            UUID cid = epochGuard.activeCompanyId();
+            if (sessionCoordinator == null || cid == null) {
+                closeModal("admin.periodLocks");
+                return;
+            }
+            Wave8AdminDataOpsDtos.LockFiscalYearRequest req;
+            try {
+                req = panel.buildFiscalYearRequest();
+            } catch (IllegalArgumentException ex) {
+                statusBannerLabel.setText(ex.getMessage());
+                return;
+            }
+            ContextEpochGuard.EpochSnapshot snap = epochGuard.captureSnapshot();
+            DesktopApiClient.deliverOnEdtIfCurrent(
+                epochGuard, snap,
+                sessionCoordinator.apiClient().lockFiscalYear(
+                    cid, fy.effectiveId(), req, panel.ifMatchEtag(), UUID.randomUUID()
+                ),
+                resp -> {
+                    closeModal("admin.periodLocks");
+                    statusBannerLabel.setText("Fiscal Year " + nonNull(fy.code()) + " -> " + req.state());
+                    reportsExplorerPanel.loadRouteFromServerIfConnected("ADMIN:PERIOD_LOCKS", null);
+                },
+                err -> statusBannerLabel.setText("Fiscal Year lock failed: " + extractErrorMessage(err)),
+                null
+            );
+        };
+        List<ModalActionSpec> specs = List.of(
+            new ModalActionSpec(
+                "admin.periodLocks", "en-GB", "admin.lockPeriod", "Apply FY Lock", 'l', 'L',
+                KeyStroke.getKeyStroke("alt shift L"), StateTokenRole.ACTION_DANGER,
+                "mc.icon.save-document", "company.admin", () -> !systemQuarantined, doLock
+            ),
+            new ModalActionSpec(
+                "admin.periodLocks", "en-GB", "editor.close", "Cancel", 'c', 'C',
+                KeyStroke.getKeyStroke("ctrl shift C"), StateTokenRole.ACTION_SECONDARY,
+                "mc.icon.close", "authenticated", () -> true, () -> closeModal("admin.periodLocks")
+            )
+        );
+        return openModal("admin.periodLocks", "Lock / Reopen Fiscal Year — " + nonNull(fy.code()), panel, specs, doLock);
+    }
+
+    public long openCompanyBackupModal() {
+        Wave8AdminDataOpsDialogs.CompanyBackupPanel panel = new Wave8AdminDataOpsDialogs.CompanyBackupPanel(theme);
+        this.activeWave8DialogPanel = panel;
+        Runnable doBackup = () -> {
+            UUID cid = epochGuard.activeCompanyId();
+            if (sessionCoordinator == null || cid == null) {
+                closeModal("data.backupRestore");
+                return;
+            }
+            Wave8AdminDataOpsDtos.CreateBackupRequest req;
+            try {
+                req = panel.consumeAndBuildRequest();
+            } catch (IllegalArgumentException ex) {
+                statusBannerLabel.setText(ex.getMessage());
+                return;
+            }
+            ContextEpochGuard.EpochSnapshot snap = epochGuard.captureSnapshot();
+            DesktopApiClient.deliverOnEdtIfCurrent(
+                epochGuard, snap,
+                sessionCoordinator.apiClient().createCompanyBackup(cid, req, UUID.randomUUID()),
+                resp -> {
+                    closeModal("data.backupRestore");
+                    statusBannerLabel.setText("Created verified company backup snapshot '" + req.label() + "'");
+                    reportsExplorerPanel.loadRouteFromServerIfConnected("DATA:BACKUP", null);
+                },
+                err -> statusBannerLabel.setText("Create company backup failed: " + extractErrorMessage(err)),
+                null
+            );
+        };
+        List<ModalActionSpec> specs = List.of(
+            new ModalActionSpec(
+                "data.backupRestore", "en-GB", "data.backup", "Create Backup", 'b', 'B',
+                KeyStroke.getKeyStroke("alt shift B"), StateTokenRole.ACTION_PRIMARY,
+                "mc.icon.save-document", "company.admin", () -> !systemQuarantined, doBackup
+            ),
+            new ModalActionSpec(
+                "data.backupRestore", "en-GB", "editor.close", "Cancel", 'c', 'C',
+                KeyStroke.getKeyStroke("ctrl shift C"), StateTokenRole.ACTION_SECONDARY,
+                "mc.icon.close", "authenticated", () -> true, () -> closeModal("data.backupRestore")
+            )
+        );
+        return openModal("data.backupRestore", "Create Air-Gapped Company Backup (.mcbak.zip)", panel, specs, doBackup);
+    }
+
+    public long openCompanyRestoreModal(Wave8AdminDataOpsDtos.BackupSnapshotDto selectedBackup) {
+        Wave8AdminDataOpsDialogs.CompanyRestorePanel panel =
+            new Wave8AdminDataOpsDialogs.CompanyRestorePanel(theme, selectedBackup);
+        this.activeWave8DialogPanel = panel;
+        Runnable doRestore = () -> {
+            UUID cid = epochGuard.activeCompanyId();
+            if (sessionCoordinator == null || cid == null) {
+                closeModal("data.backupRestore");
+                return;
+            }
+            Wave8AdminDataOpsDtos.RestoreCompanyRequest req;
+            try {
+                req = panel.consumeAndBuildRequest();
+            } catch (IllegalArgumentException ex) {
+                statusBannerLabel.setText(ex.getMessage());
+                return;
+            }
+            closeModal("data.backupRestore");
+            openWave8StepUpAndRun("DATA_RESTORE", cid.toString(), "Restore Company (" + req.mode() + ")", stepUpProof -> {
+                ContextEpochGuard.EpochSnapshot snap = epochGuard.captureSnapshot();
+                DesktopApiClient.deliverOnEdtIfCurrent(
+                    epochGuard, snap,
+                    sessionCoordinator.apiClient().restoreCompanyBackup(cid, req, stepUpProof, UUID.randomUUID()),
+                    resp -> {
+                        if (resp != null && resp.body() != null) {
+                            reportsExplorerPanel.setLastRestoreResult(resp.body());
+                            statusBannerLabel.setText(
+                                "Restored company '" + nonNull(resp.body().restoredCompanyCode())
+                                    + "' (TB Diff \u20B9 " + Wave8WorkbenchRenderer.fmt(resp.body().trialBalanceDifference()) + ")"
+                            );
+                        }
+                        reportsExplorerPanel.loadRouteFromServerIfConnected("DATA:BACKUP", null);
+                    },
+                    err -> statusBannerLabel.setText("Restore company failed: " + extractErrorMessage(err)),
+                    null
+                );
+            });
+        };
+        List<ModalActionSpec> specs = List.of(
+            new ModalActionSpec(
+                "data.backupRestore", "en-GB", "data.restore", "Restore & Step-Up", 'r', 'R',
+                KeyStroke.getKeyStroke("alt shift R"), StateTokenRole.ACTION_DANGER,
+                "mc.icon.import", "company.admin", () -> !systemQuarantined, doRestore
+            ),
+            new ModalActionSpec(
+                "data.backupRestore", "en-GB", "editor.close", "Cancel", 'c', 'C',
+                KeyStroke.getKeyStroke("ctrl shift C"), StateTokenRole.ACTION_SECONDARY,
+                "mc.icon.close", "authenticated", () -> true, () -> closeModal("data.backupRestore")
+            )
+        );
+        return openModal("data.backupRestore", "Restore Company Backup (Checksum + Step-Up Guarded)", panel, specs, doRestore);
+    }
+
+    public long openSplitFiscalYearModal() {
+        final Wave8AdminDataOpsDialogs.SplitFiscalYearPanel[] holder =
+            new Wave8AdminDataOpsDialogs.SplitFiscalYearPanel[1];
+        Runnable onPreview = () -> {
+            UUID cid = epochGuard.activeCompanyId();
+            if (sessionCoordinator == null || cid == null || holder[0] == null) {
+                return;
+            }
+            ContextEpochGuard.EpochSnapshot snap = epochGuard.captureSnapshot();
+            DesktopApiClient.deliverOnEdtIfCurrent(
+                epochGuard, snap,
+                sessionCoordinator.apiClient().previewSplitFiscalYear(
+                    cid, holder[0].buildPreviewRequest(), UUID.randomUUID()
+                ),
+                resp -> {
+                    if (resp != null && resp.body() != null) {
+                        holder[0].applyPreviewResult(resp.body());
+                        reportsExplorerPanel.setLastSplitPreview(resp.body());
+                        statusBannerLabel.setText("Split Financial Year preview ready (Var \u20B9 "
+                            + Wave8WorkbenchRenderer.fmt(resp.body().varianceAmount()) + ")");
+                    }
+                },
+                err -> statusBannerLabel.setText("Split preview failed: " + extractErrorMessage(err)),
+                null
+            );
+        };
+        Wave8AdminDataOpsDialogs.SplitFiscalYearPanel panel =
+            new Wave8AdminDataOpsDialogs.SplitFiscalYearPanel(theme, onPreview);
+        holder[0] = panel;
+        this.activeWave8DialogPanel = panel;
+        Runnable doExecute = () -> {
+            UUID cid = epochGuard.activeCompanyId();
+            if (sessionCoordinator == null || cid == null) {
+                closeModal("data.splitVerifyRepair");
+                return;
+            }
+            Wave8AdminDataOpsDtos.SplitExecuteRequest req = panel.buildExecuteRequest();
+            closeModal("data.splitVerifyRepair");
+            openWave8StepUpAndRun("DATA_SPLIT", cid.toString(), "Split Financial Year " + req.splitDate(), stepUpProof -> {
+                ContextEpochGuard.EpochSnapshot snap = epochGuard.captureSnapshot();
+                DesktopApiClient.deliverOnEdtIfCurrent(
+                    epochGuard, snap,
+                    sessionCoordinator.apiClient().executeSplitFiscalYear(cid, req, stepUpProof, UUID.randomUUID()),
+                    resp -> {
+                        if (resp != null && resp.body() != null) {
+                            reportsExplorerPanel.setLastSplitPreview(resp.body());
+                        }
+                        statusBannerLabel.setText("Executed Financial Year Split (" + req.period1CompanyCode()
+                            + " / " + req.period2CompanyCode() + ")");
+                        reportsExplorerPanel.loadRouteFromServerIfConnected("DATA:SPLIT", null);
+                    },
+                    err -> statusBannerLabel.setText("Split FY execution failed: " + extractErrorMessage(err)),
+                    null
+                );
+            });
+        };
+        List<ModalActionSpec> specs = List.of(
+            new ModalActionSpec(
+                "data.splitVerifyRepair", "en-GB", "data.verifyCompany", "Preview", 'p', 'P',
+                KeyStroke.getKeyStroke("alt shift P"), StateTokenRole.ACTION_SECONDARY,
+                "mc.icon.search", "company.admin", () -> !systemQuarantined, onPreview
+            ),
+            new ModalActionSpec(
+                "data.splitVerifyRepair", "en-GB", "data.splitFiscalYear", "Split & Step-Up", 's', 'S',
+                KeyStroke.getKeyStroke("alt shift S"), StateTokenRole.ACTION_PRIMARY,
+                "mc.icon.post-ledger", "company.admin", () -> !systemQuarantined, doExecute
+            ),
+            new ModalActionSpec(
+                "data.splitVerifyRepair", "en-GB", "editor.close", "Cancel", 'c', 'C',
+                KeyStroke.getKeyStroke("ctrl shift C"), StateTokenRole.ACTION_SECONDARY,
+                "mc.icon.close", "authenticated", () -> true, () -> closeModal("data.splitVerifyRepair")
+            )
+        );
+        return openModal("data.splitVerifyRepair", "Split Financial Year (Preview + Step-Up Execute)", panel, specs, doExecute);
     }
 
     public long openSpellingErrorModal(StrictMasterComboBox.SpellingErrorEvent event) {
@@ -12649,6 +14186,17 @@ public final class MoneyCraftDesktopFrame {
                 if (!lIds.isEmpty()) {
                     body.put("leafIds", lIds.stream().map(UUID::toString).toList());
                 }
+            }
+        }
+        if (reportsExplorerPanel != null && reportsExplorerPanel.isWave8RouteActive()) {
+            if ("migration-reconciliation".equals(slug) && reportsExplorerPanel.activeMigrationJobId() != null) {
+                body.put("jobId", reportsExplorerPanel.activeMigrationJobId().toString());
+            }
+            if ("spreadsheet-reconciliation".equals(slug) && reportsExplorerPanel.activeSpreadsheetBatchId() != null) {
+                body.put("batchId", reportsExplorerPanel.activeSpreadsheetBatchId().toString());
+            }
+            if ("tdl-parity-matrix".equals(slug) && reportsExplorerPanel.activeTdlProjectId() != null) {
+                body.put("projectId", reportsExplorerPanel.activeTdlProjectId().toString());
             }
         }
         return body;

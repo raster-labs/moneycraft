@@ -2,6 +2,7 @@ package com.raster.moneycraft.reader.format;
 
 import com.raster.moneycraft.reader.api.CorruptSnapshotException;
 import com.raster.moneycraft.reader.model.DiagnosticSeverity;
+import com.raster.moneycraft.reader.model.RawAuditLogEntry;
 import com.raster.moneycraft.reader.model.RawBillAllocation;
 import com.raster.moneycraft.reader.model.RawCompanyProfile;
 import com.raster.moneycraft.reader.model.RawGodown;
@@ -476,6 +477,8 @@ public final class CompanionXmlSnapshotParser {
             ledgerLines.addAll(fallbackLines);
         }
 
+        AuditMetadata auditMetadata = parseAuditAndEditLogMetadata(node);
+
         return new RawVoucher(
                 masterId,
                 alterId,
@@ -491,9 +494,169 @@ public final class CompanionXmlSnapshotParser {
                 deleted,
                 cancelled,
                 optional,
-                1,
+                auditMetadata.versionCount(),
                 ledgerLines,
-                inventoryLines);
+                inventoryLines,
+                auditMetadata.entries());
+    }
+
+    private static AuditMetadata parseAuditAndEditLogMetadata(XmlNode voucherNode) {
+        List<RawAuditLogEntry> entries = new ArrayList<>();
+        int explicitVersionCount = 0;
+
+        explicitVersionCount = Math.max(explicitVersionCount,
+                parsePositiveInt(voucherNode.attribute("VERSIONNO")));
+        explicitVersionCount = Math.max(explicitVersionCount,
+                parsePositiveInt(voucherNode.attribute("VERSION")));
+        explicitVersionCount = Math.max(explicitVersionCount,
+                parsePositiveInt(firstChildTextIgnoreCase(
+                        voucherNode, "EDITLOGVERSIONCOUNT", "VERSIONCOUNT", "VERSIONNO", "EDITLOGVERSION")));
+
+        for (XmlNode child : voucherNode.children()) {
+            String upperTag = child.tag().toUpperCase(Locale.ROOT);
+            if (!isAuditContainerTag(upperTag)) {
+                continue;
+            }
+            if (child.children().isEmpty() && child.attributes().isEmpty() && child.text().isBlank()) {
+                continue;
+            }
+
+            explicitVersionCount = Math.max(explicitVersionCount,
+                    parsePositiveInt(child.attribute("VERSIONCOUNT")));
+            explicitVersionCount = Math.max(explicitVersionCount,
+                    parsePositiveInt(child.attribute("COUNT")));
+            explicitVersionCount = Math.max(explicitVersionCount,
+                    parsePositiveInt(firstChildTextIgnoreCase(child, "VERSIONCOUNT", "COUNT")));
+
+            List<XmlNode> nestedEntries = new ArrayList<>();
+            for (XmlNode sub : child.children()) {
+                if (isNestedAuditEntryNode(sub)) {
+                    nestedEntries.add(sub);
+                }
+            }
+
+            if (!nestedEntries.isEmpty()) {
+                for (XmlNode nested : nestedEntries) {
+                    RawAuditLogEntry parsed = parseSingleAuditEntry(nested, entries.size() + 1);
+                    if (parsed != null) {
+                        entries.add(parsed);
+                    }
+                }
+            } else if (hasDirectAuditEntryPayload(child)) {
+                RawAuditLogEntry parsed = parseSingleAuditEntry(child, entries.size() + 1);
+                if (parsed != null) {
+                    entries.add(parsed);
+                }
+            }
+        }
+
+        int versionCount = Math.max(1, Math.max(explicitVersionCount, entries.size()));
+        for (RawAuditLogEntry entry : entries) {
+            versionCount = Math.max(versionCount, entry.versionNo());
+        }
+        return new AuditMetadata(versionCount, List.copyOf(entries));
+    }
+
+    private static boolean isAuditContainerTag(String upperTag) {
+        return "AUDITLIST".equals(upperTag)
+                || "AUDITLIST.LIST".equals(upperTag)
+                || "AUDITENTRIES.LIST".equals(upperTag)
+                || "OLDAUDITENTRIES.LIST".equals(upperTag)
+                || "EDITLOG".equals(upperTag)
+                || "EDITLOG.LIST".equals(upperTag)
+                || "EDITLOGENTRIES.LIST".equals(upperTag);
+    }
+
+    private static boolean isNestedAuditEntryNode(XmlNode sub) {
+        String upper = sub.tag().toUpperCase(Locale.ROOT);
+        boolean nonEmpty = !sub.children().isEmpty() || !sub.attributes().isEmpty() || !sub.text().isBlank();
+        if (!nonEmpty) {
+            return false;
+        }
+        if ("VERSION".equals(upper)) {
+            return !sub.children().isEmpty() || !sub.attributes().isEmpty();
+        }
+        return "AUDIT".equals(upper)
+                || "AUDITENTRY".equals(upper)
+                || "AUDITLIST".equals(upper)
+                || "AUDITLIST.LIST".equals(upper)
+                || "AUDITENTRIES.LIST".equals(upper)
+                || "EDITLOG".equals(upper)
+                || "EDITLOG.LIST".equals(upper)
+                || "EDITLOGENTRY".equals(upper)
+                || "ENTRY".equals(upper)
+                || "LOGENTRY".equals(upper);
+    }
+
+    private static boolean hasDirectAuditEntryPayload(XmlNode node) {
+        for (XmlNode child : node.children()) {
+            String upper = child.tag().toUpperCase(Locale.ROOT);
+            if (!"VERSIONCOUNT".equals(upper) && !"COUNT".equals(upper)) {
+                if (!child.text().isBlank() || !child.children().isEmpty() || !child.attributes().isEmpty()) {
+                    return true;
+                }
+            }
+        }
+        for (String attrKey : node.attributes().keySet()) {
+            String upper = attrKey.toUpperCase(Locale.ROOT);
+            if (!"VERSIONCOUNT".equals(upper) && !"COUNT".equals(upper) && !"TYPE".equals(upper)) {
+                return true;
+            }
+        }
+        return !node.text().isBlank();
+    }
+
+    private static RawAuditLogEntry parseSingleAuditEntry(XmlNode entryNode, int fallbackVersion) {
+        int parsedVersion = parsePositiveInt(firstFieldOrAttr(
+                entryNode, "VERSIONNO", "VERSION", "EDITLOGVERSION", "EDITVERSION", "REVNO", "REVISION"));
+        int versionNo = parsedVersion > 0 ? parsedVersion : fallbackVersion;
+        String action = firstFieldOrAttr(
+                entryNode, "ACTIVITY", "ACTION", "OBJECTUPDATEACTION", "AUDITSTATUS", "OPERATION", "TYPE");
+        String actor = firstFieldOrAttr(
+                entryNode, "USERNAME", "USER", "ACTOR", "ALTEREDBY", "ENTEREDBY", "AUDITEDBY");
+        String timestamp = firstFieldOrAttr(
+                entryNode, "DATETIME", "TIMESTAMP", "UPDATEDDATETIME", "ALTEREDON", "AUDITEDON", "DATE");
+        String remarks = firstFieldOrAttr(
+                entryNode, "REMARKS", "REASON", "AUDITNOTE", "DESCRIPTION", "NARRATION", "NOTES");
+        if (remarks.isEmpty() && action.isEmpty() && actor.isEmpty() && timestamp.isEmpty()) {
+            String cleanedText = TlvRecordDecoder.sanitizeControlPrefix(entryNode.text());
+            if (cleanedText.isEmpty() && parsedVersion <= 0) {
+                return null;
+            }
+            remarks = cleanedText;
+        }
+        return new RawAuditLogEntry(versionNo, action, actor, timestamp, remarks);
+    }
+
+    private static String firstFieldOrAttr(XmlNode node, String... names) {
+        String childVal = firstChildTextIgnoreCase(node, names);
+        if (childVal != null && !childVal.isBlank()) {
+            return TlvRecordDecoder.sanitizeControlPrefix(childVal);
+        }
+        for (String candidate : names) {
+            for (Map.Entry<String, String> attr : node.attributes().entrySet()) {
+                if (candidate.equalsIgnoreCase(attr.getKey()) && attr.getValue() != null && !attr.getValue().isBlank()) {
+                    return TlvRecordDecoder.sanitizeControlPrefix(attr.getValue());
+                }
+            }
+        }
+        return "";
+    }
+
+    private static String firstChildTextIgnoreCase(XmlNode node, String... names) {
+        for (String candidate : names) {
+            for (XmlNode child : node.children()) {
+                if (candidate.equalsIgnoreCase(child.tag()) && child.text() != null && !child.text().isBlank()) {
+                    return child.text();
+                }
+            }
+        }
+        return null;
+    }
+
+    private static int parsePositiveInt(String val) {
+        int parsed = parseIntOrDefault(val, 0);
+        return Math.max(0, parsed);
     }
 
     private static RawVoucherLine parseLedgerEntryNode(XmlNode entryNode) {
@@ -912,6 +1075,14 @@ public final class CompanionXmlSnapshotParser {
     }
 
     public static String readAndSanitizeXml(Path file) throws IOException {
+        if (file != null && file.getFileName() != null) {
+            String lower = file.getFileName().toString().toLowerCase(Locale.ROOT);
+            if (lower.endsWith(".lic") || lower.contains("lic")) {
+                throw new CorruptSnapshotException(
+                        "LICENSE_FILE_FORBIDDEN",
+                        "SEC-015: Refusing to inspect license file: " + file.getFileName());
+            }
+        }
         byte[] bytes = Files.readAllBytes(file);
         String raw;
         if (bytes.length >= 2 && (bytes[0] & 0xFF) == 0xFF && (bytes[1] & 0xFF) == 0xFE) {
@@ -947,6 +1118,9 @@ public final class CompanionXmlSnapshotParser {
     }
 
     private record QtyWithUom(BigDecimal qty, String uom) {
+    }
+
+    private record AuditMetadata(int versionCount, List<RawAuditLogEntry> entries) {
     }
 
     private record XmlNode(

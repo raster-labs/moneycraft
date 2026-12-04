@@ -1,3 +1,4 @@
+import { HttpErrorResponse } from '@angular/common/http';
 import {
   ChangeDetectionStrategy,
   Component,
@@ -9,6 +10,8 @@ import {
 } from '@angular/core';
 import { FormsModule } from '@angular/forms';
 import { ActivatedRoute, ParamMap, Router } from '@angular/router';
+import { AuthStore } from '../../core/auth/auth.store';
+import { extractApiErrorMessage } from '../../core/http/problem-details.interceptor';
 import {
   ActiveModalContextHandle,
   ShortcutCommandRegistry,
@@ -22,6 +25,8 @@ import {
   CompanySummary,
   CreateOrUpdateCompanyPayload,
   FiscalPeriodState,
+  FiscalPeriodSummary,
+  FiscalYearSummary,
 } from '../../state/company-context.store';
 import { EditorDraftCoordinatorService } from '../../state/editor-draft-coordinator.service';
 import { EditLogModalService } from '../statutory/edit-log-modal.service';
@@ -780,13 +785,102 @@ const TAN_PATTERN = /^[A-Z]{4}[0-9]{5}[A-Z]$/;
             </div>
           </div>
 
-          <table class="mc-table">
+          @if (!canManagePeriodLocks()) {
+            <div class="mc-hub-banner" role="status" data-testid="period-lock-readonly-notice">
+              Read-only view: Only <strong>COMPANY_ADMIN</strong>, <strong>AUDITOR_APPROVER</strong>, or
+              <strong>INSTALLATION_OWNER</strong> roles may lock or reopen fiscal years and periods.
+            </div>
+          }
+
+          @if (periodConflictError(); as conflictMsg) {
+            <div class="mc-field-error mc-period-alert" role="alert" data-testid="period-412-conflict-banner">
+              {{ conflictMsg }}
+            </div>
+          }
+          @if (formError(); as periodErr) {
+            <div class="mc-field-error mc-period-alert" role="alert" data-testid="period-error-banner">
+              {{ periodErr }}
+            </div>
+          }
+
+          <div class="mc-period-section-heading">
+            <h3>Fiscal Year Locks (Optimistic Concurrency <code>If-Match</code>)</h3>
+            <span class="mc-period-role-chip">
+              Authorized Roles: COMPANY_ADMIN, AUDITOR_APPROVER, INSTALLATION_OWNER
+            </span>
+          </div>
+          <table class="mc-table mc-fy-table" data-testid="fy-locks-table">
+            <thead>
+              <tr>
+                <th>FY Code</th>
+                <th>Display Label</th>
+                <th>Date Range</th>
+                <th>Status</th>
+                <th>ETag</th>
+                <th>Fiscal Year Lock Controls</th>
+              </tr>
+            </thead>
+            <tbody>
+              @for (fy of companyContext.fiscalYears(); track fy.id) {
+                <tr>
+                  <td><mc-code-badge [code]="fy.code || fy.periodCode" /></td>
+                  <td><strong>{{ fy.displayLabel }}</strong></td>
+                  <td><mc-code-badge [code]="fy.startDate + ' .. ' + fy.endDate" /></td>
+                  <td>
+                    <span
+                      class="mc-badge"
+                      [class.mc-badge-jade]="!fy.closed"
+                      [class.mc-badge-danger]="fy.closed"
+                      [attr.data-testid]="'fy-state-badge-' + fy.id"
+                    >
+                      {{ fy.closed ? 'CLOSED' : (fy.state || 'OPEN') }}
+                    </span>
+                  </td>
+                  <td><mc-code-badge [code]="formatEtag(fy.versionNo)" /></td>
+                  <td class="mc-row-actions">
+                    @if (!fy.closed) {
+                      <button
+                        type="button"
+                        class="mc-btn mc-btn-danger"
+                        [attr.data-testid]="'fy-lock-btn-' + fy.id"
+                        [disabled]="!canManagePeriodLocks() || companyContext.quarantined()"
+                        (click)="promptFiscalYearLock(fy, true)"
+                      >
+                        Lock Fiscal Year
+                      </button>
+                    } @else {
+                      <button
+                        type="button"
+                        class="mc-btn mc-btn-secondary"
+                        [attr.data-testid]="'fy-reopen-btn-' + fy.id"
+                        [disabled]="!canManagePeriodLocks() || companyContext.quarantined()"
+                        (click)="promptFiscalYearLock(fy, false)"
+                      >
+                        Reopen Fiscal Year
+                      </button>
+                    }
+                  </td>
+                </tr>
+              } @empty {
+                <tr>
+                  <td colspan="6">
+                    No fiscal years loaded yet for the active company.
+                  </td>
+                </tr>
+              }
+            </tbody>
+          </table>
+
+          <h3 class="mc-period-subhead">Monthly / Accounting Period Locks</h3>
+          <table class="mc-table" data-testid="periods-locks-table">
             <thead>
               <tr>
                 <th>Period Code</th>
                 <th>Start Date</th>
                 <th>End Date</th>
                 <th>State</th>
+                <th>Lock Reason</th>
+                <th>ETag</th>
                 <th>Lock / Reopen Controls</th>
               </tr>
             </thead>
@@ -802,25 +896,52 @@ const TAN_PATTERN = /^[A-Z]{4}[0-9]{5}[A-Z]$/;
                       [class.mc-badge-jade]="p.state === 'OPEN'"
                       [class.mc-badge-warning]="p.state === 'SOFT_LOCKED'"
                       [class.mc-badge-danger]="p.state === 'CLOSED'"
+                      [attr.data-testid]="'period-state-badge-' + p.id"
                     >
                       {{ p.state }}
                     </span>
                   </td>
+                  <td>{{ p.lockedReason || '—' }}</td>
+                  <td>
+                    @if (p.versionNo !== undefined) {
+                      <mc-code-badge [code]="formatEtag(p.versionNo)" />
+                    } @else {
+                      <span>—</span>
+                    }
+                  </td>
                   <td class="mc-row-actions">
-                    <button type="button" class="mc-btn" (click)="transitionPeriod(p.id, 'OPEN')">
+                    <button
+                      type="button"
+                      class="mc-btn"
+                      [attr.data-testid]="'period-open-btn-' + p.id"
+                      [disabled]="!canManagePeriodLocks() || companyContext.quarantined()"
+                      (click)="promptPeriodTransition(p, 'OPEN')"
+                    >
                       Open
                     </button>
-                    <button type="button" class="mc-btn" (click)="transitionPeriod(p.id, 'SOFT_LOCKED')">
+                    <button
+                      type="button"
+                      class="mc-btn"
+                      [attr.data-testid]="'period-softlock-btn-' + p.id"
+                      [disabled]="!canManagePeriodLocks() || companyContext.quarantined()"
+                      (click)="promptPeriodTransition(p, 'SOFT_LOCKED')"
+                    >
                       Soft Lock
                     </button>
-                    <button type="button" class="mc-btn" (click)="transitionPeriod(p.id, 'CLOSED')">
+                    <button
+                      type="button"
+                      class="mc-btn"
+                      [attr.data-testid]="'period-close-btn-' + p.id"
+                      [disabled]="!canManagePeriodLocks() || companyContext.quarantined()"
+                      (click)="promptPeriodTransition(p, 'CLOSED')"
+                    >
                       Close Period
                     </button>
                   </td>
                 </tr>
               } @empty {
                 <tr>
-                  <td colspan="5">
+                  <td colspan="7">
                     Select an active company to load its monthly / fiscal-year accounting periods.
                   </td>
                 </tr>
@@ -828,6 +949,91 @@ const TAN_PATTERN = /^[A-Z]{4}[0-9]{5}[A-Z]$/;
             </tbody>
           </table>
         </section>
+      }
+
+      @if (pendingLockTarget(); as target) {
+        <div
+          class="mc-modal-backdrop"
+          role="dialog"
+          aria-modal="true"
+          aria-label="Confirm Fiscal Period or Year Lock Reason"
+          data-testid="period-lock-reason-modal"
+          (keydown.escape)="closeLockReasonModal()"
+        >
+          <div class="mc-modal-dialog mc-lock-reason-dialog">
+            <div class="mc-modal-header">
+              <span>
+                Confirm {{ target.kind === 'FISCAL_YEAR' ? 'Fiscal Year' : 'Period' }} Transition &mdash;
+                {{ target.label }}
+              </span>
+              <button
+                type="button"
+                class="mc-btn mc-btn-secondary"
+                data-testid="period-lock-cancel-btn"
+                (click)="closeLockReasonModal()"
+              >
+                Cancel (Esc)
+                @if (periodLockHint('editor.close', 'C/c'); as closeHint) {
+                  <span class="mc-action-key-badge" aria-hidden="true">[{{ closeHint }}]</span>
+                }
+              </button>
+            </div>
+            <div class="mc-modal-body mc-lock-modal-body">
+              <p class="mc-hub-sub">
+                Target State:
+                <span class="mc-badge mc-badge-warning">{{ target.targetState }}</span>
+                @if (target.versionNo !== undefined) {
+                  <span class="mc-lock-etag-note">
+                    &bull; Optimistic Lock Header:
+                    <mc-code-badge [code]="'If-Match: ' + formatEtag(target.versionNo)" />
+                  </span>
+                }
+              </p>
+              <label class="mc-field-label" for="period-lock-reason-field">
+                Mandatory Audit Reason (minimum 5 characters, recorded in MCA Edit Log &amp; MC-AUDIT-2)
+              </label>
+              <textarea
+                id="period-lock-reason-field"
+                rows="3"
+                class="mc-input"
+                name="lockReasonInput"
+                data-testid="period-lock-reason-input"
+                [ngModel]="lockReasonInput()"
+                (ngModelChange)="lockReasonInput.set($event)"
+                placeholder="e.g. GSTR-3B & statutory audit sign-off completed for Q1 FY25-26"
+              ></textarea>
+              <div class="mc-lock-char-count" data-testid="period-lock-char-count">
+                {{ lockReasonInput().trim().length }} / 5 minimum characters
+              </div>
+              @if (lockModalError(); as mErr) {
+                <div class="mc-field-error" role="alert" data-testid="period-lock-modal-error">
+                  {{ mErr }}
+                </div>
+              }
+            </div>
+            <div class="mc-modal-footer">
+              <button
+                type="button"
+                class="mc-btn"
+                (click)="closeLockReasonModal()"
+              >
+                Cancel
+              </button>
+              <button
+                type="button"
+                class="mc-btn mc-btn-primary"
+                data-testid="period-lock-confirm-btn"
+                [disabled]="lockReasonInput().trim().length < 5 || lockSubmitting()"
+                (click)="confirmPendingLockTransition()"
+              >
+                {{ lockSubmitting() ? 'Applying...' : 'Confirm State Change' }}
+                @if (periodLockHint('admin.lockPeriod', 'L/l'); as lockHint) {
+                  <span class="mc-action-key-badge" aria-hidden="true">[{{ lockHint }}]</span>
+                }
+              </button>
+            </div>
+          </div>
+        </div>
       }
       @if (postCreateF11ModalOpen()) {
         <div
@@ -1294,10 +1500,65 @@ const TAN_PATTERN = /^[A-Z]{4}[0-9]{5}[A-Z]$/;
       align-items: center;
       gap: var(--mc-space-2);
     }
+
+    .mc-period-section-heading {
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      flex-wrap: wrap;
+      gap: var(--mc-space-2);
+      margin-top: var(--mc-space-3);
+      margin-bottom: var(--mc-space-2);
+
+      h3 {
+        margin: 0;
+        font-size: var(--mc-font-size-sm);
+      }
+    }
+
+    .mc-period-role-chip {
+      font-size: var(--mc-font-size-xs);
+      color: var(--mc-color-slate-600);
+      font-weight: 600;
+    }
+
+    .mc-fy-table {
+      margin-bottom: var(--mc-space-4);
+    }
+
+    .mc-period-subhead {
+      font-size: var(--mc-font-size-sm);
+      margin: 0 0 var(--mc-space-2);
+    }
+
+    .mc-period-alert {
+      margin: var(--mc-space-2) 0;
+    }
+
+    .mc-lock-reason-dialog {
+      width: min(560px, 94vw);
+    }
+
+    .mc-lock-modal-body {
+      display: flex;
+      flex-direction: column;
+      gap: var(--mc-space-2);
+    }
+
+    .mc-lock-etag-note {
+      margin-left: 6px;
+      font-size: var(--mc-font-size-xs);
+    }
+
+    .mc-lock-char-count {
+      font-size: var(--mc-font-size-xs);
+      color: var(--mc-color-slate-600);
+    }
   `,
 })
 export class CompanyHubComponent implements OnInit {
   readonly companyContext = inject(CompanyContextStore);
+  private readonly authStore = inject(AuthStore);
   private readonly shortcutRegistry = inject(ShortcutCommandRegistry);
   private readonly draftCoordinator = inject(EditorDraftCoordinatorService);
   private readonly editLogModal = inject(EditLogModalService);
@@ -1306,6 +1567,7 @@ export class CompanyHubComponent implements OnInit {
   private readonly destroyRef = inject(DestroyRef);
 
   private postCreateModalHandle: ActiveModalContextHandle | null = null;
+  private periodLockModalHandle: ActiveModalContextHandle | null = null;
 
   readonly states = INDIAN_GST_STATES;
 
@@ -1313,9 +1575,43 @@ export class CompanyHubComponent implements OnInit {
   readonly editingCompanyId = signal<string | null>(null);
   readonly mcaEditLogLocked = signal<boolean>(false);
   readonly formError = signal<string | null>(null);
+  readonly periodConflictError = signal<string | null>(null);
   readonly feedbackMessage = signal<string | null>(null);
   readonly postCreateF11ModalOpen = signal<boolean>(false);
   readonly createdCompanySummary = signal<CompanySummary | null>(null);
+
+  readonly pendingLockTarget = signal<{
+    readonly kind: 'PERIOD' | 'FISCAL_YEAR';
+    readonly id: string;
+    readonly label: string;
+    readonly targetState: FiscalPeriodState;
+    readonly versionNo?: number;
+  } | null>(null);
+  readonly lockReasonInput = signal<string>('');
+  readonly lockModalError = signal<string | null>(null);
+  readonly lockSubmitting = signal<boolean>(false);
+
+  readonly canManagePeriodLocks = computed<boolean>(() => {
+    const principal = this.authStore.principal();
+    if (!principal) {
+      return true;
+    }
+    if (this.authStore.isInstallationOwner() || this.authStore.isSuperAdmin()) {
+      return true;
+    }
+    const activeId = this.companyContext.activeCompany()?.id;
+    const grants = this.authStore.companyGrants();
+    if (activeId) {
+      return grants.some(
+        (g) =>
+          g.companyId === activeId &&
+          (g.roleCode === 'COMPANY_ADMIN' || g.roleCode === 'AUDITOR_APPROVER'),
+      );
+    }
+    return grants.some(
+      (g) => g.roleCode === 'COMPANY_ADMIN' || g.roleCode === 'AUDITOR_APPROVER',
+    );
+  });
 
   readonly f11ShowMore = signal<boolean>(true);
   readonly f11ShowAll = signal<boolean>(false);
@@ -1436,19 +1732,59 @@ export class CompanyHubComponent implements OnInit {
       },
       () => !this.postCreateF11ModalOpen(),
     );
+    const disposeLockModalEsc = this.shortcutRegistry.bindHandler(
+      'nav.escape',
+      'MODAL',
+      () => {
+        this.closeLockReasonModal();
+        return true;
+      },
+      () => this.pendingLockTarget() !== null,
+    );
+    const disposeLockPeriodCmd = this.shortcutRegistry.bindHandler(
+      'admin.lockPeriod',
+      'SCREEN',
+      () => {
+        if (this.activeTab() === 'periods' && this.canManagePeriodLocks()) {
+          const openPeriod = this.companyContext.periods().find((p) => p.state === 'OPEN');
+          if (openPeriod) {
+            this.promptPeriodTransition(openPeriod, 'SOFT_LOCKED');
+            return true;
+          }
+          const openFy = this.companyContext.fiscalYears().find((fy) => !fy.closed);
+          if (openFy) {
+            this.promptFiscalYearLock(openFy, true);
+            return true;
+          }
+        }
+        return false;
+      },
+      () => this.activeTab() === 'periods' && this.pendingLockTarget() === null,
+    );
     this.destroyRef.onDestroy(() => {
       qpSub?.unsubscribe();
       disposeModalAccept();
       disposeModalEsc();
+      disposeLockModalEsc();
+      disposeLockPeriodCmd();
       disposeAccept();
       disposeEditLog();
       this.releasePostCreateModalContext();
+      this.releasePeriodLockModalContext();
     });
   }
 
   postCreateHint(commandId: string, pairSpec: 'A/a' | 'C/c'): string | null {
     return this.shortcutRegistry.effectiveActionHint(
       'company.features',
+      commandId,
+      asciiPair(pairSpec),
+    );
+  }
+
+  periodLockHint(commandId: string, pairSpec: 'L/l' | 'C/c'): string | null {
+    return this.shortcutRegistry.effectiveActionHint(
+      'admin.periodLocks',
       commandId,
       asciiPair(pairSpec),
     );
@@ -1479,6 +1815,10 @@ export class CompanyHubComponent implements OnInit {
 
   stateName(code: string): string {
     return INDIAN_GST_STATES.find((s) => s.code === code)?.name ?? code;
+  }
+
+  formatEtag(versionNo: number): string {
+    return `"v${versionNo}"`;
   }
 
   syncMailingName(): void {
@@ -1816,10 +2156,13 @@ export class CompanyHubComponent implements OnInit {
   openPeriodsTab(): void {
     this.quickPeriodFrom = this.companyContext.periodFrom();
     this.quickPeriodTo = this.companyContext.periodTo();
+    this.periodConflictError.set(null);
+    this.formError.set(null);
     this.activeTab.set('periods');
     const active = this.companyContext.activeCompany();
     if (active) {
       void this.companyContext.loadFiscalPeriods(active.id);
+      void this.companyContext.loadFiscalYears(active.id).catch(() => undefined);
     }
   }
 
@@ -1834,14 +2177,159 @@ export class CompanyHubComponent implements OnInit {
     }
   }
 
-  async transitionPeriod(periodId: string, state: FiscalPeriodState): Promise<void> {
+  promptPeriodTransition(period: FiscalPeriodSummary, targetState: FiscalPeriodState): void {
+    this.periodConflictError.set(null);
+    this.lockModalError.set(null);
+    this.lockReasonInput.set('');
+    this.pendingLockTarget.set({
+      kind: 'PERIOD',
+      id: period.id,
+      label: `${period.periodCode} (${period.startDate} .. ${period.endDate})`,
+      targetState,
+      versionNo: period.versionNo,
+    });
+    this.openPeriodLockModalContext();
+  }
+
+  promptFiscalYearLock(fy: FiscalYearSummary, closeFy: boolean): void {
+    this.periodConflictError.set(null);
+    this.lockModalError.set(null);
+    this.lockReasonInput.set('');
+    this.pendingLockTarget.set({
+      kind: 'FISCAL_YEAR',
+      id: fy.id,
+      label: `${fy.displayLabel || fy.code} (${fy.startDate} .. ${fy.endDate})`,
+      targetState: closeFy ? 'CLOSED' : 'OPEN',
+      versionNo: fy.versionNo,
+    });
+    this.openPeriodLockModalContext();
+  }
+
+  private openPeriodLockModalContext(): void {
+    this.releasePeriodLockModalContext();
+    this.periodLockModalHandle = this.shortcutRegistry.openModalContext([
+      {
+        contextId: 'admin.periodLocks',
+        locale: 'en-GB',
+        commandId: 'admin.lockPeriod',
+        label: 'Confirm State Change',
+        letterPair: asciiPair('L/l'),
+        permissionRef: 'company.update',
+        effect: 'Apply fiscal period or fiscal year state transition with mandatory reason.',
+        normalActivation: () => this.confirmPendingLockTransition(),
+        iconSemanticId: 'mc.icon.approve-shield',
+        stateTokenRole: 'action.primary',
+        isMutation: true,
+      },
+      {
+        contextId: 'admin.periodLocks',
+        locale: 'en-GB',
+        commandId: 'editor.close',
+        label: 'Cancel',
+        letterPair: asciiPair('C/c'),
+        permissionRef: 'authenticated',
+        effect: 'Cancel fiscal period state transition.',
+        normalActivation: () => this.closeLockReasonModal(),
+        iconSemanticId: 'mc.icon.close',
+        stateTokenRole: 'action.secondary',
+      },
+    ]);
+  }
+
+  private releasePeriodLockModalContext(): void {
+    this.periodLockModalHandle?.close();
+    this.periodLockModalHandle = null;
+  }
+
+  closeLockReasonModal(): void {
+    this.releasePeriodLockModalContext();
+    this.pendingLockTarget.set(null);
+    this.lockReasonInput.set('');
+    this.lockModalError.set(null);
+  }
+
+  async confirmPendingLockTransition(): Promise<void> {
+    const active = this.companyContext.activeCompany();
+    const target = this.pendingLockTarget();
+    if (!active || !target) {
+      return;
+    }
+    const reason = this.lockReasonInput().trim();
+    if (reason.length < 5) {
+      this.lockModalError.set('Mandatory audit reason must be at least 5 characters.');
+      return;
+    }
+    this.lockSubmitting.set(true);
+    this.lockModalError.set(null);
+    this.periodConflictError.set(null);
+    this.formError.set(null);
+    try {
+      if (target.kind === 'FISCAL_YEAR') {
+        await this.companyContext.lockFiscalYear(
+          active.id,
+          target.id,
+          target.targetState === 'CLOSED',
+          reason,
+          target.versionNo,
+        );
+        this.feedbackMessage.set(
+          `Fiscal year "${target.label}" transitioned to ${target.targetState}.`,
+        );
+      } else {
+        await this.companyContext.changePeriodState(
+          active.id,
+          target.id,
+          target.targetState,
+          reason,
+          target.versionNo,
+        );
+        this.feedbackMessage.set(`Period "${target.label}" transitioned to ${target.targetState}.`);
+      }
+      this.closeLockReasonModal();
+    } catch (err: unknown) {
+      if (err instanceof HttpErrorResponse && err.status === 412) {
+        this.closeLockReasonModal();
+        this.periodConflictError.set(
+          'HTTP 412 Precondition Failed: Stale version detected (another user modified this period/FY). Latest server versions have been refreshed — please review and retry.',
+        );
+        void this.companyContext.loadFiscalPeriods(active.id);
+        void this.companyContext.loadFiscalYears(active.id).catch(() => undefined);
+      } else {
+        this.lockModalError.set(
+          extractApiErrorMessage(err, 'Fiscal period or year state transition failed.'),
+        );
+      }
+    } finally {
+      this.lockSubmitting.set(false);
+    }
+  }
+
+  async transitionPeriod(
+    periodId: string,
+    state: FiscalPeriodState,
+    reason?: string,
+  ): Promise<void> {
     const active = this.companyContext.activeCompany();
     if (!active) return;
+    if (!reason || reason.trim().length < 5) {
+      const period = this.companyContext.periods().find((p) => p.id === periodId);
+      if (period) {
+        this.promptPeriodTransition(period, state);
+      }
+      return;
+    }
     try {
-      await this.companyContext.changePeriodState(active.id, periodId, state);
+      await this.companyContext.changePeriodState(active.id, periodId, state, reason.trim());
       this.feedbackMessage.set(`Period state transitioned to ${state}.`);
     } catch (err: unknown) {
-      this.formError.set(err instanceof Error ? err.message : 'Period transition failed.');
+      if (err instanceof HttpErrorResponse && err.status === 412) {
+        this.periodConflictError.set(
+          'HTTP 412 Precondition Failed: Stale period version detected. Refreshed latest server state.',
+        );
+        void this.companyContext.loadFiscalPeriods(active.id);
+      } else {
+        this.formError.set(extractApiErrorMessage(err, 'Period transition failed.'));
+      }
     }
   }
 }

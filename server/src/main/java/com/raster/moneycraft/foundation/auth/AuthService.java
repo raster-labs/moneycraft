@@ -20,10 +20,14 @@ import jakarta.servlet.http.HttpSession;
 import java.nio.charset.StandardCharsets;
 import java.security.SecureRandom;
 import java.time.OffsetDateTime;
+import java.time.ZoneOffset;
+import java.util.ArrayList;
 import java.util.Base64;
 import java.util.HexFormat;
 import java.util.List;
+import java.util.Locale;
 import java.util.Map;
+import java.util.Set;
 import java.util.UUID;
 import org.springframework.beans.factory.annotation.Qualifier;
 import org.springframework.http.HttpStatus;
@@ -52,6 +56,7 @@ public class AuthService {
     private final AdminReceiptService adminReceiptService;
     private final AuditChainService auditChainService;
     private final RbacAuthorizationService rbacAuthorizationService;
+    private final StepUpAuthService stepUpAuthService;
     private final SseBroadcasterService sseBroadcasterService;
     private final JcsCanonicalizer jcsCanonicalizer;
     private final Argon2PasswordEncoder passwordEncoder;
@@ -67,6 +72,7 @@ public class AuthService {
         AdminReceiptService adminReceiptService,
         AuditChainService auditChainService,
         RbacAuthorizationService rbacAuthorizationService,
+        StepUpAuthService stepUpAuthService,
         SseBroadcasterService sseBroadcasterService,
         JcsCanonicalizer jcsCanonicalizer,
         Argon2PasswordEncoder passwordEncoder,
@@ -81,6 +87,7 @@ public class AuthService {
         this.adminReceiptService = adminReceiptService;
         this.auditChainService = auditChainService;
         this.rbacAuthorizationService = rbacAuthorizationService;
+        this.stepUpAuthService = stepUpAuthService;
         this.sseBroadcasterService = sseBroadcasterService;
         this.jcsCanonicalizer = jcsCanonicalizer;
         this.passwordEncoder = passwordEncoder;
@@ -370,18 +377,425 @@ public class AuthService {
     public List<AuthDtos.AdminPrincipalRecordDto> listPrincipals() {
         return authorityJdbcTemplate.query(
             """
-            SELECT principal_id, COALESCE(username::text, display_name) AS username,
-                   display_name, status, system_roles::text AS roles_json
-              FROM ma_principal
-             ORDER BY created_at ASC
+            SELECT p.principal_id,
+                   p.kind,
+                   COALESCE(p.username::text, p.display_name) AS username,
+                   p.display_name,
+                   p.status,
+                   p.system_roles::text AS roles_json,
+                   p.locked_until,
+                   p.failed_login_count,
+                   p.created_at,
+                   EXISTS (
+                       SELECT 1 FROM ma_super_admin_designation d
+                        WHERE d.principal_id = p.principal_id AND d.state = 'ACTIVE'
+                   ) AS super_admin
+              FROM ma_principal p
+             ORDER BY p.created_at ASC
             """,
-            (rs, rowNum) -> new AuthDtos.AdminPrincipalRecordDto(
-                rs.getObject("principal_id", UUID.class),
-                rs.getString("username"),
-                rs.getString("display_name"),
-                rbacAuthorizationService.parseSystemRoles(rs.getString("roles_json")),
-                "ENABLED".equals(rs.getString("status"))
+            (rs, rowNum) -> {
+                UUID principalId = rs.getObject("principal_id", UUID.class);
+                String status = rs.getString("status");
+                List<AuthDtos.CompanyGrantSummaryDto> grants = rbacAuthorizationService.loadActiveGrants(principalId)
+                    .stream()
+                    .map(AuthDtos.CompanyGrantSummaryDto::from)
+                    .toList();
+                return new AuthDtos.AdminPrincipalRecordDto(
+                    principalId,
+                    rs.getString("username"),
+                    rs.getString("display_name"),
+                    rbacAuthorizationService.parseSystemRoles(rs.getString("roles_json")),
+                    "ENABLED".equals(status),
+                    rs.getString("kind"),
+                    status,
+                    rs.getBoolean("super_admin"),
+                    rs.getObject("locked_until", OffsetDateTime.class),
+                    rs.getInt("failed_login_count"),
+                    rs.getObject("created_at", OffsetDateTime.class),
+                    grants
+                );
+            }
+        );
+    }
+
+    public AuthDtos.AdminPrincipalRecordDto updatePrincipalStatus(
+        MoneyCraftPrincipal actor,
+        String principalRef,
+        AuthDtos.UpdatePrincipalStatusRequest request,
+        UUID stepUpIntentId
+    ) {
+        authorityGuard.assertWritable();
+        if (request == null || request.status() == null || request.status().isBlank()) {
+            throw new MoneyCraftException(
+                HttpStatus.BAD_REQUEST,
+                "MC-PRINCIPAL-STATUS-REQUIRED",
+                "Principal Status Required",
+                "Specify target status: ENABLED, DISABLED, SUSPENDED, LOCKED, or UNLOCK."
+            );
+        }
+
+        UUID targetPrincipalId = resolvePrincipalReference(principalRef);
+        String rawStatus = request.status().trim().toUpperCase(Locale.ROOT);
+        String targetStatus = switch (rawStatus) {
+            case "ENABLED", "ACTIVE", "UNLOCK", "UNLOCKED" -> "ENABLED";
+            case "DISABLED", "SUSPENDED" -> "DISABLED";
+            case "LOCKED" -> "LOCKED";
+            default -> throw new MoneyCraftException(
+                HttpStatus.BAD_REQUEST,
+                "MC-PRINCIPAL-STATUS-INVALID",
+                "Unsupported Principal Status",
+                "Status must be ENABLED, DISABLED, SUSPENDED, LOCKED, or UNLOCK."
+            );
+        };
+        boolean disabling = !"ENABLED".equals(targetStatus);
+        if (disabling && targetPrincipalId.equals(actor.principalId())) {
+            throw new MoneyCraftException(
+                HttpStatus.CONFLICT,
+                "MC-PRINCIPAL-SELF-DISABLE-FORBIDDEN",
+                "Cannot Disable Own Administrative Account",
+                "An installation owner cannot suspend, lock, or disable their own account."
+            );
+        }
+
+        PrincipalMetaRow meta = loadPrincipalMeta(targetPrincipalId);
+        boolean targetIsAdmin = meta.systemRoles().contains(SystemRole.INSTALLATION_OWNER)
+            || rbacAuthorizationService.hasActiveSuperAdminDesignation(targetPrincipalId);
+        if ((disabling && (targetIsAdmin || properties.getSecurity().isEnforceAdminStepUp()))
+            || stepUpIntentId != null) {
+            stepUpAuthService.verifyAndConsumeResourceStepUpIntent(
+                stepUpIntentId,
+                actor.principalId(),
+                Set.of("PRINCIPAL_SUSPEND"),
+                targetPrincipalId.toString(),
+                false
+            );
+        }
+
+        String reason = request.reason() == null || request.reason().isBlank()
+            ? ("Status changed to " + targetStatus)
+            : request.reason().trim();
+
+        authorityTxTemplate.executeWithoutResult(tx -> {
+            if ("ENABLED".equals(targetStatus)) {
+                authorityJdbcTemplate.update(
+                    """
+                    UPDATE ma_principal
+                       SET status = 'ENABLED',
+                           failed_login_count = 0,
+                           locked_until = NULL,
+                           version_no = version_no + 1,
+                           updated_at = clock_timestamp()
+                     WHERE principal_id = ?
+                    """,
+                    targetPrincipalId
+                );
+            } else {
+                authorityJdbcTemplate.update(
+                    """
+                    UPDATE ma_principal
+                       SET status = ?,
+                           version_no = version_no + 1,
+                           updated_at = clock_timestamp()
+                     WHERE principal_id = ?
+                    """,
+                    targetStatus,
+                    targetPrincipalId
+                );
+                revokePrincipalSessionsAndNativeTokensInTx(targetPrincipalId, meta.username(), "PRINCIPAL_" + targetStatus);
+            }
+        });
+
+        UUID installationId = requireActiveInstallationId();
+        boolean enabledFlag = "ENABLED".equals(targetStatus);
+        TenantContextHolder.callWithSystemBypass("admin-update-principal-status", () -> {
+            businessTxTemplate.executeWithoutResult(tx -> {
+                businessJdbcTemplate.update(
+                    """
+                    UPDATE mc_principal_projection
+                       SET enabled = ?,
+                           version_no = version_no + 1,
+                           synced_at = clock_timestamp()
+                     WHERE principal_id = ?
+                    """,
+                    enabledFlag,
+                    targetPrincipalId
+                );
+
+                adminReceiptService.recordAndMirrorAdminReceipt(
+                    installationId,
+                    actor.principalId(),
+                    null,
+                    "PRINCIPAL_STATUS_UPDATE",
+                    "PRINCIPAL",
+                    targetPrincipalId.toString(),
+                    null,
+                    null,
+                    Map.of(
+                        "previousStatus", meta.status(),
+                        "newStatus", targetStatus,
+                        "reason", reason
+                    )
+                );
+                auditChainService.appendInstallationEvent(
+                    installationId,
+                    actor.principalId(),
+                    actor.kind(),
+                    "PRINCIPAL_STATUS_UPDATE",
+                    "PRINCIPAL",
+                    targetPrincipalId.toString(),
+                    "SUCCESS",
+                    null,
+                    Map.of(
+                        "username", meta.username(),
+                        "previousStatus", meta.status(),
+                        "newStatus", targetStatus,
+                        "reason", reason
+                    )
+                );
+            });
+            return null;
+        });
+
+        return listPrincipals().stream()
+            .filter(p -> p.id().equals(targetPrincipalId))
+            .findFirst()
+            .orElseThrow();
+    }
+
+    public List<AuthDtos.CompanyGrantSummaryDto> listPrincipalGrants(String principalRef) {
+        UUID targetPrincipalId = resolvePrincipalReference(principalRef);
+        return rbacAuthorizationService.loadActiveGrants(targetPrincipalId).stream()
+            .map(AuthDtos.CompanyGrantSummaryDto::from)
+            .toList();
+    }
+
+    public void revokeCompanyGrant(
+        MoneyCraftPrincipal actor,
+        String principalRef,
+        UUID companyId
+    ) {
+        authorityGuard.assertWritable();
+        UUID targetPrincipalId = resolvePrincipalReference(principalRef);
+        UUID installationId = requireActiveInstallationId();
+
+        int updated = authorityTxTemplate.execute(tx -> {
+            int count = authorityJdbcTemplate.update(
+                """
+                UPDATE ma_grant
+                   SET state = 'REVOKED',
+                       version_no = version_no + 1,
+                       updated_at = clock_timestamp()
+                 WHERE principal_id = ? AND company_id = ? AND state = 'ACTIVE'
+                """,
+                targetPrincipalId,
+                companyId
+            );
+            if (count > 0) {
+                authorityJdbcTemplate.update(
+                    """
+                    UPDATE ma_grant_guard
+                       SET grant_epoch = grant_epoch + 1,
+                           version_no = version_no + 1,
+                           updated_at = clock_timestamp()
+                     WHERE principal_id = ? AND company_id = ?
+                    """,
+                    targetPrincipalId,
+                    companyId
+                );
+            }
+            return count;
+        });
+
+        if (updated == 0) {
+            throw new MoneyCraftException(
+                HttpStatus.NOT_FOUND,
+                "MC-GRANT-NOT-FOUND",
+                "Active Company Grant Not Found",
+                "Principal " + targetPrincipalId + " does not hold an active grant on company " + companyId + "."
+            );
+        }
+
+        TenantContextHolder.callWithSystemBypass("admin-revoke-grant", () -> {
+            businessTxTemplate.executeWithoutResult(tx -> {
+                businessJdbcTemplate.update(
+                    """
+                    UPDATE mc_principal_grant
+                       SET active = false,
+                           grant_epoch = grant_epoch + 1,
+                           version_no = version_no + 1,
+                           synced_at = clock_timestamp()
+                     WHERE principal_id = ? AND company_id = ? AND active = true
+                    """,
+                    targetPrincipalId,
+                    companyId
+                );
+                adminReceiptService.recordAndMirrorAdminReceipt(
+                    installationId,
+                    actor.principalId(),
+                    companyId,
+                    "GRANT_REVOKE",
+                    "GRANT",
+                    targetPrincipalId + ":" + companyId,
+                    null,
+                    null,
+                    Map.of(
+                        "principalId", targetPrincipalId.toString(),
+                        "companyId", companyId.toString(),
+                        "revokedCount", updated
+                    )
+                );
+                auditChainService.appendCompanyEvent(
+                    companyId,
+                    actor.principalId(),
+                    actor.kind(),
+                    "GRANT_REVOKE",
+                    "GRANT",
+                    targetPrincipalId + ":" + companyId,
+                    "SUCCESS",
+                    null,
+                    Map.of(
+                        "principalId", targetPrincipalId.toString(),
+                        "revokedCount", updated
+                    )
+                );
+            });
+            return null;
+        });
+
+        sseBroadcasterService.broadcast(
+            "GRANT_REVOKED",
+            companyId,
+            Map.of(
+                "principalId", targetPrincipalId.toString(),
+                "companyId", companyId.toString()
             )
+        );
+    }
+
+    public AuthDtos.PasswordResetResultDto resetPrincipalPassword(
+        MoneyCraftPrincipal actor,
+        String principalRef,
+        AuthDtos.ResetPrincipalPasswordRequest request,
+        UUID stepUpIntentId
+    ) {
+        authorityGuard.assertWritable();
+        if (request == null || request.newPassword() == null || request.newPassword().length() < 12) {
+            throw new MoneyCraftException(
+                HttpStatus.BAD_REQUEST,
+                "MC-PASSWORD-POLICY-VIOLATION",
+                "New Password Does Not Meet Minimum Policy",
+                "newPassword is required and must be at least 12 characters long."
+            );
+        }
+
+        UUID targetPrincipalId = resolvePrincipalReference(principalRef);
+        PrincipalMetaRow meta = loadPrincipalMeta(targetPrincipalId);
+        if (!"PERSON".equals(meta.kind())) {
+            throw new MoneyCraftException(
+                HttpStatus.UNPROCESSABLE_ENTITY,
+                "MC-PRINCIPAL-NOT-PERSON",
+                "Password Reset Only Valid For Person Principals",
+                "Service principals authenticate via scoped service API keys, not passwords."
+            );
+        }
+
+        stepUpAuthService.verifyAndConsumeResourceStepUpIntent(
+            stepUpIntentId,
+            actor.principalId(),
+            Set.of("PRINCIPAL_PASSWORD_RESET"),
+            targetPrincipalId.toString(),
+            false
+        );
+
+        boolean mustChange = request.mustChangePassword() == null || request.mustChangePassword();
+        String argonHash = passwordEncoder.encode(request.newPassword());
+        MoneyCraftProperties.Argon2 argonCfg = properties.getSecurity().getArgon2();
+        String reason = request.reason() == null || request.reason().isBlank()
+            ? "Administrative password reset"
+            : request.reason().trim();
+
+        int revokedSessions = authorityTxTemplate.execute(tx -> {
+            authorityJdbcTemplate.update(
+                """
+                INSERT INTO ma_password (
+                    principal_id, argon2id_hash, memory_kib, iterations, parallelism,
+                    must_change_password, password_changed_at, version_no
+                ) VALUES (?, ?, ?, ?, ?, ?, clock_timestamp(), 1)
+                ON CONFLICT (principal_id) DO UPDATE
+                   SET argon2id_hash = EXCLUDED.argon2id_hash,
+                       memory_kib = EXCLUDED.memory_kib,
+                       iterations = EXCLUDED.iterations,
+                       parallelism = EXCLUDED.parallelism,
+                       must_change_password = EXCLUDED.must_change_password,
+                       password_changed_at = clock_timestamp(),
+                       version_no = ma_password.version_no + 1
+                """,
+                targetPrincipalId,
+                argonHash,
+                Math.max(19456, argonCfg.getMemoryKib()),
+                argonCfg.getIterations(),
+                argonCfg.getParallelism(),
+                mustChange
+            );
+            authorityJdbcTemplate.update(
+                """
+                UPDATE ma_principal
+                   SET failed_login_count = 0,
+                       locked_until = NULL,
+                       version_no = version_no + 1,
+                       updated_at = clock_timestamp()
+                 WHERE principal_id = ?
+                """,
+                targetPrincipalId
+            );
+            return revokePrincipalSessionsAndNativeTokensInTx(targetPrincipalId, meta.username(), "PASSWORD_RESET");
+        });
+
+        UUID installationId = requireActiveInstallationId();
+        TenantContextHolder.callWithSystemBypass("admin-reset-password", () -> {
+            businessTxTemplate.executeWithoutResult(tx -> {
+                adminReceiptService.recordAndMirrorAdminReceipt(
+                    installationId,
+                    actor.principalId(),
+                    null,
+                    "PRINCIPAL_PASSWORD_RESET",
+                    "PRINCIPAL",
+                    targetPrincipalId.toString(),
+                    null,
+                    null,
+                    Map.of(
+                        "username", meta.username(),
+                        "mustChangePassword", mustChange,
+                        "sessionsRevoked", revokedSessions,
+                        "reason", reason
+                    )
+                );
+                auditChainService.appendInstallationEvent(
+                    installationId,
+                    actor.principalId(),
+                    actor.kind(),
+                    "PRINCIPAL_PASSWORD_RESET",
+                    "PRINCIPAL",
+                    targetPrincipalId.toString(),
+                    "SUCCESS",
+                    null,
+                    Map.of(
+                        "username", meta.username(),
+                        "mustChangePassword", mustChange,
+                        "sessionsRevoked", revokedSessions,
+                        "reason", reason
+                    )
+                );
+            });
+            return null;
+        });
+
+        return new AuthDtos.PasswordResetResultDto(
+            targetPrincipalId,
+            meta.username(),
+            mustChange,
+            revokedSessions,
+            OffsetDateTime.now(ZoneOffset.UTC)
         );
     }
 
@@ -508,7 +922,24 @@ public class AuthService {
         MoneyCraftPrincipal actor,
         AuthDtos.CreateServiceKeyRequest request
     ) {
+        return issueServiceKey(actor, request, null);
+    }
+
+    public AuthDtos.CreatedServiceKeyResponse issueServiceKey(
+        MoneyCraftPrincipal actor,
+        AuthDtos.CreateServiceKeyRequest request,
+        UUID stepUpIntentId
+    ) {
         authorityGuard.assertWritable();
+        if (stepUpIntentId != null || properties.getSecurity().isEnforceAdminStepUp()) {
+            stepUpAuthService.verifyAndConsumeResourceStepUpIntent(
+                stepUpIntentId,
+                actor.principalId(),
+                Set.of("SERVICE_KEY_ISSUE"),
+                null,
+                false
+            );
+        }
         if (request == null || request.label() == null || request.label().isBlank()) {
             throw new MoneyCraftException(
                 HttpStatus.BAD_REQUEST,
@@ -519,9 +950,22 @@ public class AuthService {
         }
 
         String label = request.label().trim();
-        OffsetDateTime expiresAt = request.expiresAt() != null
-            ? request.expiresAt()
-            : OffsetDateTime.now().plusDays(90);
+        OffsetDateTime expiresAt;
+        if (request.expiresAt() != null) {
+            expiresAt = request.expiresAt();
+        } else if (request.expiresInDays() != null) {
+            if (request.expiresInDays() < 1 || request.expiresInDays() > 3650) {
+                throw new MoneyCraftException(
+                    HttpStatus.BAD_REQUEST,
+                    "MC-SERVICE-KEY-EXPIRY-INVALID",
+                    "Invalid Service Key Expiration",
+                    "expiresInDays must be between 1 and 3650."
+                );
+            }
+            expiresAt = OffsetDateTime.now().plusDays(request.expiresInDays());
+        } else {
+            expiresAt = OffsetDateTime.now().plusDays(90);
+        }
         if (!expiresAt.isAfter(OffsetDateTime.now().plusMinutes(1))) {
             throw new MoneyCraftException(
                 HttpStatus.BAD_REQUEST,
@@ -535,6 +979,15 @@ public class AuthService {
         List<String> endpointAllowlist = request.endpointAllowlist() == null
             ? List.of()
             : List.copyOf(request.endpointAllowlist());
+        List<String> scopes = (request.scopes() == null || request.scopes().isEmpty())
+            ? List.of("COMPANY_API")
+            : request.scopes().stream()
+                .filter(s -> s != null && !s.isBlank())
+                .map(String::trim)
+                .toList();
+        if (scopes.isEmpty()) {
+            scopes = List.of("COMPANY_API");
+        }
 
         UUID installationId = requireActiveInstallationId();
         UUID servicePrincipalId = UUID.randomUUID();
@@ -554,6 +1007,7 @@ public class AuthService {
             rawSecretPart
         );
 
+        String scopesJson = toJsonString(scopes);
         String companiesJson = toJsonString(companyIds.stream().map(UUID::toString).toList());
         String endpointsJson = toJsonString(endpointAllowlist);
         String svcUsername = "svc-" + keyPrefix;
@@ -579,13 +1033,14 @@ public class AuthService {
                     id, principal_id, name, key_prefix, secret_hash,
                     scopes, company_allowlist, endpoint_allowlist,
                     state, expires_at, created_by
-                ) VALUES (?, ?, ?, ?, ?, '["COMPANY_API"]'::jsonb, ?::jsonb, ?::jsonb, 'ACTIVE', ?, ?)
+                ) VALUES (?, ?, ?, ?, ?, ?::jsonb, ?::jsonb, ?::jsonb, 'ACTIVE', ?, ?)
                 """,
                 keyId,
                 servicePrincipalId,
                 label,
                 keyPrefix,
                 secretHash,
+                scopesJson,
                 companiesJson,
                 endpointsJson,
                 expiresAt,
@@ -671,6 +1126,165 @@ public class AuthService {
             fullTokenOnce,
             expiresAt
         );
+    }
+
+    public List<AuthDtos.ServiceKeySummaryDto> listServiceKeys() {
+        return authorityJdbcTemplate.query(
+            """
+            SELECT id, principal_id, name, key_prefix,
+                   scopes::text AS scopes_json,
+                   company_allowlist::text AS companies_json,
+                   endpoint_allowlist::text AS endpoints_json,
+                   state, expires_at, last_used_at, revoked_at, created_at
+              FROM ma_service_key
+             ORDER BY created_at DESC
+            """,
+            (rs, rowNum) -> {
+                String prefix = rs.getString("key_prefix");
+                List<String> compStrings = rbacAuthorizationService.parseStringArray(rs.getString("companies_json"));
+                List<UUID> compIds = new ArrayList<>(compStrings.size());
+                for (String s : compStrings) {
+                    try {
+                        compIds.add(UUID.fromString(s));
+                    } catch (IllegalArgumentException ignored) {
+                        // Ignore non-UUID allowlist entries
+                    }
+                }
+                return new AuthDtos.ServiceKeySummaryDto(
+                    rs.getObject("id", UUID.class),
+                    rs.getObject("principal_id", UUID.class),
+                    rs.getString("name"),
+                    prefix,
+                    ServiceApiKeyAuthFilter.KEY_PREFIX_MARKER + prefix + "_********",
+                    rbacAuthorizationService.parseStringArray(rs.getString("scopes_json")),
+                    List.copyOf(compIds),
+                    rbacAuthorizationService.parseStringArray(rs.getString("endpoints_json")),
+                    rs.getString("state"),
+                    rs.getObject("expires_at", OffsetDateTime.class),
+                    rs.getObject("last_used_at", OffsetDateTime.class),
+                    rs.getObject("revoked_at", OffsetDateTime.class),
+                    rs.getObject("created_at", OffsetDateTime.class)
+                );
+            }
+        );
+    }
+
+    public AuthDtos.ServiceKeySummaryDto revokeServiceKey(
+        MoneyCraftPrincipal actor,
+        UUID keyId,
+        UUID stepUpIntentId
+    ) {
+        authorityGuard.assertWritable();
+        stepUpAuthService.verifyAndConsumeResourceStepUpIntent(
+            stepUpIntentId,
+            actor.principalId(),
+            Set.of("SERVICE_KEY_REVOKE"),
+            keyId.toString(),
+            false
+        );
+
+        ServiceKeyTargetRow target = authorityTxTemplate.execute(tx -> {
+            List<ServiceKeyTargetRow> rows = authorityJdbcTemplate.query(
+                """
+                SELECT id, principal_id, name, key_prefix, state
+                  FROM ma_service_key
+                 WHERE id = ?
+                   FOR UPDATE
+                """,
+                (rs, rowNum) -> new ServiceKeyTargetRow(
+                    rs.getObject("id", UUID.class),
+                    rs.getObject("principal_id", UUID.class),
+                    rs.getString("name"),
+                    rs.getString("key_prefix"),
+                    rs.getString("state")
+                ),
+                keyId
+            );
+            if (rows.isEmpty()) {
+                throw new MoneyCraftException(
+                    HttpStatus.NOT_FOUND,
+                    "MC-SERVICE-KEY-NOT-FOUND",
+                    "Service API Key Not Found",
+                    "Service API key " + keyId + " does not exist."
+                );
+            }
+            ServiceKeyTargetRow row = rows.getFirst();
+            if (!"REVOKED".equals(row.state())) {
+                authorityJdbcTemplate.update(
+                    """
+                    UPDATE ma_service_key
+                       SET state = 'REVOKED',
+                           revoked_at = clock_timestamp(),
+                           version_no = version_no + 1
+                     WHERE id = ?
+                    """,
+                    keyId
+                );
+                authorityJdbcTemplate.update(
+                    """
+                    UPDATE ma_principal
+                       SET status = 'DISABLED',
+                           version_no = version_no + 1,
+                           updated_at = clock_timestamp()
+                     WHERE principal_id = ?
+                    """,
+                    row.principalId()
+                );
+            }
+            return row;
+        });
+
+        UUID installationId = requireActiveInstallationId();
+        TenantContextHolder.callWithSystemBypass("admin-revoke-service-key", () -> {
+            businessTxTemplate.executeWithoutResult(tx -> {
+                businessJdbcTemplate.update(
+                    """
+                    UPDATE mc_principal_projection
+                       SET enabled = false,
+                           version_no = version_no + 1,
+                           synced_at = clock_timestamp()
+                     WHERE principal_id = ?
+                    """,
+                    target.principalId()
+                );
+                adminReceiptService.recordAndMirrorAdminReceipt(
+                    installationId,
+                    actor.principalId(),
+                    null,
+                    "SERVICE_KEY_REVOKE",
+                    "SERVICE_KEY",
+                    keyId.toString(),
+                    null,
+                    null,
+                    Map.of(
+                        "keyPrefix", target.keyPrefix(),
+                        "label", target.label(),
+                        "servicePrincipalId", target.principalId().toString()
+                    )
+                );
+                auditChainService.appendInstallationEvent(
+                    installationId,
+                    actor.principalId(),
+                    actor.kind(),
+                    "SERVICE_KEY_REVOKE",
+                    "SERVICE_KEY",
+                    keyId.toString(),
+                    "SUCCESS",
+                    null,
+                    Map.of(
+                        "keyPrefix", target.keyPrefix(),
+                        "label", target.label(),
+                        "servicePrincipalId", target.principalId().toString()
+                    )
+                );
+            });
+            return null;
+        });
+
+        return listServiceKeys().stream()
+            .filter(k -> k.keyId().equals(keyId))
+            .findFirst()
+            .orElseThrow();
     }
 
     public UUID requireActiveInstallationId() {
@@ -921,12 +1535,86 @@ public class AuthService {
         }
     }
 
+    private PrincipalMetaRow loadPrincipalMeta(UUID principalId) {
+        List<PrincipalMetaRow> rows = authorityJdbcTemplate.query(
+            """
+            SELECT principal_id, kind, COALESCE(username::text, display_name) AS username,
+                   display_name, status, system_roles::text AS roles_json
+              FROM ma_principal
+             WHERE principal_id = ?
+            """,
+            (rs, rowNum) -> new PrincipalMetaRow(
+                rs.getObject("principal_id", UUID.class),
+                rs.getString("kind"),
+                rs.getString("username"),
+                rs.getString("display_name"),
+                rs.getString("status"),
+                rbacAuthorizationService.parseSystemRoles(rs.getString("roles_json"))
+            ),
+            principalId
+        );
+        if (rows.isEmpty()) {
+            throw new MoneyCraftException(
+                HttpStatus.NOT_FOUND,
+                "MC-PRINCIPAL-NOT-FOUND",
+                "Principal Not Found",
+                "No principal found matching '" + principalId + "'."
+            );
+        }
+        return rows.getFirst();
+    }
+
+    private int revokePrincipalSessionsAndNativeTokensInTx(
+        UUID principalId,
+        String username,
+        String reason
+    ) {
+        int totalRevoked = 0;
+        if (username != null && !username.isBlank()) {
+            totalRevoked += authorityJdbcTemplate.update(
+                "DELETE FROM SPRING_SESSION WHERE PRINCIPAL_NAME = ?",
+                username
+            );
+        }
+        totalRevoked += authorityJdbcTemplate.update(
+            """
+            UPDATE ma_native_token
+               SET state = 'REVOKED',
+                   revoked_at = clock_timestamp(),
+                   revoke_reason = ?
+             WHERE principal_id = ? AND state IN ('ACTIVE', 'ROTATED')
+            """,
+            reason,
+            principalId
+        );
+        return totalRevoked;
+    }
+
     private record LoginTargetRow(
         UUID principalId,
         String status,
         int failedLoginCount,
         OffsetDateTime lockedUntil,
         String argon2idHash
+    ) {
+    }
+
+    private record PrincipalMetaRow(
+        UUID principalId,
+        String kind,
+        String username,
+        String displayName,
+        String status,
+        List<SystemRole> systemRoles
+    ) {
+    }
+
+    private record ServiceKeyTargetRow(
+        UUID keyId,
+        UUID principalId,
+        String label,
+        String keyPrefix,
+        String state
     ) {
     }
 }

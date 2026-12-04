@@ -1,5 +1,6 @@
 package com.raster.moneycraft.foundation.auth;
 
+import com.fasterxml.jackson.annotation.JsonAlias;
 import com.fasterxml.jackson.annotation.JsonProperty;
 import com.raster.moneycraft.foundation.authority.InstallationSecurityState;
 import com.raster.moneycraft.foundation.security.CompanyGrantInfo;
@@ -113,8 +114,17 @@ public final class AuthDtos {
         String password,
         UUID targetProfileId,
         String action,
-        Long expectedRevision
+        Long expectedRevision,
+        String targetResourceRef
     ) {
+        public PasswordStepUpRequest(
+            String password,
+            UUID targetProfileId,
+            String action,
+            Long expectedRevision
+        ) {
+            this(password, targetProfileId, action, expectedRevision, null);
+        }
     }
 
     public record PasswordStepUpResponse(
@@ -122,7 +132,64 @@ public final class AuthDtos {
         OffsetDateTime expiresAt,
         String action,
         UUID targetProfileId,
-        Long expectedRevision
+        Long expectedRevision,
+        String targetResourceRef
+    ) {
+        public PasswordStepUpResponse(
+            UUID stepUpIntentId,
+            OffsetDateTime expiresAt,
+            String action,
+            UUID targetProfileId,
+            Long expectedRevision
+        ) {
+            this(stepUpIntentId, expiresAt, action, targetProfileId, expectedRevision, null);
+        }
+    }
+
+    public record PasskeySummaryDto(
+        UUID id,
+        String label,
+        UUID aaguid,
+        long signCount,
+        boolean backupEligible,
+        boolean backupState,
+        String state,
+        OffsetDateTime createdAt,
+        OffsetDateTime lastUsedAt,
+        OffsetDateTime revokedAt
+    ) {
+    }
+
+    public record TotpEnrollRequest(String label) {
+    }
+
+    public record TotpEnrollResponse(
+        UUID factorId,
+        String label,
+        String issuerName,
+        String base32Secret,
+        String otpauthUri,
+        List<String> recoveryCodesOnce,
+        int digits,
+        int periodSeconds,
+        String state
+    ) {
+    }
+
+    public record TotpVerifyRequest(UUID factorId, String code) {
+    }
+
+    public record TotpDisableRequest(String password) {
+    }
+
+    public record TotpStatusDto(
+        boolean enrolled,
+        UUID factorId,
+        String label,
+        String state,
+        int remainingRecoveryCodes,
+        OffsetDateTime enrolledAt,
+        OffsetDateTime activatedAt
     ) {
     }
 
@@ -271,7 +338,47 @@ public final class AuthDtos {
         String displayName,
         String issuerUri,
         String clientId,
-        boolean pkceRequired
+        boolean pkceRequired,
+        String state
+    ) {
+        public OidcIssuerDto(
+            UUID issuerId,
+            String registrationId,
+            String displayName,
+            String issuerUri,
+            String clientId,
+            boolean pkceRequired
+        ) {
+            this(issuerId, registrationId, displayName, issuerUri, clientId, pkceRequired, "ENABLED");
+        }
+    }
+
+    public record UpdateOidcIssuerRequest(
+        String state,
+        String displayName,
+        String scopes
+    ) {
+    }
+
+    public record OidcLinkDto(
+        UUID id,
+        UUID principalId,
+        String username,
+        UUID issuerId,
+        String issuerRegistrationId,
+        String subject,
+        String externalEmail,
+        String state,
+        OffsetDateTime linkedAt,
+        OffsetDateTime lastVerifiedAt
+    ) {
+    }
+
+    public record CreateOidcLinkRequest(
+        String principalRef,
+        UUID issuerId,
+        String subject,
+        String externalEmail
     ) {
     }
 
@@ -296,13 +403,64 @@ public final class AuthDtos {
         String username,
         String displayName,
         List<SystemRole> systemRoles,
-        boolean active
+        boolean active,
+        String principalKind,
+        String status,
+        boolean superAdmin,
+        OffsetDateTime lockedUntil,
+        int failedLoginCount,
+        OffsetDateTime createdAt,
+        List<CompanyGrantSummaryDto> companyGrants
+    ) {
+        public AdminPrincipalRecordDto(
+            UUID id,
+            String username,
+            String displayName,
+            List<SystemRole> systemRoles,
+            boolean active
+        ) {
+            this(
+                id,
+                username,
+                displayName,
+                systemRoles,
+                active,
+                "PERSON",
+                active ? "ENABLED" : "DISABLED",
+                false,
+                null,
+                0,
+                null,
+                List.of()
+            );
+        }
+    }
+
+    public record UpdatePrincipalStatusRequest(
+        String status,
+        String reason
+    ) {
+    }
+
+    public record ResetPrincipalPasswordRequest(
+        String newPassword,
+        Boolean mustChangePassword,
+        String reason
+    ) {
+    }
+
+    public record PasswordResetResultDto(
+        UUID principalId,
+        String username,
+        boolean mustChangePassword,
+        int sessionsRevoked,
+        OffsetDateTime resetAt
     ) {
     }
 
     public record AssignCompanyGrantRequest(
         UUID companyId,
-        CompanyRole roleCode,
+        @JsonAlias("roleName") CompanyRole roleCode,
         List<String> permissions,
         List<String> voucherTypeAllowlist,
         Integer backdatedDaysLimit,
@@ -312,10 +470,20 @@ public final class AuthDtos {
 
     public record CreateServiceKeyRequest(
         String label,
-        List<UUID> companyIds,
+        @JsonAlias("companyAllowlist") List<UUID> companyIds,
         List<String> endpointAllowlist,
-        OffsetDateTime expiresAt
+        OffsetDateTime expiresAt,
+        List<String> scopes,
+        Integer expiresInDays
     ) {
+        public CreateServiceKeyRequest(
+            String label,
+            List<UUID> companyIds,
+            List<String> endpointAllowlist,
+            OffsetDateTime expiresAt
+        ) {
+            this(label, companyIds, endpointAllowlist, expiresAt, null, null);
+        }
     }
 
     public record CreatedServiceKeyResponse(
@@ -324,6 +492,27 @@ public final class AuthDtos {
         String keyPrefix,
         String rawSecretOnce,
         OffsetDateTime expiresAt
+    ) {
+        @JsonProperty("plaintextKey")
+        public String plaintextKey() {
+            return rawSecretOnce;
+        }
+    }
+
+    public record ServiceKeySummaryDto(
+        UUID keyId,
+        UUID principalId,
+        String label,
+        String keyPrefix,
+        String maskedPrefix,
+        List<String> scopes,
+        List<UUID> companyAllowlist,
+        List<String> endpointAllowlist,
+        String state,
+        OffsetDateTime expiresAt,
+        OffsetDateTime lastUsedAt,
+        OffsetDateTime revokedAt,
+        OffsetDateTime createdAt
     ) {
     }
 

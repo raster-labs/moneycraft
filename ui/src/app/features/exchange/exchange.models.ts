@@ -28,12 +28,60 @@ export type ImportJobStatus =
   | 'STAGED_VERIFIED'
   | 'PROOF_READY'
   | 'COMMITTED'
+  | 'CANCELLED'
   | 'FAILED'
   | 'ROLLED_BACK';
 
 export interface StageLegacy1800Request {
   readonly snapshotDirectoryPath: string;
   readonly companionXmlDirectoryPath?: string | null;
+  readonly label?: string | null;
+}
+
+export interface CancelImportJobRequest {
+  readonly reason?: string | null;
+}
+
+export interface LedgerLevelDiffItemDto {
+  readonly ledgerName: string;
+  readonly groupName: string;
+  readonly openingDebit: string;
+  readonly openingCredit: string;
+  readonly periodDebit: string;
+  readonly periodCredit: string;
+  readonly sourceClosingDebit: string;
+  readonly sourceClosingCredit: string;
+  readonly stagedClosingDebit: string;
+  readonly stagedClosingCredit: string;
+  readonly varianceDebit: string;
+  readonly varianceCredit: string;
+  readonly zeroVariance: boolean;
+}
+
+export interface ImportStagingRecordDto {
+  readonly id: string;
+  readonly recordSeq: number;
+  readonly sourceStoreName: string;
+  readonly entityType: string;
+  readonly sourceMasterId?: number | null;
+  readonly sourceAlterId?: number | null;
+  readonly sourceGuid?: string | null;
+  readonly sourceName: string;
+  readonly validationStatus: string;
+  readonly validationErrors: readonly string[];
+  readonly promotedEntityId?: string | null;
+  readonly payload?: Readonly<Record<string, unknown>> | null;
+  readonly createdAt?: string | null;
+}
+
+export interface ImportStagingRecordsPageDto {
+  readonly jobId: string;
+  readonly entityTypeFilter?: string | null;
+  readonly statusFilter?: string | null;
+  readonly limit: number;
+  readonly offset: number;
+  readonly totalCount: number;
+  readonly records: readonly ImportStagingRecordDto[];
 }
 
 /** Alias retained for backward TypeScript compatibility. */
@@ -56,6 +104,8 @@ export interface ImportJobProofDto {
   readonly jobId: string;
   readonly status: ImportJobStatus;
   readonly sourceCompanyName: string;
+  readonly sourceCompanyNumber?: string | null;
+  readonly snapshotSourceType?: string | null;
   readonly snapshotDirectoryPath: string;
   readonly companionXmlDirectoryPath?: string | null;
   readonly sector0Verified: boolean;
@@ -78,9 +128,13 @@ export interface ImportJobProofDto {
   readonly stagedClosingStock: string;
   readonly sourceNetProfit: string;
   readonly stagedNetProfit: string;
+  readonly varianceDebit: string;
+  readonly varianceCredit: string;
   readonly varianceAmount: string;
   readonly isZeroVariance: boolean;
   readonly proofSha256Hex: string;
+  readonly sourceSha256Hex: string;
+  readonly ledgerLevelDiff: readonly LedgerLevelDiffItemDto[];
   readonly editLogBaselineVersion: number;
   readonly warnings: readonly string[];
   readonly stagedAt?: string | null;
@@ -148,6 +202,7 @@ export interface ImportDataRequest {
   readonly masterDuplicateRule?: MasterDuplicateRule;
   readonly overwriteVoucherByGuid?: boolean;
   readonly exceptionBehavior?: ImportExceptionBehavior;
+  readonly cachedFormulaConsent?: boolean;
 }
 
 export interface ImportExceptionItemDto {

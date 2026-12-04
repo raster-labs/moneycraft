@@ -351,7 +351,9 @@ public final class GatewayCascadeTree {
                 MenuNode.leaf('S', "Guided Spreadsheet Import (.xlsx/.ods/.csv)", "EXCHANGE:SPREADSHEET"),
                 MenuNode.leaf('L', "Migrate Legacy .1800 Snapshot", "EXCHANGE:LEGACY_1800"),
                 MenuNode.leaf('X', "XML / JSONEx Import & Export", "EXCHANGE:XML_JSONEX"),
-                MenuNode.leaf('T', "Mapping Templates", "EXCHANGE:TEMPLATES")
+                MenuNode.leaf('T', "Mapping Templates", "EXCHANGE:TEMPLATES"),
+                MenuNode.leaf('E', "Import Exceptions Queue", "EXCHANGE:EXCEPTIONS"),
+                MenuNode.leaf('R', "Branch Sync Rules", "EXCHANGE:SYNC_RULES")
             )),
             MenuNode.leaf('E', "Extension & TDL Workbench", "EXTENSION:WORKBENCH"),
             MenuNode.leaf('B', "Balance Sheet", "REPORT:BALANCE_SHEET"),
@@ -369,8 +371,11 @@ public final class GatewayCascadeTree {
         auditNodes.add(MenuNode.leaf('H', "MC-AUDIT-2 Hash-Chain Verification", "AUDIT:HASH_CHAIN"));
         auditNodes.add(MenuNode.leaf('Q', "Quarantine & Forensic Audit Events", "AUDIT:QUARANTINE"));
         auditNodes.add(MenuNode.leaf('O', "Trial Balance Opening Difference Check", "AUDIT:OPENING_DIFF"));
+        auditNodes.add(MenuNode.leaf('D', "Verify & Repair Company Data", "DATA:VERIFY"));
+        auditNodes.add(MenuNode.leaf('L', "Fiscal Years & Period Locks", "ADMIN:PERIOD_LOCKS"));
+        auditNodes.add(MenuNode.leaf('U', "Users, Roles & Security Console", "ADMIN:CONSOLE"));
         if (includeSuperAdminVault) {
-            auditNodes.add(MenuNode.leaf('G', "Connected Portals & Banking Vault (SUPER_ADMIN)", "AUDIT:GOV_INTEGRATIONS"));
+            auditNodes.add(MenuNode.leaf('V', "Connected Portals & Banking Vault (SUPER_ADMIN)", "AUDIT:GOV_INTEGRATIONS"));
         }
         return List.copyOf(auditNodes);
     }

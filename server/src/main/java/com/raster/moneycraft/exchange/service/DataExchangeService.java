@@ -16,7 +16,6 @@ import com.raster.moneycraft.foundation.security.RbacAuthorizationService;
 import com.raster.moneycraft.foundation.tenant.TenantContextHolder;
 import com.raster.moneycraft.inventory.dto.InventoryMasterDtos;
 import com.raster.moneycraft.inventory.service.InventoryMasterService;
-import java.io.ByteArrayInputStream;
 import java.io.ByteArrayOutputStream;
 import java.io.IOException;
 import java.io.StringReader;
@@ -47,11 +46,11 @@ import javax.xml.parsers.DocumentBuilder;
 import javax.xml.parsers.DocumentBuilderFactory;
 import javax.xml.parsers.ParserConfigurationException;
 import org.apache.poi.ss.usermodel.Cell;
-import org.apache.poi.ss.usermodel.DataFormatter;
 import org.apache.poi.ss.usermodel.Row;
 import org.apache.poi.ss.usermodel.Sheet;
 import org.apache.poi.ss.usermodel.Workbook;
 import org.apache.poi.xssf.usermodel.XSSFWorkbook;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.beans.factory.annotation.Qualifier;
 import org.springframework.http.HttpStatus;
 import org.springframework.jdbc.core.JdbcTemplate;
@@ -115,6 +114,7 @@ public class DataExchangeService {
     private final ObjectMapper objectMapper;
     private final JdbcTemplate businessJdbcTemplate;
     private final TransactionTemplate businessTxTemplate;
+    private final SpreadsheetFormatParser spreadsheetFormatParser;
 
     public DataExchangeService(
         AuthorityGuard authorityGuard,
@@ -130,6 +130,39 @@ public class DataExchangeService {
         @Qualifier("businessJdbcTemplate") JdbcTemplate businessJdbcTemplate,
         @Qualifier("transactionManager") PlatformTransactionManager businessTransactionManager
     ) {
+        this(
+            authorityGuard,
+            rbacGuard,
+            sequenceHelper,
+            fiscalPeriodService,
+            inventoryMasterService,
+            voucherService,
+            editLogSnapshotService,
+            auditChainService,
+            jcsCanonicalizer,
+            objectMapper,
+            businessJdbcTemplate,
+            businessTransactionManager,
+            new SpreadsheetFormatParser()
+        );
+    }
+
+    @Autowired
+    public DataExchangeService(
+        AuthorityGuard authorityGuard,
+        RbacAuthorizationService rbacGuard,
+        CompanyMasterSequenceHelper sequenceHelper,
+        FiscalPeriodService fiscalPeriodService,
+        InventoryMasterService inventoryMasterService,
+        VoucherService voucherService,
+        EditLogSnapshotService editLogSnapshotService,
+        AuditChainService auditChainService,
+        JcsCanonicalizer jcsCanonicalizer,
+        ObjectMapper objectMapper,
+        @Qualifier("businessJdbcTemplate") JdbcTemplate businessJdbcTemplate,
+        @Qualifier("transactionManager") PlatformTransactionManager businessTransactionManager,
+        SpreadsheetFormatParser spreadsheetFormatParser
+    ) {
         this.authorityGuard = authorityGuard;
         this.rbacGuard = rbacGuard;
         this.sequenceHelper = sequenceHelper;
@@ -142,6 +175,9 @@ public class DataExchangeService {
         this.objectMapper = objectMapper;
         this.businessJdbcTemplate = businessJdbcTemplate;
         this.businessTxTemplate = new TransactionTemplate(businessTransactionManager);
+        this.spreadsheetFormatParser = spreadsheetFormatParser == null
+            ? new SpreadsheetFormatParser()
+            : spreadsheetFormatParser;
     }
 
     // =========================================================================
@@ -232,7 +268,7 @@ public class DataExchangeService {
                 HttpStatus.UNPROCESSABLE_ENTITY,
                 "MC-EXG-TEMPLATE-MAPPING-EMPTY",
                 "Empty Field Mappings",
-                "Unable to save the mapping template, as there is no mapping of TallyPrime fields with the Excel data."
+                "Unable to save the mapping template, as there is no mapping of MoneyCraft target fields with the Excel data."
             );
         }
 
@@ -671,9 +707,10 @@ public class DataExchangeService {
             );
         }
 
+        int scale = sequenceHelper.readCompanyCurrencyMeta(companyId).currencyScale();
         String sanitizedXml = stripXmlControlCharacters(rawXmlPayload);
         Document doc = parseXmlSafely(sanitizedXml);
-        ExchangeDtos.JsonExDataDto parsed = parseEnvelopeDomToBundle(doc);
+        ExchangeDtos.JsonExDataDto parsed = parseEnvelopeDomToBundle(doc, scale);
         return applyExchangeBundle(
             actor,
             companyId,
@@ -776,6 +813,8 @@ public class DataExchangeService {
             }
         }
 
+        int scale = sequenceHelper.readCompanyCurrencyMeta(companyId).currencyScale();
+        validateBundleMoneyScale(bundle, scale);
         boolean dryRun = Boolean.TRUE.equals(request.dryRun());
         return applyExchangeBundle(
             actor,
@@ -937,6 +976,34 @@ public class DataExchangeService {
         boolean overwriteVoucherByGuid,
         String exceptionBehavior
     ) {
+        return importExcelBytes(
+            actor,
+            companyId,
+            "upload.xlsx",
+            workbookBytes,
+            templateId,
+            targetType,
+            dryRun,
+            masterDuplicateRule,
+            overwriteVoucherByGuid,
+            exceptionBehavior,
+            false
+        );
+    }
+
+    public ExchangeDtos.ImportDataResultDto importExcelBytes(
+        MoneyCraftPrincipal actor,
+        UUID companyId,
+        String fileName,
+        byte[] workbookBytes,
+        UUID templateId,
+        String targetType,
+        boolean dryRun,
+        String masterDuplicateRule,
+        boolean overwriteVoucherByGuid,
+        String exceptionBehavior,
+        boolean cachedFormulaConsent
+    ) {
         authorityGuard.assertWritable();
         CompanyMasterSequenceHelper.requireMasterWriteRole(rbacGuard, actor, companyId);
 
@@ -949,28 +1016,41 @@ public class DataExchangeService {
             );
         }
 
+        int scale = sequenceHelper.readCompanyCurrencyMeta(companyId).currencyScale();
+        String safeFileName = (fileName == null || fileName.isBlank()) ? "upload.xlsx" : fileName.trim();
+        SpreadsheetFormatParser.ParsedWorkbook parsedWorkbook = spreadsheetFormatParser.parse(
+            safeFileName,
+            null,
+            workbookBytes,
+            ','
+        );
+
+        assertSpreadsheetSafetyGuards(parsedWorkbook, cachedFormulaConsent);
+
         ExchangeDtos.JsonExDataDto bundle;
-        try (Workbook wb = new XSSFWorkbook(new ByteArrayInputStream(workbookBytes))) {
-            if (templateId != null) {
-                ExchangeDtos.ExchangeMappingTemplateDto tpl = requireTemplateById(companyId, templateId);
-                bundle = parseMappedExcelSheet(wb, tpl);
-            } else if (wb.getSheet("Ledgers") != null || wb.getSheet("Vouchers") != null) {
-                bundle = parseCanonicalMultiSheetWorkbook(wb);
-            } else {
-                ExchangeDtos.ExchangeMappingTemplateDto defaultTpl = new ExchangeDtos.ExchangeMappingTemplateDto(
-                    null, "Default", "Default", resolveTargetType(targetType, null), "VOUCHERS",
-                    wb.getSheetAt(0).getSheetName(), 1, Map.of(), Map.of(), "SKIP", true, 1L, null
+        if (templateId != null) {
+            ExchangeDtos.ExchangeMappingTemplateDto tpl = requireTemplateById(companyId, templateId);
+            bundle = parseMappedParsedWorkbook(parsedWorkbook, tpl, scale);
+        } else if (findSheetByName(parsedWorkbook, "Ledgers") != null
+            || findSheetByName(parsedWorkbook, "Vouchers") != null) {
+            bundle = parseCanonicalMultiSheetParsedWorkbook(parsedWorkbook, scale);
+        } else {
+            if (parsedWorkbook.sheets().isEmpty()) {
+                throw new MoneyCraftException(
+                    HttpStatus.UNPROCESSABLE_ENTITY,
+                    "MC-EXG-EXCEL-INVALID",
+                    "Empty Workbook",
+                    "Uploaded spreadsheet contains no sheets."
                 );
-                bundle = parseMappedExcelSheet(wb, defaultTpl);
             }
-        } catch (IOException ex) {
-            throw new MoneyCraftException(
-                HttpStatus.UNPROCESSABLE_ENTITY,
-                "MC-EXG-EXCEL-INVALID",
-                "Invalid .xlsx Workbook",
-                "Failed to read OpenXML .xlsx workbook: " + ex.getMessage()
+            ExchangeDtos.ExchangeMappingTemplateDto defaultTpl = new ExchangeDtos.ExchangeMappingTemplateDto(
+                null, "Default", "Default", resolveTargetType(targetType, null), "VOUCHERS",
+                parsedWorkbook.sheets().getFirst().name(), 1, Map.of(), Map.of(), "SKIP", true, 1L, null
             );
+            bundle = parseMappedParsedWorkbook(parsedWorkbook, defaultTpl, scale);
         }
+
+        validateBundleMoneyScale(bundle, scale);
 
         return applyExchangeBundle(
             actor,
@@ -1026,13 +1106,15 @@ public class DataExchangeService {
         return importExcelBytes(
             actor,
             companyId,
+            firstNonBlank(request.fileName(), "upload.xlsx"),
             decoded,
             request.templateId(),
             request.targetType(),
             Boolean.TRUE.equals(request.dryRun()),
             request.masterDuplicateRule(),
             Boolean.TRUE.equals(request.overwriteVoucherByGuid()),
-            request.exceptionBehavior()
+            request.exceptionBehavior(),
+            Boolean.TRUE.equals(request.cachedFormulaConsent())
         );
     }
 
@@ -1303,19 +1385,30 @@ public class DataExchangeService {
         }
     }
 
-    private static String csvSafe(String val) {
+    public static String csvSafe(String val) {
         if (val == null || val.isEmpty()) {
             return "";
         }
+        int firstNonSpaceIdx = 0;
+        while (firstNonSpaceIdx < val.length() && val.charAt(firstNonSpaceIdx) == ' ') {
+            firstNonSpaceIdx++;
+        }
+        char rawFirst = val.charAt(0);
+        char firstNonSpace = firstNonSpaceIdx < val.length() ? val.charAt(firstNonSpaceIdx) : rawFirst;
+        boolean formulaTrigger = isCsvFormulaTrigger(rawFirst) || isCsvFormulaTrigger(firstNonSpace);
+
         String sanitized = val.replace("\r", " ").replace("\n", " ");
-        char first = sanitized.charAt(0);
-        if (first == '=' || first == '+' || first == '-' || first == '@') {
+        if (formulaTrigger) {
             sanitized = "'" + sanitized;
         }
         if (sanitized.contains(",") || sanitized.contains("\"")) {
             return "\"" + sanitized.replace("\"", "\"\"") + "\"";
         }
         return sanitized;
+    }
+
+    private static boolean isCsvFormulaTrigger(char ch) {
+        return ch == '=' || ch == '+' || ch == '-' || ch == '@' || ch == '\t' || ch == '\r';
     }
 
     // =========================================================================
@@ -3425,8 +3518,84 @@ public class DataExchangeService {
         }
     }
 
-    private ExchangeDtos.JsonExDataDto parseEnvelopeDomToBundle(Document doc) {
-        int scale = 2;
+    public static ExchangeDtos.JsonExDataDto parseXmlBundleForCompanyScale(String rawXmlPayload, int scale) {
+        String sanitizedXml = stripXmlControlCharacters(rawXmlPayload);
+        Document doc = parseXmlSafely(sanitizedXml);
+        return parseEnvelopeDomToBundle(doc, scale);
+    }
+
+    private static BigDecimal parseExactScaledMoney(String rawVal, int scale, String fieldName) {
+        String cleaned = parseLeadingDecimal(rawVal, "0");
+        BigDecimal parsed;
+        try {
+            parsed = new BigDecimal(cleaned);
+        } catch (NumberFormatException ex) {
+            throw new MoneyCraftException(
+                HttpStatus.UNPROCESSABLE_ENTITY,
+                "MC-ACC-DECIMAL-INVALID",
+                "Invalid Decimal Format",
+                "Field '" + fieldName + "' contains invalid decimal '" + rawVal + "'."
+            );
+        }
+        BigDecimal stripped = parsed.stripTrailingZeros();
+        if (stripped.scale() > scale) {
+            throw new MoneyCraftException(
+                HttpStatus.UNPROCESSABLE_ENTITY,
+                "MC-ACC-SCALE-OVERFLOW",
+                "Excess Decimal Scale",
+                "Field '" + fieldName + "' value '" + cleaned
+                    + "' exceeds active company currency scale " + scale + "."
+            );
+        }
+        return parsed.setScale(scale, RoundingMode.UNNECESSARY);
+    }
+
+    public static void validateBundleMoneyScale(ExchangeDtos.JsonExDataDto bundle, int scale) {
+        if (bundle == null) {
+            return;
+        }
+        if (bundle.ledgers() != null) {
+            for (ExchangeDtos.JsonExLedgerDto l : bundle.ledgers()) {
+                if (l.openingBalance() != null && !l.openingBalance().isBlank()) {
+                    parseExactScaledMoney(l.openingBalance(), scale, "ledger.openingBalance(" + l.name() + ")");
+                }
+            }
+        }
+        if (bundle.stockItems() != null) {
+            for (ExchangeDtos.JsonExStockItemDto si : bundle.stockItems()) {
+                if (si.openingValue() != null && !si.openingValue().isBlank()) {
+                    parseExactScaledMoney(si.openingValue(), scale, "stockItem.openingValue(" + si.name() + ")");
+                }
+            }
+        }
+        if (bundle.vouchers() != null) {
+            for (ExchangeDtos.JsonExVoucherDto v : bundle.vouchers()) {
+                if (v.lines() != null) {
+                    for (ExchangeDtos.JsonExVoucherLineDto line : v.lines()) {
+                        if (line.amount() != null && !line.amount().isBlank()) {
+                            parseExactScaledMoney(line.amount(), scale, "voucher.line.amount(" + line.ledgerName() + ")");
+                        }
+                        if (line.billAllocations() != null) {
+                            for (ExchangeDtos.JsonExBillAllocationDto ba : line.billAllocations()) {
+                                if (ba.amount() != null && !ba.amount().isBlank()) {
+                                    parseExactScaledMoney(ba.amount(), scale, "voucher.billAllocation.amount(" + ba.billName() + ")");
+                                }
+                            }
+                        }
+                    }
+                }
+                if (v.inventoryLines() != null) {
+                    for (ExchangeDtos.JsonExInventoryLineDto inv : v.inventoryLines()) {
+                        if (inv.amount() != null && !inv.amount().isBlank()) {
+                            parseExactScaledMoney(inv.amount(), scale, "voucher.inventoryLine.amount(" + inv.stockItemName() + ")");
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    private static ExchangeDtos.JsonExDataDto parseEnvelopeDomToBundle(Document doc, int scale) {
         List<ExchangeDtos.JsonExGroupDto> groups = new ArrayList<>();
         NodeList groupNodes = doc.getElementsByTagName("GROUP");
         for (int i = 0; i < groupNodes.getLength(); i++) {
@@ -3490,8 +3659,9 @@ public class DataExchangeService {
             }
             String openQty = parseLeadingDecimal(childText(el, "OPENINGBALANCE"), "0");
             String openRate = parseLeadingDecimal(childText(el, "OPENINGRATE"), "0");
-            BigDecimal openVal = new BigDecimal(parseLeadingDecimal(childText(el, "OPENINGVALUE"), "0.00"))
-                .abs().setScale(scale, RoundingMode.HALF_UP);
+            BigDecimal openVal = parseExactScaledMoney(
+                childText(el, "OPENINGVALUE"), scale, "STOCKITEM.OPENINGVALUE(" + name + ")"
+            ).abs();
             stockItems.add(new ExchangeDtos.JsonExStockItemDto(
                 firstNonBlank(childText(el, "GUID"), UUID.randomUUID().toString()),
                 name,
@@ -3512,9 +3682,11 @@ public class DataExchangeService {
             if (name == null) {
                 continue;
             }
-            BigDecimal signedOb = new BigDecimal(parseLeadingDecimal(childText(el, "OPENINGBALANCE"), "0.00"));
+            BigDecimal signedOb = parseExactScaledMoney(
+                childText(el, "OPENINGBALANCE"), scale, "LEDGER.OPENINGBALANCE(" + name + ")"
+            );
             String obSide = signedOb.signum() < 0 ? "DR" : "CR";
-            String obStr = signedOb.abs().setScale(scale, RoundingMode.HALF_UP).toPlainString();
+            String obStr = signedOb.abs().toPlainString();
             ledgers.add(new ExchangeDtos.JsonExLedgerDto(
                 firstNonBlank(childText(el, "GUID"), UUID.randomUUID().toString()),
                 name,
@@ -3553,10 +3725,12 @@ public class DataExchangeService {
                 if (lName == null || lName.isBlank()) {
                     continue;
                 }
-                BigDecimal signedAmt = new BigDecimal(parseLeadingDecimal(childText(le, "AMOUNT"), "0.00"));
+                BigDecimal signedAmt = parseExactScaledMoney(
+                    childText(le, "AMOUNT"), scale, "VOUCHER.AMOUNT(" + lName + ")"
+                );
                 boolean deemedPos = isYes(childText(le, "ISDEEMEDPOSITIVE"));
                 String side = (signedAmt.signum() < 0 || (signedAmt.signum() == 0 && deemedPos)) ? "DR" : "CR";
-                String amtStr = signedAmt.abs().setScale(scale, RoundingMode.HALF_UP).toPlainString();
+                String amtStr = signedAmt.abs().toPlainString();
 
                 List<ExchangeDtos.JsonExBillAllocationDto> bAllocs = new ArrayList<>();
                 for (Element be : directChildrenByTag(le, "BILLALLOCATIONS.LIST")) {
@@ -3564,7 +3738,9 @@ public class DataExchangeService {
                     if (bName == null || bName.isBlank()) {
                         continue;
                     }
-                    BigDecimal bSigned = new BigDecimal(parseLeadingDecimal(childText(be, "AMOUNT"), "0.00"));
+                    BigDecimal bSigned = parseExactScaledMoney(
+                        childText(be, "AMOUNT"), scale, "BILLALLOCATIONS.AMOUNT(" + bName + ")"
+                    );
                     if (bSigned.signum() == 0) {
                         continue;
                     }
@@ -3572,7 +3748,7 @@ public class DataExchangeService {
                         normalizeBillAllocType(childText(be, "BILLTYPE")),
                         bName,
                         bSigned.signum() < 0 ? "DR" : "CR",
-                        bSigned.abs().setScale(scale, RoundingMode.HALF_UP).toPlainString()
+                        bSigned.abs().toPlainString()
                     ));
                 }
 
@@ -3597,8 +3773,9 @@ public class DataExchangeService {
                 String actualQty = parseLeadingDecimal(childText(ie, "ACTUALQTY"), "0");
                 String billedQty = parseLeadingDecimal(childText(ie, "BILLEDQTY"), actualQty);
                 String rate = parseLeadingDecimal(childText(ie, "RATE"), "0");
-                String amt = new BigDecimal(parseLeadingDecimal(childText(ie, "AMOUNT"), "0.00"))
-                    .abs().setScale(scale, RoundingMode.HALF_UP).toPlainString();
+                String amt = parseExactScaledMoney(
+                    childText(ie, "AMOUNT"), scale, "INVENTORY.AMOUNT(" + itemName + ")"
+                ).abs().toPlainString();
                 String uom = childText(ie, "UOM");
                 String gdName = null;
                 String batchName = null;
@@ -3630,91 +3807,203 @@ public class DataExchangeService {
         );
     }
 
-    private ExchangeDtos.JsonExDataDto parseCanonicalMultiSheetWorkbook(Workbook wb) {
-        DataFormatter fmt = new DataFormatter();
+    private static void assertSpreadsheetSafetyGuards(
+        SpreadsheetFormatParser.ParsedWorkbook workbook,
+        boolean cachedFormulaConsent
+    ) {
+        if (workbook.formulaCellsDetected() && !cachedFormulaConsent) {
+            throw new MoneyCraftException(
+                HttpStatus.UNPROCESSABLE_ENTITY,
+                "MC-SPR-FORMULA-CONSENT-REQUIRED",
+                "Cached Formula Value Consent Required",
+                "Workbook contains formula cells; formulas/macros are never executed. Confirm cachedFormulaConsent=true to import cached values."
+            );
+        }
+        for (SpreadsheetFormatParser.ParsedSheet sheet : workbook.sheets()) {
+            for (SpreadsheetFormatParser.ParsedRow row : sheet.rows()) {
+                for (SpreadsheetFormatParser.ParsedCell cell : row.cells()) {
+                    if (cell.kind() == SpreadsheetFormatParser.CellKind.FORMULA_ERROR) {
+                        throw new MoneyCraftException(
+                            HttpStatus.UNPROCESSABLE_ENTITY,
+                            "MC-SPR-FORMULA-ERROR",
+                            "Spreadsheet Formula Error Detected",
+                            "Cell " + sheet.name() + "!" + cell.cellRef()
+                                + " contains spreadsheet error token '" + cell.rawText() + "'."
+                        );
+                    }
+                    String trimmed = cell.rawText() == null ? "" : cell.rawText().trim();
+                    if ("1900-02-29".equals(trimmed) || "29/02/1900".equals(trimmed) || "29-02-1900".equals(trimmed)) {
+                        throw new MoneyCraftException(
+                            HttpStatus.UNPROCESSABLE_ENTITY,
+                            "MC-SPR-INVALID-DATE-1900-LEAP",
+                            "Fictitious 1900-02-29 Date Rejected",
+                            "Cell " + sheet.name() + "!" + cell.cellRef()
+                                + " contains fictitious Excel leap date 1900-02-29."
+                        );
+                    }
+                }
+            }
+        }
+    }
+
+    private static SpreadsheetFormatParser.ParsedSheet findSheetByName(
+        SpreadsheetFormatParser.ParsedWorkbook workbook,
+        String targetName
+    ) {
+        if (workbook == null || targetName == null || targetName.isBlank()) {
+            return null;
+        }
+        for (SpreadsheetFormatParser.ParsedSheet s : workbook.sheets()) {
+            if (targetName.equals(s.name())) {
+                return s;
+            }
+        }
+        for (SpreadsheetFormatParser.ParsedSheet s : workbook.sheets()) {
+            if (targetName.equalsIgnoreCase(s.name())) {
+                return s;
+            }
+        }
+        return null;
+    }
+
+    private static String parsedCellText(SpreadsheetFormatParser.ParsedRow row, int zeroBasedColIdx) {
+        if (row == null || zeroBasedColIdx < 0) {
+            return "";
+        }
+        SpreadsheetFormatParser.ParsedCell cell = row.cellAtOneBased(zeroBasedColIdx + 1);
+        if (cell == null || cell.kind() == SpreadsheetFormatParser.CellKind.BLANK) {
+            return "";
+        }
+        if (cell.dateValue() != null) {
+            return cell.dateValue().toString();
+        }
+        if (cell.numericValue() != null) {
+            return cell.numericValue().toPlainString();
+        }
+        return cell.rawText() == null ? "" : cell.rawText().trim();
+    }
+
+    private static LocalDate resolveParsedExcelDate(
+        SpreadsheetFormatParser.ParsedRow row,
+        int zeroBasedColIdx,
+        String workbookDateSystem,
+        String sheetName
+    ) {
+        SpreadsheetFormatParser.ParsedCell cell = row.cellAtOneBased(zeroBasedColIdx + 1);
+        try {
+            return SpreadsheetFormatParser.resolveAccountingDate(cell, workbookDateSystem, "AUTO", sheetName);
+        } catch (MoneyCraftException ex) {
+            if (ex.getMessage() != null && ex.getMessage().contains("1900-02-29")) {
+                throw new MoneyCraftException(
+                    HttpStatus.UNPROCESSABLE_ENTITY,
+                    "MC-SPR-INVALID-DATE-1900-LEAP",
+                    ex.title(),
+                    ex.getMessage()
+                );
+            }
+            throw ex;
+        }
+    }
+
+    private ExchangeDtos.JsonExDataDto parseCanonicalMultiSheetParsedWorkbook(
+        SpreadsheetFormatParser.ParsedWorkbook wb,
+        int scale
+    ) {
         List<ExchangeDtos.JsonExGroupDto> groups = new ArrayList<>();
-        Sheet gSheet = wb.getSheet("Groups");
+        SpreadsheetFormatParser.ParsedSheet gSheet = findSheetByName(wb, "Groups");
         if (gSheet != null) {
-            for (int r = 1; r <= gSheet.getLastRowNum(); r++) {
-                Row row = gSheet.getRow(r);
-                String name = cellText(row, 1, fmt);
+            for (SpreadsheetFormatParser.ParsedRow row : gSheet.rows()) {
+                if (row.rowNumber() <= 1) {
+                    continue;
+                }
+                String name = parsedCellText(row, 1);
                 if (!name.isBlank()) {
                     groups.add(new ExchangeDtos.JsonExGroupDto(
-                        cellText(row, 0, fmt), name, emptyToNull(cellText(row, 2, fmt)),
-                        cellText(row, 3, fmt), Boolean.parseBoolean(cellText(row, 4, fmt)),
-                        Boolean.parseBoolean(cellText(row, 5, fmt))
+                        parsedCellText(row, 0), name, emptyToNull(parsedCellText(row, 2)),
+                        parsedCellText(row, 3), Boolean.parseBoolean(parsedCellText(row, 4)),
+                        Boolean.parseBoolean(parsedCellText(row, 5))
                     ));
                 }
             }
         }
 
         List<ExchangeDtos.JsonExUomDto> uoms = new ArrayList<>();
-        Sheet uSheet = wb.getSheet("UOMs");
+        SpreadsheetFormatParser.ParsedSheet uSheet = findSheetByName(wb, "UOMs");
         if (uSheet != null) {
-            for (int r = 1; r <= uSheet.getLastRowNum(); r++) {
-                Row row = uSheet.getRow(r);
-                String sym = cellText(row, 0, fmt);
+            for (SpreadsheetFormatParser.ParsedRow row : uSheet.rows()) {
+                if (row.rowNumber() <= 1) {
+                    continue;
+                }
+                String sym = parsedCellText(row, 0);
                 if (!sym.isBlank()) {
-                    String dec = cellText(row, 2, fmt);
+                    String dec = parsedCellText(row, 2);
                     uoms.add(new ExchangeDtos.JsonExUomDto(
-                        sym, cellText(row, 1, fmt), dec.isBlank() ? 2 : Integer.parseInt(dec)
+                        sym, parsedCellText(row, 1), dec.isBlank() ? 2 : Integer.parseInt(dec)
                     ));
                 }
             }
         }
 
         List<ExchangeDtos.JsonExGodownDto> godowns = new ArrayList<>();
-        Sheet gdSheet = wb.getSheet("Godowns");
+        SpreadsheetFormatParser.ParsedSheet gdSheet = findSheetByName(wb, "Godowns");
         if (gdSheet != null) {
-            for (int r = 1; r <= gdSheet.getLastRowNum(); r++) {
-                Row row = gdSheet.getRow(r);
-                String name = cellText(row, 0, fmt);
+            for (SpreadsheetFormatParser.ParsedRow row : gdSheet.rows()) {
+                if (row.rowNumber() <= 1) {
+                    continue;
+                }
+                String name = parsedCellText(row, 0);
                 if (!name.isBlank()) {
-                    godowns.add(new ExchangeDtos.JsonExGodownDto(name, emptyToNull(cellText(row, 1, fmt))));
+                    godowns.add(new ExchangeDtos.JsonExGodownDto(name, emptyToNull(parsedCellText(row, 1))));
                 }
             }
         }
 
         List<ExchangeDtos.JsonExStockGroupDto> stockGroups = new ArrayList<>();
-        Sheet sgSheet = wb.getSheet("StockGroups");
+        SpreadsheetFormatParser.ParsedSheet sgSheet = findSheetByName(wb, "StockGroups");
         if (sgSheet != null) {
-            for (int r = 1; r <= sgSheet.getLastRowNum(); r++) {
-                Row row = sgSheet.getRow(r);
-                String name = cellText(row, 0, fmt);
+            for (SpreadsheetFormatParser.ParsedRow row : sgSheet.rows()) {
+                if (row.rowNumber() <= 1) {
+                    continue;
+                }
+                String name = parsedCellText(row, 0);
                 if (!name.isBlank()) {
-                    stockGroups.add(new ExchangeDtos.JsonExStockGroupDto(name, emptyToNull(cellText(row, 1, fmt))));
+                    stockGroups.add(new ExchangeDtos.JsonExStockGroupDto(name, emptyToNull(parsedCellText(row, 1))));
                 }
             }
         }
 
         List<ExchangeDtos.JsonExStockItemDto> stockItems = new ArrayList<>();
-        Sheet siSheet = wb.getSheet("StockItems");
+        SpreadsheetFormatParser.ParsedSheet siSheet = findSheetByName(wb, "StockItems");
         if (siSheet != null) {
-            for (int r = 1; r <= siSheet.getLastRowNum(); r++) {
-                Row row = siSheet.getRow(r);
-                String name = cellText(row, 1, fmt);
+            for (SpreadsheetFormatParser.ParsedRow row : siSheet.rows()) {
+                if (row.rowNumber() <= 1) {
+                    continue;
+                }
+                String name = parsedCellText(row, 1);
                 if (!name.isBlank()) {
                     stockItems.add(new ExchangeDtos.JsonExStockItemDto(
-                        cellText(row, 0, fmt), name, emptyToNull(cellText(row, 2, fmt)),
-                        emptyToNull(cellText(row, 3, fmt)), emptyToNull(cellText(row, 4, fmt)),
-                        cellText(row, 5, fmt), cellText(row, 6, fmt), cellText(row, 7, fmt)
+                        parsedCellText(row, 0), name, emptyToNull(parsedCellText(row, 2)),
+                        emptyToNull(parsedCellText(row, 3)), emptyToNull(parsedCellText(row, 4)),
+                        parsedCellText(row, 5), parsedCellText(row, 6), parsedCellText(row, 7)
                     ));
                 }
             }
         }
 
         List<ExchangeDtos.JsonExLedgerDto> ledgers = new ArrayList<>();
-        Sheet lSheet = wb.getSheet("Ledgers");
+        SpreadsheetFormatParser.ParsedSheet lSheet = findSheetByName(wb, "Ledgers");
         if (lSheet != null) {
-            for (int r = 1; r <= lSheet.getLastRowNum(); r++) {
-                Row row = lSheet.getRow(r);
-                String name = cellText(row, 1, fmt);
+            for (SpreadsheetFormatParser.ParsedRow row : lSheet.rows()) {
+                if (row.rowNumber() <= 1) {
+                    continue;
+                }
+                String name = parsedCellText(row, 1);
                 if (!name.isBlank()) {
                     ledgers.add(new ExchangeDtos.JsonExLedgerDto(
-                        cellText(row, 0, fmt), name, emptyToNull(cellText(row, 2, fmt)),
-                        cellText(row, 3, fmt), cellText(row, 4, fmt),
-                        Boolean.parseBoolean(cellText(row, 5, fmt)),
-                        emptyToNull(cellText(row, 6, fmt)), emptyToNull(cellText(row, 7, fmt)),
+                        parsedCellText(row, 0), name, emptyToNull(parsedCellText(row, 2)),
+                        parsedCellText(row, 3), parsedCellText(row, 4),
+                        Boolean.parseBoolean(parsedCellText(row, 5)),
+                        emptyToNull(parsedCellText(row, 6)), emptyToNull(parsedCellText(row, 7)),
                         "NONE", null
                     ));
                 }
@@ -3722,25 +4011,27 @@ public class DataExchangeService {
         }
 
         Map<String, List<ExchangeDtos.JsonExVoucherLineDto>> linesByVGuid = new LinkedHashMap<>();
-        Sheet vlSheet = wb.getSheet("VoucherLines");
+        SpreadsheetFormatParser.ParsedSheet vlSheet = findSheetByName(wb, "VoucherLines");
         if (vlSheet != null) {
-            for (int r = 1; r <= vlSheet.getLastRowNum(); r++) {
-                Row row = vlSheet.getRow(r);
-                String vGuid = cellText(row, 0, fmt);
+            for (SpreadsheetFormatParser.ParsedRow row : vlSheet.rows()) {
+                if (row.rowNumber() <= 1) {
+                    continue;
+                }
+                String vGuid = parsedCellText(row, 0);
                 if (vGuid.isBlank()) {
                     continue;
                 }
-                String billJson = cellText(row, 6, fmt);
+                String billJson = parsedCellText(row, 6);
                 List<ExchangeDtos.JsonExBillAllocationDto> bills = billJson.isBlank()
                     ? List.of()
                     : parseBillAllocJson(billJson);
                 linesByVGuid.computeIfAbsent(vGuid, k -> new ArrayList<>()).add(
                     new ExchangeDtos.JsonExVoucherLineDto(
-                        Integer.parseInt(cellText(row, 1, fmt)),
-                        cellText(row, 2, fmt),
-                        cellText(row, 3, fmt),
-                        cellText(row, 4, fmt),
-                        cellText(row, 5, fmt),
+                        Integer.parseInt(parsedCellText(row, 1)),
+                        parsedCellText(row, 2),
+                        parsedCellText(row, 3),
+                        parsedCellText(row, 4),
+                        parsedCellText(row, 5),
                         bills
                     )
                 );
@@ -3748,51 +4039,59 @@ public class DataExchangeService {
         }
 
         Map<String, List<ExchangeDtos.JsonExInventoryLineDto>> invByVGuid = new LinkedHashMap<>();
-        Sheet ilSheet = wb.getSheet("InventoryLines");
+        SpreadsheetFormatParser.ParsedSheet ilSheet = findSheetByName(wb, "InventoryLines");
         if (ilSheet != null) {
-            for (int r = 1; r <= ilSheet.getLastRowNum(); r++) {
-                Row row = ilSheet.getRow(r);
-                String vGuid = cellText(row, 0, fmt);
+            for (SpreadsheetFormatParser.ParsedRow row : ilSheet.rows()) {
+                if (row.rowNumber() <= 1) {
+                    continue;
+                }
+                String vGuid = parsedCellText(row, 0);
                 if (vGuid.isBlank()) {
                     continue;
                 }
                 invByVGuid.computeIfAbsent(vGuid, k -> new ArrayList<>()).add(
                     new ExchangeDtos.JsonExInventoryLineDto(
-                        Integer.parseInt(cellText(row, 1, fmt)),
-                        cellText(row, 2, fmt),
-                        cellText(row, 3, fmt),
-                        emptyToNull(cellText(row, 4, fmt)),
-                        cellText(row, 5, fmt),
-                        cellText(row, 6, fmt),
-                        cellText(row, 7, fmt),
-                        cellText(row, 8, fmt),
-                        emptyToNull(cellText(row, 9, fmt)),
-                        emptyToNull(cellText(row, 10, fmt))
+                        Integer.parseInt(parsedCellText(row, 1)),
+                        parsedCellText(row, 2),
+                        parsedCellText(row, 3),
+                        emptyToNull(parsedCellText(row, 4)),
+                        parsedCellText(row, 5),
+                        parsedCellText(row, 6),
+                        parsedCellText(row, 7),
+                        parsedCellText(row, 8),
+                        emptyToNull(parsedCellText(row, 9)),
+                        emptyToNull(parsedCellText(row, 10))
                     )
                 );
             }
         }
 
         List<ExchangeDtos.JsonExVoucherDto> vouchers = new ArrayList<>();
-        Sheet vSheet = wb.getSheet("Vouchers");
+        SpreadsheetFormatParser.ParsedSheet vSheet = findSheetByName(wb, "Vouchers");
         if (vSheet != null) {
-            for (int r = 1; r <= vSheet.getLastRowNum(); r++) {
-                Row row = vSheet.getRow(r);
-                String vGuid = cellText(row, 0, fmt);
+            for (SpreadsheetFormatParser.ParsedRow row : vSheet.rows()) {
+                if (row.rowNumber() <= 1) {
+                    continue;
+                }
+                String vGuid = parsedCellText(row, 0);
                 if (vGuid.isBlank()) {
                     continue;
                 }
+                LocalDate vDate = resolveParsedExcelDate(row, 3, wb.dateSystem(), vSheet.name());
+                LocalDate effDate = parsedCellText(row, 4).isBlank()
+                    ? vDate
+                    : resolveParsedExcelDate(row, 4, wb.dateSystem(), vSheet.name());
                 vouchers.add(new ExchangeDtos.JsonExVoucherDto(
                     vGuid,
-                    cellText(row, 1, fmt),
-                    emptyToNull(cellText(row, 2, fmt)),
-                    LocalDate.parse(cellText(row, 3, fmt)),
-                    LocalDate.parse(cellText(row, 4, fmt)),
-                    emptyToNull(cellText(row, 5, fmt)),
-                    emptyToNull(cellText(row, 6, fmt)),
-                    emptyToNull(cellText(row, 7, fmt)),
-                    emptyToNull(cellText(row, 8, fmt)),
-                    emptyToNull(cellText(row, 9, fmt)),
+                    parsedCellText(row, 1),
+                    emptyToNull(parsedCellText(row, 2)),
+                    vDate,
+                    effDate,
+                    emptyToNull(parsedCellText(row, 5)),
+                    emptyToNull(parsedCellText(row, 6)),
+                    emptyToNull(parsedCellText(row, 7)),
+                    emptyToNull(parsedCellText(row, 8)),
+                    emptyToNull(parsedCellText(row, 9)),
                     linesByVGuid.getOrDefault(vGuid, List.of()),
                     invByVGuid.getOrDefault(vGuid, List.of())
                 ));
@@ -3804,16 +4103,20 @@ public class DataExchangeService {
         );
     }
 
-    private ExchangeDtos.JsonExDataDto parseMappedExcelSheet(
-        Workbook wb,
-        ExchangeDtos.ExchangeMappingTemplateDto tpl
+    private ExchangeDtos.JsonExDataDto parseMappedParsedWorkbook(
+        SpreadsheetFormatParser.ParsedWorkbook wb,
+        ExchangeDtos.ExchangeMappingTemplateDto tpl,
+        int scale
     ) {
-        DataFormatter fmt = new DataFormatter();
-        Sheet sheet = tpl.sheetName() != null && wb.getSheet(tpl.sheetName()) != null
-            ? wb.getSheet(tpl.sheetName())
-            : wb.getSheetAt(0);
-        int headerIdx = Math.max(0, tpl.headerRowIndex() - 1);
-        Row headerRow = sheet.getRow(headerIdx);
+        SpreadsheetFormatParser.ParsedSheet sheet = tpl.sheetName() != null && findSheetByName(wb, tpl.sheetName()) != null
+            ? findSheetByName(wb, tpl.sheetName())
+            : wb.sheets().getFirst();
+        int headerRowNo = Math.max(1, tpl.headerRowIndex());
+        SpreadsheetFormatParser.ParsedRow headerRow = sheet.rows().stream()
+            .filter(r -> r.rowNumber() == headerRowNo)
+            .findFirst()
+            .orElse(null);
+
         int minColIdx = tpl.fromColumn() != null && !tpl.fromColumn().isBlank()
             ? Math.max(0, excelColumnToIndex(tpl.fromColumn().trim().toUpperCase(Locale.ROOT)) - 1)
             : 0;
@@ -3822,10 +4125,13 @@ public class DataExchangeService {
             : Integer.MAX_VALUE;
         Map<String, Integer> colByHeader = new HashMap<>();
         if (headerRow != null) {
-            for (int c = minColIdx; c < headerRow.getLastCellNum() && c <= maxColIdx; c++) {
-                String h = cellText(headerRow, c, fmt);
-                if (!h.isBlank()) {
-                    colByHeader.put(h.trim().toLowerCase(Locale.ROOT), c);
+            for (SpreadsheetFormatParser.ParsedCell cell : headerRow.cells()) {
+                int zeroIdx = cell.columnIndex() - 1;
+                if (zeroIdx >= minColIdx && zeroIdx <= maxColIdx) {
+                    String h = parsedCellText(headerRow, zeroIdx);
+                    if (!h.isBlank()) {
+                        colByHeader.put(h.trim().toLowerCase(Locale.ROOT), zeroIdx);
+                    }
                 }
             }
         }
@@ -3842,37 +4148,37 @@ public class DataExchangeService {
         String defaultGroup = firstNonBlank(
             defaults.get("groupName"), defaults.get("group"), defaults.get("parentGroup"), "Sundry Debtors"
         );
+        String zeroStr = BigDecimal.ZERO.setScale(scale, RoundingMode.UNNECESSARY).toPlainString();
 
         if ("LEDGERS".equals(tpl.targetType())) {
-            for (int r = headerIdx + 1; r <= sheet.getLastRowNum(); r++) {
-                Row row = sheet.getRow(r);
-                if (isRowExcluded(row, colByHeader, fmt, tpl)) {
+            for (SpreadsheetFormatParser.ParsedRow row : sheet.rows()) {
+                if (row.rowNumber() <= headerRowNo || isParsedRowExcluded(row, colByHeader, tpl)) {
                     continue;
                 }
-                String name = mappedCell(row, colByHeader, fieldToHeader, fmt, "name", "ledgername", "account name");
+                String name = mappedParsedCell(row, colByHeader, fieldToHeader, "name", "ledgername", "account name");
                 if (name.isBlank()) {
                     continue;
                 }
-                String grp = mappedCell(
-                    row, colByHeader, fieldToHeader, fmt, "groupname", "group", "parent", "parentgroup"
+                String grp = mappedParsedCell(
+                    row, colByHeader, fieldToHeader, "groupname", "group", "parent", "parentgroup"
                 );
-                String ob = mappedCell(row, colByHeader, fieldToHeader, fmt, "openingbalance", "opening");
-                String side = mappedCell(row, colByHeader, fieldToHeader, fmt, "openingside", "side");
-                String drColVal = mappedCell(
-                    row, colByHeader, fieldToHeader, fmt, "openingdebit", "debit", "opening dr"
+                String ob = mappedParsedCell(row, colByHeader, fieldToHeader, "openingbalance", "opening");
+                String side = mappedParsedCell(row, colByHeader, fieldToHeader, "openingside", "side");
+                String drColVal = mappedParsedCell(
+                    row, colByHeader, fieldToHeader, "openingdebit", "debit", "opening dr"
                 );
-                String crColVal = mappedCell(
-                    row, colByHeader, fieldToHeader, fmt, "openingcredit", "credit", "opening cr"
+                String crColVal = mappedParsedCell(
+                    row, colByHeader, fieldToHeader, "openingcredit", "credit", "opening cr"
                 );
                 if (ob.isBlank() && (!drColVal.isBlank() || !crColVal.isBlank())) {
-                    BigDecimal drAmt = new BigDecimal(parseLeadingDecimal(drColVal, "0.00")).abs();
-                    BigDecimal crAmt = new BigDecimal(parseLeadingDecimal(crColVal, "0.00")).abs();
+                    BigDecimal drAmt = parseExactScaledMoney(drColVal, scale, "openingDebit").abs();
+                    BigDecimal crAmt = parseExactScaledMoney(crColVal, scale, "openingCredit").abs();
                     BigDecimal net = crAmt.subtract(drAmt);
-                    ob = net.abs().setScale(2, RoundingMode.HALF_UP).toPlainString();
+                    ob = net.abs().toPlainString();
                     side = net.signum() <= 0 ? "DR" : "CR";
                 }
-                String billWiseRaw = mappedCell(
-                    row, colByHeader, fieldToHeader, fmt, "billwise", "maintainbalancesbillbybill"
+                String billWiseRaw = mappedParsedCell(
+                    row, colByHeader, fieldToHeader, "billwise", "maintainbalancesbillbybill"
                 );
                 boolean billWise = isYes(billWiseRaw)
                     || billWiseRaw.toLowerCase(Locale.ROOT).contains("billwise");
@@ -3880,7 +4186,7 @@ public class DataExchangeService {
                     UUID.randomUUID().toString(),
                     name,
                     grp.isBlank() ? defaultGroup : grp,
-                    ob.isBlank() ? "0.00" : ob,
+                    ob.isBlank() ? zeroStr : parseExactScaledMoney(ob, scale, "openingBalance").abs().toPlainString(),
                     side.isBlank() ? "DR" : side,
                     billWise,
                     null,
@@ -3890,26 +4196,31 @@ public class DataExchangeService {
                 ));
             }
         } else {
-            for (int r = headerIdx + 1; r <= sheet.getLastRowNum(); r++) {
-                Row row = sheet.getRow(r);
-                if (isRowExcluded(row, colByHeader, fmt, tpl)) {
+            for (SpreadsheetFormatParser.ParsedRow row : sheet.rows()) {
+                if (row.rowNumber() <= headerRowNo || isParsedRowExcluded(row, colByHeader, tpl)) {
                     continue;
                 }
-                String drLedger = mappedCell(
-                    row, colByHeader, fieldToHeader, fmt, "debitledger", "debit ledger", "drledger"
+                String drLedger = mappedParsedCell(
+                    row, colByHeader, fieldToHeader, "debitledger", "debit ledger", "drledger"
                 );
-                String crLedger = mappedCell(
-                    row, colByHeader, fieldToHeader, fmt, "creditledger", "credit ledger", "crledger"
+                String crLedger = mappedParsedCell(
+                    row, colByHeader, fieldToHeader, "creditledger", "credit ledger", "crledger"
                 );
-                String amt = mappedCell(row, colByHeader, fieldToHeader, fmt, "amount", "value");
-                if (drLedger.isBlank() || crLedger.isBlank() || amt.isBlank()) {
+                String amtRaw = mappedParsedCell(row, colByHeader, fieldToHeader, "amount", "value");
+                if (drLedger.isBlank() || crLedger.isBlank() || amtRaw.isBlank()) {
                     continue;
                 }
-                String vType = mappedCell(row, colByHeader, fieldToHeader, fmt, "vouchertype", "voucher type", "type");
-                String vNo = mappedCell(row, colByHeader, fieldToHeader, fmt, "vouchernumber", "voucher no", "number");
-                String dateRaw = mappedCell(row, colByHeader, fieldToHeader, fmt, "voucherdate", "date");
-                String narr = mappedCell(row, colByHeader, fieldToHeader, fmt, "narration", "remarks");
-                LocalDate vDate = dateRaw.isBlank() ? LocalDate.of(2025, 4, 1) : LocalDate.parse(dateRaw);
+                String amt = parseExactScaledMoney(amtRaw, scale, "voucher.amount").abs().toPlainString();
+                String vType = mappedParsedCell(row, colByHeader, fieldToHeader, "vouchertype", "voucher type", "type");
+                String vNo = mappedParsedCell(row, colByHeader, fieldToHeader, "vouchernumber", "voucher no", "number");
+                Integer dateColIdx = findMappedColIdx(colByHeader, fieldToHeader, "voucherdate", "date");
+                LocalDate vDate;
+                if (dateColIdx == null || parsedCellText(row, dateColIdx).isBlank()) {
+                    vDate = LocalDate.of(2025, 4, 1);
+                } else {
+                    vDate = resolveParsedExcelDate(row, dateColIdx, wb.dateSystem(), sheet.name());
+                }
+                String narr = mappedParsedCell(row, colByHeader, fieldToHeader, "narration", "remarks");
 
                 vouchers.add(new ExchangeDtos.JsonExVoucherDto(
                     UUID.randomUUID().toString(),
@@ -3936,10 +4247,9 @@ public class DataExchangeService {
         );
     }
 
-    private static boolean isRowExcluded(
-        Row row,
+    private static boolean isParsedRowExcluded(
+        SpreadsheetFormatParser.ParsedRow row,
         Map<String, Integer> colByHeader,
-        DataFormatter fmt,
         ExchangeDtos.ExchangeMappingTemplateDto tpl
     ) {
         if (row == null || tpl.excludeRowColumn() == null || tpl.excludeRowColumn().isBlank()) {
@@ -3949,7 +4259,7 @@ public class DataExchangeService {
         if (colIdx == null) {
             return false;
         }
-        String cellVal = cellText(row, colIdx, fmt);
+        String cellVal = parsedCellText(row, colIdx);
         String op = tpl.excludeRowOperator() == null
             ? "CONTAINS"
             : tpl.excludeRowOperator().trim().toUpperCase(Locale.ROOT);
@@ -4500,31 +4810,31 @@ public class DataExchangeService {
         }
     }
 
-    private static String cellText(Row row, int colIdx, DataFormatter fmt) {
-        if (row == null || colIdx < 0) {
-            return "";
-        }
-        Cell cell = row.getCell(colIdx);
-        return cell == null ? "" : fmt.formatCellValue(cell).trim();
-    }
-
-    private static String mappedCell(
-        Row row,
+    private static Integer findMappedColIdx(
         Map<String, Integer> colByHeader,
         Map<String, String> fieldToHeader,
-        DataFormatter fmt,
         String... candidateFields
     ) {
         for (String cand : candidateFields) {
             String mappedHeader = fieldToHeader.get(cand);
             if (mappedHeader != null && colByHeader.containsKey(mappedHeader)) {
-                return cellText(row, colByHeader.get(mappedHeader), fmt);
+                return colByHeader.get(mappedHeader);
             }
             if (colByHeader.containsKey(cand)) {
-                return cellText(row, colByHeader.get(cand), fmt);
+                return colByHeader.get(cand);
             }
         }
-        return "";
+        return null;
+    }
+
+    private static String mappedParsedCell(
+        SpreadsheetFormatParser.ParsedRow row,
+        Map<String, Integer> colByHeader,
+        Map<String, String> fieldToHeader,
+        String... candidateFields
+    ) {
+        Integer colIdx = findMappedColIdx(colByHeader, fieldToHeader, candidateFields);
+        return colIdx == null ? "" : parsedCellText(row, colIdx);
     }
 
     private static List<Element> directChildrenByTag(Element parent, String tagName) {

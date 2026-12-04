@@ -1,6 +1,7 @@
 import {
   ChangeDetectionStrategy,
   Component,
+  DestroyRef,
   OnInit,
   computed,
   inject,
@@ -9,6 +10,7 @@ import {
 } from '@angular/core';
 import { FormsModule } from '@angular/forms';
 import { ActivatedRoute } from '@angular/router';
+import { ShortcutCommandRegistry } from '../../core/keyboard/shortcut-command.registry';
 import { IndianCurrencyPipe } from '../../core/money/indian-currency.pipe';
 import { CodeBadgeComponent } from '../../shared/components/code-badge/code-badge.component';
 import { SemanticIconComponent } from '../../shared/components/semantic-icon/semantic-icon.component';
@@ -28,6 +30,7 @@ import {
   ImportExceptionItemDto,
   ImportJobProofDto,
   ImportJobSummaryDto,
+  ImportStagingRecordsPageDto,
   LedgerColumnMappingDto,
   MasterDuplicateRule,
   MultiAccountReportExportResponse,
@@ -36,6 +39,7 @@ import {
   SpreadsheetMappingSpecDto,
   SpreadsheetTargetType,
   SpreadsheetTemplateDto,
+  SpreadsheetUnitDto,
   SpreadsheetVoucherAction,
   SyncRuleDto,
   SyncSessionResultDto,
@@ -133,52 +137,116 @@ import { ExchangeService } from './exchange.service';
         <section class="mc-card mc-exg-card" aria-label=".1800 Migration Staging Form">
           <div class="mc-exg-section-head">
             <span>Step 1 — Stage Quiescent Legacy (.1800) Snapshot</span>
-            <span class="mc-code">MIG-003 / MIG-007</span>
-          </div>
-          <form class="mc-exg-stage-form" (ngSubmit)="stageSnapshot()">
-            <div class="mc-exg-field-grow">
-              <label class="mc-field-label" for="mc-mig-snap-path">
-                Snapshot Directory Path (containing Company.1800, CmpSave.1800, Manager.1800, TranMgr.1800)
-              </label>
-              <input
-                id="mc-mig-snap-path"
-                type="text"
-                name="snapshotPathInput"
-                class="mc-input mc-code"
-                data-testid="migrate-snapshot-path-input"
-                [(ngModel)]="snapshotPathInput"
-                placeholder="/var/moneycraft/staging/100000"
-                required
-              />
-            </div>
-
-            <div class="mc-exg-field-grow">
-              <label class="mc-field-label" for="mc-mig-xml-path">
-                Companion XML Reference Directory (Optional cross-verification)
-              </label>
-              <input
-                id="mc-mig-xml-path"
-                type="text"
-                name="companionXmlPathInput"
-                class="mc-input mc-code"
-                data-testid="migrate-companion-xml-input"
-                [(ngModel)]="companionXmlPathInput"
-                placeholder="/var/moneycraft/staging/100000/xml"
-              />
-            </div>
-
-            <div class="mc-exg-stage-actions">
+            <div class="mc-exg-inline-row">
               <button
-                type="submit"
-                class="mc-btn mc-btn-primary"
-                data-testid="migrate-stage-btn"
-                [disabled]="busy() || !snapshotPathInput.trim() || companyContext.quarantined()"
+                type="button"
+                class="mc-btn"
+                [class.mc-btn-primary]="migrateSourceMode() === 'SERVER_PATH'"
+                data-testid="migrate-mode-path"
+                (click)="migrateSourceMode.set('SERVER_PATH')"
               >
-                <mc-icon name="import" [size]="16" />
-                <span>{{ busy() ? 'Staging & Verifying...' : 'Stage & Verify (.1800)' }}</span>
+                Allowlisted Server Path
               </button>
+              <button
+                type="button"
+                class="mc-btn"
+                [class.mc-btn-primary]="migrateSourceMode() === 'ZIP_UPLOAD'"
+                data-testid="migrate-mode-zip"
+                (click)="migrateSourceMode.set('ZIP_UPLOAD')"
+              >
+                Upload .zip Bundle
+              </button>
+              <span class="mc-code">MIG-003 / MIG-007</span>
             </div>
-          </form>
+          </div>
+
+          @if (migrateSourceMode() === 'ZIP_UPLOAD') {
+            <form class="mc-exg-stage-form" (ngSubmit)="stageZipUpload()">
+              <div class="mc-exg-field-grow">
+                <label class="mc-field-label" for="mc-mig-zip-file">
+                  Legacy .1800 Snapshot Bundle (.zip — zero .lic files, zip-slip protected)
+                </label>
+                <input
+                  id="mc-mig-zip-file"
+                  type="file"
+                  accept=".zip,application/zip"
+                  class="mc-input"
+                  data-testid="migrate-zip-input"
+                  (change)="onMigrateZipSelected($event)"
+                />
+              </div>
+              <div class="mc-exg-field-grow">
+                <label class="mc-field-label" for="mc-mig-zip-label">
+                  Staging Batch Label (Optional)
+                </label>
+                <input
+                  id="mc-mig-zip-label"
+                  type="text"
+                  name="migrateLabelInput"
+                  class="mc-input"
+                  data-testid="migrate-label-input"
+                  [(ngModel)]="migrateLabelInput"
+                  placeholder="e.g. ABC & Co 100000 Quiescent Backup"
+                />
+              </div>
+              <div class="mc-exg-stage-actions">
+                <button
+                  type="submit"
+                  class="mc-btn mc-btn-primary"
+                  data-testid="migrate-stage-zip-btn"
+                  [disabled]="busy() || !selectedMigrateZipFile() || companyContext.quarantined()"
+                >
+                  <mc-icon name="import" [size]="16" />
+                  <span>{{ busy() ? 'Uploading & Verifying...' : 'Upload & Stage .zip (.1800)' }}</span>
+                </button>
+              </div>
+            </form>
+          } @else {
+            <form class="mc-exg-stage-form" (ngSubmit)="stageSnapshot()">
+              <div class="mc-exg-field-grow">
+                <label class="mc-field-label" for="mc-mig-snap-path">
+                  Snapshot Directory Path (containing Company.1800, CmpSave.1800, Manager.1800, TranMgr.1800)
+                </label>
+                <input
+                  id="mc-mig-snap-path"
+                  type="text"
+                  name="snapshotPathInput"
+                  class="mc-input mc-code"
+                  data-testid="migrate-snapshot-path-input"
+                  [(ngModel)]="snapshotPathInput"
+                  placeholder="/var/moneycraft/staging/100000"
+                  required
+                />
+              </div>
+
+              <div class="mc-exg-field-grow">
+                <label class="mc-field-label" for="mc-mig-xml-path">
+                  Companion XML Reference Directory (Optional cross-verification)
+                </label>
+                <input
+                  id="mc-mig-xml-path"
+                  type="text"
+                  name="companionXmlPathInput"
+                  class="mc-input mc-code"
+                  data-testid="migrate-companion-xml-input"
+                  [(ngModel)]="companionXmlPathInput"
+                  placeholder="/var/moneycraft/staging/100000/xml"
+                />
+              </div>
+
+              <div class="mc-exg-stage-actions">
+                <button
+                  type="submit"
+                  class="mc-btn mc-btn-primary"
+                  data-testid="migrate-stage-btn"
+                  [disabled]="busy() || !snapshotPathInput.trim() || companyContext.quarantined()"
+                >
+                  <mc-icon name="import" [size]="16" />
+                  <span>{{ busy() ? 'Staging & Verifying...' : 'Stage & Verify (.1800)' }}</span>
+                </button>
+              </div>
+            </form>
+          }
         </section>
 
         @if (activeProof(); as proof) {
@@ -192,7 +260,7 @@ import { ExchangeService } from './exchange.service';
                 <span>
                   Step 2 — Pre-Commit Trial Balance Reconciliation Proof ({{ proof.sourceCompanyName }})
                 </span>
-                <span class="mc-badge mc-badge-slate">{{ proof.status }}</span>
+                <span class="mc-badge mc-badge-slate" data-testid="migrate-proof-status">{{ proof.status }}</span>
                 @if (proof.sector0Verified) {
                   <span class="mc-badge mc-badge-jade">Sector-0 Valid</span>
                 }
@@ -208,11 +276,18 @@ import { ExchangeService } from './exchange.service';
                   [class.mc-badge-danger]="!proof.isZeroVariance"
                   data-testid="migrate-variance-badge"
                 >
-                  Variance:
-                  <span class="mc-amount">
-                    {{ proof.varianceAmount | mcIndianCurrency: companyContext.currencyScale() }}
-                  </span>
-                  {{ proof.isZeroVariance ? '(ZERO VARIANCE)' : '(MISMATCH)' }}
+                  @if (proof.isZeroVariance) {
+                    ZERO VARIANCE VERIFIED (
+                    <span class="mc-amount">
+                      {{ proof.varianceAmount | mcIndianCurrency: companyContext.currencyScale() }}
+                    </span>
+                    )
+                  } @else {
+                    COMMIT BLOCKED — VARIANCE
+                    <span class="mc-amount">
+                      {{ proof.varianceAmount | mcIndianCurrency: companyContext.currencyScale() }}
+                    </span>
+                  }
                 </span>
               </div>
             </div>
@@ -226,9 +301,23 @@ import { ExchangeService } from './exchange.service';
                 <span class="mc-exg-meta-lbl">SHA-256 Proof Hash:</span>
                 <mc-code-badge [code]="proof.proofSha256Hex" />
               </div>
+              <div data-testid="migrate-source-sha256">
+                <span class="mc-exg-meta-lbl">Source SHA-256:</span>
+                <mc-code-badge [code]="proof.sourceSha256Hex" />
+              </div>
+              <div>
+                <span class="mc-exg-meta-lbl">Variance Dr / Cr:</span>
+                <span class="mc-amount">
+                  {{ proof.varianceDebit | mcIndianCurrency: companyContext.currencyScale() }}
+                </span>
+                /
+                <span class="mc-amount">
+                  {{ proof.varianceCredit | mcIndianCurrency: companyContext.currencyScale() }}
+                </span>
+              </div>
               <div>
                 <span class="mc-exg-meta-lbl">Edit Log Baseline:</span>
-                <span class="mc-code">v{{ proof.editLogBaselineVersion }}</span>
+                <span class="mc-code">v{{ proof.editLogBaselineVersion }} (MIGRATE_IN)</span>
               </div>
             </div>
 
@@ -369,35 +458,263 @@ import { ExchangeService } from './exchange.service';
               </table>
             </div>
 
+            @if (proof.ledgerLevelDiff.length > 0) {
+              <div class="mc-exg-subpanel mc-exg-ledger-diff-wrap">
+                <div class="mc-exg-subhead">
+                  <strong>Per-Ledger Trial Balance Reconciliation Breakdown ({{ proof.ledgerLevelDiff.length }} ledgers)</strong>
+                </div>
+                <div class="mc-exg-table-wrap">
+                  <table class="mc-exg-table" data-testid="migrate-ledger-diff-table" aria-label="Per-Ledger Reconciliation Breakdown">
+                    <thead>
+                      <tr>
+                        <th scope="col">Ledger</th>
+                        <th scope="col">Group</th>
+                        <th scope="col" class="mc-col-amt">Source Cl. Dr</th>
+                        <th scope="col" class="mc-col-amt">Source Cl. Cr</th>
+                        <th scope="col" class="mc-col-amt">Staged Cl. Dr</th>
+                        <th scope="col" class="mc-col-amt">Staged Cl. Cr</th>
+                        <th scope="col" class="mc-col-amt">Var Dr / Cr</th>
+                        <th scope="col" class="mc-col-status">Status</th>
+                      </tr>
+                    </thead>
+                    <tbody>
+                      @for (ld of proof.ledgerLevelDiff; track ld.ledgerName) {
+                        <tr [class.mc-exg-row-leap-err]="!ld.zeroVariance">
+                          <td><strong>{{ ld.ledgerName }}</strong></td>
+                          <td>{{ ld.groupName }}</td>
+                          <td class="mc-amount mc-col-amt">
+                            {{ ld.sourceClosingDebit | mcIndianCurrency: companyContext.currencyScale() }}
+                          </td>
+                          <td class="mc-amount mc-col-amt">
+                            {{ ld.sourceClosingCredit | mcIndianCurrency: companyContext.currencyScale() }}
+                          </td>
+                          <td class="mc-amount mc-col-amt">
+                            {{ ld.stagedClosingDebit | mcIndianCurrency: companyContext.currencyScale() }}
+                          </td>
+                          <td class="mc-amount mc-col-amt">
+                            {{ ld.stagedClosingCredit | mcIndianCurrency: companyContext.currencyScale() }}
+                          </td>
+                          <td class="mc-amount mc-col-amt">
+                            {{ ld.varianceDebit | mcIndianCurrency: companyContext.currencyScale() }} /
+                            {{ ld.varianceCredit | mcIndianCurrency: companyContext.currencyScale() }}
+                          </td>
+                          <td class="mc-col-status">
+                            <span
+                              class="mc-badge"
+                              [class.mc-badge-jade]="ld.zeroVariance"
+                              [class.mc-badge-danger]="!ld.zeroVariance"
+                            >
+                              {{ ld.zeroVariance ? 'ZERO' : 'DIFF' }}
+                            </span>
+                          </td>
+                        </tr>
+                      }
+                    </tbody>
+                  </table>
+                </div>
+              </div>
+            }
+
             <div class="mc-exg-commit-bar">
               <div class="mc-exg-commit-note">
                 @if (proof.status === 'COMMITTED') {
-                  Atomic promotion committed into Business DB with MCA Edit Log v{{ proof.editLogBaselineVersion }} baseline.
+                  Atomic promotion committed into Business DB with MCA Edit Log v{{ proof.editLogBaselineVersion }} (MIGRATE_IN) baseline.
+                } @else if (proof.status === 'CANCELLED') {
+                  Staged batch cancelled cleanly. Zero rows promoted into live accounting books.
                 } @else if (proof.isZeroVariance) {
                   All counts and Trial Balance totals match to 0.00 variance. Ready for atomic promotion.
                 } @else {
-                  Atomic promotion is blocked fail-closed until Trial Balance variance is 0.00.
+                  COMMIT BLOCKED: Atomic promotion is blocked fail-closed until Trial Balance variance is 0.00.
                 }
               </div>
 
-              <button
-                type="button"
-                class="mc-btn mc-btn-primary"
-                data-testid="migrate-commit-btn"
-                [disabled]="
-                  !proof.isZeroVariance ||
-                  proof.status === 'COMMITTED' ||
-                  busy() ||
-                  companyContext.quarantined()
-                "
-                (click)="commitActiveProof()"
-              >
-                <mc-icon name="post-ledger" [size]="16" />
-                <span>
-                  {{ proof.status === 'COMMITTED' ? 'Committed Atomically' : 'Commit Atomic Promotion' }}
-                </span>
-              </button>
+              <div class="mc-exg-inline-row">
+                <button
+                  type="button"
+                  class="mc-btn"
+                  data-testid="migrate-proof-pdf-btn"
+                  [disabled]="busy()"
+                  (click)="downloadActiveMigrationProofPdf()"
+                >
+                  <mc-icon name="print" [size]="16" />
+                  <span>Proof Certificate PDF</span>
+                </button>
+                <button
+                  type="button"
+                  class="mc-btn"
+                  data-testid="migrate-proof-json-btn"
+                  (click)="downloadActiveMigrationProofJson()"
+                >
+                  <mc-icon name="export" [size]="16" />
+                  <span>Proof JSON</span>
+                </button>
+                @if (proof.status !== 'COMMITTED' && proof.status !== 'CANCELLED') {
+                  <input
+                    type="text"
+                    class="mc-input"
+                    data-testid="migrate-cancel-reason-input"
+                    [(ngModel)]="migrateCancelReason"
+                    placeholder="Cancel reason (optional)"
+                    aria-label="Migration Cancel Reason"
+                  />
+                  <button
+                    type="button"
+                    class="mc-btn mc-btn-danger"
+                    data-testid="migrate-cancel-btn"
+                    [disabled]="busy() || companyContext.quarantined()"
+                    (click)="cancelActiveProof()"
+                  >
+                    <mc-icon name="discard-draft" [size]="16" />
+                    <span>Cancel / Discard Batch</span>
+                  </button>
+                }
+                <button
+                  type="button"
+                  class="mc-btn mc-btn-primary"
+                  data-testid="migrate-commit-btn"
+                  [disabled]="
+                    !proof.isZeroVariance ||
+                    proof.status === 'COMMITTED' ||
+                    proof.status === 'CANCELLED' ||
+                    busy() ||
+                    companyContext.quarantined()
+                  "
+                  (click)="commitActiveProof()"
+                >
+                  <mc-icon name="post-ledger" [size]="16" />
+                  <span>
+                    {{
+                      proof.status === 'COMMITTED'
+                        ? 'Committed Atomically'
+                        : proof.status === 'CANCELLED'
+                          ? 'Cancelled'
+                          : 'Commit Atomic Promotion'
+                    }}
+                  </span>
+                </button>
+              </div>
             </div>
+          </section>
+
+          <!-- Staged Records Inspector -->
+          <section
+            class="mc-card mc-exg-card"
+            data-testid="migrate-staged-records-card"
+            aria-label="Staged Records Inspector"
+          >
+            <div class="mc-exg-section-head">
+              <span>Step 2b — Inspect Staged Records (Groups, Ledgers, Inventory &amp; Vouchers)</span>
+              <div class="mc-exg-inline-row">
+                <select
+                  class="mc-select"
+                  aria-label="Filter Staged Entity Type"
+                  data-testid="migrate-records-entity-filter"
+                  [(ngModel)]="stagedRecordsEntityFilter"
+                  (ngModelChange)="loadStagedRecords(0)"
+                >
+                  <option value="ALL">All Entities</option>
+                  <option value="GROUP">GROUP</option>
+                  <option value="LEDGER">LEDGER</option>
+                  <option value="UOM">UOM</option>
+                  <option value="GODOWN">GODOWN</option>
+                  <option value="STOCK_GROUP">STOCK_GROUP</option>
+                  <option value="STOCK_ITEM">STOCK_ITEM</option>
+                  <option value="VOUCHER_TYPE">VOUCHER_TYPE</option>
+                  <option value="VOUCHER">VOUCHER</option>
+                </select>
+                <select
+                  class="mc-select"
+                  aria-label="Filter Staged Status"
+                  data-testid="migrate-records-status-filter"
+                  [(ngModel)]="stagedRecordsStatusFilter"
+                  (ngModelChange)="loadStagedRecords(0)"
+                >
+                  <option value="ALL">All Statuses</option>
+                  <option value="VALID">VALID</option>
+                  <option value="INVALID">INVALID</option>
+                  <option value="PROMOTED">PROMOTED</option>
+                  <option value="DISCARDED">DISCARDED</option>
+                </select>
+                <button
+                  type="button"
+                  class="mc-btn"
+                  data-testid="migrate-load-records-btn"
+                  [disabled]="busy()"
+                  (click)="loadStagedRecords(0)"
+                >
+                  <mc-icon name="search" [size]="16" />
+                  <span>Inspect Staged Records</span>
+                </button>
+              </div>
+            </div>
+
+            @if (stagedRecordsPage(); as recPage) {
+              <div class="mc-exg-proof-meta">
+                <span>Showing {{ recPage.records.length }} of {{ recPage.totalCount }} staged record(s)</span>
+                <div class="mc-exg-inline-row">
+                  <button
+                    type="button"
+                    class="mc-btn"
+                    [disabled]="busy() || recPage.offset <= 0"
+                    (click)="loadStagedRecords(Math.max(0, recPage.offset - recPage.limit))"
+                  >
+                    Prev
+                  </button>
+                  <button
+                    type="button"
+                    class="mc-btn"
+                    [disabled]="busy() || recPage.offset + recPage.limit >= recPage.totalCount"
+                    (click)="loadStagedRecords(recPage.offset + recPage.limit)"
+                  >
+                    Next
+                  </button>
+                </div>
+              </div>
+              <div class="mc-exg-table-wrap">
+                <table class="mc-exg-table" data-testid="migrate-staged-records-table">
+                  <thead>
+                    <tr>
+                      <th scope="col">Seq</th>
+                      <th scope="col">Entity Type</th>
+                      <th scope="col">Name / Voucher</th>
+                      <th scope="col">Master ID / Alter ID</th>
+                      <th scope="col">Status</th>
+                      <th scope="col">Diagnostics</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    @for (rec of recPage.records; track rec.id) {
+                      <tr>
+                        <td class="mc-code">#{{ rec.recordSeq }}</td>
+                        <td><span class="mc-badge mc-badge-slate">{{ rec.entityType }}</span></td>
+                        <td><strong>{{ rec.sourceName }}</strong></td>
+                        <td class="mc-code">{{ rec.sourceMasterId ?? '—' }} / {{ rec.sourceAlterId ?? '—' }}</td>
+                        <td>
+                          <span
+                            class="mc-badge"
+                            [class.mc-badge-jade]="rec.validationStatus === 'VALID' || rec.validationStatus === 'PROMOTED'"
+                            [class.mc-badge-danger]="rec.validationStatus === 'INVALID'"
+                          >
+                            {{ rec.validationStatus }}
+                          </span>
+                        </td>
+                        <td>
+                          @if (rec.validationErrors.length > 0) {
+                            <span class="mc-exg-cell-err">{{ rec.validationErrors.join('; ') }}</span>
+                          } @else {
+                            <span class="mc-code">{{ rec.sourceStoreName }}</span>
+                          }
+                        </td>
+                      </tr>
+                    } @empty {
+                      <tr>
+                        <td colspan="6" class="mc-empty-records">No staged records match this filter.</td>
+                      </tr>
+                    }
+                  </tbody>
+                </table>
+              </div>
+            }
           </section>
         }
 
@@ -445,12 +762,32 @@ import { ExchangeService } from './exchange.service';
       }
 
       <!-- ================================================================= -->
-      <!-- TAB 2: INCREMENT X GUIDED COLUMNAR SPREADSHEET IMPORTER           -->
+      <!-- TAB 2: INCREMENT X 7-STEP GUIDED COLUMNAR SPREADSHEET IMPORTER    -->
       <!-- ================================================================= -->
       @if (activeTab() === 'SPREADSHEET_WIZARD') {
+        <nav class="mc-card mc-exg-stepper" data-testid="sheet-7-stepper" aria-label="7-Step Spreadsheet Import Progress">
+          @for (st of spreadsheetSteps; track st.step) {
+            <div
+              class="mc-exg-step-pill"
+              [class.mc-exg-step-active]="currentSpreadsheetStep() === st.step"
+              [class.mc-exg-step-done]="currentSpreadsheetStep() > st.step"
+              [attr.data-testid]="'sheet-step-' + st.step"
+            >
+              <span class="mc-code">{{ st.step }}</span>
+              <span>{{ st.label }}</span>
+            </div>
+          }
+        </nav>
+
+        <datalist id="mc-sheet-detected-headers">
+          @for (hdr of activeSpreadsheetBatch()?.detectedHeaders ?? []; track hdr) {
+            <option [value]="hdr"></option>
+          }
+        </datalist>
+
         <section class="mc-card mc-exg-card" aria-label="Guided Spreadsheet Source and Mapping">
           <div class="mc-exg-section-head">
-            <span>Step 1 — Workbook / CSV / Google Sheet Source &amp; Columnar Mapping</span>
+            <span>Steps 1–3 — Upload Workbook, Detect Sheet/Headers &amp; Columnar Mapping Templates</span>
             <span class="mc-code">SHEET-001 .. SHEET-008</span>
           </div>
 
@@ -497,18 +834,32 @@ import { ExchangeService } from './exchange.service';
 
               <div>
                 <label class="mc-field-label" for="mc-sheet-tpl-pick">Saved Mapping Template</label>
-                <select
-                  id="mc-sheet-tpl-pick"
-                  class="mc-select"
-                  data-testid="sheet-template-select"
-                  [ngModel]="selectedSpreadsheetTemplateId()"
-                  (ngModelChange)="applySpreadsheetTemplate($event)"
-                >
-                  <option value="">Custom Ad-Hoc Mapping</option>
-                  @for (stpl of spreadsheetTemplates(); track stpl.id) {
-                    <option [value]="stpl.id">{{ stpl.name }} (v{{ stpl.versionNo }})</option>
+                <div class="mc-exg-inline-row">
+                  <select
+                    id="mc-sheet-tpl-pick"
+                    class="mc-select"
+                    data-testid="sheet-template-select"
+                    [ngModel]="selectedSpreadsheetTemplateId()"
+                    (ngModelChange)="applySpreadsheetTemplate($event)"
+                  >
+                    <option value="">Custom Ad-Hoc Mapping</option>
+                    @for (stpl of spreadsheetTemplates(); track stpl.id) {
+                      <option [value]="stpl.id">{{ stpl.name }} (v{{ stpl.versionNo }})</option>
+                    }
+                  </select>
+                  @if (selectedSpreadsheetTemplateId()) {
+                    <button
+                      type="button"
+                      class="mc-btn mc-btn-danger"
+                      data-testid="sheet-delete-template-btn"
+                      [disabled]="busy()"
+                      (click)="deleteSelectedSpreadsheetTemplate()"
+                    >
+                      <mc-icon name="delete" [size]="16" />
+                      <span>Delete</span>
+                    </button>
                   }
-                </select>
+                </div>
               </div>
             </div>
 
@@ -519,6 +870,7 @@ import { ExchangeService } from './exchange.service';
                   <select
                     id="mc-sheet-name"
                     class="mc-select mc-code"
+                    data-testid="sheet-name-select"
                     [(ngModel)]="sheetSelectedName"
                   >
                     @for (sn of activeSpreadsheetBatch()!.availableSheets; track sn) {
@@ -530,6 +882,7 @@ import { ExchangeService } from './exchange.service';
                     id="mc-sheet-name"
                     type="text"
                     class="mc-input mc-code"
+                    data-testid="sheet-name-input"
                     [(ngModel)]="sheetSelectedName"
                     placeholder="Sheet1"
                   />
@@ -543,6 +896,7 @@ import { ExchangeService } from './exchange.service';
                   type="number"
                   min="1"
                   class="mc-input mc-code"
+                  data-testid="sheet-header-row-input"
                   [(ngModel)]="sheetHeaderRowIndex"
                 />
               </div>
@@ -565,6 +919,22 @@ import { ExchangeService } from './exchange.service';
                 </select>
               </div>
             </div>
+
+            @if ((activeSpreadsheetBatch()?.detectedHeaders?.length ?? 0) > 0) {
+              <div class="mc-exg-subpanel" data-testid="sheet-detected-headers-bar">
+                <div class="mc-exg-subhead">
+                  <strong>
+                    Detected Columns from "{{ activeSpreadsheetBatch()!.sheetName }}" (Row {{ activeSpreadsheetBatch()!.headerRowIndex }})
+                  </strong>
+                  <span class="mc-code">{{ activeSpreadsheetBatch()!.detectedHeaders.length }} header(s)</span>
+                </div>
+                <div class="mc-exg-inline-row">
+                  @for (hdr of activeSpreadsheetBatch()!.detectedHeaders; track hdr) {
+                    <span class="mc-badge mc-badge-slate mc-code">{{ hdr }}</span>
+                  }
+                </div>
+              </div>
+            }
 
             <div>
               <label class="mc-field-label" for="mc-sheet-csv-paste">
@@ -681,7 +1051,9 @@ import { ExchangeService } from './exchange.service';
                     <input
                       id="mc-vch-date-col"
                       type="text"
+                      list="mc-sheet-detected-headers"
                       class="mc-input mc-code"
+                      data-testid="sheet-vch-date-col"
                       [(ngModel)]="sheetVoucherDateCol"
                     />
                   </div>
@@ -690,6 +1062,7 @@ import { ExchangeService } from './exchange.service';
                     <input
                       id="mc-vch-num-col"
                       type="text"
+                      list="mc-sheet-detected-headers"
                       class="mc-input mc-code"
                       [(ngModel)]="sheetVoucherNumberCol"
                     />
@@ -702,6 +1075,7 @@ import { ExchangeService } from './exchange.service';
                     <input
                       id="mc-vch-party-col"
                       type="text"
+                      list="mc-sheet-detected-headers"
                       class="mc-input mc-code"
                       [(ngModel)]="sheetPartyLedgerCol"
                     />
@@ -711,6 +1085,7 @@ import { ExchangeService } from './exchange.service';
                     <input
                       id="mc-vch-party-amt"
                       type="text"
+                      list="mc-sheet-detected-headers"
                       class="mc-input mc-code"
                       [(ngModel)]="sheetPartyAmountCol"
                     />
@@ -727,6 +1102,7 @@ import { ExchangeService } from './exchange.service';
                     <input
                       id="mc-vch-narr-col"
                       type="text"
+                      list="mc-sheet-detected-headers"
                       class="mc-input mc-code"
                       [(ngModel)]="sheetNarrationCol"
                     />
@@ -750,6 +1126,7 @@ import { ExchangeService } from './exchange.service';
                           <td>
                             <input
                               type="text"
+                              list="mc-sheet-detected-headers"
                               class="mc-input mc-code"
                               [attr.aria-label]="'Source column ' + (idx + 1)"
                               [(ngModel)]="col.sourceColumn"
@@ -927,6 +1304,15 @@ import { ExchangeService } from './exchange.service';
               </div>
             </div>
 
+            @if (has1900LeapError()) {
+              <div class="mc-exg-alert mc-exg-alert-error" role="alert" data-testid="sheet-1900-leap-banner">
+                <mc-icon name="error" [size]="20" />
+                <span>
+                  Excel 1900-02-29 leap-year bug date detected (serial 60 / invalid date 1900-02-29).
+                  Affected rows are blocked fail-closed and highlighted below.
+                </span>
+              </div>
+            }
             @if (batch.macroDetected) {
               <div class="mc-exg-alert mc-exg-alert-warn" role="status">
                 <mc-icon name="warning" [size]="20" />
@@ -936,12 +1322,31 @@ import { ExchangeService } from './exchange.service';
               </div>
             }
             @if (batch.formulaCellsDetected) {
-              <div class="mc-exg-alert mc-exg-alert-warn" role="status">
+              <div class="mc-exg-alert mc-exg-alert-warn" role="status" data-testid="sheet-formula-consent-gate">
                 <mc-icon name="warning" [size]="20" />
                 <span>
                   Formula cells detected — cached cell values policy:
-                  {{ batch.cachedFormulaPolicyAccepted ? 'Explicitly Accepted' : 'Requires Cached Formula Consent' }}.
+                  {{ batch.cachedFormulaPolicyAccepted ? 'Explicitly Accepted' : 'Requires Cached Formula Consent before LIVE Commit' }}.
                 </span>
+                @if (!batch.cachedFormulaPolicyAccepted) {
+                  <label class="mc-exg-check-row">
+                    <input
+                      type="checkbox"
+                      data-testid="sheet-formula-gate-checkbox"
+                      [(ngModel)]="sheetCachedFormulaConsent"
+                    />
+                    <span>Use cached formula values (never evaluate formulas/macros)</span>
+                  </label>
+                  <button
+                    type="button"
+                    class="mc-btn"
+                    data-testid="sheet-apply-formula-consent-btn"
+                    [disabled]="busy() || !sheetCachedFormulaConsent"
+                    (click)="remapActiveBatch()"
+                  >
+                    Apply Consent &amp; Re-Validate
+                  </button>
+                }
               </div>
             }
 
@@ -983,7 +1388,7 @@ import { ExchangeService } from './exchange.service';
                 </thead>
                 <tbody>
                   @for (unit of batch.units; track unit.id) {
-                    <tr>
+                    <tr [class.mc-exg-row-leap-err]="unitHas1900LeapError(unit)">
                       <td class="mc-code">{{ unit.unitSeq }}</td>
                       <td class="mc-code">{{ unit.unitKey }}</td>
                       <td class="mc-amount mc-col-amt">
@@ -1043,7 +1448,27 @@ import { ExchangeService } from './exchange.service';
                   (click)="downloadSpreadsheetErrors()"
                 >
                   <mc-icon name="export" [size]="16" />
-                  <span>Download Safe Error CSV</span>
+                  <span>Step 6: Safe Error CSV</span>
+                </button>
+                <button
+                  type="button"
+                  class="mc-btn"
+                  data-testid="sheet-recon-csv-btn"
+                  [disabled]="busy()"
+                  (click)="downloadSpreadsheetReconciliationCsv()"
+                >
+                  <mc-icon name="export" [size]="16" />
+                  <span>Step 7: Reconciliation CSV</span>
+                </button>
+                <button
+                  type="button"
+                  class="mc-btn"
+                  data-testid="sheet-recon-pdf-btn"
+                  [disabled]="busy()"
+                  (click)="downloadSpreadsheetReconciliationPdf()"
+                >
+                  <mc-icon name="print" [size]="16" />
+                  <span>Step 7: Reconciliation PDF</span>
                 </button>
                 <button
                   type="button"
@@ -1058,12 +1483,26 @@ import { ExchangeService } from './exchange.service';
               </div>
 
               <div class="mc-exg-inline-row">
+                <select
+                  class="mc-select"
+                  aria-label="Spreadsheet Commit Mode"
+                  data-testid="sheet-commit-mode-select"
+                  [(ngModel)]="sheetCommitMode"
+                >
+                  <option value="PARTIAL_VALID_ROWS">Commit Valid Units Only</option>
+                  <option value="ATOMIC_ALL_OR_NOTHING">Atomic All-or-Nothing</option>
+                </select>
                 @if (batch.status === 'PARTIAL_INTERRUPTED' || batch.committedUnits > 0) {
                   <button
                     type="button"
                     class="mc-btn"
                     data-testid="sheet-resume-btn"
-                    [disabled]="busy() || batch.validUnits === 0 || companyContext.quarantined()"
+                    [disabled]="
+                      busy() ||
+                      batch.validUnits === 0 ||
+                      (batch.formulaCellsDetected && !batch.cachedFormulaPolicyAccepted) ||
+                      companyContext.quarantined()
+                    "
                     (click)="executeSpreadsheetBatch(true)"
                   >
                     <mc-icon name="refresh" [size]="16" />
@@ -1078,12 +1517,14 @@ import { ExchangeService } from './exchange.service';
                     busy() ||
                     batch.validUnits === 0 ||
                     batch.status === 'COMPLETED' ||
+                    batch.status === 'CANCELLED' ||
+                    (batch.formulaCellsDetected && !batch.cachedFormulaPolicyAccepted) ||
                     companyContext.quarantined()
                   "
                   (click)="executeSpreadsheetBatch(false)"
                 >
                   <mc-icon name="post-ledger" [size]="16" />
-                  <span>Commit Valid Units (LIVE)</span>
+                  <span>Step 5: Commit Valid Units (LIVE)</span>
                 </button>
               </div>
             </div>
@@ -1236,6 +1677,20 @@ import { ExchangeService } from './exchange.service';
             </div>
             <div class="mc-exg-body-stack">
               <div>
+                <label class="mc-field-label" for="mc-imp-file-picker">
+                  Select File to Import (.xml, .json JSONEx, .xlsx, .csv — no raw paste required)
+                </label>
+                <input
+                  id="mc-imp-file-picker"
+                  type="file"
+                  accept=".xml,.json,.xlsx,.xls,.csv"
+                  class="mc-input"
+                  data-testid="exchange-import-file-input"
+                  (change)="onExchangeImportFileSelected($event)"
+                />
+              </div>
+
+              <div>
                 <label class="mc-field-label" for="mc-imp-file">Source File Name</label>
                 <input
                   id="mc-imp-file"
@@ -1329,6 +1784,16 @@ import { ExchangeService } from './exchange.service';
                   <input type="checkbox" [(ngModel)]="importDryRun" />
                   <span>Dry-Run Validation Only (Pre-verify Trial Balance without committing)</span>
                 </label>
+                @if (selectedFormat() === 'EXCEL') {
+                  <label class="mc-exg-check-row">
+                    <input
+                      type="checkbox"
+                      data-testid="exchange-import-formula-consent"
+                      [(ngModel)]="importCachedFormulaConsent"
+                    />
+                    <span>Accept cached Excel formula values (never evaluate macros)</span>
+                  </label>
+                }
               </div>
 
               <div class="mc-exg-inline-row">
@@ -1845,14 +2310,14 @@ import { ExchangeService } from './exchange.service';
           </div>
         </section>
 
-        <!-- TallyAudit & MCA Edit Log Activity Summary -->
+        <!-- Audit & MCA Edit Log Activity Summary -->
         <section
           class="mc-card mc-exg-card"
-          aria-label="TallyAudit and Edit Log Activity Summary"
+          aria-label="Audit and MCA Edit Log Activity Summary"
           data-testid="exchange-edit-log-summary-card"
         >
           <div class="mc-exg-section-head">
-            <span>TallyAudit &amp; MCA Edit Log Activity Register (AlterID Trail)</span>
+            <span>Audit &amp; MCA Edit Log Activity Register (AlterID Trail)</span>
             <button
               type="button"
               class="mc-btn"
@@ -2175,16 +2640,28 @@ import { ExchangeService } from './exchange.service';
         >
           <div class="mc-exg-section-head">
             <span>Company Data Verification &amp; Pre-Split/Sync Audit (<span class="mc-key-alt">Y</span>)</span>
-            <button
-              type="button"
-              class="mc-btn mc-btn-primary"
-              data-testid="exchange-verify-data-btn"
-              [disabled]="busy()"
-              (click)="runCompanyDataVerification()"
-            >
-              <mc-icon name="confirmed" [size]="16" />
-              <span>Verify Company Data (Alt+Y)</span>
-            </button>
+            <div class="mc-exg-inline-row">
+              <button
+                type="button"
+                class="mc-btn"
+                data-testid="exchange-verify-data-pdf-btn"
+                [disabled]="busy()"
+                (click)="downloadDataVerificationCertificatePdf()"
+              >
+                <mc-icon name="print" [size]="16" />
+                <span>Verification Certificate PDF</span>
+              </button>
+              <button
+                type="button"
+                class="mc-btn mc-btn-primary"
+                data-testid="exchange-verify-data-btn"
+                [disabled]="busy()"
+                (click)="runCompanyDataVerification()"
+              >
+                <mc-icon name="confirmed" [size]="16" />
+                <span>Verify Company Data (Alt+Y)</span>
+              </button>
+            </div>
           </div>
           @if (dataVerificationReport(); as dv) {
             <div class="mc-exg-body-stack">
@@ -2545,12 +3022,59 @@ import { ExchangeService } from './exchange.service';
       color: var(--mc-color-danger-700);
       border: 1px solid #FCA5A5;
     }
+
+    .mc-exg-stepper {
+      display: grid;
+      grid-template-columns: repeat(7, minmax(0, 1fr));
+      gap: var(--mc-space-2);
+      padding: var(--mc-space-2) var(--mc-space-3);
+      overflow-x: auto;
+    }
+
+    .mc-exg-step-pill {
+      display: flex;
+      align-items: center;
+      gap: 6px;
+      padding: 0.35rem 0.5rem;
+      border-radius: var(--mc-radius-xs);
+      background: var(--mc-color-slate-100);
+      color: var(--mc-color-slate-700);
+      font-size: var(--mc-font-size-xs);
+      font-weight: 600;
+      border: 1px solid transparent;
+    }
+
+    .mc-exg-step-active {
+      background: var(--mc-color-teal-50);
+      color: var(--mc-color-pressed-teal);
+      border-color: var(--mc-color-teal-600, #008D87);
+      font-weight: 700;
+    }
+
+    .mc-exg-step-done {
+      background: #E6F8F3;
+      color: #006D68;
+      border-color: #22B69C;
+    }
+
+    .mc-exg-row-leap-err {
+      background: #FDECEC;
+      color: #8F1D1D;
+    }
+
+    .mc-exg-ledger-diff-wrap {
+      margin: var(--mc-space-3);
+    }
   `,
 })
 export class MigrationAndExchangeComponent implements OnInit {
   readonly companyContext = inject(CompanyContextStore);
   private readonly exchangeService = inject(ExchangeService);
+  private readonly shortcutRegistry = inject(ShortcutCommandRegistry);
   private readonly route = inject(ActivatedRoute, { optional: true });
+  private readonly destroyRef = inject(DestroyRef);
+
+  readonly Math = Math;
 
   readonly embeddedOverlay = input<boolean>(false);
   readonly initialTab = input<ExchangeTab>('MIGRATE_1800');
@@ -2561,16 +3085,67 @@ export class MigrationAndExchangeComponent implements OnInit {
   readonly statusBanner = signal<string | null>(null);
 
   // .1800 Migration Wizard State
+  readonly migrateSourceMode = signal<'SERVER_PATH' | 'ZIP_UPLOAD'>('SERVER_PATH');
+  readonly selectedMigrateZipFile = signal<File | null>(null);
+  migrateLabelInput = '';
+  migrateCancelReason = '';
   snapshotPathInput = '/var/moneycraft/staging/100000';
   companionXmlPathInput = '';
   readonly activeProof = signal<ImportJobProofDto | null>(null);
   readonly importJobs = signal<readonly ImportJobSummaryDto[]>([]);
+  readonly stagedRecordsPage = signal<ImportStagingRecordsPageDto | null>(null);
+  stagedRecordsEntityFilter = 'ALL';
+  stagedRecordsStatusFilter = 'ALL';
 
-  // Increment X Guided Columnar Spreadsheet Importer State
+  // Increment X 7-Step Guided Columnar Spreadsheet Importer State
+  readonly spreadsheetSteps = [
+    { step: 1, label: 'Upload & Entity' },
+    { step: 2, label: 'Sheet & Headers' },
+    { step: 3, label: 'Map & Templates' },
+    { step: 4, label: 'Dry-Run & Formula' },
+    { step: 5, label: 'Execute LIVE' },
+    { step: 6, label: 'Error CSV' },
+    { step: 7, label: 'Reconcile Export' },
+  ] as const;
+
   readonly sheetTargetType = signal<SpreadsheetTargetType>('VOUCHERS');
   readonly spreadsheetTemplates = signal<readonly SpreadsheetTemplateDto[]>([]);
   readonly selectedSpreadsheetTemplateId = signal<string>('');
   readonly activeSpreadsheetBatch = signal<SpreadsheetBatchDto | null>(null);
+  readonly sheetDownloadedRecon = signal<boolean>(false);
+  sheetCommitMode: 'PARTIAL_VALID_ROWS' | 'ATOMIC_ALL_OR_NOTHING' = 'PARTIAL_VALID_ROWS';
+
+  readonly currentSpreadsheetStep = computed<number>(() => {
+    const batch = this.activeSpreadsheetBatch();
+    if (!batch) {
+      return this.canPrepareSpreadsheet() ? 3 : 1;
+    }
+    if (this.sheetDownloadedRecon()) {
+      return 7;
+    }
+    if (batch.status === 'COMPLETED' || batch.committedUnits > 0) {
+      return batch.invalidUnits > 0 || batch.failedUnits > 0 ? 6 : 7;
+    }
+    if (batch.formulaCellsDetected && !batch.cachedFormulaPolicyAccepted) {
+      return 4;
+    }
+    if (batch.validUnits > 0) {
+      return 5;
+    }
+    return 4;
+  });
+
+  readonly has1900LeapError = computed<boolean>(() => {
+    const batch = this.activeSpreadsheetBatch();
+    if (!batch) {
+      return false;
+    }
+    const diagMatch = batch.diagnostics.some((d) => /1900-02-29|1900.*leap/i.test(d));
+    if (diagMatch) {
+      return true;
+    }
+    return batch.units.some((u) => this.unitHas1900LeapError(u));
+  });
   readonly sheetLedgerColumns = signal<LedgerColumnMappingDto[]>([
     {
       sourceColumn: 'Taxable Sales',
@@ -2634,6 +3209,7 @@ export class MigrationAndExchangeComponent implements OnInit {
   importFileName = 'legacy-export.xml';
   importContent = '';
   importDryRun = false;
+  importCachedFormulaConsent = false;
   importMasterDuplicateRule: MasterDuplicateRule = 'MODIFY_WITH_NEW_DATA';
   importOverwriteVoucherByGuid = false;
   importExceptionBehavior: ImportExceptionBehavior = 'STOP_AT_FIRST_EXCEPTION';
@@ -2712,6 +3288,93 @@ export class MigrationAndExchangeComponent implements OnInit {
       this.activeTab.set(this.initialTab());
     }
 
+    if (this.route?.queryParamMap) {
+      const sub = this.route.queryParamMap.subscribe((qp) => {
+        const fmt = qp.get('format')?.toUpperCase();
+        if (fmt === 'XML' || fmt === 'JSONEX' || fmt === 'EXCEL' || fmt === 'ASCII' || fmt === 'HTML') {
+          this.selectedFormat.set(fmt);
+        }
+        const scope = qp.get('scope')?.toUpperCase();
+        if (
+          scope === 'ALL' ||
+          scope === 'MASTERS' ||
+          scope === 'VOUCHERS' ||
+          scope === 'TRIAL_BALANCE'
+        ) {
+          this.exportScope.set(scope);
+        }
+      });
+      this.destroyRef.onDestroy(() => sub.unsubscribe());
+    }
+
+    const unbinds = [
+      this.shortcutRegistry.bindHandler('migration.stage1800', 'MIGRATION', () => {
+        if (this.activeTab() !== 'MIGRATE_1800') return false;
+        if (this.migrateSourceMode() === 'ZIP_UPLOAD') {
+          void this.stageZipUpload();
+        } else {
+          void this.stageSnapshot();
+        }
+        return true;
+      }),
+      this.shortcutRegistry.bindHandler('migration.inspectProof', 'MIGRATION', () => {
+        if (this.activeTab() !== 'MIGRATE_1800' || !this.activeProof()) return false;
+        void this.loadStagedRecords(0);
+        return true;
+      }),
+      this.shortcutRegistry.bindHandler('migration.commit', 'MIGRATION', () => {
+        if (this.activeTab() !== 'MIGRATE_1800' || !this.activeProof()?.isZeroVariance) return false;
+        void this.commitActiveProof();
+        return true;
+      }),
+      this.shortcutRegistry.bindHandler('migration.cancel', 'MIGRATION', () => {
+        if (this.activeTab() !== 'MIGRATE_1800' || !this.activeProof()) return false;
+        void this.cancelActiveProof();
+        return true;
+      }),
+      this.shortcutRegistry.bindHandler('spreadsheet.prepare', 'SPREADSHEET', () => {
+        if (this.activeTab() !== 'SPREADSHEET_WIZARD' || !this.canPrepareSpreadsheet()) return false;
+        void this.prepareSpreadsheet();
+        return true;
+      }),
+      this.shortcutRegistry.bindHandler('spreadsheet.saveTemplate', 'SPREADSHEET', () => {
+        if (this.activeTab() !== 'SPREADSHEET_WIZARD' || !this.sheetTemplateNameInput.trim()) {
+          return false;
+        }
+        void this.saveCurrentSpreadsheetTemplate();
+        return true;
+      }),
+      this.shortcutRegistry.bindHandler('spreadsheet.execute', 'SPREADSHEET', () => {
+        if (this.activeTab() !== 'SPREADSHEET_WIZARD' || !this.activeSpreadsheetBatch()) {
+          return false;
+        }
+        void this.executeSpreadsheetBatch(false);
+        return true;
+      }),
+      this.shortcutRegistry.bindHandler('spreadsheet.downloadErrors', 'SPREADSHEET', () => {
+        if (this.activeTab() !== 'SPREADSHEET_WIZARD' || !this.activeSpreadsheetBatch()) {
+          return false;
+        }
+        void this.downloadSpreadsheetErrors();
+        return true;
+      }),
+      this.shortcutRegistry.bindHandler('exchange.exportXmlJson', 'EXCHANGE', () => {
+        if (this.activeTab() !== 'IMPORT_EXPORT') return false;
+        void this.runExport();
+        return true;
+      }),
+      this.shortcutRegistry.bindHandler('exchange.importXmlJson', 'EXCHANGE', () => {
+        if (this.activeTab() !== 'IMPORT_EXPORT' || !this.importContent.trim()) return false;
+        void this.runImport();
+        return true;
+      }),
+    ];
+    this.destroyRef.onDestroy(() => {
+      for (const unbind of unbinds) {
+        unbind();
+      }
+    });
+
     void this.loadInitialData();
   }
 
@@ -2741,6 +3404,42 @@ export class MigrationAndExchangeComponent implements OnInit {
     }
   }
 
+  onMigrateZipSelected(event: Event): void {
+    const inputEl = event.target as HTMLInputElement | null;
+    const file = inputEl?.files?.[0] ?? null;
+    this.selectedMigrateZipFile.set(file);
+  }
+
+  async stageZipUpload(): Promise<void> {
+    const cid = this.companyContext.activeCompany()?.id;
+    const file = this.selectedMigrateZipFile();
+    if (!cid || !file) return;
+
+    this.busy.set(true);
+    this.errorBanner.set(null);
+    this.statusBanner.set(null);
+    try {
+      const proof = await this.exchangeService.stageLegacy1800ZipUpload(
+        cid,
+        file,
+        this.migrateLabelInput.trim() || null,
+      );
+      this.activeProof.set(proof);
+      this.stagedRecordsPage.set(null);
+      this.statusBanner.set(
+        `Uploaded & staged ${proof.sourceCompanyName} — Variance: ${proof.varianceAmount} (${proof.isZeroVariance ? 'Zero Variance Verified' : 'Commit Blocked'}).`,
+      );
+      const jobs = await this.exchangeService.listImportJobs(cid).catch(() => this.importJobs());
+      this.importJobs.set(jobs);
+    } catch (err: unknown) {
+      this.errorBanner.set(
+        err instanceof Error ? err.message : 'Unable to upload and stage .zip snapshot',
+      );
+    } finally {
+      this.busy.set(false);
+    }
+  }
+
   async stageSnapshot(): Promise<void> {
     const cid = this.companyContext.activeCompany()?.id;
     const snapPath = this.snapshotPathInput.trim();
@@ -2753,8 +3452,10 @@ export class MigrationAndExchangeComponent implements OnInit {
       const proof = await this.exchangeService.stageLegacy1800(cid, {
         snapshotDirectoryPath: snapPath,
         companionXmlDirectoryPath: this.companionXmlPathInput.trim() || null,
+        ...(this.migrateLabelInput.trim() ? { label: this.migrateLabelInput.trim() } : {}),
       });
       this.activeProof.set(proof);
+      this.stagedRecordsPage.set(null);
       this.statusBanner.set(
         `Staged ${proof.sourceCompanyName} — Variance: ${proof.varianceAmount} (${proof.isZeroVariance ? 'Zero Variance Verified' : 'Variance Detected'}).`,
       );
@@ -2775,11 +3476,89 @@ export class MigrationAndExchangeComponent implements OnInit {
     try {
       const proof = await this.exchangeService.getImportJobProof(cid, jobId);
       this.activeProof.set(proof);
+      this.stagedRecordsPage.set(null);
     } catch (err: unknown) {
       this.errorBanner.set(err instanceof Error ? err.message : 'Unable to load proof');
     } finally {
       this.busy.set(false);
     }
+  }
+
+  async loadStagedRecords(offset = 0): Promise<void> {
+    const cid = this.companyContext.activeCompany()?.id;
+    const proof = this.activeProof();
+    if (!cid || !proof) return;
+
+    this.busy.set(true);
+    this.errorBanner.set(null);
+    try {
+      const page = await this.exchangeService.listImportStagingRecords(cid, proof.jobId, {
+        entityType: this.stagedRecordsEntityFilter,
+        status: this.stagedRecordsStatusFilter,
+        limit: 100,
+        offset,
+      });
+      this.stagedRecordsPage.set(page);
+    } catch (err: unknown) {
+      this.errorBanner.set(err instanceof Error ? err.message : 'Unable to load staged records');
+    } finally {
+      this.busy.set(false);
+    }
+  }
+
+  async cancelActiveProof(): Promise<void> {
+    const cid = this.companyContext.activeCompany()?.id;
+    const proof = this.activeProof();
+    if (!cid || !proof || proof.status === 'COMMITTED' || proof.status === 'CANCELLED') return;
+
+    this.busy.set(true);
+    this.errorBanner.set(null);
+    try {
+      const cancelled = await this.exchangeService.cancelImportJob(
+        cid,
+        proof.jobId,
+        this.migrateCancelReason.trim() || null,
+      );
+      this.activeProof.set({
+        ...proof,
+        ...cancelled,
+        status: 'CANCELLED',
+      });
+      this.migrateCancelReason = '';
+      this.statusBanner.set(`Cancelled staged migration batch ${proof.jobId}.`);
+      const jobs = await this.exchangeService.listImportJobs(cid).catch(() => this.importJobs());
+      this.importJobs.set(jobs);
+    } catch (err: unknown) {
+      this.errorBanner.set(err instanceof Error ? err.message : 'Unable to cancel staged batch');
+    } finally {
+      this.busy.set(false);
+    }
+  }
+
+  async downloadActiveMigrationProofPdf(): Promise<void> {
+    const cid = this.companyContext.activeCompany()?.id;
+    const proof = this.activeProof();
+    if (!cid || !proof) return;
+
+    this.busy.set(true);
+    this.errorBanner.set(null);
+    try {
+      await this.exchangeService.downloadMigrationReconciliationPdf(cid, proof.jobId);
+      this.statusBanner.set(`Downloaded Migration Reconciliation Proof PDF for ${proof.jobId}.`);
+    } catch (err: unknown) {
+      this.errorBanner.set(
+        err instanceof Error ? err.message : 'Unable to download reconciliation PDF',
+      );
+    } finally {
+      this.busy.set(false);
+    }
+  }
+
+  downloadActiveMigrationProofJson(): void {
+    const proof = this.activeProof();
+    if (!proof) return;
+    this.exchangeService.downloadMigrationProofJson(proof);
+    this.statusBanner.set(`Downloaded Migration Proof JSON for ${proof.jobId}.`);
   }
 
   async commitActiveProof(): Promise<void> {
@@ -3026,10 +3805,41 @@ export class MigrationAndExchangeComponent implements OnInit {
     }
   }
 
+  unitHas1900LeapError(unit: SpreadsheetUnitDto): boolean {
+    return unit.validationErrors.some((err) =>
+      /1900-02-29|1900_LEAP|INVALID_DATE_1900/i.test(`${err.code} ${err.message} ${err.rawCellSnippet}`),
+    );
+  }
+
+  async deleteSelectedSpreadsheetTemplate(): Promise<void> {
+    const cid = this.companyContext.activeCompany()?.id;
+    const templateId = this.selectedSpreadsheetTemplateId();
+    if (!cid || !templateId) return;
+
+    this.busy.set(true);
+    this.errorBanner.set(null);
+    try {
+      await this.exchangeService.deleteSpreadsheetTemplate(cid, templateId);
+      this.spreadsheetTemplates.update((prev) => prev.filter((t) => t.id !== templateId));
+      this.selectedSpreadsheetTemplateId.set('');
+      this.statusBanner.set('Deleted spreadsheet mapping template.');
+    } catch (err: unknown) {
+      this.errorBanner.set(err instanceof Error ? err.message : 'Unable to delete mapping template');
+    } finally {
+      this.busy.set(false);
+    }
+  }
+
   async executeSpreadsheetBatch(resume: boolean): Promise<void> {
     const cid = this.companyContext.activeCompany()?.id;
     const batch = this.activeSpreadsheetBatch();
     if (!cid || !batch) return;
+    if (batch.formulaCellsDetected && !batch.cachedFormulaPolicyAccepted) {
+      this.errorBanner.set(
+        'Formula cells detected: confirm cached formula values policy and re-validate before committing.',
+      );
+      return;
+    }
 
     this.busy.set(true);
     this.errorBanner.set(null);
@@ -3040,7 +3850,7 @@ export class MigrationAndExchangeComponent implements OnInit {
         resume,
         {
           action: this.sheetTargetType() === 'VOUCHERS' ? this.sheetVoucherAction : null,
-          allowValidUnitsOnly: true,
+          allowValidUnitsOnly: this.sheetCommitMode === 'PARTIAL_VALID_ROWS',
         },
       );
       this.activeSpreadsheetBatch.set(executed);
@@ -3086,6 +3896,83 @@ export class MigrationAndExchangeComponent implements OnInit {
       this.errorBanner.set(err instanceof Error ? err.message : 'Unable to download error CSV');
     } finally {
       this.busy.set(false);
+    }
+  }
+
+  async downloadSpreadsheetReconciliationCsv(): Promise<void> {
+    const cid = this.companyContext.activeCompany()?.id;
+    const batch = this.activeSpreadsheetBatch();
+    if (!cid || !batch) return;
+
+    this.busy.set(true);
+    this.errorBanner.set(null);
+    try {
+      await this.exchangeService.downloadSpreadsheetReconciliationCsv(cid, batch.id);
+      this.sheetDownloadedRecon.set(true);
+      this.statusBanner.set(`Downloaded reconciliation CSV for batch ${batch.id}.`);
+    } catch (err: unknown) {
+      this.errorBanner.set(
+        err instanceof Error ? err.message : 'Unable to download reconciliation CSV',
+      );
+    } finally {
+      this.busy.set(false);
+    }
+  }
+
+  async downloadSpreadsheetReconciliationPdf(): Promise<void> {
+    const cid = this.companyContext.activeCompany()?.id;
+    const batch = this.activeSpreadsheetBatch();
+    if (!cid || !batch) return;
+
+    this.busy.set(true);
+    this.errorBanner.set(null);
+    try {
+      await this.exchangeService.downloadSpreadsheetReconciliationPdf(cid, batch.id);
+      this.sheetDownloadedRecon.set(true);
+      this.statusBanner.set(`Downloaded reconciliation PDF for batch ${batch.id}.`);
+    } catch (err: unknown) {
+      this.errorBanner.set(
+        err instanceof Error ? err.message : 'Unable to download reconciliation PDF',
+      );
+    } finally {
+      this.busy.set(false);
+    }
+  }
+
+  onExchangeImportFileSelected(event: Event): void {
+    const inputEl = event.target as HTMLInputElement | null;
+    const file = inputEl?.files?.[0];
+    if (!file) {
+      return;
+    }
+    this.importFileName = file.name;
+    const lower = file.name.toLowerCase();
+    const reader = new FileReader();
+    if (lower.endsWith('.xlsx') || lower.endsWith('.xls')) {
+      this.selectedFormat.set('EXCEL');
+      reader.onload = () => {
+        if (reader.result instanceof ArrayBuffer) {
+          const bytes = new Uint8Array(reader.result);
+          let binary = '';
+          for (const byte of bytes) {
+            binary += String.fromCharCode(byte);
+          }
+          this.importContent = btoa(binary);
+        }
+      };
+      reader.readAsArrayBuffer(file);
+    } else {
+      if (lower.endsWith('.json')) {
+        this.selectedFormat.set('JSONEX');
+      } else if (lower.endsWith('.xml')) {
+        this.selectedFormat.set('XML');
+      }
+      reader.onload = () => {
+        if (typeof reader.result === 'string') {
+          this.importContent = reader.result;
+        }
+      };
+      reader.readAsText(file);
     }
   }
 
@@ -3181,6 +4068,7 @@ export class MigrationAndExchangeComponent implements OnInit {
       masterDuplicateRule: this.importMasterDuplicateRule,
       overwriteVoucherByGuid: this.importOverwriteVoucherByGuid,
       exceptionBehavior: this.importExceptionBehavior,
+      ...(fmt === 'EXCEL' ? { cachedFormulaConsent: this.importCachedFormulaConsent } : {}),
     };
 
     this.busy.set(true);
@@ -3545,6 +4433,23 @@ export class MigrationAndExchangeComponent implements OnInit {
       );
     } catch (err: unknown) {
       this.errorBanner.set(err instanceof Error ? err.message : 'Unable to verify company data');
+    } finally {
+      this.busy.set(false);
+    }
+  }
+
+  async downloadDataVerificationCertificatePdf(): Promise<void> {
+    const cid = this.companyContext.activeCompany()?.id;
+    if (!cid) return;
+    this.busy.set(true);
+    this.errorBanner.set(null);
+    try {
+      await this.exchangeService.downloadDataVerificationPdf(cid);
+      this.statusBanner.set('Downloaded Company Data Verification Certificate PDF.');
+    } catch (err: unknown) {
+      this.errorBanner.set(
+        err instanceof Error ? err.message : 'Unable to download verification PDF',
+      );
     } finally {
       this.busy.set(false);
     }

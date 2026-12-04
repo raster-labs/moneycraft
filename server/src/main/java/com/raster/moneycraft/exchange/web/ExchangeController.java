@@ -197,7 +197,8 @@ public class ExchangeController {
         @RequestParam(name = "dryRun", defaultValue = "false") boolean dryRun,
         @RequestParam(name = "masterDuplicateRule", required = false) String masterDuplicateRule,
         @RequestParam(name = "overwriteVoucherByGuid", defaultValue = "false") boolean overwriteVoucherByGuid,
-        @RequestParam(name = "exceptionBehavior", required = false) String exceptionBehavior
+        @RequestParam(name = "exceptionBehavior", required = false) String exceptionBehavior,
+        @RequestParam(name = "cachedFormulaConsent", defaultValue = "false") boolean cachedFormulaConsent
     ) {
         byte[] bytes;
         try {
@@ -210,17 +211,20 @@ public class ExchangeController {
                 "Could not read uploaded .xlsx file."
             );
         }
+        String fileName = file.getOriginalFilename() == null ? "upload.xlsx" : file.getOriginalFilename();
         return ResponseEntity.ok(
             dataExchangeService.importExcelBytes(
                 principal,
                 companyId,
+                fileName,
                 bytes,
                 templateId,
                 targetType,
                 dryRun,
                 masterDuplicateRule,
                 overwriteVoucherByGuid,
-                exceptionBehavior
+                exceptionBehavior,
+                cachedFormulaConsent
             )
         );
     }
@@ -243,7 +247,7 @@ public class ExchangeController {
         return ResponseEntity.ok(dataExchangeService.exportHtml(principal, companyId, request));
     }
 
-    @GetMapping("/exchange/exceptions")
+    @GetMapping({"/exchange/exceptions", "/exchange/import-exceptions"})
     public ResponseEntity<List<ExchangeDtos.ImportExceptionItemDto>> listImportExceptions(
         @AuthenticationPrincipal MoneyCraftPrincipal principal,
         @PathVariable UUID companyId
@@ -251,7 +255,7 @@ public class ExchangeController {
         return ResponseEntity.ok(dataExchangeService.listImportExceptions(principal, companyId));
     }
 
-    @PostMapping("/exchange/exceptions/{exceptionId}/resolve")
+    @PostMapping({"/exchange/exceptions/{exceptionId}/resolve", "/exchange/import-exceptions/{exceptionId}/resolve"})
     public ResponseEntity<ExchangeDtos.ImportExceptionItemDto> resolveImportException(
         @AuthenticationPrincipal MoneyCraftPrincipal principal,
         @PathVariable UUID companyId,
@@ -324,6 +328,14 @@ public class ExchangeController {
 
     @GetMapping("/exchange/data-verification")
     public ResponseEntity<ExchangeDtos.DataVerificationReportDto> verifyCompanyData(
+        @AuthenticationPrincipal MoneyCraftPrincipal principal,
+        @PathVariable UUID companyId
+    ) {
+        return ResponseEntity.ok(dataExchangeService.verifyCompanyData(principal, companyId));
+    }
+
+    @PostMapping("/exchange/verify-data")
+    public ResponseEntity<ExchangeDtos.DataVerificationReportDto> verifyCompanyDataPost(
         @AuthenticationPrincipal MoneyCraftPrincipal principal,
         @PathVariable UUID companyId
     ) {

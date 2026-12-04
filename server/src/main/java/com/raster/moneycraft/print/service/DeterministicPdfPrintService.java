@@ -7,12 +7,20 @@ import com.raster.moneycraft.banking.dto.BankingDtos;
 import com.raster.moneycraft.banking.service.BankingAndBrsService;
 import com.raster.moneycraft.banking.service.ChequePrintConfigPresets;
 import com.raster.moneycraft.banking.service.Wave7BankingOperationsService;
+import com.raster.moneycraft.exchange.dto.ExchangeDtos;
+import com.raster.moneycraft.exchange.dto.SpreadsheetImportDtos;
+import com.raster.moneycraft.exchange.service.DataExchangeService;
+import com.raster.moneycraft.exchange.service.GuidedSpreadsheetImportService;
+import com.raster.moneycraft.extension.dto.ExtensionDtos;
+import com.raster.moneycraft.extension.service.TdlStaticImporterService;
 import com.raster.moneycraft.foundation.crypto.ExactMoneyValidator;
 import com.raster.moneycraft.foundation.error.MoneyCraftException;
 import com.raster.moneycraft.foundation.security.MoneyCraftPrincipal;
 import com.raster.moneycraft.foundation.security.RbacAuthorizationService;
 import com.raster.moneycraft.inventory.dto.SupplyChainReportDtos;
 import com.raster.moneycraft.inventory.service.ValuationService;
+import com.raster.moneycraft.migration.dto.MigrationDtos;
+import com.raster.moneycraft.migration.service.Tally1800MigrationService;
 import com.raster.moneycraft.print.dto.PrintDtos;
 import com.raster.moneycraft.reporting.dto.ReportingDtos;
 import com.raster.moneycraft.reporting.service.FinancialStatementService;
@@ -135,7 +143,12 @@ public class DeterministicPdfPrintService {
         "cash-deposit-slip",
         "cheque-deposit-slip",
         "post-dated-summary",
-        "ocr-staging"
+        "ocr-staging",
+        // Wave 8 Migration, Spreadsheet, Static TDL & Company Data Verification PDF Slugs
+        "migration-reconciliation",
+        "spreadsheet-reconciliation",
+        "tdl-parity-matrix",
+        "data-verification"
     );
 
     private final RbacAuthorizationService rbacGuard;
@@ -150,6 +163,10 @@ public class DeterministicPdfPrintService {
     private final TdsAndEditLogService tdsAndEditLogService;
     private final BankingAndBrsService bankingAndBrsService;
     private final Wave7BankingOperationsService wave7BankingOperationsService;
+    private final Tally1800MigrationService tally1800MigrationService;
+    private final GuidedSpreadsheetImportService guidedSpreadsheetImportService;
+    private final TdlStaticImporterService tdlStaticImporterService;
+    private final DataExchangeService dataExchangeService;
     private final JdbcTemplate businessJdbcTemplate;
     private final TransactionTemplate businessTxTemplate;
     private final String printEngineMode;
@@ -249,7 +266,6 @@ public class DeterministicPdfPrintService {
         );
     }
 
-    @Autowired
     public DeterministicPdfPrintService(
         RbacAuthorizationService rbacGuard,
         VoucherService voucherService,
@@ -267,6 +283,51 @@ public class DeterministicPdfPrintService {
         @Qualifier("transactionManager") PlatformTransactionManager businessTransactionManager,
         @Value("${moneycraft.print.engine:pdfbox}") String printEngineMode
     ) {
+        this(
+            rbacGuard,
+            voucherService,
+            financialStatementService,
+            tallyLevel3ReportingService,
+            valuationService,
+            companyPrintConfigService,
+            playwrightBrowserPool,
+            gstReturnsAndImsService,
+            einvoiceAndEWayBillService,
+            tdsAndEditLogService,
+            bankingAndBrsService,
+            wave7BankingOperationsService,
+            null,
+            null,
+            null,
+            null,
+            businessJdbcTemplate,
+            businessTransactionManager,
+            printEngineMode
+        );
+    }
+
+    @Autowired
+    public DeterministicPdfPrintService(
+        RbacAuthorizationService rbacGuard,
+        VoucherService voucherService,
+        FinancialStatementService financialStatementService,
+        TallyLevel3ReportingService tallyLevel3ReportingService,
+        ValuationService valuationService,
+        CompanyPrintConfigService companyPrintConfigService,
+        PlaywrightBrowserPool playwrightBrowserPool,
+        GstReturnsAndImsService gstReturnsAndImsService,
+        EInvoiceAndEWayBillService einvoiceAndEWayBillService,
+        TdsAndEditLogService tdsAndEditLogService,
+        BankingAndBrsService bankingAndBrsService,
+        Wave7BankingOperationsService wave7BankingOperationsService,
+        Tally1800MigrationService tally1800MigrationService,
+        GuidedSpreadsheetImportService guidedSpreadsheetImportService,
+        TdlStaticImporterService tdlStaticImporterService,
+        DataExchangeService dataExchangeService,
+        @Qualifier("businessJdbcTemplate") JdbcTemplate businessJdbcTemplate,
+        @Qualifier("transactionManager") PlatformTransactionManager businessTransactionManager,
+        @Value("${moneycraft.print.engine:pdfbox}") String printEngineMode
+    ) {
         this.rbacGuard = rbacGuard;
         this.voucherService = voucherService;
         this.financialStatementService = financialStatementService;
@@ -279,6 +340,10 @@ public class DeterministicPdfPrintService {
         this.tdsAndEditLogService = tdsAndEditLogService;
         this.bankingAndBrsService = bankingAndBrsService;
         this.wave7BankingOperationsService = wave7BankingOperationsService;
+        this.tally1800MigrationService = tally1800MigrationService;
+        this.guidedSpreadsheetImportService = guidedSpreadsheetImportService;
+        this.tdlStaticImporterService = tdlStaticImporterService;
+        this.dataExchangeService = dataExchangeService;
         this.businessJdbcTemplate = businessJdbcTemplate;
         this.businessTxTemplate = new TransactionTemplate(businessTransactionManager);
         this.printEngineMode = printEngineMode == null ? "pdfbox" : printEngineMode.trim().toLowerCase(Locale.ROOT);
@@ -1739,6 +1804,239 @@ public class DeterministicPdfPrintService {
                     )
                 ));
                 summarySeed = "OCR|" + docs.size() + "|" + sumTotal;
+            }
+            case "migration-reconciliation" -> {
+                Tally1800MigrationService migSvc = requireService(tally1800MigrationService, "Legacy .1800 Migration");
+                UUID targetJobId = req.jobId();
+                if (targetJobId == null) {
+                    List<MigrationDtos.ImportJobSummaryDto> jobs = migSvc.listImportJobs(principal, companyId);
+                    if (jobs.isEmpty()) {
+                        throw new MoneyCraftException(
+                            HttpStatus.NOT_FOUND,
+                            "MC-PRINT-MIGRATION-JOB-NOT-FOUND",
+                            "No Migration Job Found",
+                            "Supply jobId or stage a .1800 migration job before printing reconciliation proof."
+                        );
+                    }
+                    targetJobId = jobs.getFirst().jobId();
+                }
+                MigrationDtos.ImportJobProofDto proof = migSvc.getImportJobProof(principal, companyId, targetJobId);
+                title = "MIGRATION RECONCILIATION PROOF (.1800)";
+                codeLabel = "MIG-1800-PROOF";
+                dateBanner = "Job " + proof.jobId() + " | Status: " + proof.status();
+                rows.add(PrintSectionRow.kv(
+                    "Source Company & Store",
+                    proof.sourceCompanyName() + " (#" + proof.sourceCompanyNumber() + ")",
+                    proof.snapshotSourceType()
+                ));
+                rows.add(PrintSectionRow.kv(
+                    "Proof SHA-256 Digest",
+                    proof.proofSha256Hex() == null ? "-" : proof.proofSha256Hex(),
+                    proof.isZeroVariance() ? "ZERO-VARIANCE" : "VARIANCE"
+                ));
+                rows.add(PrintSectionRow.kv(
+                    "Record Parity (Groups / Ledgers / Items / Vouchers)",
+                    proof.stagedGroupCount() + "/" + proof.sourceGroupCount()
+                        + " | " + proof.stagedLedgerCount() + "/" + proof.sourceLedgerCount()
+                        + " | " + proof.stagedStockItemCount() + "/" + proof.sourceStockItemCount()
+                        + " | " + proof.stagedVoucherCount() + "/" + proof.sourceVoucherCount(),
+                    "EDITLOG-V" + proof.editLogBaselineVersion()
+                ));
+                rows.add(PrintSectionRow.itemLine(
+                    "Gross Debit (Source vs Staged/Live)",
+                    "GROSS-DR",
+                    "Src \u20B9 " + formatSignedDisplay(proof.sourceGrossDebit()),
+                    "Stg \u20B9 " + formatSignedDisplay(proof.stagedGrossDebit())
+                ));
+                rows.add(PrintSectionRow.itemLine(
+                    "Gross Credit (Source vs Staged/Live)",
+                    "GROSS-CR",
+                    "Src \u20B9 " + formatSignedDisplay(proof.sourceGrossCredit()),
+                    "Stg \u20B9 " + formatSignedDisplay(proof.stagedGrossCredit())
+                ));
+                if (proof.ledgerLevelDiff() != null && !proof.ledgerLevelDiff().isEmpty()) {
+                    rows.add(PrintSectionRow.sectionHeader(
+                        "LEDGER / GROUP", "PARITY", "SOURCE CLOSING", "VARIANCE"
+                    ));
+                    for (MigrationDtos.LedgerLevelDiffItemDto ld : proof.ledgerLevelDiff()) {
+                        String srcDisp = parseDec(ld.sourceClosingDebit()).compareTo(BigDecimal.ZERO) > 0
+                            ? "DR \u20B9 " + formatSignedDisplay(ld.sourceClosingDebit())
+                            : "CR \u20B9 " + formatSignedDisplay(ld.sourceClosingCredit());
+                        BigDecimal varSum = parseDec(ld.varianceDebit()).add(parseDec(ld.varianceCredit()));
+                        rows.add(PrintSectionRow.itemLine(
+                            ld.ledgerName() + " [" + (ld.groupName() == null ? "-" : ld.groupName()) + "]",
+                            ld.zeroVariance() ? "MATCH" : "DIFF",
+                            srcDisp,
+                            "\u20B9 " + formatSignedDisplay(
+                                ExactMoneyValidator.formatExactScale(varSum, header.currencyScale())
+                            )
+                        ));
+                    }
+                }
+                rows.add(PrintSectionRow.totalLine(
+                    "Net Trial Balance Reconciliation Variance",
+                    proof.isZeroVariance() ? "PASS" : "BLOCKED",
+                    "\u20B9 " + formatSignedDisplay(proof.varianceAmount())
+                ));
+                summarySeed = "MIG|" + proof.jobId() + "|" + proof.varianceAmount() + "|" + proof.proofSha256Hex();
+            }
+            case "spreadsheet-reconciliation" -> {
+                GuidedSpreadsheetImportService sheetSvc = requireService(
+                    guidedSpreadsheetImportService, "Guided Spreadsheet Import"
+                );
+                UUID targetBatchId = req.batchId();
+                if (targetBatchId == null) {
+                    List<SpreadsheetImportDtos.SpreadsheetBatchDto> batches =
+                        sheetSvc.listBatches(principal, companyId);
+                    if (batches.isEmpty()) {
+                        throw new MoneyCraftException(
+                            HttpStatus.NOT_FOUND,
+                            "MC-PRINT-SHEET-BATCH-NOT-FOUND",
+                            "No Spreadsheet Import Batch Found",
+                            "Supply batchId or prepare a guided spreadsheet batch before printing reconciliation."
+                        );
+                    }
+                    targetBatchId = batches.getFirst().id();
+                }
+                SpreadsheetImportDtos.SpreadsheetBatchDto batch = sheetSvc.getBatch(principal, companyId, targetBatchId);
+                title = "GUIDED SPREADSHEET IMPORT RECONCILIATION";
+                codeLabel = "EXG-SHEET-REC";
+                dateBanner = "Batch " + batch.id() + " | Target: " + batch.targetType() + " | Status: " + batch.status();
+                rows.add(PrintSectionRow.kv(
+                    "Source Workbook & Sheet",
+                    batch.sourceFileName() + " (" + batch.sheetName() + ")",
+                    batch.formatProfile()
+                ));
+                rows.add(PrintSectionRow.kv(
+                    "Source SHA-256 Digest",
+                    batch.sourceSha256Hex() == null ? "-" : batch.sourceSha256Hex(),
+                    "REV-" + batch.mappingRevision()
+                ));
+                rows.add(PrintSectionRow.kv(
+                    "Unit Outcomes (Total / Valid / Committed / Failed / Skipped)",
+                    batch.totalUnits() + " / " + batch.validUnits() + " / " + batch.committedUnits()
+                        + " / " + batch.failedUnits() + " / " + batch.skippedUnits(),
+                    batch.status()
+                ));
+                rows.add(PrintSectionRow.sectionHeader(
+                    "UNIT KEY / TYPE", "ROW", "STATUS", "DEBIT / CREDIT"
+                ));
+                if (batch.units() != null) {
+                    for (SpreadsheetImportDtos.SpreadsheetUnitDto unit : batch.units()) {
+                        String amtDisp = "DR \u20B9 " + formatSignedDisplay(
+                            unit.unitDebit() == null ? "0.00" : unit.unitDebit()
+                        );
+                        String rowSpan = unit.sourceCoordinates() != null
+                            && unit.sourceCoordinates().rowNumbers() != null
+                            && !unit.sourceCoordinates().rowNumbers().isEmpty()
+                            ? "R" + unit.sourceCoordinates().rowNumbers().getFirst()
+                                + "-R" + unit.sourceCoordinates().rowNumbers().getLast()
+                            : "U" + unit.unitSeq();
+                        rows.add(PrintSectionRow.itemLine(
+                            unit.unitKey() + " [" + unit.targetType() + "]",
+                            rowSpan,
+                            unit.executionStatus(),
+                            amtDisp
+                        ));
+                    }
+                }
+                rows.add(PrintSectionRow.totalLine(
+                    "Reconciled Debit vs Credit Totals",
+                    "UNITS=" + batch.totalUnits(),
+                    "DR \u20B9 " + formatSignedDisplay(batch.totalDebit())
+                        + " / CR \u20B9 " + formatSignedDisplay(batch.totalCredit())
+                ));
+                summarySeed = "SHEET|" + batch.id() + "|" + batch.totalDebit() + "|" + batch.totalCredit();
+            }
+            case "tdl-parity-matrix" -> {
+                TdlStaticImporterService tdlSvc = requireService(tdlStaticImporterService, "Static TDL Importer");
+                UUID targetProjectId = req.projectId();
+                if (targetProjectId == null) {
+                    List<ExtensionDtos.TdlImportProjectDto> projects = tdlSvc.listProjects(principal, companyId);
+                    if (projects.isEmpty()) {
+                        throw new MoneyCraftException(
+                            HttpStatus.NOT_FOUND,
+                            "MC-PRINT-TDL-PROJECT-NOT-FOUND",
+                            "No TDL Import Project Found",
+                            "Supply projectId or import a static .tdl project before printing parity matrix."
+                        );
+                    }
+                    targetProjectId = projects.getFirst().id();
+                }
+                ExtensionDtos.TdlImportProjectDto proj = tdlSvc.getProject(principal, companyId, targetProjectId);
+                title = "STATIC TDL FUNCTIONAL PARITY MATRIX";
+                codeLabel = "EXT-TDL-MATRIX";
+                dateBanner = "Project: " + proj.projectName() + " | File: " + proj.fileName()
+                    + " | Status: " + proj.status();
+                rows.add(PrintSectionRow.kv(
+                    "Source SHA-256 Digest",
+                    proj.sourceSha256Hex() == null ? "-" : proj.sourceSha256Hex(),
+                    proj.status()
+                ));
+                rows.add(PrintSectionRow.kv(
+                    "Static Safety Flags (TCP / Native DLL / Unresolved Includes)",
+                    (proj.hasCompiledTcpBlock() ? "TCP-BLOCKED" : "PLAIN-TEXT")
+                        + " | " + (proj.hasNativeDllBlock() ? "DLL-BLOCKED" : "NO-DLL")
+                        + " | " + (proj.hasUnresolvedIncludes() ? "MISSING-INC" : "INCLUDES-OK"),
+                    "ROWS=" + proj.parityMatrix().size()
+                ));
+                rows.add(PrintSectionRow.sectionHeader(
+                    "CONSTRUCT / BEHAVIOUR", "SOURCE REF", "TARGET COMPONENT", "DISPOSITION"
+                ));
+                for (ExtensionDtos.TdlParityMatrixRowDto row : proj.parityMatrix()) {
+                    rows.add(PrintSectionRow.itemLine(
+                        row.constructIdentifier() + " - " + row.requiredBehaviour(),
+                        row.sourceRef(),
+                        row.targetComponent(),
+                        row.disposition()
+                    ));
+                }
+                rows.add(PrintSectionRow.totalLine(
+                    "Total Classified TDL Constructs",
+                    "COUNT=" + proj.parityMatrix().size(),
+                    proj.status()
+                ));
+                summarySeed = "TDL|" + proj.id() + "|" + proj.sourceSha256Hex() + "|" + proj.parityMatrix().size();
+            }
+            case "data-verification" -> {
+                DataExchangeService exSvc = requireService(dataExchangeService, "Company Data Verification");
+                ExchangeDtos.DataVerificationReportDto ver = exSvc.verifyCompanyData(principal, companyId);
+                title = "COMPANY DATA VERIFICATION & INTEGRITY REPORT";
+                codeLabel = "DAT-VERIFY-RPT";
+                dateBanner = "Company: " + ver.companyName()
+                    + " | Split/Sync Ready: " + (ver.readyForSplitOrSync() ? "YES" : "NO");
+                rows.add(PrintSectionRow.itemLine(
+                    "Trial Balance Difference (Expected ₹ 0.00)",
+                    "TB-PARITY",
+                    ver.readyForSplitOrSync() ? "PASS" : "CHECK",
+                    "\u20B9 " + formatSignedDisplay(ver.trialBalanceDifference())
+                ));
+                rows.add(PrintSectionRow.kv(
+                    "Integrity Counters (Unbalanced / UOM / HSN-GSTIN / Import Exceptions)",
+                    ver.unbalancedVoucherCount() + " / " + ver.unitMismatchCount()
+                        + " / " + ver.missingHsnOrGstinCount() + " / " + ver.pendingImportExceptionCount(),
+                    ver.readyForSplitOrSync() ? "READY" : "ACTION-REQ"
+                ));
+                rows.add(PrintSectionRow.sectionHeader(
+                    "CHECK TITLE / DETAIL", "CHECK CODE", "STATUS", "ISSUES"
+                ));
+                if (ver.checks() != null) {
+                    for (ExchangeDtos.DataVerificationCheckDto chk : ver.checks()) {
+                        rows.add(PrintSectionRow.itemLine(
+                            chk.checkTitle() + " - " + chk.detail(),
+                            chk.checkCode(),
+                            chk.status(),
+                            String.valueOf(chk.issueCount())
+                        ));
+                    }
+                }
+                rows.add(PrintSectionRow.totalLine(
+                    "Overall Company Data Verification Status",
+                    ver.readyForSplitOrSync() ? "CLEAN" : "ISSUES",
+                    "\u20B9 " + formatSignedDisplay(ver.trialBalanceDifference())
+                ));
+                summarySeed = "DATA-VER|" + ver.companyId() + "|" + ver.trialBalanceDifference()
+                    + "|" + ver.readyForSplitOrSync();
             }
             default -> {
                 // bills-receivable, bills-payable, ageing

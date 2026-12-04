@@ -19,6 +19,8 @@ import com.raster.moneycraft.desktop.client.dto.RejectVoucherCommand;
 import com.raster.moneycraft.desktop.client.dto.StatutoryDtos;
 import com.raster.moneycraft.desktop.client.dto.SupplyChainDtos;
 import com.raster.moneycraft.desktop.client.dto.VoucherSummaryDto;
+import com.raster.moneycraft.desktop.client.dto.Wave8AdminDataOpsDtos;
+import com.raster.moneycraft.desktop.client.dto.Wave8MigrationExchangeDtos;
 import com.raster.moneycraft.desktop.keyboard.StateTokenRole;
 import java.awt.BorderLayout;
 import java.awt.Color;
@@ -343,6 +345,109 @@ public final class ReportsWorkbenchPanel extends JPanel {
     private Consumer<GovernmentVaultDtos.GovernmentIntegrationProfileDto> onRequestVaultDisableModal;
     private Consumer<GovernmentVaultDtos.GovernmentIntegrationProfileDto> onRequestConnectedBankPullModal;
     private Consumer<GovernmentVaultDtos.GovernmentIntegrationProfileDto> onRequestConnectedBankPayoutModal;
+
+    // Wave 8 Native .1800 Migration, 7-Step Spreadsheet, Exchange, Extensions/TDL, Admin & Alt+Y Data Ops state
+    private final JPanel wave8Toolbar;
+    private final JComboBox<String> w8MigrationEntityFilterCombo;
+    private final JButton w8MigStageBtn;
+    private final JButton w8MigInspectBtn;
+    private final JButton w8MigCommitBtn;
+    private final JButton w8MigCancelBtn;
+    private final JButton w8SheetWizardBtn;
+    private final JButton w8SheetResumeBtn;
+    private final JButton w8SheetCancelBtn;
+    private final JButton w8SheetErrorsCsvBtn;
+    private final JButton w8SheetReconCsvBtn;
+    private final JButton w8ExgXmlJsonBtn;
+    private final JButton w8ExgResolveExcBtn;
+    private final JButton w8ExgCreateSyncBtn;
+    private final JButton w8ExgExecSyncBtn;
+    private final JComboBox<String> w8ExtTabCombo;
+    private final JButton w8ExtCreateFieldBtn;
+    private final JButton w8ExtEditFieldBtn;
+    private final JButton w8ExtDeleteFieldBtn;
+    private final JButton w8ExtCreatePkgBtn;
+    private final JButton w8ExtValidatePkgBtn;
+    private final JButton w8ExtActivatePkgBtn;
+    private final JButton w8ExtSuspendPkgBtn;
+    private final JButton w8ExtRetirePkgBtn;
+    private final JButton w8ExtSandboxBtn;
+    private final JButton w8ExtAnalyzeTdlBtn;
+    private final JButton w8ExtExportTdlJsonBtn;
+    private final JButton w8ExtExportTdlCsvBtn;
+    private final JButton w8ExtOdbcBtn;
+    private final JComboBox<String> w8AdminTabCombo;
+    private final JButton w8AdminCreateUserBtn;
+    private final JButton w8AdminStatusBtn;
+    private final JButton w8AdminResetPwdBtn;
+    private final JButton w8AdminGrantsBtn;
+    private final JButton w8AdminIssueKeyBtn;
+    private final JButton w8AdminRevokeKeyBtn;
+    private final JButton w8AdminRevokePasskeyBtn;
+    private final JButton w8AdminToggleOidcBtn;
+    private final JButton w8AdminTotpBtn;
+    private final JButton w8LockPeriodBtn;
+    private final JButton w8LockFyBtn;
+    private final JButton w8DataBackupBtn;
+    private final JButton w8DataDownloadBackupBtn;
+    private final JButton w8DataRestoreBtn;
+    private final JButton w8DataSplitBtn;
+    private final JButton w8DataVerifyBtn;
+    private final JButton w8DataRepairBtn;
+
+    private boolean syncingWave8Pickers;
+    private final List<Wave8WorkbenchRenderer.Wave8Row> visibleWave8Rows = new ArrayList<>();
+    private List<Wave8MigrationExchangeDtos.ImportJobSummaryDto> lastMigrationJobs = List.of();
+    private Wave8MigrationExchangeDtos.ImportJobProofDto activeMigrationProof;
+    private Wave8MigrationExchangeDtos.ImportStagingRecordsPageDto activeMigrationRecordsPage;
+    private List<Wave8MigrationExchangeDtos.SpreadsheetBatchDto> lastSpreadsheetBatches = List.of();
+    private Wave8MigrationExchangeDtos.SpreadsheetBatchDto activeSpreadsheetBatch;
+    private List<Wave8MigrationExchangeDtos.SpreadsheetTemplateDto> lastSpreadsheetTemplates = List.of();
+    private List<Wave8MigrationExchangeDtos.ImportExceptionItemDto> lastImportExceptions = List.of();
+    private List<Wave8MigrationExchangeDtos.SyncRuleDto> lastSyncRules = List.of();
+    private String lastExchangeSummary;
+    private List<Wave8MigrationExchangeDtos.CustomFieldDefDto> lastCustomFields = List.of();
+    private List<Wave8MigrationExchangeDtos.ExtensionPackageDto> lastExtensionPackages = List.of();
+    private List<Wave8MigrationExchangeDtos.TdlImportProjectDto> lastTdlProjects = List.of();
+    private Wave8MigrationExchangeDtos.TdlImportProjectDto activeTdlProject;
+    private Wave8MigrationExchangeDtos.OdbcProjectionQueryResponse lastOdbcResponse;
+    private Wave8MigrationExchangeDtos.EvaluatePreviewResponse lastFeelDmnResponse;
+    private List<Wave8AdminDataOpsDtos.AdminPrincipalRecordDto> lastAdminPrincipals = List.of();
+    private List<Wave8AdminDataOpsDtos.ServiceKeySummaryDto> lastServiceKeys = List.of();
+    private List<Wave8AdminDataOpsDtos.PasskeySummaryDto> lastPasskeys = List.of();
+    private List<Wave8AdminDataOpsDtos.OidcIssuerDto> lastOidcIssuers = List.of();
+    private List<Wave8AdminDataOpsDtos.OidcLinkDto> lastOidcLinks = List.of();
+    private Wave8AdminDataOpsDtos.TotpStatusDto lastTotpStatus;
+    private List<Wave8AdminDataOpsDtos.FiscalYearLockDto> lastFiscalYearLocks = List.of();
+    private List<Wave8AdminDataOpsDtos.AccountingPeriodDto> lastFiscalPeriods = List.of();
+    private List<Wave8AdminDataOpsDtos.BackupSnapshotDto> lastCompanyBackups = List.of();
+    private Wave8AdminDataOpsDtos.RestoreCompanyResultDto lastRestoreResult;
+    private List<Wave8AdminDataOpsDtos.SplitJobDto> lastSplitJobs = List.of();
+    private Wave8AdminDataOpsDtos.SplitJobDto lastSplitPreview;
+    private Wave8MigrationExchangeDtos.DataVerificationReportDto lastVerificationReport;
+    private List<Wave8AdminDataOpsDtos.DataRepairRunDto> lastRepairRuns = List.of();
+
+    private Runnable onRequestStageLegacy1800Modal;
+    private Runnable onRequestGuidedSpreadsheetModal;
+    private Runnable onRequestXmlJsonExModal;
+    private Consumer<Wave8MigrationExchangeDtos.ImportExceptionItemDto> onRequestResolveExceptionModal;
+    private Runnable onRequestCreateSyncRuleModal;
+    private Consumer<Wave8MigrationExchangeDtos.CustomFieldDefDto> onRequestCustomFieldModal;
+    private Runnable onRequestExtensionPackageModal;
+    private Runnable onRequestFeelDmnSandboxModal;
+    private Runnable onRequestAnalyzeTdlModal;
+    private Runnable onRequestOdbcQueryModal;
+    private Runnable onRequestCreatePrincipalModal;
+    private BiConsumer<Wave8AdminDataOpsDtos.AdminPrincipalRecordDto, Boolean> onRequestPrincipalStatusOrResetModal;
+    private Consumer<Wave8AdminDataOpsDtos.AdminPrincipalRecordDto> onRequestPrincipalGrantsModal;
+    private Runnable onRequestIssueServiceKeyModal;
+    private Consumer<Wave8AdminDataOpsDtos.ServiceKeySummaryDto> onRequestRevokeServiceKeyAction;
+    private Runnable onRequestTotpMfaModal;
+    private Consumer<Wave8AdminDataOpsDtos.AccountingPeriodDto> onRequestLockPeriodModal;
+    private Consumer<Wave8AdminDataOpsDtos.FiscalYearLockDto> onRequestLockFiscalYearModal;
+    private Runnable onRequestCompanyBackupModal;
+    private Consumer<Wave8AdminDataOpsDtos.BackupSnapshotDto> onRequestCompanyRestoreModal;
+    private Runnable onRequestSplitFiscalYearModal;
 
     private String currentRoute = "REPORT:BALANCE_SHEET";
     private String editLogEntityType;
@@ -993,6 +1098,142 @@ public final class ReportsWorkbenchPanel extends JPanel {
         this.bankingVaultToolbar.add(vaultStagePayoutBtn);
         this.bankingVaultToolbar.setVisible(false);
 
+        // Wave 8 Native .1800 Migration, 7-Step Spreadsheet, Exchange, Extensions/TDL, Admin & Alt+Y Data Ops toolbar
+        this.w8MigrationEntityFilterCombo = new JComboBox<>(new String[]{
+            "ALL", "GROUP", "LEDGER", "UOM", "GODOWN", "STOCK_GROUP", "STOCK_ITEM", "VOUCHER"
+        });
+        this.w8MigrationEntityFilterCombo.setFont(theme.bodyFont(12));
+        this.w8MigrationEntityFilterCombo.addActionListener(e -> {
+            if (!syncingWave8Pickers && "EXCHANGE:LEGACY_1800".equals(currentRoute) && activeMigrationProof != null) {
+                loadMigrationProofAndRecords(activeMigrationProof.effectiveJobId());
+            }
+        });
+        this.w8MigStageBtn = theme.createStyledActionButton("Stage .1800 [Alt+Shift+S]", StateTokenRole.ACTION_PRIMARY);
+        this.w8MigStageBtn.addActionListener(e -> triggerStageLegacy1800());
+        this.w8MigInspectBtn = theme.createStyledActionButton("Inspect Proof & Records", StateTokenRole.ACTION_SECONDARY);
+        this.w8MigInspectBtn.addActionListener(e -> triggerInspectSelectedMigrationJob());
+        this.w8MigCommitBtn = theme.createStyledActionButton("Atomic Commit (0.00 Gate)", StateTokenRole.ACTION_PRIMARY);
+        this.w8MigCommitBtn.setEnabled(false);
+        this.w8MigCommitBtn.addActionListener(e -> triggerCommitSelectedMigrationJob());
+        this.w8MigCancelBtn = theme.createStyledActionButton("Cancel Staged Batch", StateTokenRole.ACTION_DANGER);
+        this.w8MigCancelBtn.addActionListener(e -> triggerCancelSelectedMigrationJob());
+
+        this.w8SheetWizardBtn = theme.createStyledActionButton("7-Step Wizard [Alt+Shift+U]", StateTokenRole.ACTION_PRIMARY);
+        this.w8SheetWizardBtn.addActionListener(e -> triggerOpenGuidedSpreadsheetWizard());
+        this.w8SheetResumeBtn = theme.createStyledActionButton("Resume Batch", StateTokenRole.ACTION_PRIMARY);
+        this.w8SheetResumeBtn.addActionListener(e -> triggerResumeSelectedSpreadsheetBatch());
+        this.w8SheetCancelBtn = theme.createStyledActionButton("Cancel Batch", StateTokenRole.ACTION_DANGER);
+        this.w8SheetCancelBtn.addActionListener(e -> triggerCancelSelectedSpreadsheetBatch());
+        this.w8SheetErrorsCsvBtn = theme.createStyledActionButton("Errors CSV", StateTokenRole.ACTION_SECONDARY);
+        this.w8SheetErrorsCsvBtn.addActionListener(e -> triggerDownloadSelectedSpreadsheetCsv(false));
+        this.w8SheetReconCsvBtn = theme.createStyledActionButton("Reconciliation CSV", StateTokenRole.ACTION_SECONDARY);
+        this.w8SheetReconCsvBtn.addActionListener(e -> triggerDownloadSelectedSpreadsheetCsv(true));
+
+        this.w8ExgXmlJsonBtn = theme.createStyledActionButton("XML / JSONEx / Excel", StateTokenRole.ACTION_PRIMARY);
+        this.w8ExgXmlJsonBtn.addActionListener(e -> triggerOpenXmlJsonExModal());
+        this.w8ExgResolveExcBtn = theme.createStyledActionButton("Resolve Exception [Alt+R]", StateTokenRole.ACTION_PRIMARY);
+        this.w8ExgResolveExcBtn.addActionListener(e -> triggerResolveHighlightedException());
+        this.w8ExgCreateSyncBtn = theme.createStyledActionButton("+ Sync Rule", StateTokenRole.ACTION_SECONDARY);
+        this.w8ExgCreateSyncBtn.addActionListener(e -> triggerCreateSyncRule());
+        this.w8ExgExecSyncBtn = theme.createStyledActionButton("Execute Sync Rule", StateTokenRole.ACTION_PRIMARY);
+        this.w8ExgExecSyncBtn.addActionListener(e -> triggerExecuteSelectedSyncRule());
+
+        this.w8ExtTabCombo = new JComboBox<>(new String[]{"PACKAGES", "CUSTOM_FIELDS", "TDL_IMPORTER", "ODBC"});
+        this.w8ExtTabCombo.setFont(theme.bodyFont(12));
+        this.w8ExtTabCombo.addActionListener(e -> {
+            if (!syncingWave8Pickers && currentRoute.startsWith("EXTENSION:")) {
+                loadExtensionTabFromServer();
+            }
+        });
+        this.w8ExtCreateFieldBtn = theme.createStyledActionButton("+ Custom Field", StateTokenRole.ACTION_PRIMARY);
+        this.w8ExtCreateFieldBtn.addActionListener(e -> triggerCustomFieldModal(false));
+        this.w8ExtEditFieldBtn = theme.createStyledActionButton("Edit Field", StateTokenRole.ACTION_SECONDARY);
+        this.w8ExtEditFieldBtn.addActionListener(e -> triggerCustomFieldModal(true));
+        this.w8ExtDeleteFieldBtn = theme.createStyledActionButton("Deactivate Field", StateTokenRole.ACTION_DANGER);
+        this.w8ExtDeleteFieldBtn.addActionListener(e -> triggerDeleteHighlightedCustomField());
+        this.w8ExtCreatePkgBtn = theme.createStyledActionButton("+ Package", StateTokenRole.ACTION_PRIMARY);
+        this.w8ExtCreatePkgBtn.addActionListener(e -> triggerCreateExtensionPackage());
+        this.w8ExtValidatePkgBtn = theme.createStyledActionButton("Validate", StateTokenRole.ACTION_SECONDARY);
+        this.w8ExtValidatePkgBtn.addActionListener(e -> triggerExtensionPackageLifecycle("VALIDATE"));
+        this.w8ExtActivatePkgBtn = theme.createStyledActionButton("Activate", StateTokenRole.ACTION_PRIMARY);
+        this.w8ExtActivatePkgBtn.addActionListener(e -> triggerExtensionPackageLifecycle("ACTIVATE"));
+        this.w8ExtSuspendPkgBtn = theme.createStyledActionButton("Suspend", StateTokenRole.ACTION_SECONDARY);
+        this.w8ExtSuspendPkgBtn.addActionListener(e -> triggerExtensionPackageLifecycle("SUSPEND"));
+        this.w8ExtRetirePkgBtn = theme.createStyledActionButton("Retire", StateTokenRole.ACTION_DANGER);
+        this.w8ExtRetirePkgBtn.addActionListener(e -> triggerExtensionPackageLifecycle("RETIRE"));
+        this.w8ExtSandboxBtn = theme.createStyledActionButton("FEEL / DMN Sandbox", StateTokenRole.ACTION_PRIMARY);
+        this.w8ExtSandboxBtn.addActionListener(e -> triggerFeelDmnSandbox());
+        this.w8ExtAnalyzeTdlBtn = theme.createStyledActionButton("Analyze .tdl", StateTokenRole.ACTION_PRIMARY);
+        this.w8ExtAnalyzeTdlBtn.addActionListener(e -> triggerAnalyzeTdl());
+        this.w8ExtExportTdlJsonBtn = theme.createStyledActionButton("Export Matrix JSON", StateTokenRole.ACTION_SECONDARY);
+        this.w8ExtExportTdlJsonBtn.addActionListener(e -> triggerExportTdlMatrix("JSON"));
+        this.w8ExtExportTdlCsvBtn = theme.createStyledActionButton("Export Matrix CSV", StateTokenRole.ACTION_SECONDARY);
+        this.w8ExtExportTdlCsvBtn.addActionListener(e -> triggerExportTdlMatrix("CSV"));
+        this.w8ExtOdbcBtn = theme.createStyledActionButton("Run ODBC Projection", StateTokenRole.ACTION_PRIMARY);
+        this.w8ExtOdbcBtn.addActionListener(e -> triggerOdbcQueryModal());
+
+        this.w8AdminTabCombo = new JComboBox<>(new String[]{"USERS_GRANTS", "SERVICE_KEYS", "PASSKEYS_OIDC_TOTP"});
+        this.w8AdminTabCombo.setFont(theme.bodyFont(12));
+        this.w8AdminTabCombo.addActionListener(e -> {
+            if (!syncingWave8Pickers && isAdminConsoleRoute(currentRoute)) {
+                loadAdminConsoleFromServer();
+            }
+        });
+        this.w8AdminCreateUserBtn = theme.createStyledActionButton("+ Principal", StateTokenRole.ACTION_PRIMARY);
+        this.w8AdminCreateUserBtn.addActionListener(e -> triggerCreatePrincipal());
+        this.w8AdminStatusBtn = theme.createStyledActionButton("Status (Suspend/Unlock)", StateTokenRole.ACTION_SECONDARY);
+        this.w8AdminStatusBtn.addActionListener(e -> triggerPrincipalStatusOrReset(false));
+        this.w8AdminResetPwdBtn = theme.createStyledActionButton("Reset Password", StateTokenRole.ACTION_DANGER);
+        this.w8AdminResetPwdBtn.addActionListener(e -> triggerPrincipalStatusOrReset(true));
+        this.w8AdminGrantsBtn = theme.createStyledActionButton("RBAC Grants / SuperAdmin", StateTokenRole.ACTION_PRIMARY);
+        this.w8AdminGrantsBtn.addActionListener(e -> triggerPrincipalGrants());
+        this.w8AdminIssueKeyBtn = theme.createStyledActionButton("+ Issue Service Key", StateTokenRole.ACTION_PRIMARY);
+        this.w8AdminIssueKeyBtn.addActionListener(e -> triggerIssueServiceKey());
+        this.w8AdminRevokeKeyBtn = theme.createStyledActionButton("Revoke Key", StateTokenRole.ACTION_DANGER);
+        this.w8AdminRevokeKeyBtn.addActionListener(e -> triggerRevokeSelectedServiceKey());
+        this.w8AdminRevokePasskeyBtn = theme.createStyledActionButton("Revoke Passkey", StateTokenRole.ACTION_DANGER);
+        this.w8AdminRevokePasskeyBtn.addActionListener(e -> triggerRevokeSelectedPasskey());
+        this.w8AdminToggleOidcBtn = theme.createStyledActionButton("Toggle OIDC / Del Link", StateTokenRole.ACTION_SECONDARY);
+        this.w8AdminToggleOidcBtn.addActionListener(e -> triggerToggleOidcOrDeleteLink());
+        this.w8AdminTotpBtn = theme.createStyledActionButton("TOTP MFA Setup", StateTokenRole.ACTION_PRIMARY);
+        this.w8AdminTotpBtn.addActionListener(e -> triggerTotpMfaModal());
+
+        this.w8LockPeriodBtn = theme.createStyledActionButton("Lock/Reopen Period (If-Match)", StateTokenRole.ACTION_PRIMARY);
+        this.w8LockPeriodBtn.addActionListener(e -> triggerLockSelectedPeriod());
+        this.w8LockFyBtn = theme.createStyledActionButton("Lock/Reopen Fiscal Year", StateTokenRole.ACTION_DANGER);
+        this.w8LockFyBtn.addActionListener(e -> triggerLockSelectedFiscalYear());
+
+        this.w8DataBackupBtn = theme.createStyledActionButton("Create Backup [B]", StateTokenRole.ACTION_PRIMARY);
+        this.w8DataBackupBtn.addActionListener(e -> triggerCreateBackup());
+        this.w8DataDownloadBackupBtn = theme.createStyledActionButton("Download .mcbak.zip", StateTokenRole.ACTION_SECONDARY);
+        this.w8DataDownloadBackupBtn.addActionListener(e -> triggerDownloadSelectedBackup());
+        this.w8DataRestoreBtn = theme.createStyledActionButton("Restore (Step-Up) [R]", StateTokenRole.ACTION_DANGER);
+        this.w8DataRestoreBtn.addActionListener(e -> triggerRestoreBackup());
+        this.w8DataSplitBtn = theme.createStyledActionButton("Split FY (Step-Up) [S]", StateTokenRole.ACTION_PRIMARY);
+        this.w8DataSplitBtn.addActionListener(e -> triggerSplitFiscalYear());
+        this.w8DataVerifyBtn = theme.createStyledActionButton("Verify Data [V]", StateTokenRole.ACTION_PRIMARY);
+        this.w8DataVerifyBtn.addActionListener(e -> triggerRunDataVerification());
+        this.w8DataRepairBtn = theme.createStyledActionButton("Repair Data [D]", StateTokenRole.ACTION_SECONDARY);
+        this.w8DataRepairBtn.addActionListener(e -> triggerRunDataRepair());
+
+        this.wave8Toolbar = new JPanel(new FlowLayout(FlowLayout.LEFT, 5, 3));
+        this.wave8Toolbar.setBackground(BrandSwingTheme.PAPER);
+        for (Component c : List.of(
+            w8MigrationEntityFilterCombo, w8MigStageBtn, w8MigInspectBtn, w8MigCommitBtn, w8MigCancelBtn,
+            w8SheetWizardBtn, w8SheetResumeBtn, w8SheetCancelBtn, w8SheetErrorsCsvBtn, w8SheetReconCsvBtn,
+            w8ExgXmlJsonBtn, w8ExgResolveExcBtn, w8ExgCreateSyncBtn, w8ExgExecSyncBtn,
+            w8ExtTabCombo, w8ExtCreateFieldBtn, w8ExtEditFieldBtn, w8ExtDeleteFieldBtn,
+            w8ExtCreatePkgBtn, w8ExtValidatePkgBtn, w8ExtActivatePkgBtn, w8ExtSuspendPkgBtn, w8ExtRetirePkgBtn,
+            w8ExtSandboxBtn, w8ExtAnalyzeTdlBtn, w8ExtExportTdlJsonBtn, w8ExtExportTdlCsvBtn, w8ExtOdbcBtn,
+            w8AdminTabCombo, w8AdminCreateUserBtn, w8AdminStatusBtn, w8AdminResetPwdBtn, w8AdminGrantsBtn,
+            w8AdminIssueKeyBtn, w8AdminRevokeKeyBtn, w8AdminRevokePasskeyBtn, w8AdminToggleOidcBtn, w8AdminTotpBtn,
+            w8LockPeriodBtn, w8LockFyBtn,
+            w8DataBackupBtn, w8DataDownloadBackupBtn, w8DataRestoreBtn, w8DataSplitBtn, w8DataVerifyBtn, w8DataRepairBtn
+        )) {
+            this.wave8Toolbar.add(c);
+        }
+        this.wave8Toolbar.setVisible(false);
+
         JPanel toolbarsStack = new JPanel();
         toolbarsStack.setLayout(new BoxLayout(toolbarsStack, BoxLayout.Y_AXIS));
         toolbarsStack.setBackground(BrandSwingTheme.WHITE);
@@ -1001,6 +1242,7 @@ public final class ReportsWorkbenchPanel extends JPanel {
         toolbarsStack.add(financialToolbar);
         toolbarsStack.add(statutoryToolbar);
         toolbarsStack.add(bankingVaultToolbar);
+        toolbarsStack.add(wave8Toolbar);
 
         JPanel northContainer = new JPanel(new BorderLayout(4, 4));
         northContainer.setBackground(BrandSwingTheme.WHITE);
@@ -1050,6 +1292,23 @@ public final class ReportsWorkbenchPanel extends JPanel {
                     } else if (meta.kind() == BankingReportRenderer.RowKind.SECTION_HEADER
                         || meta.kind() == BankingReportRenderer.RowKind.TOTAL
                         || meta.kind() == BankingReportRenderer.RowKind.SUBTOTAL) {
+                        c.setBackground(BrandSwingTheme.PAPER);
+                        c.setForeground(BrandSwingTheme.INK);
+                        c.setFont(c.getFont().deriveFont(Font.BOLD));
+                    } else {
+                        c.setBackground(BrandSwingTheme.WHITE);
+                        c.setForeground(BrandSwingTheme.INK);
+                        c.setFont(theme.amountFont(13));
+                    }
+                } else if (!isSelected && isWave8Route(currentRoute) && row >= 0 && row < visibleWave8Rows.size()) {
+                    Wave8WorkbenchRenderer.Wave8Row meta = visibleWave8Rows.get(row);
+                    if (meta.alertHighlight() || meta.kind() == Wave8WorkbenchRenderer.RowKind.ALERT) {
+                        c.setBackground(alertBg);
+                        c.setForeground(BrandSwingTheme.ERROR);
+                        c.setFont(c.getFont().deriveFont(Font.BOLD));
+                    } else if (meta.kind() == Wave8WorkbenchRenderer.RowKind.SECTION_HEADER
+                        || meta.kind() == Wave8WorkbenchRenderer.RowKind.TOTAL
+                        || meta.kind() == Wave8WorkbenchRenderer.RowKind.SUBTOTAL) {
                         c.setBackground(BrandSwingTheme.PAPER);
                         c.setForeground(BrandSwingTheme.INK);
                         c.setFont(c.getFont().deriveFont(Font.BOLD));
@@ -1324,6 +1583,92 @@ public final class ReportsWorkbenchPanel extends JPanel {
         this.onRequestConnectedBankPayoutModal = handler;
     }
 
+    public void setOnRequestStageLegacy1800Modal(Runnable handler) {
+        this.onRequestStageLegacy1800Modal = handler;
+    }
+
+    public void setOnRequestGuidedSpreadsheetModal(Runnable handler) {
+        this.onRequestGuidedSpreadsheetModal = handler;
+    }
+
+    public void setOnRequestXmlJsonExModal(Runnable handler) {
+        this.onRequestXmlJsonExModal = handler;
+    }
+
+    public void setOnRequestResolveExceptionModal(Consumer<Wave8MigrationExchangeDtos.ImportExceptionItemDto> handler) {
+        this.onRequestResolveExceptionModal = handler;
+    }
+
+    public void setOnRequestCreateSyncRuleModal(Runnable handler) {
+        this.onRequestCreateSyncRuleModal = handler;
+    }
+
+    public void setOnRequestCustomFieldModal(Consumer<Wave8MigrationExchangeDtos.CustomFieldDefDto> handler) {
+        this.onRequestCustomFieldModal = handler;
+    }
+
+    public void setOnRequestExtensionPackageModal(Runnable handler) {
+        this.onRequestExtensionPackageModal = handler;
+    }
+
+    public void setOnRequestFeelDmnSandboxModal(Runnable handler) {
+        this.onRequestFeelDmnSandboxModal = handler;
+    }
+
+    public void setOnRequestAnalyzeTdlModal(Runnable handler) {
+        this.onRequestAnalyzeTdlModal = handler;
+    }
+
+    public void setOnRequestOdbcQueryModal(Runnable handler) {
+        this.onRequestOdbcQueryModal = handler;
+    }
+
+    public void setOnRequestCreatePrincipalModal(Runnable handler) {
+        this.onRequestCreatePrincipalModal = handler;
+    }
+
+    public void setOnRequestPrincipalStatusOrResetModal(
+        BiConsumer<Wave8AdminDataOpsDtos.AdminPrincipalRecordDto, Boolean> handler
+    ) {
+        this.onRequestPrincipalStatusOrResetModal = handler;
+    }
+
+    public void setOnRequestPrincipalGrantsModal(Consumer<Wave8AdminDataOpsDtos.AdminPrincipalRecordDto> handler) {
+        this.onRequestPrincipalGrantsModal = handler;
+    }
+
+    public void setOnRequestIssueServiceKeyModal(Runnable handler) {
+        this.onRequestIssueServiceKeyModal = handler;
+    }
+
+    public void setOnRequestRevokeServiceKeyAction(Consumer<Wave8AdminDataOpsDtos.ServiceKeySummaryDto> handler) {
+        this.onRequestRevokeServiceKeyAction = handler;
+    }
+
+    public void setOnRequestTotpMfaModal(Runnable handler) {
+        this.onRequestTotpMfaModal = handler;
+    }
+
+    public void setOnRequestLockPeriodModal(Consumer<Wave8AdminDataOpsDtos.AccountingPeriodDto> handler) {
+        this.onRequestLockPeriodModal = handler;
+    }
+
+    public void setOnRequestLockFiscalYearModal(Consumer<Wave8AdminDataOpsDtos.FiscalYearLockDto> handler) {
+        this.onRequestLockFiscalYearModal = handler;
+    }
+
+    public void setOnRequestCompanyBackupModal(Runnable handler) {
+        this.onRequestCompanyBackupModal = handler;
+    }
+
+    public void setOnRequestCompanyRestoreModal(Consumer<Wave8AdminDataOpsDtos.BackupSnapshotDto> handler) {
+        this.onRequestCompanyRestoreModal = handler;
+    }
+
+    public void setOnRequestSplitFiscalYearModal(Runnable handler) {
+        this.onRequestSplitFiscalYearModal = handler;
+    }
+
     public void setSystemQuarantined(boolean quarantined) {
         this.systemQuarantined = quarantined;
         updateQuarantineWriteControls();
@@ -1343,6 +1688,7 @@ public final class ReportsWorkbenchPanel extends JPanel {
         statChallanBtn.setEnabled(writeAllowed);
         statEnterQuarantineBtn.setEnabled(writeAllowed);
         statRecoverQuarantineBtn.setEnabled(true);
+        updateMigrationCommitGate();
     }
 
     public void setCachedGstRegistrations(List<MasterDtos.GstRegistrationDto> registrations) {
@@ -3288,6 +3634,7 @@ public final class ReportsWorkbenchPanel extends JPanel {
         updateInventoryToolbarVisibility();
         updateStatutoryToolbarVisibility();
         updateBankingVaultToolbarVisibility();
+        updateWave8ToolbarVisibility();
         boolean fin = isFinancialReportRoute(currentRoute);
         financialToolbar.setVisible(fin);
         if (fin) {
@@ -4500,10 +4847,16 @@ public final class ReportsWorkbenchPanel extends JPanel {
             };
         }
         if (route.startsWith("EXTENSION:")) {
-            return new String[]{
-                "Extension Package / TDL / SQL", "Hook / Binding / Query", "Sandbox Policy",
-                "Execution Time (ms)", "Preview Input", "Evaluated Result / Rows"
-            };
+            return Wave8WorkbenchRenderer.EXTENSION_HEADERS;
+        }
+        if ("ADMIN:PERIOD_LOCKS".equals(route)) {
+            return Wave8WorkbenchRenderer.PERIOD_LOCK_HEADERS;
+        }
+        if (route.startsWith("ADMIN:") || "AUDIT:SECURITY_ROLES".equals(route)) {
+            return Wave8WorkbenchRenderer.ADMIN_HEADERS;
+        }
+        if (route.startsWith("DATA:")) {
+            return Wave8WorkbenchRenderer.DATA_OPS_HEADERS;
         }
         return new String[]{
             "Particulars", "Reference / Code", "Date / Period",
@@ -4543,6 +4896,7 @@ public final class ReportsWorkbenchPanel extends JPanel {
             this.visibleFinancialRows.clear();
             this.visibleStatutoryRows.clear();
             this.visibleBankingRows.clear();
+            this.visibleWave8Rows.clear();
             this.selectedRowKeys.clear();
             this.hiddenRowBatches.clear();
         }
@@ -4574,6 +4928,7 @@ public final class ReportsWorkbenchPanel extends JPanel {
         }
         syncCostCentreComboSelection();
         syncScheduleIiiComboSelection();
+        syncWave8TabForRoute(route);
         updateToolbarsForRoute();
         if ("EXCEPTION:APPROVAL_QUEUE".equals(route)) {
             this.approvalQueueAllVouchers.clear();
@@ -4698,16 +5053,52 @@ public final class ReportsWorkbenchPanel extends JPanel {
             return "Auto-Match BRS [Alt+M]";
         }
         if ("EXCHANGE:LEGACY_1800".equals(route)) {
-            return "Stage & Verify .1800 Proof";
+            return "Stage .1800 Snapshot [Alt+Shift+S]";
         }
         if ("EXCHANGE:SPREADSHEET".equals(route)) {
-            return "Stage & Execute Spreadsheet";
+            return "Open 7-Step Spreadsheet Wizard [Alt+Shift+U]";
+        }
+        if ("EXCHANGE:EXCEPTIONS".equals(route)) {
+            return "Resolve Import Exception [Alt+R]";
+        }
+        if ("EXCHANGE:SYNC_RULES".equals(route)) {
+            return "Execute Branch Sync Rule";
         }
         if (route.startsWith("EXCHANGE:")) {
-            return "Export Canonical XML / JSONEx";
+            return "XML / JSONEx / Excel Exchange [Alt+E/O]";
+        }
+        if ("EXTENSION:TDL_IMPORTER".equals(route)) {
+            return "Analyze Static .tdl & Parity Matrix [Alt+Shift+T]";
+        }
+        if ("EXTENSION:ODBC".equals(route)) {
+            return "Run Read-Only ODBC Projection";
         }
         if (route.startsWith("EXTENSION:")) {
-            return "Evaluate Formula / TDL / ODBC";
+            return "FEEL / DMN Sandbox & Package Workbench";
+        }
+        if ("ADMIN:PERIOD_LOCKS".equals(route)) {
+            return "Lock / Reopen Fiscal Period [Alt+L]";
+        }
+        if ("ADMIN:SECURITY_KEYS".equals(route)) {
+            return "Issue Scoped Service API Key [Alt+Shift+K]";
+        }
+        if ("ADMIN:CONSOLE".equals(route) || "AUDIT:SECURITY_ROLES".equals(route)) {
+            return "Create Operator Principal [Alt+Shift+N]";
+        }
+        if ("DATA:BACKUP".equals(route)) {
+            return "Create Company Backup [B]";
+        }
+        if ("DATA:RESTORE".equals(route)) {
+            return "Restore Company Backup (Step-Up) [R]";
+        }
+        if ("DATA:SPLIT".equals(route)) {
+            return "Split Financial Year (Step-Up) [S]";
+        }
+        if ("DATA:VERIFY".equals(route)) {
+            return "Run Data Integrity Verification [V]";
+        }
+        if ("DATA:REPAIR".equals(route)) {
+            return "Run Safe Data Repair [D]";
         }
         if ("AUDIT:EDIT_LOG".equals(route)) {
             return "Inspect MCA Edit Log Redline [Enter/Alt+Q]";
@@ -4772,47 +5163,37 @@ public final class ReportsWorkbenchPanel extends JPanel {
         } else if (currentRoute.startsWith("BANKING:")) {
             triggerAutoMatchBrs();
         } else if ("EXCHANGE:LEGACY_1800".equals(currentRoute)) {
-            DesktopApiClient.deliverOnEdtIfCurrent(
-                epochGuard,
-                snap,
-                api.stageLegacy1800Import(companyId, Map.of("snapshotCompanyCode", "100000"), intentionId),
-                resp -> statusBannerLabel.setText("Staged Legacy .1800 snapshot & verified 6-metric proof"),
-                err -> statusBannerLabel.setText("Legacy .1800 stage error: " + err.getMessage()),
-                null
-            );
+            triggerStageLegacy1800();
         } else if ("EXCHANGE:SPREADSHEET".equals(currentRoute)) {
-            DesktopApiClient.deliverOnEdtIfCurrent(
-                epochGuard,
-                snap,
-                api.stageSpreadsheetBatch(companyId, Map.of(
-                    "fileName", "opening-ledgers.xlsx",
-                    "entityType", "LEDGER"
-                ), intentionId),
-                resp -> statusBannerLabel.setText("Staged Guided Spreadsheet Import batch"),
-                err -> statusBannerLabel.setText("Spreadsheet batch error: " + err.getMessage()),
-                null
-            );
+            triggerOpenGuidedSpreadsheetWizard();
+        } else if ("EXCHANGE:EXCEPTIONS".equals(currentRoute)) {
+            triggerResolveHighlightedException();
+        } else if ("EXCHANGE:SYNC_RULES".equals(currentRoute)) {
+            triggerExecuteSelectedSyncRule();
         } else if (currentRoute.startsWith("EXCHANGE:")) {
-            DesktopApiClient.deliverOnEdtIfCurrent(
-                epochGuard,
-                snap,
-                api.exportCanonicalXml(companyId, Map.of("scope", "MASTERS_AND_VOUCHERS"), intentionId),
-                resp -> statusBannerLabel.setText("Exported Canonical XML envelope"),
-                err -> statusBannerLabel.setText("XML export error: " + err.getMessage()),
-                null
-            );
+            triggerOpenXmlJsonExModal();
+        } else if ("EXTENSION:TDL_IMPORTER".equals(currentRoute)) {
+            triggerAnalyzeTdl();
+        } else if ("EXTENSION:ODBC".equals(currentRoute)) {
+            triggerOdbcQueryModal();
         } else if (currentRoute.startsWith("EXTENSION:")) {
-            DesktopApiClient.deliverOnEdtIfCurrent(
-                epochGuard,
-                snap,
-                api.evaluateExtensionPreview(companyId, Map.of(
-                    "expression", "ROUND(AMOUNT * 0.18, 2)",
-                    "variables", Map.of("AMOUNT", "12500.00")
-                ), intentionId),
-                resp -> statusBannerLabel.setText("Evaluated sandboxed extension formula"),
-                err -> statusBannerLabel.setText("Extension preview error: " + err.getMessage()),
-                null
-            );
+            triggerFeelDmnSandbox();
+        } else if ("ADMIN:PERIOD_LOCKS".equals(currentRoute)) {
+            triggerLockSelectedPeriod();
+        } else if ("ADMIN:SECURITY_KEYS".equals(currentRoute)) {
+            triggerIssueServiceKey();
+        } else if (isAdminConsoleRoute(currentRoute)) {
+            triggerCreatePrincipal();
+        } else if ("DATA:BACKUP".equals(currentRoute)) {
+            triggerCreateBackup();
+        } else if ("DATA:RESTORE".equals(currentRoute)) {
+            triggerRestoreBackup();
+        } else if ("DATA:SPLIT".equals(currentRoute)) {
+            triggerSplitFiscalYear();
+        } else if ("DATA:VERIFY".equals(currentRoute)) {
+            triggerRunDataVerification();
+        } else if ("DATA:REPAIR".equals(currentRoute)) {
+            triggerRunDataRepair();
         } else {
             loadRouteFromServerIfConnected(currentRoute, null);
         }
@@ -5409,6 +5790,12 @@ public final class ReportsWorkbenchPanel extends JPanel {
                 return;
             }
             loadGovernmentVault(api, companyId, snap);
+        } else if ("AUDIT:SECURITY_ROLES".equals(route) || isAdminConsoleRoute(route)) {
+            loadAdminConsoleFromServer();
+        } else if ("ADMIN:PERIOD_LOCKS".equals(route)) {
+            loadPeriodLocksFromServer(api, companyId, snap);
+        } else if (route.startsWith("DATA:")) {
+            loadDataOpsRouteFromServer(route, api, companyId, snap);
         } else if (route.startsWith("AUDIT:")) {
             if (reloadTrialBalanceCallback != null) {
                 reloadTrialBalanceCallback.run();
@@ -5436,42 +5823,16 @@ public final class ReportsWorkbenchPanel extends JPanel {
             );
         } else if (route.startsWith("BANKING:")) {
             loadBrsWorkbench(api, companyId, from, to, snap);
+        } else if ("EXCHANGE:LEGACY_1800".equals(route)) {
+            loadLegacy1800Workbench(api, companyId, snap);
         } else if ("EXCHANGE:SPREADSHEET".equals(route)) {
-            DesktopApiClient.deliverOnEdtIfCurrent(
-                epochGuard,
-                snap,
-                api.listSpreadsheetBatches(companyId),
-                node -> populateGenericReportJson(route, "Spreadsheet", node),
-                err -> statusBannerLabel.setText("Failed loading Spreadsheet Batches: " + err.getMessage()),
-                null
-            );
+            loadSpreadsheetWorkbench(api, companyId, snap, false);
         } else if ("EXCHANGE:TEMPLATES".equals(route)) {
-            DesktopApiClient.deliverOnEdtIfCurrent(
-                epochGuard,
-                snap,
-                api.listExchangeTemplates(companyId),
-                node -> populateGenericReportJson(route, "Templates", node),
-                err -> statusBannerLabel.setText("Failed loading Exchange Templates: " + err.getMessage()),
-                null
-            );
+            loadSpreadsheetWorkbench(api, companyId, snap, true);
         } else if (route.startsWith("EXCHANGE:")) {
-            DesktopApiClient.deliverOnEdtIfCurrent(
-                epochGuard,
-                snap,
-                api.listMigrationImports(companyId),
-                node -> populateGenericReportJson(route, "Exchange", node),
-                err -> statusBannerLabel.setText("Failed loading Exchange route: " + err.getMessage()),
-                null
-            );
+            loadExchangeExceptionsAndSync(route, api, companyId, snap);
         } else if (route.startsWith("EXTENSION:")) {
-            DesktopApiClient.deliverOnEdtIfCurrent(
-                epochGuard,
-                snap,
-                api.listExtensionPackages(companyId),
-                node -> populateGenericReportJson(route, "Extensions", node),
-                err -> statusBannerLabel.setText("Failed loading Extensions route: " + err.getMessage()),
-                null
-            );
+            loadExtensionTabFromServer();
         }
     }
 
@@ -6957,5 +7318,1185 @@ public final class ReportsWorkbenchPanel extends JPanel {
 
     private static String safeAmountText(BigDecimal val) {
         return val == null ? "0.00" : val.toPlainString();
+    }
+
+    // =========================================================================
+    // Wave 8: Native .1800 Migration, 7-Step Spreadsheet, Exchange, Extensions/TDL,
+    //         Admin Console, Fiscal Period Locks & Alt+Y Data Ops Support
+    // =========================================================================
+
+    public static boolean isAdminConsoleRoute(String route) {
+        return "ADMIN:CONSOLE".equals(route)
+            || "ADMIN:SECURITY_KEYS".equals(route)
+            || "AUDIT:SECURITY_ROLES".equals(route);
+    }
+
+    public static boolean isWave8Route(String route) {
+        return route != null && (route.startsWith("EXCHANGE:")
+            || route.startsWith("EXTENSION:")
+            || route.startsWith("ADMIN:")
+            || route.startsWith("DATA:")
+            || "AUDIT:SECURITY_ROLES".equals(route));
+    }
+
+    public boolean isWave8RouteActive() {
+        return isWave8Route(currentRoute);
+    }
+
+    public JButton wave8MigCommitButton() {
+        return w8MigCommitBtn;
+    }
+
+    public JComboBox<String> wave8ExtTabCombo() {
+        return w8ExtTabCombo;
+    }
+
+    public JComboBox<String> wave8AdminTabCombo() {
+        return w8AdminTabCombo;
+    }
+
+    public List<Wave8WorkbenchRenderer.Wave8Row> visibleWave8Rows() {
+        return List.copyOf(visibleWave8Rows);
+    }
+
+    public List<Wave8MigrationExchangeDtos.SpreadsheetTemplateDto> cachedSpreadsheetTemplates() {
+        return lastSpreadsheetTemplates;
+    }
+
+    public Wave8MigrationExchangeDtos.SpreadsheetBatchDto activeSpreadsheetBatch() {
+        return activeSpreadsheetBatch;
+    }
+
+    public UUID activeMigrationJobId() {
+        if (activeMigrationProof != null && activeMigrationProof.effectiveJobId() != null) {
+            return activeMigrationProof.effectiveJobId();
+        }
+        return highlightedWave8Row()
+            .map(Wave8WorkbenchRenderer.Wave8Row::migrationJobRef)
+            .map(Wave8MigrationExchangeDtos.ImportJobSummaryDto::effectiveJobId)
+            .orElse(!lastMigrationJobs.isEmpty() ? lastMigrationJobs.get(0).effectiveJobId() : null);
+    }
+
+    public UUID activeSpreadsheetBatchId() {
+        if (activeSpreadsheetBatch != null && activeSpreadsheetBatch.id() != null) {
+            return activeSpreadsheetBatch.id();
+        }
+        return highlightedWave8Row()
+            .map(Wave8WorkbenchRenderer.Wave8Row::spreadsheetBatchRef)
+            .map(Wave8MigrationExchangeDtos.SpreadsheetBatchDto::id)
+            .orElse(!lastSpreadsheetBatches.isEmpty() ? lastSpreadsheetBatches.get(0).id() : null);
+    }
+
+    public UUID activeTdlProjectId() {
+        if (activeTdlProject != null && activeTdlProject.id() != null) {
+            return activeTdlProject.id();
+        }
+        return highlightedWave8Row()
+            .map(Wave8WorkbenchRenderer.Wave8Row::tdlProjectRef)
+            .map(Wave8MigrationExchangeDtos.TdlImportProjectDto::id)
+            .orElse(!lastTdlProjects.isEmpty() ? lastTdlProjects.get(0).id() : null);
+    }
+
+    public void setActiveMigrationProof(Wave8MigrationExchangeDtos.ImportJobProofDto proof) {
+        this.activeMigrationProof = proof;
+        updateMigrationCommitGate();
+        applyWave8Table(Wave8WorkbenchRenderer.renderLegacy1800Workbench(
+            lastMigrationJobs, activeMigrationProof, activeMigrationRecordsPage,
+            String.valueOf(w8MigrationEntityFilterCombo.getSelectedItem())
+        ));
+    }
+
+    public void setActiveSpreadsheetBatch(Wave8MigrationExchangeDtos.SpreadsheetBatchDto batch) {
+        this.activeSpreadsheetBatch = batch;
+        applyWave8Table(Wave8WorkbenchRenderer.renderSpreadsheetWorkbench(
+            lastSpreadsheetBatches, activeSpreadsheetBatch, lastSpreadsheetTemplates, false
+        ));
+    }
+
+    public void setLastExchangeSummary(String summary) {
+        this.lastExchangeSummary = summary;
+        if (currentRoute.startsWith("EXCHANGE:") && !"EXCHANGE:LEGACY_1800".equals(currentRoute)
+            && !"EXCHANGE:SPREADSHEET".equals(currentRoute) && !"EXCHANGE:TEMPLATES".equals(currentRoute)) {
+            applyWave8Table(Wave8WorkbenchRenderer.renderExchangeExceptionsAndSync(
+                currentRoute, lastImportExceptions, lastSyncRules, lastExchangeSummary
+            ));
+        }
+    }
+
+    public void setLastFeelDmnResponse(Wave8MigrationExchangeDtos.EvaluatePreviewResponse resp) {
+        this.lastFeelDmnResponse = resp;
+        if (currentRoute.startsWith("EXTENSION:")) {
+            applyWave8Table(Wave8WorkbenchRenderer.renderExtensionWorkbench(
+                String.valueOf(w8ExtTabCombo.getSelectedItem()),
+                lastExtensionPackages, lastCustomFields, lastTdlProjects,
+                activeTdlProject, lastOdbcResponse, lastFeelDmnResponse
+            ));
+        }
+    }
+
+    public void setActiveTdlProject(Wave8MigrationExchangeDtos.TdlImportProjectDto project) {
+        this.activeTdlProject = project;
+        syncingWave8Pickers = true;
+        try {
+            w8ExtTabCombo.setSelectedItem("TDL_IMPORTER");
+        } finally {
+            syncingWave8Pickers = false;
+        }
+        updateWave8ToolbarVisibility();
+        applyWave8Table(Wave8WorkbenchRenderer.renderExtensionWorkbench(
+            "TDL_IMPORTER", lastExtensionPackages, lastCustomFields,
+            lastTdlProjects, activeTdlProject, lastOdbcResponse, lastFeelDmnResponse
+        ));
+    }
+
+    public void setLastOdbcResponse(Wave8MigrationExchangeDtos.OdbcProjectionQueryResponse resp) {
+        this.lastOdbcResponse = resp;
+        syncingWave8Pickers = true;
+        try {
+            w8ExtTabCombo.setSelectedItem("ODBC");
+        } finally {
+            syncingWave8Pickers = false;
+        }
+        updateWave8ToolbarVisibility();
+        applyWave8Table(Wave8WorkbenchRenderer.renderExtensionWorkbench(
+            "ODBC", lastExtensionPackages, lastCustomFields,
+            lastTdlProjects, activeTdlProject, lastOdbcResponse, lastFeelDmnResponse
+        ));
+    }
+
+    public void setLastRestoreResult(Wave8AdminDataOpsDtos.RestoreCompanyResultDto result) {
+        this.lastRestoreResult = result;
+        if ("DATA:BACKUP".equals(currentRoute) || "DATA:RESTORE".equals(currentRoute)) {
+            applyWave8Table(Wave8WorkbenchRenderer.renderBackupAndRestore(lastCompanyBackups, lastRestoreResult));
+        }
+    }
+
+    public void setLastSplitPreview(Wave8AdminDataOpsDtos.SplitJobDto preview) {
+        this.lastSplitPreview = preview;
+        if ("DATA:SPLIT".equals(currentRoute)) {
+            applyWave8Table(Wave8WorkbenchRenderer.renderSplitFiscalYear(lastSplitJobs, lastSplitPreview));
+        }
+    }
+
+    public Wave8AdminDataOpsDtos.TotpStatusDto cachedTotpStatus() {
+        return lastTotpStatus;
+    }
+
+    public JButton w8MigrationCommitButton() {
+        return w8MigCommitBtn;
+    }
+
+    public JComboBox<String> w8MigrationEntityFilterCombo() {
+        return w8MigrationEntityFilterCombo;
+    }
+
+    public JComboBox<String> w8ExtensionTabCombo() {
+        return w8ExtTabCombo;
+    }
+
+    public JComboBox<String> w8AdminTabCombo() {
+        return w8AdminTabCombo;
+    }
+
+    public Wave8MigrationExchangeDtos.ImportJobProofDto activeMigrationProof() {
+        return activeMigrationProof;
+    }
+
+    public Wave8MigrationExchangeDtos.TdlImportProjectDto activeTdlProject() {
+        return activeTdlProject;
+    }
+
+    private void syncWave8TabForRoute(String route) {
+        syncingWave8Pickers = true;
+        try {
+            if ("EXTENSION:TDL_IMPORTER".equals(route)) {
+                w8ExtTabCombo.setSelectedItem("TDL_IMPORTER");
+            } else if ("EXTENSION:ODBC".equals(route)) {
+                w8ExtTabCombo.setSelectedItem("ODBC");
+            } else if ("EXTENSION:WORKBENCH".equals(route)) {
+                w8ExtTabCombo.setSelectedItem("PACKAGES");
+            }
+            if ("ADMIN:SECURITY_KEYS".equals(route)) {
+                w8AdminTabCombo.setSelectedItem("SERVICE_KEYS");
+            } else if ("ADMIN:CONSOLE".equals(route) || "AUDIT:SECURITY_ROLES".equals(route)) {
+                w8AdminTabCombo.setSelectedItem("USERS_GRANTS");
+            }
+        } finally {
+            syncingWave8Pickers = false;
+        }
+    }
+
+    private void updateWave8ToolbarVisibility() {
+        boolean w8 = isWave8Route(currentRoute);
+        wave8Toolbar.setVisible(w8);
+        if (!w8) {
+            return;
+        }
+        boolean isMig = "EXCHANGE:LEGACY_1800".equals(currentRoute);
+        boolean isSheet = "EXCHANGE:SPREADSHEET".equals(currentRoute) || "EXCHANGE:TEMPLATES".equals(currentRoute);
+        boolean isExg = currentRoute.startsWith("EXCHANGE:") && !isMig && !isSheet;
+        boolean isExt = currentRoute.startsWith("EXTENSION:");
+        boolean isAdmin = isAdminConsoleRoute(currentRoute);
+        boolean isPeriodLocks = "ADMIN:PERIOD_LOCKS".equals(currentRoute);
+        boolean isDataBackup = "DATA:BACKUP".equals(currentRoute) || "DATA:RESTORE".equals(currentRoute);
+        boolean isDataSplit = "DATA:SPLIT".equals(currentRoute);
+        boolean isDataVerify = "DATA:VERIFY".equals(currentRoute) || "DATA:REPAIR".equals(currentRoute);
+
+        String extTab = String.valueOf(w8ExtTabCombo.getSelectedItem());
+        String adminTab = String.valueOf(w8AdminTabCombo.getSelectedItem());
+
+        w8MigrationEntityFilterCombo.setVisible(isMig);
+        w8MigStageBtn.setVisible(isMig);
+        w8MigInspectBtn.setVisible(isMig);
+        w8MigCommitBtn.setVisible(isMig);
+        w8MigCancelBtn.setVisible(isMig);
+        updateMigrationCommitGate();
+
+        w8SheetWizardBtn.setVisible(isSheet);
+        w8SheetResumeBtn.setVisible("EXCHANGE:SPREADSHEET".equals(currentRoute));
+        w8SheetCancelBtn.setVisible("EXCHANGE:SPREADSHEET".equals(currentRoute));
+        w8SheetErrorsCsvBtn.setVisible("EXCHANGE:SPREADSHEET".equals(currentRoute));
+        w8SheetReconCsvBtn.setVisible("EXCHANGE:SPREADSHEET".equals(currentRoute));
+
+        w8ExgXmlJsonBtn.setVisible(isExg);
+        w8ExgResolveExcBtn.setVisible(isExg);
+        w8ExgCreateSyncBtn.setVisible(isExg);
+        w8ExgExecSyncBtn.setVisible(isExg);
+
+        w8ExtTabCombo.setVisible(isExt);
+        w8ExtCreateFieldBtn.setVisible(isExt && "CUSTOM_FIELDS".equals(extTab));
+        w8ExtEditFieldBtn.setVisible(isExt && "CUSTOM_FIELDS".equals(extTab));
+        w8ExtDeleteFieldBtn.setVisible(isExt && "CUSTOM_FIELDS".equals(extTab));
+        w8ExtCreatePkgBtn.setVisible(isExt && "PACKAGES".equals(extTab));
+        w8ExtValidatePkgBtn.setVisible(isExt && "PACKAGES".equals(extTab));
+        w8ExtActivatePkgBtn.setVisible(isExt && "PACKAGES".equals(extTab));
+        w8ExtSuspendPkgBtn.setVisible(isExt && "PACKAGES".equals(extTab));
+        w8ExtRetirePkgBtn.setVisible(isExt && "PACKAGES".equals(extTab));
+        w8ExtSandboxBtn.setVisible(isExt && ("PACKAGES".equals(extTab) || "CUSTOM_FIELDS".equals(extTab)));
+        w8ExtAnalyzeTdlBtn.setVisible(isExt && "TDL_IMPORTER".equals(extTab));
+        w8ExtExportTdlJsonBtn.setVisible(isExt && "TDL_IMPORTER".equals(extTab));
+        w8ExtExportTdlCsvBtn.setVisible(isExt && "TDL_IMPORTER".equals(extTab));
+        w8ExtOdbcBtn.setVisible(isExt && "ODBC".equals(extTab));
+
+        w8AdminTabCombo.setVisible(isAdmin);
+        w8AdminCreateUserBtn.setVisible(isAdmin && "USERS_GRANTS".equals(adminTab));
+        w8AdminStatusBtn.setVisible(isAdmin && "USERS_GRANTS".equals(adminTab));
+        w8AdminResetPwdBtn.setVisible(isAdmin && "USERS_GRANTS".equals(adminTab));
+        w8AdminGrantsBtn.setVisible(isAdmin && "USERS_GRANTS".equals(adminTab));
+        w8AdminIssueKeyBtn.setVisible(isAdmin && "SERVICE_KEYS".equals(adminTab));
+        w8AdminRevokeKeyBtn.setVisible(isAdmin && "SERVICE_KEYS".equals(adminTab));
+        w8AdminRevokePasskeyBtn.setVisible(isAdmin && "PASSKEYS_OIDC_TOTP".equals(adminTab));
+        w8AdminToggleOidcBtn.setVisible(isAdmin && "PASSKEYS_OIDC_TOTP".equals(adminTab));
+        w8AdminTotpBtn.setVisible(isAdmin && "PASSKEYS_OIDC_TOTP".equals(adminTab));
+
+        w8LockPeriodBtn.setVisible(isPeriodLocks);
+        w8LockFyBtn.setVisible(isPeriodLocks);
+
+        w8DataBackupBtn.setVisible(isDataBackup);
+        w8DataDownloadBackupBtn.setVisible(isDataBackup);
+        w8DataRestoreBtn.setVisible(isDataBackup);
+        w8DataSplitBtn.setVisible(isDataSplit);
+        w8DataVerifyBtn.setVisible(isDataVerify);
+        w8DataRepairBtn.setVisible(isDataVerify);
+    }
+
+    private void updateMigrationCommitGate() {
+        boolean canCommit = !systemQuarantined && activeMigrationProof != null
+            && activeMigrationProof.isZeroVariance()
+            && Wave8WorkbenchRenderer.parseDec(activeMigrationProof.varianceAmount()).compareTo(BigDecimal.ZERO) == 0
+            && !"COMMITTED".equalsIgnoreCase(activeMigrationProof.status())
+            && !"CANCELLED".equalsIgnoreCase(activeMigrationProof.status());
+        w8MigCommitBtn.setEnabled(canCommit);
+    }
+
+    private void applyWave8Table(Wave8WorkbenchRenderer.Wave8Table rendered) {
+        synchronized (tableModel) {
+            visibleWave8Rows.clear();
+            rowVoucherIds.clear();
+            if (rendered.headers() != null && rendered.headers().length > 0
+                && headersChanged(tableModel, rendered.headers())) {
+                tableModel.setColumnIdentifiers(rendered.headers());
+            }
+            tableModel.setRowCount(0);
+            for (Wave8WorkbenchRenderer.Wave8Row r : rendered.rows()) {
+                visibleWave8Rows.add(r);
+                rowVoucherIds.add(null);
+                tableModel.addRow(r.cells());
+            }
+            this.summaryMetricsLabel.setText(rendered.summaryText());
+            this.statusBannerLabel.setText(rendered.statusText());
+        }
+    }
+
+    private Optional<Wave8WorkbenchRenderer.Wave8Row> highlightedWave8Row() {
+        int row = reportTable.getSelectedRow();
+        if (row >= 0 && row < visibleWave8Rows.size()) {
+            return Optional.of(visibleWave8Rows.get(row));
+        }
+        return Optional.empty();
+    }
+
+    private void loadLegacy1800Workbench(
+        DesktopApiClient api,
+        UUID companyId,
+        ContextEpochGuard.EpochSnapshot snap
+    ) {
+        DesktopApiClient.deliverOnEdtIfCurrent(
+            epochGuard, snap,
+            api.listImportJobs(companyId),
+            jobs -> {
+                this.lastMigrationJobs = jobs == null ? List.of() : List.copyOf(jobs);
+                applyWave8Table(Wave8WorkbenchRenderer.renderLegacy1800Workbench(
+                    lastMigrationJobs, activeMigrationProof, activeMigrationRecordsPage,
+                    String.valueOf(w8MigrationEntityFilterCombo.getSelectedItem())
+                ));
+                if (!lastMigrationJobs.isEmpty() && activeMigrationProof == null) {
+                    UUID firstId = lastMigrationJobs.get(0).effectiveJobId();
+                    if (firstId != null) {
+                        loadMigrationProofAndRecords(firstId);
+                    }
+                }
+            },
+            err -> statusBannerLabel.setText("Failed loading .1800 migration jobs: " + err.getMessage()),
+            null
+        );
+    }
+
+    public void loadMigrationProofAndRecords(UUID jobId) {
+        DesktopSessionCoordinator coordinator = coordinatorSupplier.get();
+        UUID companyId = epochGuard.activeCompanyId();
+        if (coordinator == null || companyId == null || jobId == null) {
+            return;
+        }
+        ContextEpochGuard.EpochSnapshot snap = epochGuard.captureSnapshot();
+        DesktopApiClient api = coordinator.apiClient();
+        String entityFilter = String.valueOf(w8MigrationEntityFilterCombo.getSelectedItem());
+        DesktopApiClient.deliverOnEdtIfCurrent(
+            epochGuard, snap,
+            api.getImportJobProof(companyId, jobId),
+            proof -> {
+                this.activeMigrationProof = proof;
+                updateMigrationCommitGate();
+                applyWave8Table(Wave8WorkbenchRenderer.renderLegacy1800Workbench(
+                    lastMigrationJobs, activeMigrationProof, activeMigrationRecordsPage, entityFilter
+                ));
+            },
+            err -> statusBannerLabel.setText("Failed loading migration proof: " + err.getMessage()),
+            null
+        );
+        DesktopApiClient.deliverOnEdtIfCurrent(
+            epochGuard, snap,
+            api.listImportStagingRecords(companyId, jobId, entityFilter, null, 100, 0),
+            page -> {
+                this.activeMigrationRecordsPage = page;
+                applyWave8Table(Wave8WorkbenchRenderer.renderLegacy1800Workbench(
+                    lastMigrationJobs, activeMigrationProof, activeMigrationRecordsPage, entityFilter
+                ));
+            },
+            err -> statusBannerLabel.setText("Failed loading staged records: " + err.getMessage()),
+            null
+        );
+    }
+
+    private void loadSpreadsheetWorkbench(
+        DesktopApiClient api,
+        UUID companyId,
+        ContextEpochGuard.EpochSnapshot snap,
+        boolean templatesView
+    ) {
+        if (templatesView) {
+            DesktopApiClient.deliverOnEdtIfCurrent(
+                epochGuard, snap,
+                api.listSpreadsheetTemplatesTyped(companyId),
+                tmpls -> {
+                    this.lastSpreadsheetTemplates = tmpls == null ? List.of() : List.copyOf(tmpls);
+                    applyWave8Table(Wave8WorkbenchRenderer.renderSpreadsheetWorkbench(
+                        lastSpreadsheetBatches, activeSpreadsheetBatch, lastSpreadsheetTemplates, true
+                    ));
+                },
+                err -> statusBannerLabel.setText("Failed loading spreadsheet templates: " + err.getMessage()),
+                null
+            );
+            return;
+        }
+        DesktopApiClient.deliverOnEdtIfCurrent(
+            epochGuard, snap,
+            api.listSpreadsheetBatchesTyped(companyId),
+            batches -> {
+                this.lastSpreadsheetBatches = batches == null ? List.of() : List.copyOf(batches);
+                if (!lastSpreadsheetBatches.isEmpty() && activeSpreadsheetBatch == null) {
+                    this.activeSpreadsheetBatch = lastSpreadsheetBatches.get(0);
+                }
+                applyWave8Table(Wave8WorkbenchRenderer.renderSpreadsheetWorkbench(
+                    lastSpreadsheetBatches, activeSpreadsheetBatch, lastSpreadsheetTemplates, false
+                ));
+            },
+            err -> statusBannerLabel.setText("Failed loading spreadsheet batches: " + err.getMessage()),
+            null
+        );
+        DesktopApiClient.deliverOnEdtIfCurrent(
+            epochGuard, snap,
+            api.listSpreadsheetTemplatesTyped(companyId),
+            tmpls -> this.lastSpreadsheetTemplates = tmpls == null ? List.of() : List.copyOf(tmpls),
+            ignored -> { },
+            null
+        );
+    }
+
+    private void loadExchangeExceptionsAndSync(
+        String route,
+        DesktopApiClient api,
+        UUID companyId,
+        ContextEpochGuard.EpochSnapshot snap
+    ) {
+        var excFut = api.listImportExceptions(companyId);
+        var syncFut = api.listSyncRules(companyId);
+        DesktopApiClient.deliverOnEdtIfCurrent(
+            epochGuard, snap,
+            excFut.thenCombine(syncFut, Map::entry),
+            pair -> {
+                this.lastImportExceptions = pair.getKey() == null ? List.of() : List.copyOf(pair.getKey());
+                this.lastSyncRules = pair.getValue() == null ? List.of() : List.copyOf(pair.getValue());
+                applyWave8Table(Wave8WorkbenchRenderer.renderExchangeExceptionsAndSync(
+                    route, lastImportExceptions, lastSyncRules, lastExchangeSummary
+                ));
+            },
+            err -> statusBannerLabel.setText("Failed loading exchange exceptions/sync rules: " + err.getMessage()),
+            null
+        );
+    }
+
+    public void loadExtensionTabFromServer() {
+        DesktopSessionCoordinator coordinator = coordinatorSupplier.get();
+        UUID companyId = epochGuard.activeCompanyId();
+        if (coordinator == null || companyId == null) {
+            return;
+        }
+        updateWave8ToolbarVisibility();
+        ContextEpochGuard.EpochSnapshot snap = epochGuard.captureSnapshot();
+        DesktopApiClient api = coordinator.apiClient();
+        String tab = String.valueOf(w8ExtTabCombo.getSelectedItem());
+        if ("CUSTOM_FIELDS".equals(tab)) {
+            DesktopApiClient.deliverOnEdtIfCurrent(
+                epochGuard, snap,
+                api.listCustomFieldsTyped(companyId, null),
+                fields -> {
+                    this.lastCustomFields = fields == null ? List.of() : List.copyOf(fields);
+                    applyWave8Table(Wave8WorkbenchRenderer.renderExtensionWorkbench(
+                        tab, lastExtensionPackages, lastCustomFields, lastTdlProjects,
+                        activeTdlProject, lastOdbcResponse, lastFeelDmnResponse
+                    ));
+                },
+                err -> statusBannerLabel.setText("Failed loading custom fields: " + err.getMessage()),
+                null
+            );
+        } else if ("TDL_IMPORTER".equals(tab)) {
+            DesktopApiClient.deliverOnEdtIfCurrent(
+                epochGuard, snap,
+                api.listTdlImportsTyped(companyId),
+                projs -> {
+                    this.lastTdlProjects = projs == null ? List.of() : List.copyOf(projs);
+                    if (!lastTdlProjects.isEmpty() && activeTdlProject == null) {
+                        this.activeTdlProject = lastTdlProjects.get(0);
+                    }
+                    applyWave8Table(Wave8WorkbenchRenderer.renderExtensionWorkbench(
+                        tab, lastExtensionPackages, lastCustomFields, lastTdlProjects,
+                        activeTdlProject, lastOdbcResponse, lastFeelDmnResponse
+                    ));
+                },
+                err -> statusBannerLabel.setText("Failed loading static .tdl imports: " + err.getMessage()),
+                null
+            );
+        } else if ("ODBC".equals(tab)) {
+            applyWave8Table(Wave8WorkbenchRenderer.renderExtensionWorkbench(
+                tab, lastExtensionPackages, lastCustomFields, lastTdlProjects,
+                activeTdlProject, lastOdbcResponse, lastFeelDmnResponse
+            ));
+        } else {
+            DesktopApiClient.deliverOnEdtIfCurrent(
+                epochGuard, snap,
+                api.listExtensionPackagesTyped(companyId),
+                pkgs -> {
+                    this.lastExtensionPackages = pkgs == null ? List.of() : List.copyOf(pkgs);
+                    applyWave8Table(Wave8WorkbenchRenderer.renderExtensionWorkbench(
+                        tab, lastExtensionPackages, lastCustomFields, lastTdlProjects,
+                        activeTdlProject, lastOdbcResponse, lastFeelDmnResponse
+                    ));
+                },
+                err -> statusBannerLabel.setText("Failed loading extension packages: " + err.getMessage()),
+                null
+            );
+        }
+    }
+
+    public void loadAdminConsoleFromServer() {
+        DesktopSessionCoordinator coordinator = coordinatorSupplier.get();
+        if (coordinator == null) {
+            return;
+        }
+        updateWave8ToolbarVisibility();
+        ContextEpochGuard.EpochSnapshot snap = epochGuard.captureSnapshot();
+        DesktopApiClient api = coordinator.apiClient();
+        String tab = String.valueOf(w8AdminTabCombo.getSelectedItem());
+        if ("SERVICE_KEYS".equals(tab)) {
+            DesktopApiClient.deliverOnEdtIfCurrent(
+                epochGuard, snap,
+                api.listServiceKeys(),
+                keys -> {
+                    this.lastServiceKeys = keys == null ? List.of() : List.copyOf(keys);
+                    applyWave8Table(Wave8WorkbenchRenderer.renderAdminConsole(
+                        tab, lastAdminPrincipals, lastServiceKeys, lastPasskeys,
+                        lastOidcIssuers, lastOidcLinks, lastTotpStatus
+                    ));
+                },
+                err -> statusBannerLabel.setText("Failed loading service API keys: " + err.getMessage()),
+                null
+            );
+        } else if ("PASSKEYS_OIDC_TOTP".equals(tab)) {
+            CompletableFuture<List<Wave8AdminDataOpsDtos.PasskeySummaryDto>> pkFut = api.listPasskeys()
+                .exceptionally(ex -> List.of());
+            CompletableFuture<List<Wave8AdminDataOpsDtos.OidcIssuerDto>> issFut = api.listOidcIssuers(true)
+                .exceptionally(ex -> List.of());
+            CompletableFuture<List<Wave8AdminDataOpsDtos.OidcLinkDto>> linkFut = api.listOidcLinks()
+                .exceptionally(ex -> List.of());
+            CompletableFuture<Wave8AdminDataOpsDtos.TotpStatusDto> totpFut = api.getTotpStatus()
+                .exceptionally(ex -> null);
+            DesktopApiClient.deliverOnEdtIfCurrent(
+                epochGuard, snap,
+                CompletableFuture.allOf(pkFut, issFut, linkFut, totpFut),
+                ignored -> {
+                    this.lastPasskeys = pkFut.join();
+                    this.lastOidcIssuers = issFut.join();
+                    this.lastOidcLinks = linkFut.join();
+                    this.lastTotpStatus = totpFut.join();
+                    applyWave8Table(Wave8WorkbenchRenderer.renderAdminConsole(
+                        tab, lastAdminPrincipals, lastServiceKeys, lastPasskeys,
+                        lastOidcIssuers, lastOidcLinks, lastTotpStatus
+                    ));
+                },
+                err -> statusBannerLabel.setText("Failed loading Passkeys/OIDC/TOTP: " + err.getMessage()),
+                null
+            );
+        } else {
+            DesktopApiClient.deliverOnEdtIfCurrent(
+                epochGuard, snap,
+                api.listAdminPrincipals(),
+                users -> {
+                    this.lastAdminPrincipals = users == null ? List.of() : List.copyOf(users);
+                    applyWave8Table(Wave8WorkbenchRenderer.renderAdminConsole(
+                        tab, lastAdminPrincipals, lastServiceKeys, lastPasskeys,
+                        lastOidcIssuers, lastOidcLinks, lastTotpStatus
+                    ));
+                },
+                err -> statusBannerLabel.setText("Failed loading admin principals: " + err.getMessage()),
+                null
+            );
+        }
+    }
+
+    private void loadPeriodLocksFromServer(
+        DesktopApiClient api,
+        UUID companyId,
+        ContextEpochGuard.EpochSnapshot snap
+    ) {
+        var fyFut = api.listFiscalYearsForLocks(companyId);
+        var perFut = api.listFiscalPeriods(companyId);
+        DesktopApiClient.deliverOnEdtIfCurrent(
+            epochGuard, snap,
+            fyFut.thenCombine(perFut, Map::entry),
+            pair -> {
+                this.lastFiscalYearLocks = pair.getKey() == null ? List.of() : List.copyOf(pair.getKey());
+                this.lastFiscalPeriods = pair.getValue() == null ? List.of() : List.copyOf(pair.getValue());
+                applyWave8Table(Wave8WorkbenchRenderer.renderPeriodLocks(lastFiscalYearLocks, lastFiscalPeriods));
+            },
+            err -> statusBannerLabel.setText("Failed loading fiscal period locks: " + err.getMessage()),
+            null
+        );
+    }
+
+    private void loadDataOpsRouteFromServer(
+        String route,
+        DesktopApiClient api,
+        UUID companyId,
+        ContextEpochGuard.EpochSnapshot snap
+    ) {
+        if ("DATA:BACKUP".equals(route) || "DATA:RESTORE".equals(route)) {
+            DesktopApiClient.deliverOnEdtIfCurrent(
+                epochGuard, snap,
+                api.listCompanyBackups(companyId),
+                backups -> {
+                    this.lastCompanyBackups = backups == null ? List.of() : List.copyOf(backups);
+                    applyWave8Table(Wave8WorkbenchRenderer.renderBackupAndRestore(lastCompanyBackups, lastRestoreResult));
+                },
+                err -> statusBannerLabel.setText("Failed loading company backups: " + err.getMessage()),
+                null
+            );
+        } else if ("DATA:SPLIT".equals(route)) {
+            DesktopApiClient.deliverOnEdtIfCurrent(
+                epochGuard, snap,
+                api.listSplitJobs(companyId),
+                jobs -> {
+                    this.lastSplitJobs = jobs == null ? List.of() : List.copyOf(jobs);
+                    applyWave8Table(Wave8WorkbenchRenderer.renderSplitFiscalYear(lastSplitJobs, lastSplitPreview));
+                },
+                err -> statusBannerLabel.setText("Failed loading split FY jobs: " + err.getMessage()),
+                null
+            );
+        } else {
+            var verFut = api.verifyCompanyData(companyId, UUID.randomUUID());
+            var repFut = api.listDataRepairRuns(companyId).exceptionally(ex -> List.of());
+            DesktopApiClient.deliverOnEdtIfCurrent(
+                epochGuard, snap,
+                verFut.thenCombine(repFut, Map::entry),
+                pair -> {
+                    this.lastVerificationReport = pair.getKey() != null ? pair.getKey().body() : null;
+                    this.lastRepairRuns = pair.getValue() == null ? List.of() : List.copyOf(pair.getValue());
+                    applyWave8Table(Wave8WorkbenchRenderer.renderVerifyAndRepair(lastVerificationReport, lastRepairRuns));
+                },
+                err -> statusBannerLabel.setText("Failed running data verification: " + err.getMessage()),
+                null
+            );
+        }
+    }
+
+    // --- Wave 8 Action Triggers ---
+
+    public void triggerStageLegacy1800() {
+        if (onRequestStageLegacy1800Modal != null) {
+            onRequestStageLegacy1800Modal.run();
+        }
+    }
+
+    public void triggerInspectSelectedMigrationJob() {
+        UUID jid = activeMigrationJobId();
+        if (jid == null) {
+            statusBannerLabel.setText("Stage or highlight a .1800 migration job first");
+            return;
+        }
+        loadMigrationProofAndRecords(jid);
+    }
+
+    public void triggerCommitSelectedMigrationJob() {
+        DesktopSessionCoordinator coordinator = coordinatorSupplier.get();
+        UUID companyId = epochGuard.activeCompanyId();
+        UUID jobId = activeMigrationJobId();
+        if (coordinator == null || companyId == null || jobId == null) {
+            return;
+        }
+        if (activeMigrationProof == null || !activeMigrationProof.isZeroVariance()) {
+            statusBannerLabel.setText("COMMIT BLOCKED — Variance must equal exact \u20B9 0.00 before atomic commit");
+            return;
+        }
+        ContextEpochGuard.EpochSnapshot snap = epochGuard.captureSnapshot();
+        DesktopApiClient.deliverOnEdtIfCurrent(
+            epochGuard, snap,
+            coordinator.apiClient().commitImportJob(companyId, jobId, UUID.randomUUID()),
+            resp -> {
+                if (resp != null && resp.body() != null) {
+                    setActiveMigrationProof(resp.body());
+                }
+                statusBannerLabel.setText("Committed .1800 migration batch with MIGRATE_IN Edit Log v1");
+                loadLegacy1800Workbench(coordinator.apiClient(), companyId, snap);
+            },
+            err -> statusBannerLabel.setText("Migration commit failed: " + err.getMessage()),
+            null
+        );
+    }
+
+    public void triggerCancelSelectedMigrationJob() {
+        DesktopSessionCoordinator coordinator = coordinatorSupplier.get();
+        UUID companyId = epochGuard.activeCompanyId();
+        UUID jobId = activeMigrationJobId();
+        if (coordinator == null || companyId == null || jobId == null) {
+            return;
+        }
+        ContextEpochGuard.EpochSnapshot snap = epochGuard.captureSnapshot();
+        DesktopApiClient.deliverOnEdtIfCurrent(
+            epochGuard, snap,
+            coordinator.apiClient().cancelImportJob(companyId, jobId, "Cancelled by operator", UUID.randomUUID()),
+            resp -> {
+                if (resp != null && resp.body() != null) {
+                    setActiveMigrationProof(resp.body());
+                }
+                statusBannerLabel.setText("Cancelled staged .1800 migration batch");
+                loadLegacy1800Workbench(coordinator.apiClient(), companyId, snap);
+            },
+            err -> statusBannerLabel.setText("Cancel migration job failed: " + err.getMessage()),
+            null
+        );
+    }
+
+    public void triggerOpenGuidedSpreadsheetWizard() {
+        if (onRequestGuidedSpreadsheetModal != null) {
+            onRequestGuidedSpreadsheetModal.run();
+        }
+    }
+
+    public void triggerResumeSelectedSpreadsheetBatch() {
+        DesktopSessionCoordinator coordinator = coordinatorSupplier.get();
+        UUID companyId = epochGuard.activeCompanyId();
+        UUID batchId = activeSpreadsheetBatchId();
+        if (coordinator == null || companyId == null || batchId == null) {
+            return;
+        }
+        ContextEpochGuard.EpochSnapshot snap = epochGuard.captureSnapshot();
+        DesktopApiClient.deliverOnEdtIfCurrent(
+            epochGuard, snap,
+            coordinator.apiClient().resumeSpreadsheetBatch(
+                companyId, batchId,
+                new Wave8MigrationExchangeDtos.ExecuteSpreadsheetBatchRequest("POST", true, null),
+                UUID.randomUUID()
+            ),
+            resp -> {
+                if (resp != null && resp.body() != null) {
+                    setActiveSpreadsheetBatch(resp.body());
+                }
+                statusBannerLabel.setText("Resumed spreadsheet import batch " + batchId.toString().substring(0, 8));
+            },
+            err -> statusBannerLabel.setText("Resume spreadsheet batch failed: " + err.getMessage()),
+            null
+        );
+    }
+
+    public void triggerCancelSelectedSpreadsheetBatch() {
+        DesktopSessionCoordinator coordinator = coordinatorSupplier.get();
+        UUID companyId = epochGuard.activeCompanyId();
+        UUID batchId = activeSpreadsheetBatchId();
+        if (coordinator == null || companyId == null || batchId == null) {
+            return;
+        }
+        ContextEpochGuard.EpochSnapshot snap = epochGuard.captureSnapshot();
+        DesktopApiClient.deliverOnEdtIfCurrent(
+            epochGuard, snap,
+            coordinator.apiClient().cancelSpreadsheetBatch(companyId, batchId, UUID.randomUUID()),
+            resp -> {
+                if (resp != null && resp.body() != null) {
+                    setActiveSpreadsheetBatch(resp.body());
+                }
+                statusBannerLabel.setText("Cancelled spreadsheet import batch " + batchId.toString().substring(0, 8));
+            },
+            err -> statusBannerLabel.setText("Cancel spreadsheet batch failed: " + err.getMessage()),
+            null
+        );
+    }
+
+    public void triggerDownloadSelectedSpreadsheetCsv(boolean reconciliation) {
+        DesktopSessionCoordinator coordinator = coordinatorSupplier.get();
+        UUID companyId = epochGuard.activeCompanyId();
+        UUID batchId = activeSpreadsheetBatchId();
+        if (coordinator == null || companyId == null || batchId == null) {
+            statusBannerLabel.setText("Select a spreadsheet batch first");
+            return;
+        }
+        ContextEpochGuard.EpochSnapshot snap = epochGuard.captureSnapshot();
+        var fut = reconciliation
+            ? coordinator.apiClient().downloadSpreadsheetReconciliationCsv(companyId, batchId)
+            : coordinator.apiClient().downloadSpreadsheetErrorsCsv(companyId, batchId);
+        String fname = (reconciliation ? "spreadsheet-reconciliation-" : "spreadsheet-errors-")
+            + batchId.toString().substring(0, 8) + ".csv";
+        String label = reconciliation ? "Reconciliation CSV" : "Errors CSV";
+        DesktopApiClient.deliverOnEdtIfCurrent(
+            epochGuard, snap, fut,
+            bytes -> {
+                if (onSaveExportedBytes != null) {
+                    onSaveExportedBytes.save(fname, bytes, label);
+                } else {
+                    statusBannerLabel.setText("Downloaded " + label + " (" + bytes.length + " bytes)");
+                }
+            },
+            err -> statusBannerLabel.setText("Download " + label + " failed: " + err.getMessage()),
+            null
+        );
+    }
+
+    public void triggerOpenXmlJsonExModal() {
+        if (onRequestXmlJsonExModal != null) {
+            onRequestXmlJsonExModal.run();
+        }
+    }
+
+    public void triggerResolveHighlightedException() {
+        Wave8MigrationExchangeDtos.ImportExceptionItemDto ex = highlightedWave8Row()
+            .map(Wave8WorkbenchRenderer.Wave8Row::exceptionRef)
+            .orElse(!lastImportExceptions.isEmpty() ? lastImportExceptions.get(0) : null);
+        if (ex == null) {
+            statusBannerLabel.setText("No pending import exceptions to resolve");
+            return;
+        }
+        if (onRequestResolveExceptionModal != null) {
+            onRequestResolveExceptionModal.accept(ex);
+        }
+    }
+
+    public void triggerCreateSyncRule() {
+        if (onRequestCreateSyncRuleModal != null) {
+            onRequestCreateSyncRuleModal.run();
+        }
+    }
+
+    public void triggerExecuteSelectedSyncRule() {
+        DesktopSessionCoordinator coordinator = coordinatorSupplier.get();
+        UUID companyId = epochGuard.activeCompanyId();
+        Wave8MigrationExchangeDtos.SyncRuleDto rule = highlightedWave8Row()
+            .map(Wave8WorkbenchRenderer.Wave8Row::syncRuleRef)
+            .orElse(!lastSyncRules.isEmpty() ? lastSyncRules.get(0) : null);
+        if (coordinator == null || companyId == null || rule == null) {
+            statusBannerLabel.setText("Select or create a Sync Rule first");
+            return;
+        }
+        ContextEpochGuard.EpochSnapshot snap = epochGuard.captureSnapshot();
+        DesktopApiClient.deliverOnEdtIfCurrent(
+            epochGuard, snap,
+            coordinator.apiClient().executeSyncRule(companyId, rule.id(), UUID.randomUUID()),
+            resp -> {
+                Wave8MigrationExchangeDtos.SyncSessionResultDto res = resp.body();
+                setLastExchangeSummary("Sync '" + rule.ruleName() + "' "
+                    + (res != null ? res.status() + " (Masters=" + res.mastersSynced()
+                    + ", Vouchers=" + res.vouchersSynced() + ")" : "OK"));
+                statusBannerLabel.setText("Executed sync rule '" + rule.ruleName() + "'");
+            },
+            err -> statusBannerLabel.setText("Sync rule execution failed: " + err.getMessage()),
+            null
+        );
+    }
+
+    public void triggerCustomFieldModal(boolean editSelected) {
+        Wave8MigrationExchangeDtos.CustomFieldDefDto existing = editSelected
+            ? highlightedWave8Row().map(Wave8WorkbenchRenderer.Wave8Row::customFieldRef)
+                .orElse(!lastCustomFields.isEmpty() ? lastCustomFields.get(0) : null)
+            : null;
+        if (onRequestCustomFieldModal != null) {
+            onRequestCustomFieldModal.accept(existing);
+        }
+    }
+
+    public void triggerDeleteHighlightedCustomField() {
+        DesktopSessionCoordinator coordinator = coordinatorSupplier.get();
+        UUID companyId = epochGuard.activeCompanyId();
+        Wave8MigrationExchangeDtos.CustomFieldDefDto cf = highlightedWave8Row()
+            .map(Wave8WorkbenchRenderer.Wave8Row::customFieldRef)
+            .orElse(!lastCustomFields.isEmpty() ? lastCustomFields.get(0) : null);
+        if (coordinator == null || companyId == null || cf == null) {
+            return;
+        }
+        ContextEpochGuard.EpochSnapshot snap = epochGuard.captureSnapshot();
+        DesktopApiClient.deliverOnEdtIfCurrent(
+            epochGuard, snap,
+            coordinator.apiClient().deleteCustomField(companyId, cf.id()),
+            ignored -> {
+                statusBannerLabel.setText("Deactivated custom field '" + cf.fieldCode() + "'");
+                loadExtensionTabFromServer();
+            },
+            err -> statusBannerLabel.setText("Deactivate custom field failed: " + err.getMessage()),
+            null
+        );
+    }
+
+    public void triggerCreateExtensionPackage() {
+        if (onRequestExtensionPackageModal != null) {
+            onRequestExtensionPackageModal.run();
+        }
+    }
+
+    public void triggerExtensionPackageLifecycle(String op) {
+        DesktopSessionCoordinator coordinator = coordinatorSupplier.get();
+        UUID companyId = epochGuard.activeCompanyId();
+        Wave8MigrationExchangeDtos.ExtensionPackageDto pkg = highlightedWave8Row()
+            .map(Wave8WorkbenchRenderer.Wave8Row::extensionPackageRef)
+            .orElse(!lastExtensionPackages.isEmpty() ? lastExtensionPackages.get(0) : null);
+        if (coordinator == null || companyId == null || pkg == null) {
+            statusBannerLabel.setText("Select an extension package first");
+            return;
+        }
+        ContextEpochGuard.EpochSnapshot snap = epochGuard.captureSnapshot();
+        DesktopApiClient api = coordinator.apiClient();
+        String etag = pkg.resolvedIfMatchEtag();
+        CompletableFuture<?> fut = switch (op) {
+            case "VALIDATE" -> api.validateExtensionPackage(companyId, pkg.id(), UUID.randomUUID());
+            case "ACTIVATE" -> api.activateExtensionPackage(companyId, pkg.id(), etag, UUID.randomUUID());
+            case "SUSPEND" -> api.suspendExtensionPackage(companyId, pkg.id(), etag, UUID.randomUUID());
+            default -> api.retireExtensionPackage(companyId, pkg.id(), etag, UUID.randomUUID());
+        };
+        DesktopApiClient.deliverOnEdtIfCurrent(
+            epochGuard, snap, fut,
+            resp -> {
+                statusBannerLabel.setText("Extension package '" + pkg.displayName() + "' -> " + op);
+                loadExtensionTabFromServer();
+            },
+            err -> statusBannerLabel.setText("Package " + op + " failed: " + err.getMessage()),
+            null
+        );
+    }
+
+    public void triggerFeelDmnSandbox() {
+        if (onRequestFeelDmnSandboxModal != null) {
+            onRequestFeelDmnSandboxModal.run();
+        }
+    }
+
+    public void triggerAnalyzeTdl() {
+        if (onRequestAnalyzeTdlModal != null) {
+            onRequestAnalyzeTdlModal.run();
+        }
+    }
+
+    public void triggerExportTdlMatrix(String format) {
+        DesktopSessionCoordinator coordinator = coordinatorSupplier.get();
+        UUID companyId = epochGuard.activeCompanyId();
+        UUID projectId = activeTdlProjectId();
+        if (coordinator == null || companyId == null || projectId == null) {
+            statusBannerLabel.setText("Analyze or select a static .tdl project first");
+            return;
+        }
+        ContextEpochGuard.EpochSnapshot snap = epochGuard.captureSnapshot();
+        String ext = "JSON".equalsIgnoreCase(format) ? "json" : "csv";
+        String fname = "tdl-parity-matrix-" + projectId.toString().substring(0, 8) + "." + ext;
+        DesktopApiClient.deliverOnEdtIfCurrent(
+            epochGuard, snap,
+            coordinator.apiClient().exportTdlParityMatrix(companyId, projectId, format),
+            bytes -> {
+                if (onSaveExportedBytes != null) {
+                    onSaveExportedBytes.save(fname, bytes, "TDL Parity Matrix " + format);
+                } else {
+                    statusBannerLabel.setText("Exported TDL Parity Matrix " + format + " (" + bytes.length + " bytes)");
+                }
+            },
+            err -> statusBannerLabel.setText("TDL matrix export failed: " + err.getMessage()),
+            null
+        );
+    }
+
+    public void triggerOdbcQueryModal() {
+        if (onRequestOdbcQueryModal != null) {
+            onRequestOdbcQueryModal.run();
+        }
+    }
+
+    public void triggerCreatePrincipal() {
+        if (onRequestCreatePrincipalModal != null) {
+            onRequestCreatePrincipalModal.run();
+        }
+    }
+
+    public void triggerPrincipalStatusOrReset(boolean resetPassword) {
+        Wave8AdminDataOpsDtos.AdminPrincipalRecordDto p = highlightedWave8Row()
+            .map(Wave8WorkbenchRenderer.Wave8Row::principalRef)
+            .orElse(!lastAdminPrincipals.isEmpty() ? lastAdminPrincipals.get(0) : null);
+        if (p == null) {
+            statusBannerLabel.setText("Highlight a principal first");
+            return;
+        }
+        if (onRequestPrincipalStatusOrResetModal != null) {
+            onRequestPrincipalStatusOrResetModal.accept(p, resetPassword);
+        }
+    }
+
+    public void triggerPrincipalGrants() {
+        Wave8AdminDataOpsDtos.AdminPrincipalRecordDto p = highlightedWave8Row()
+            .map(Wave8WorkbenchRenderer.Wave8Row::principalRef)
+            .orElse(!lastAdminPrincipals.isEmpty() ? lastAdminPrincipals.get(0) : null);
+        if (p == null) {
+            statusBannerLabel.setText("Highlight a principal to manage RBAC grants");
+            return;
+        }
+        if (onRequestPrincipalGrantsModal != null) {
+            onRequestPrincipalGrantsModal.accept(p);
+        }
+    }
+
+    public void triggerIssueServiceKey() {
+        if (onRequestIssueServiceKeyModal != null) {
+            onRequestIssueServiceKeyModal.run();
+        }
+    }
+
+    public void triggerRevokeSelectedServiceKey() {
+        Wave8AdminDataOpsDtos.ServiceKeySummaryDto key = highlightedWave8Row()
+            .map(Wave8WorkbenchRenderer.Wave8Row::serviceKeyRef)
+            .orElse(!lastServiceKeys.isEmpty() ? lastServiceKeys.get(0) : null);
+        if (key == null) {
+            statusBannerLabel.setText("Highlight an active Service API Key to revoke");
+            return;
+        }
+        if (onRequestRevokeServiceKeyAction != null) {
+            onRequestRevokeServiceKeyAction.accept(key);
+        }
+    }
+
+    public void triggerRevokeSelectedPasskey() {
+        DesktopSessionCoordinator coordinator = coordinatorSupplier.get();
+        Wave8AdminDataOpsDtos.PasskeySummaryDto pk = highlightedWave8Row()
+            .map(Wave8WorkbenchRenderer.Wave8Row::passkeyRef)
+            .orElse(!lastPasskeys.isEmpty() ? lastPasskeys.get(0) : null);
+        if (coordinator == null || pk == null) {
+            statusBannerLabel.setText("Highlight a WebAuthn Passkey to revoke");
+            return;
+        }
+        ContextEpochGuard.EpochSnapshot snap = epochGuard.captureSnapshot();
+        DesktopApiClient.deliverOnEdtIfCurrent(
+            epochGuard, snap,
+            coordinator.apiClient().revokePasskey(pk.id()),
+            ignored -> {
+                statusBannerLabel.setText("Revoked passkey '" + pk.label() + "'");
+                loadAdminConsoleFromServer();
+            },
+            err -> statusBannerLabel.setText("Revoke passkey failed: " + err.getMessage()),
+            null
+        );
+    }
+
+    public void triggerToggleOidcOrDeleteLink() {
+        DesktopSessionCoordinator coordinator = coordinatorSupplier.get();
+        if (coordinator == null) {
+            return;
+        }
+        ContextEpochGuard.EpochSnapshot snap = epochGuard.captureSnapshot();
+        Optional<Wave8WorkbenchRenderer.Wave8Row> rowOpt = highlightedWave8Row();
+        if (rowOpt.isPresent() && rowOpt.get().oidcLinkRef() != null) {
+            Wave8AdminDataOpsDtos.OidcLinkDto link = rowOpt.get().oidcLinkRef();
+            DesktopApiClient.deliverOnEdtIfCurrent(
+                epochGuard, snap,
+                coordinator.apiClient().deleteOidcLink(link.id()),
+                ignored -> {
+                    statusBannerLabel.setText("Revoked OIDC link for " + link.username());
+                    loadAdminConsoleFromServer();
+                },
+                err -> statusBannerLabel.setText("Revoke OIDC link failed: " + err.getMessage()),
+                null
+            );
+            return;
+        }
+        Wave8AdminDataOpsDtos.OidcIssuerDto iss = rowOpt.map(Wave8WorkbenchRenderer.Wave8Row::oidcIssuerRef)
+            .orElse(!lastOidcIssuers.isEmpty() ? lastOidcIssuers.get(0) : null);
+        if (iss == null) {
+            statusBannerLabel.setText("Highlight an OIDC Issuer or OIDC Link row");
+            return;
+        }
+        String nextState = "ENABLED".equalsIgnoreCase(iss.state()) ? "DISABLED" : "ENABLED";
+        DesktopApiClient.deliverOnEdtIfCurrent(
+            epochGuard, snap,
+            coordinator.apiClient().updateOidcIssuer(
+                iss.issuerId(),
+                new Wave8AdminDataOpsDtos.UpdateOidcIssuerRequest(nextState, iss.displayName(), null),
+                UUID.randomUUID()
+            ),
+            resp -> {
+                statusBannerLabel.setText("OIDC Issuer '" + iss.displayName() + "' -> " + nextState);
+                loadAdminConsoleFromServer();
+            },
+            err -> statusBannerLabel.setText("Update OIDC issuer failed: " + err.getMessage()),
+            null
+        );
+    }
+
+    public void triggerTotpMfaModal() {
+        if (onRequestTotpMfaModal != null) {
+            onRequestTotpMfaModal.run();
+        }
+    }
+
+    public void triggerLockSelectedPeriod() {
+        Wave8AdminDataOpsDtos.AccountingPeriodDto per = highlightedWave8Row()
+            .map(Wave8WorkbenchRenderer.Wave8Row::periodRef)
+            .orElse(!lastFiscalPeriods.isEmpty() ? lastFiscalPeriods.get(0) : null);
+        if (per == null) {
+            statusBannerLabel.setText("Highlight an accounting period to lock or reopen");
+            return;
+        }
+        if (onRequestLockPeriodModal != null) {
+            onRequestLockPeriodModal.accept(per);
+        }
+    }
+
+    public void triggerLockSelectedFiscalYear() {
+        Wave8AdminDataOpsDtos.FiscalYearLockDto fy = highlightedWave8Row()
+            .map(Wave8WorkbenchRenderer.Wave8Row::fiscalYearRef)
+            .orElse(!lastFiscalYearLocks.isEmpty() ? lastFiscalYearLocks.get(0) : null);
+        if (fy == null) {
+            statusBannerLabel.setText("Highlight a fiscal year to lock or reopen");
+            return;
+        }
+        if (onRequestLockFiscalYearModal != null) {
+            onRequestLockFiscalYearModal.accept(fy);
+        }
+    }
+
+    public void triggerCreateBackup() {
+        if (onRequestCompanyBackupModal != null) {
+            onRequestCompanyBackupModal.run();
+        }
+    }
+
+    public void triggerDownloadSelectedBackup() {
+        DesktopSessionCoordinator coordinator = coordinatorSupplier.get();
+        UUID companyId = epochGuard.activeCompanyId();
+        Wave8AdminDataOpsDtos.BackupSnapshotDto bak = highlightedWave8Row()
+            .map(Wave8WorkbenchRenderer.Wave8Row::backupRef)
+            .orElse(!lastCompanyBackups.isEmpty() ? lastCompanyBackups.get(0) : null);
+        if (coordinator == null || companyId == null || bak == null) {
+            statusBannerLabel.setText("Create or highlight a company backup first");
+            return;
+        }
+        ContextEpochGuard.EpochSnapshot snap = epochGuard.captureSnapshot();
+        String fname = "moneycraft-backup-" + bak.id().toString().substring(0, 8) + ".mcbak.zip";
+        DesktopApiClient.deliverOnEdtIfCurrent(
+            epochGuard, snap,
+            coordinator.apiClient().downloadCompanyBackup(companyId, bak.id()),
+            bytes -> {
+                if (onSaveExportedBytes != null) {
+                    onSaveExportedBytes.save(fname, bytes, "Company Backup .mcbak.zip");
+                } else {
+                    statusBannerLabel.setText("Downloaded company backup (" + bytes.length + " bytes)");
+                }
+            },
+            err -> statusBannerLabel.setText("Backup download failed: " + err.getMessage()),
+            null
+        );
+    }
+
+    public void triggerRestoreBackup() {
+        Wave8AdminDataOpsDtos.BackupSnapshotDto bak = highlightedWave8Row()
+            .map(Wave8WorkbenchRenderer.Wave8Row::backupRef)
+            .orElse(!lastCompanyBackups.isEmpty() ? lastCompanyBackups.get(0) : null);
+        if (onRequestCompanyRestoreModal != null) {
+            onRequestCompanyRestoreModal.accept(bak);
+        }
+    }
+
+    public void triggerSplitFiscalYear() {
+        if (onRequestSplitFiscalYearModal != null) {
+            onRequestSplitFiscalYearModal.run();
+        }
+    }
+
+    public void triggerRunDataVerification() {
+        DesktopSessionCoordinator coordinator = coordinatorSupplier.get();
+        UUID companyId = epochGuard.activeCompanyId();
+        if (coordinator == null || companyId == null) {
+            return;
+        }
+        loadDataOpsRouteFromServer("DATA:VERIFY", coordinator.apiClient(), companyId, epochGuard.captureSnapshot());
+    }
+
+    public void triggerRunDataRepair() {
+        DesktopSessionCoordinator coordinator = coordinatorSupplier.get();
+        UUID companyId = epochGuard.activeCompanyId();
+        if (coordinator == null || companyId == null) {
+            return;
+        }
+        ContextEpochGuard.EpochSnapshot snap = epochGuard.captureSnapshot();
+        DesktopApiClient.deliverOnEdtIfCurrent(
+            epochGuard, snap,
+            coordinator.apiClient().runDataRepair(
+                companyId, new Wave8AdminDataOpsDtos.DataRepairRequest("SAFE_REPAIR"), UUID.randomUUID()
+            ),
+            resp -> {
+                Wave8AdminDataOpsDtos.DataRepairRunDto run = resp.body();
+                statusBannerLabel.setText("Data Repair completed: " + (run != null ? run.status() : "OK"));
+                loadDataOpsRouteFromServer("DATA:REPAIR", coordinator.apiClient(), companyId, snap);
+            },
+            err -> statusBannerLabel.setText("Data Repair failed: " + err.getMessage()),
+            null
+        );
     }
 }

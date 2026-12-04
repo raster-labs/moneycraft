@@ -79,9 +79,10 @@ public class SecurityConfig {
             "If-Match",
             "X-Request-ID",
             "X-Step-Up-Proof",
-            "X-Step-Up-Intent"
+            "X-Step-Up-Intent",
+            "X-MoneyCraft-StepUp-Token"
         ));
-        config.setExposedHeaders(List.of("ETag", "X-Request-ID", "Content-Disposition"));
+        config.setExposedHeaders(List.of("ETag", "X-Request-ID", "Content-Disposition", "X-MoneyCraft-SHA256"));
         config.setAllowCredentials(true);
         config.setMaxAge(3600L);
         UrlBasedCorsConfigurationSource source = new UrlBasedCorsConfigurationSource();

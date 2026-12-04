@@ -474,6 +474,84 @@ public class ExtensionWorkbenchService implements VoucherExtensionValidator {
         });
     }
 
+    public ExtensionDtos.ExtensionPackageDto retirePackage(
+        MoneyCraftPrincipal actor,
+        UUID companyId,
+        UUID packageId,
+        String ifMatchHeader
+    ) {
+        authorityGuard.assertWritable();
+        accessHelper.requireExtensionManage(actor, companyId);
+
+        return businessTxTemplate.execute(tx -> {
+            accessHelper.ensurePrincipalProjected(actor);
+            PackageRow pkg = requirePackageRow(companyId, packageId, true);
+            if (ifMatchHeader != null && !ifMatchHeader.isBlank()) {
+                long expected = CompanyMasterSequenceHelper.requireIfMatchVersion(ifMatchHeader, null);
+                CompanyMasterSequenceHelper.assertExpectedVersion(expected, pkg.versionNo(), "extensionPackage");
+            }
+            if ("RETIRED".equals(pkg.status())) {
+                return toPackageDto(pkg, true);
+            }
+
+            boolean autoSuspendedBinding = false;
+            List<ExtensionDtos.ExtensionBindingDto> bindings = queryBindingByExtensionUuid(
+                companyId, pkg.extensionUuid(), true
+            );
+            if (!bindings.isEmpty()) {
+                ExtensionDtos.ExtensionBindingDto binding = bindings.getFirst();
+                if (packageId.equals(binding.extensionPackageId()) && "ACTIVE".equals(binding.state())) {
+                    businessJdbcTemplate.update(
+                        """
+                        UPDATE mc_extension_company_binding
+                           SET state = 'SUSPENDED',
+                               suspended_by = ?,
+                               suspended_at = clock_timestamp(),
+                               version_no = version_no + 1,
+                               updated_at = clock_timestamp()
+                         WHERE company_id = ? AND id = ?
+                        """,
+                        actor.principalId(),
+                        companyId,
+                        binding.id()
+                    );
+                    autoSuspendedBinding = true;
+                }
+            }
+
+            businessJdbcTemplate.update(
+                """
+                UPDATE mc_extension_package
+                   SET status = 'RETIRED',
+                       version_no = version_no + 1,
+                       updated_at = clock_timestamp()
+                 WHERE company_id = ? AND id = ?
+                """,
+                companyId,
+                packageId
+            );
+
+            auditChainService.appendCompanyEvent(
+                companyId,
+                actor.principalId(),
+                actor.kind(),
+                "EXTENSION_RETIRE",
+                "EXTENSION_PACKAGE",
+                packageId.toString(),
+                "SUCCESS",
+                null,
+                Map.of(
+                    "extensionPackageId", packageId.toString(),
+                    "namespace", pkg.namespace(),
+                    "revisionNo", pkg.revisionNo(),
+                    "previousStatus", pkg.status(),
+                    "autoSuspendedBinding", autoSuspendedBinding
+                )
+            );
+            return toPackageDto(requirePackageRow(companyId, packageId, false), true);
+        });
+    }
+
     public List<ExtensionDtos.ExtensionBindingDto> listBindings(
         MoneyCraftPrincipal principal,
         UUID companyId

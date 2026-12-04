@@ -8,6 +8,7 @@ import com.raster.moneycraft.foundation.crypto.JcsCanonicalizer;
 import com.raster.moneycraft.foundation.error.MoneyCraftException;
 import com.raster.moneycraft.foundation.security.MoneyCraftPrincipal;
 import com.raster.moneycraft.foundation.security.RbacAuthorizationService;
+import com.raster.moneycraft.foundation.security.SystemRole;
 import com.raster.moneycraft.foundation.tenant.TenantContextHolder;
 import com.webauthn4j.WebAuthnManager;
 import com.webauthn4j.authenticator.AuthenticatorImpl;
@@ -27,6 +28,7 @@ import com.webauthn4j.server.ServerProperty;
 import com.webauthn4j.verifier.exception.VerificationException;
 import java.nio.ByteBuffer;
 import java.security.SecureRandom;
+import java.time.OffsetDateTime;
 import java.util.Base64;
 import java.util.LinkedHashSet;
 import java.util.List;
@@ -471,6 +473,105 @@ public class PasskeyWebAuthnService {
         return rbacAuthorizationService.loadPrincipalProfile(passkey.principalId());
     }
 
+    public List<AuthDtos.PasskeySummaryDto> listPasskeys(MoneyCraftPrincipal principal) {
+        return authorityJdbcTemplate.query(
+            """
+            SELECT id, label, aaguid, sign_count, backup_eligible, backup_state,
+                   state, created_at, last_used_at, revoked_at
+              FROM ma_passkey
+             WHERE principal_id = ?
+             ORDER BY created_at DESC
+            """,
+            (rs, rowNum) -> new AuthDtos.PasskeySummaryDto(
+                rs.getObject("id", UUID.class),
+                rs.getString("label"),
+                rs.getObject("aaguid", UUID.class),
+                rs.getLong("sign_count"),
+                rs.getBoolean("backup_eligible"),
+                rs.getBoolean("backup_state"),
+                rs.getString("state"),
+                rs.getObject("created_at", OffsetDateTime.class),
+                rs.getObject("last_used_at", OffsetDateTime.class),
+                rs.getObject("revoked_at", OffsetDateTime.class)
+            ),
+            principal.principalId()
+        );
+    }
+
+    public void revokePasskey(MoneyCraftPrincipal actor, UUID passkeyId) {
+        authorityGuard.assertWritable();
+        List<PasskeyOwnerRow> rows = authorityJdbcTemplate.query(
+            "SELECT id, principal_id, label, state FROM ma_passkey WHERE id = ?",
+            (rs, rowNum) -> new PasskeyOwnerRow(
+                rs.getObject("id", UUID.class),
+                rs.getObject("principal_id", UUID.class),
+                rs.getString("label"),
+                rs.getString("state")
+            ),
+            passkeyId
+        );
+        if (rows.isEmpty()) {
+            throw new MoneyCraftException(
+                HttpStatus.NOT_FOUND,
+                "MC-PASSKEY-NOT-FOUND",
+                "Passkey Credential Not Found",
+                "Passkey " + passkeyId + " was not found."
+            );
+        }
+        PasskeyOwnerRow target = rows.getFirst();
+        if (!target.principalId().equals(actor.principalId())
+            && !actor.hasSystemRole(SystemRole.INSTALLATION_OWNER)) {
+            throw new MoneyCraftException(
+                HttpStatus.FORBIDDEN,
+                "MC-PASSKEY-REVOKE-FORBIDDEN",
+                "Cannot Revoke Another Principal's Passkey",
+                "Only the owning principal or an INSTALLATION_OWNER may revoke this passkey."
+            );
+        }
+        if ("REVOKED".equals(target.state())) {
+            return;
+        }
+        authorityJdbcTemplate.update(
+            """
+            UPDATE ma_passkey
+               SET state = 'REVOKED',
+                   revoked_at = clock_timestamp(),
+                   version_no = version_no + 1
+             WHERE id = ? AND state = 'ACTIVE'
+            """,
+            passkeyId
+        );
+
+        UUID installationId = authService.requireActiveInstallationId();
+        TenantContextHolder.callWithSystemBypass("passkey-revoke-audit", () -> {
+            businessTxTemplate.executeWithoutResult(status -> {
+                adminReceiptService.recordAndMirrorAdminReceipt(
+                    installationId,
+                    actor.principalId(),
+                    null,
+                    "PASSKEY_REVOKE",
+                    "PASSKEY",
+                    passkeyId.toString(),
+                    null,
+                    null,
+                    Map.of("label", target.label(), "ownerPrincipalId", target.principalId().toString())
+                );
+                auditChainService.appendInstallationEvent(
+                    installationId,
+                    actor.principalId(),
+                    actor.kind(),
+                    "PASSKEY_REVOKE",
+                    "PASSKEY",
+                    passkeyId.toString(),
+                    "SUCCESS",
+                    null,
+                    Map.of("label", target.label(), "ownerPrincipalId", target.principalId().toString())
+                );
+            });
+            return null;
+        });
+    }
+
     private ServerProperty buildServerProperty(byte[] challengeBytes) {
         Set<Origin> origins = new LinkedHashSet<>();
         for (String configured : properties.getWebauthn().getAllowedOrigins()) {
@@ -521,6 +622,14 @@ public class PasskeyWebAuthnService {
         byte[] userHandle,
         byte[] publicKeyCose,
         long signCount
+    ) {
+    }
+
+    private record PasskeyOwnerRow(
+        UUID id,
+        UUID principalId,
+        String label,
+        String state
     ) {
     }
 }

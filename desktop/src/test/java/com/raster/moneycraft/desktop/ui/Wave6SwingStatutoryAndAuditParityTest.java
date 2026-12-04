@@ -213,7 +213,7 @@ class Wave6SwingStatutoryAndAuditParityTest {
             assertTrue(h.recordedRequests.stream().anyMatch(r -> r.contains("/api/v1/admin/audit/events")),
                 "Must fetch read-only forensic MC-AUDIT-2 events");
 
-            // Recover from Quarantine -> POST /api/v1/admin/quarantine/recover clears banner
+            // Recover from Quarantine -> Step-Up QUARANTINE_RECOVER -> POST /api/v1/admin/quarantine/recover clears banner
             h.auditChainTampered.set(false);
             h.recordedRequests.clear();
             SwingUtilities.invokeAndWait(() -> {
@@ -223,7 +223,15 @@ class Wave6SwingStatutoryAndAuditParityTest {
                 qp.reasonOrReceiptField().setText("REC-ADMIN-2026-0042");
                 pressModalChar(frame, frame.commandRegistry().currentGeneration(), KeyEvent.VK_R, 'r');
             });
+            waitForEdt(80);
+            SwingUtilities.invokeAndWait(() -> {
+                Wave8AdminDataOpsDialogs.Wave8StepUpAuthPanel su =
+                    (Wave8AdminDataOpsDialogs.Wave8StepUpAuthPanel) frame.activeWave8DialogPanel();
+                su.passwordField().setText("OwnerPass#2026!");
+                pressModalChar(frame, frame.commandRegistry().currentGeneration(), KeyEvent.VK_V, 'v');
+            });
             waitForEdt(350);
+            assertTrue(h.recordedRequests.stream().anyMatch(r -> r.startsWith("POST /api/v1/auth/step-up/password")));
             assertTrue(h.recordedRequests.stream().anyMatch(r -> r.startsWith("POST /api/v1/admin/quarantine/recover")));
             assertFalse(frame.isSystemQuarantined(), "System must exit Quarantine after valid recovery receipt");
             assertFalse(frame.quarantineBannerPanel().isVisible());
@@ -1319,6 +1327,10 @@ class Wave6SwingStatutoryAndAuditParityTest {
             if (path.endsWith("/admin/quarantine/enter")) {
                 auditChainTampered.set(true);
                 return "{\"status\":\"UP\",\"securityState\":\"QUARANTINED\",\"quarantineReason\":\"Manual quarantine\"}";
+            }
+            if (path.endsWith("/auth/step-up/password")) {
+                return "{\"stepUpIntentId\":\"88000000-0000-4000-8000-000000000099\",\"action\":\"QUARANTINE_RECOVER\","
+                    + "\"targetProfileId\":null,\"targetResourceRef\":\"INSTALLATION\",\"expiresAt\":\"2026-12-04T15:00:00Z\"}";
             }
             if (path.endsWith("/admin/quarantine/recover")) {
                 auditChainTampered.set(false);

@@ -63,6 +63,29 @@ export function systemRoleGuard(requiredRoles: readonly SystemRole[]): CanActiva
   };
 }
 
+export const adminConsoleGuard: CanActivateFn = async () => {
+  const authStore = inject(AuthStore);
+  const router = inject(Router);
+
+  if (!authStore.sessionChecked()) {
+    await authStore.refreshSession();
+  }
+
+  if (!authStore.isAuthenticated()) {
+    return router.createUrlTree(['/login']);
+  }
+
+  const hasSystem =
+    authStore.hasSystemRole('INSTALLATION_OWNER') ||
+    authStore.hasSystemRole('SECURITY_AUDITOR') ||
+    authStore.hasSystemRole('SYSTEM_OPERATOR');
+  const hasCompanyAdminOrAuditor = authStore
+    .companyGrants()
+    .some((g) => g.roleCode === 'COMPANY_ADMIN' || g.roleCode === 'AUDITOR_APPROVER');
+
+  return hasSystem || hasCompanyAdminOrAuditor ? true : router.createUrlTree(['/app/gateway']);
+};
+
 export const superAdminGuard: CanActivateFn = async () => {
   const authStore = inject(AuthStore);
   const router = inject(Router);

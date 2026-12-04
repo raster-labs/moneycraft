@@ -5,6 +5,7 @@ import com.raster.moneycraft.reader.format.CompanionXmlSnapshotParser;
 import com.raster.moneycraft.reader.format.Sector512PageReader;
 import com.raster.moneycraft.reader.model.DiagnosticSeverity;
 import com.raster.moneycraft.reader.model.ExtractedCompanySnapshot;
+import com.raster.moneycraft.reader.model.RawVoucher;
 import com.raster.moneycraft.reader.model.ReaderDiagnostic;
 import com.raster.moneycraft.reader.model.ReconciliationSummary;
 import com.raster.moneycraft.reader.verify.SnapshotTrialBalanceCalculator;
@@ -13,7 +14,9 @@ import java.io.IOException;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.ArrayList;
+import java.util.HashMap;
 import java.util.List;
+import java.util.Map;
 import java.util.Objects;
 
 /**
@@ -104,6 +107,8 @@ public final class TallySnapshotReader {
             }
 
             enforceReconciliationIfStrict(options, binarySummary);
+            List<RawVoucher> mergedVouchers = mergeOptionalXmlAuditMetadata(
+                    binaryResult.vouchers(), xmlResult.vouchers());
             return new ExtractedCompanySnapshot(
                     "BINARY_1800_WITH_COMPANION_XML",
                     binaryResult.companyProfile(),
@@ -115,7 +120,7 @@ public final class TallySnapshotReader {
                     binaryResult.godowns(),
                     binaryResult.stockGroups(),
                     binaryResult.stockItems(),
-                    binaryResult.vouchers(),
+                    mergedVouchers,
                     binarySummary,
                     diagnostics);
         }
@@ -173,6 +178,62 @@ public final class TallySnapshotReader {
                 xmlResult.vouchers(),
                 summary,
                 xmlResult.diagnostics());
+    }
+
+    private static List<RawVoucher> mergeOptionalXmlAuditMetadata(
+            List<RawVoucher> binaryVouchers,
+            List<RawVoucher> xmlVouchers) {
+        if (xmlVouchers.isEmpty()) {
+            return binaryVouchers;
+        }
+        Map<String, RawVoucher> xmlByGuid = new HashMap<>();
+        Map<Integer, RawVoucher> xmlByMasterId = new HashMap<>();
+        boolean anyEnrichable = false;
+        for (RawVoucher xv : xmlVouchers) {
+            if (!xv.auditLogEntries().isEmpty() || xv.editLogVersionCount() > 1) {
+                anyEnrichable = true;
+                if (!xv.guid().isEmpty()) {
+                    xmlByGuid.putIfAbsent(xv.guid(), xv);
+                }
+                xmlByMasterId.putIfAbsent(xv.masterId(), xv);
+            }
+        }
+        if (!anyEnrichable) {
+            return binaryVouchers;
+        }
+
+        List<RawVoucher> merged = new ArrayList<>(binaryVouchers.size());
+        for (RawVoucher bv : binaryVouchers) {
+            RawVoucher match = !bv.guid().isEmpty() ? xmlByGuid.get(bv.guid()) : null;
+            if (match == null) {
+                match = xmlByMasterId.get(bv.masterId());
+            }
+            if (match == null) {
+                merged.add(bv);
+            } else {
+                int mergedVersion = Math.max(bv.editLogVersionCount(), match.editLogVersionCount());
+                merged.add(new RawVoucher(
+                        bv.masterId(),
+                        bv.alterId(),
+                        bv.guid(),
+                        bv.voucherTypeName(),
+                        bv.voucherNumber(),
+                        bv.date(),
+                        bv.effectiveDate(),
+                        bv.partyLedgerName(),
+                        bv.reference(),
+                        bv.narration(),
+                        bv.placeOfSupply(),
+                        bv.deleted(),
+                        bv.cancelled(),
+                        bv.optional(),
+                        mergedVersion,
+                        bv.ledgerLines(),
+                        bv.inventoryLines(),
+                        match.auditLogEntries()));
+            }
+        }
+        return List.copyOf(merged);
     }
 
     private static void enforceReconciliationIfStrict(ReaderOptions options, ReconciliationSummary summary) {

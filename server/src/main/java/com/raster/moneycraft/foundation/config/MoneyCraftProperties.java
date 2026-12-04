@@ -19,6 +19,7 @@ public class MoneyCraftProperties {
     private final Security security = new Security();
     private final Crypto crypto = new Crypto();
     private final Connector connector = new Connector();
+    private final Migration migration = new Migration();
 
     public String getVersion() {
         return version;
@@ -66,6 +67,10 @@ public class MoneyCraftProperties {
 
     public Connector getConnector() {
         return connector;
+    }
+
+    public Migration getMigration() {
+        return migration;
     }
 
     public static class Flyway {
@@ -137,6 +142,7 @@ public class MoneyCraftProperties {
         private String providerConfigPath = "";
         private String providerCustodianPublicKey = "";
         private boolean allowTestProviderProfile;
+        private boolean enforceAdminStepUp;
         private Map<String, String> secretRegistry = new LinkedHashMap<>();
         private Map<String, String> evidenceRegistry = new LinkedHashMap<>();
         private final Argon2 argon2 = new Argon2();
@@ -179,6 +185,14 @@ public class MoneyCraftProperties {
 
         public void setAllowTestProviderProfile(boolean allowTestProviderProfile) {
             this.allowTestProviderProfile = allowTestProviderProfile;
+        }
+
+        public boolean isEnforceAdminStepUp() {
+            return enforceAdminStepUp;
+        }
+
+        public void setEnforceAdminStepUp(boolean enforceAdminStepUp) {
+            this.enforceAdminStepUp = enforceAdminStepUp;
         }
 
         public Map<String, String> getSecretRegistry() {
@@ -379,6 +393,45 @@ public class MoneyCraftProperties {
 
         public void setEndpointProfileOverrides(Map<String, String> endpointProfileOverrides) {
             this.endpointProfileOverrides = endpointProfileOverrides;
+        }
+    }
+
+    public static class Migration {
+        private List<String> allowedRoots = new ArrayList<>();
+        private long maxUploadBytes = 64L * 1024L * 1024L;
+        private int maxUploadEntries = 512;
+        private long maxUncompressedBytes = 256L * 1024L * 1024L;
+
+        public List<String> getAllowedRoots() {
+            return allowedRoots;
+        }
+
+        public void setAllowedRoots(List<String> allowedRoots) {
+            this.allowedRoots = allowedRoots == null ? new ArrayList<>() : new ArrayList<>(allowedRoots);
+        }
+
+        public long getMaxUploadBytes() {
+            return maxUploadBytes;
+        }
+
+        public void setMaxUploadBytes(long maxUploadBytes) {
+            this.maxUploadBytes = maxUploadBytes;
+        }
+
+        public int getMaxUploadEntries() {
+            return maxUploadEntries;
+        }
+
+        public void setMaxUploadEntries(int maxUploadEntries) {
+            this.maxUploadEntries = maxUploadEntries;
+        }
+
+        public long getMaxUncompressedBytes() {
+            return maxUncompressedBytes;
+        }
+
+        public void setMaxUncompressedBytes(long maxUncompressedBytes) {
+            this.maxUncompressedBytes = maxUncompressedBytes;
         }
     }
 }

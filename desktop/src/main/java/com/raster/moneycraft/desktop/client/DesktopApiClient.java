@@ -29,8 +29,11 @@ import com.raster.moneycraft.desktop.client.dto.UnusedVoucherNumberDto;
 import com.raster.moneycraft.desktop.client.dto.UpsertVoucherCommand;
 import com.raster.moneycraft.desktop.client.dto.VoucherDto;
 import com.raster.moneycraft.desktop.client.dto.VoucherSummaryDto;
+import com.raster.moneycraft.desktop.client.dto.Wave8AdminDataOpsDtos;
+import com.raster.moneycraft.desktop.client.dto.Wave8MigrationExchangeDtos;
 import com.raster.moneycraft.desktop.preferences.UiPreferencesEnvelopeDto;
 import com.raster.moneycraft.desktop.preferences.UiPreferencesV2Dto;
+import java.io.ByteArrayOutputStream;
 import java.io.IOException;
 import java.io.InputStream;
 import java.math.BigDecimal;
@@ -5972,10 +5975,10 @@ public final class DesktopApiClient implements AutoCloseable {
         Objects.requireNonNull(companyId, "companyId must not be null");
         Objects.requireNonNull(command, "command must not be null");
         UUID resolved = intentionId == null ? UUID.randomUUID() : intentionId;
-        String key = canonicalizer.deriveIdempotencyKey("spreadsheet.batch.stage", resolved, command);
+        String key = canonicalizer.deriveIdempotencyKey("spreadsheet.batch.prepare", resolved, command);
         return sendMutationJson(
-            resolved, "spreadsheet.batch.stage", "POST",
-            "/api/v1/companies/" + companyId + "/spreadsheet-imports/batches",
+            resolved, "spreadsheet.batch.prepare", "POST",
+            "/api/v1/companies/" + companyId + "/spreadsheet-imports/prepare",
             command, key, null, JsonNode.class
         );
     }
@@ -6416,6 +6419,7 @@ public final class DesktopApiClient implements AutoCloseable {
             }
             if (stepUpProof != null && !stepUpProof.isBlank()) {
                 reqBuilder.header("X-Step-Up-Proof", stepUpProof.trim());
+                reqBuilder.header("X-MoneyCraft-StepUp-Token", stepUpProof.trim());
                 reqBuilder.header("X-Step-Up-Intent", stepUpProof.trim());
             }
             HttpRequest request = reqBuilder.method(
@@ -6439,6 +6443,1324 @@ public final class DesktopApiClient implements AutoCloseable {
                 reqBuilder.header("Idempotency-Key", idempotencyKey);
             }
             HttpRequest request = reqBuilder.DELETE().build();
+            return executeJsonVersioned(request, responseType);
+        }, ioExecutor);
+    }
+
+    // =========================================================================
+    // Wave 8: Typed .1800 Migration, 7-Step Spreadsheet, Exchange, Extensions/TDL,
+    //         Admin/RBAC/ServiceKeys/Passkeys/OIDC/TOTP, Period Locks & Alt+Y Data Ops
+    // =========================================================================
+
+    public CompletableFuture<List<Wave8MigrationExchangeDtos.ImportJobSummaryDto>> listImportJobs(UUID companyId) {
+        Objects.requireNonNull(companyId, "companyId must not be null");
+        return sendGetJsonListLenient(
+            "/api/v1/companies/" + companyId + "/imports",
+            Wave8MigrationExchangeDtos.ImportJobSummaryDto.class
+        );
+    }
+
+    public CompletableFuture<VersionedResponse<Wave8MigrationExchangeDtos.ImportJobProofDto>> stageLegacy1800Path(
+        UUID companyId,
+        Wave8MigrationExchangeDtos.StageLegacy1800Request request,
+        UUID intentionId
+    ) {
+        Objects.requireNonNull(companyId, "companyId must not be null");
+        Objects.requireNonNull(request, "request must not be null");
+        UUID resolved = intentionId == null ? UUID.randomUUID() : intentionId;
+        String key = canonicalizer.deriveIdempotencyKey("migration.1800.stagePath", resolved, request);
+        return sendMutationJson(
+            resolved, "migration.1800.stagePath", "POST",
+            "/api/v1/companies/" + companyId + "/imports/legacy-1800/stage",
+            request, key, null, Wave8MigrationExchangeDtos.ImportJobProofDto.class
+        );
+    }
+
+    public CompletableFuture<VersionedResponse<Wave8MigrationExchangeDtos.ImportJobProofDto>> stageLegacy1800ZipUpload(
+        UUID companyId,
+        String fileName,
+        byte[] zipBytes,
+        String label,
+        UUID intentionId
+    ) {
+        Objects.requireNonNull(companyId, "companyId must not be null");
+        Objects.requireNonNull(zipBytes, "zipBytes must not be null");
+        String safeFile = fileName == null || fileName.isBlank() ? "snapshot.zip" : fileName.trim();
+        UUID resolved = intentionId == null ? UUID.randomUUID() : intentionId;
+        String key = canonicalizer.deriveIdempotencyKey("migration.1800.stageUpload", resolved, safeFile);
+        Map<String, String> fields = new LinkedHashMap<>();
+        if (label != null && !label.isBlank()) {
+            fields.put("label", label.trim());
+        }
+        return sendMultipartUploadJson(
+            "/api/v1/companies/" + companyId + "/imports/legacy-1800/stage-upload",
+            "file",
+            safeFile,
+            "application/zip",
+            zipBytes,
+            fields,
+            key,
+            null,
+            Wave8MigrationExchangeDtos.ImportJobProofDto.class
+        );
+    }
+
+    public CompletableFuture<Wave8MigrationExchangeDtos.ImportJobProofDto> getImportJobProof(
+        UUID companyId,
+        UUID jobId
+    ) {
+        Objects.requireNonNull(companyId, "companyId must not be null");
+        Objects.requireNonNull(jobId, "jobId must not be null");
+        return sendGetJson(
+            "/api/v1/companies/" + companyId + "/imports/" + jobId + "/proof",
+            true,
+            new TypeReference<>() {
+            }
+        );
+    }
+
+    public CompletableFuture<Wave8MigrationExchangeDtos.ImportStagingRecordsPageDto> listImportStagingRecords(
+        UUID companyId,
+        UUID jobId,
+        String entityType,
+        String status,
+        int limit,
+        int offset
+    ) {
+        Objects.requireNonNull(companyId, "companyId must not be null");
+        Objects.requireNonNull(jobId, "jobId must not be null");
+        Map<String, String> params = new LinkedHashMap<>();
+        if (entityType != null && !entityType.isBlank() && !"ALL".equalsIgnoreCase(entityType)) {
+            params.put("entityType", entityType.trim());
+        }
+        if (status != null && !status.isBlank() && !"ALL".equalsIgnoreCase(status)) {
+            params.put("status", status.trim());
+        }
+        params.put("limit", Integer.toString(Math.max(1, limit)));
+        params.put("offset", Integer.toString(Math.max(0, offset)));
+        return sendGetJson(
+            buildPathWithQuery("/api/v1/companies/" + companyId + "/imports/" + jobId + "/records", params),
+            true,
+            new TypeReference<>() {
+            }
+        );
+    }
+
+    public CompletableFuture<VersionedResponse<Wave8MigrationExchangeDtos.ImportJobProofDto>> commitImportJob(
+        UUID companyId,
+        UUID jobId,
+        UUID intentionId
+    ) {
+        Objects.requireNonNull(companyId, "companyId must not be null");
+        Objects.requireNonNull(jobId, "jobId must not be null");
+        UUID resolved = intentionId == null ? UUID.randomUUID() : intentionId;
+        String key = canonicalizer.deriveIdempotencyKey("migration.1800.commitTyped", resolved, jobId.toString());
+        return sendMutationJson(
+            resolved, "migration.1800.commitTyped", "POST",
+            "/api/v1/companies/" + companyId + "/imports/" + jobId + "/commit",
+            Map.of(), key, null, Wave8MigrationExchangeDtos.ImportJobProofDto.class
+        );
+    }
+
+    public CompletableFuture<VersionedResponse<Wave8MigrationExchangeDtos.ImportJobProofDto>> cancelImportJob(
+        UUID companyId,
+        UUID jobId,
+        String reason,
+        UUID intentionId
+    ) {
+        Objects.requireNonNull(companyId, "companyId must not be null");
+        Objects.requireNonNull(jobId, "jobId must not be null");
+        Wave8MigrationExchangeDtos.CancelImportJobRequest body =
+            new Wave8MigrationExchangeDtos.CancelImportJobRequest(reason);
+        UUID resolved = intentionId == null ? UUID.randomUUID() : intentionId;
+        String key = canonicalizer.deriveIdempotencyKey("migration.1800.cancel", resolved, body);
+        return sendMutationJson(
+            resolved, "migration.1800.cancel", "POST",
+            "/api/v1/companies/" + companyId + "/imports/" + jobId + "/cancel",
+            body, key, null, Wave8MigrationExchangeDtos.ImportJobProofDto.class
+        );
+    }
+
+    public CompletableFuture<List<Wave8MigrationExchangeDtos.SpreadsheetBatchDto>> listSpreadsheetBatchesTyped(
+        UUID companyId
+    ) {
+        Objects.requireNonNull(companyId, "companyId must not be null");
+        return sendGetJsonListLenient(
+            "/api/v1/companies/" + companyId + "/spreadsheet-imports/batches",
+            Wave8MigrationExchangeDtos.SpreadsheetBatchDto.class
+        );
+    }
+
+    public CompletableFuture<VersionedResponse<Wave8MigrationExchangeDtos.SpreadsheetBatchDto>> prepareSpreadsheetBatch(
+        UUID companyId,
+        Wave8MigrationExchangeDtos.PrepareSpreadsheetBatchRequest request,
+        UUID intentionId
+    ) {
+        Objects.requireNonNull(companyId, "companyId must not be null");
+        Objects.requireNonNull(request, "request must not be null");
+        UUID resolved = intentionId == null ? UUID.randomUUID() : intentionId;
+        String key = canonicalizer.deriveIdempotencyKey("spreadsheet.prepare", resolved, request);
+        return sendMutationJson(
+            resolved, "spreadsheet.prepare", "POST",
+            "/api/v1/companies/" + companyId + "/spreadsheet-imports/prepare",
+            request, key, null, Wave8MigrationExchangeDtos.SpreadsheetBatchDto.class
+        );
+    }
+
+    public CompletableFuture<VersionedResponse<Wave8MigrationExchangeDtos.SpreadsheetBatchDto>> remapSpreadsheetBatch(
+        UUID companyId,
+        UUID batchId,
+        Wave8MigrationExchangeDtos.RemapSpreadsheetBatchRequest request,
+        UUID intentionId
+    ) {
+        Objects.requireNonNull(companyId, "companyId must not be null");
+        Objects.requireNonNull(batchId, "batchId must not be null");
+        Objects.requireNonNull(request, "request must not be null");
+        UUID resolved = intentionId == null ? UUID.randomUUID() : intentionId;
+        String key = canonicalizer.deriveIdempotencyKey("spreadsheet.remap", resolved, request);
+        return sendMutationJson(
+            resolved, "spreadsheet.remap", "PUT",
+            "/api/v1/companies/" + companyId + "/spreadsheet-imports/batches/" + batchId + "/remap",
+            request, key, null, Wave8MigrationExchangeDtos.SpreadsheetBatchDto.class
+        );
+    }
+
+    public CompletableFuture<VersionedResponse<Wave8MigrationExchangeDtos.SpreadsheetBatchDto>> executeSpreadsheetBatchTyped(
+        UUID companyId,
+        UUID batchId,
+        Wave8MigrationExchangeDtos.ExecuteSpreadsheetBatchRequest request,
+        UUID intentionId
+    ) {
+        Objects.requireNonNull(companyId, "companyId must not be null");
+        Objects.requireNonNull(batchId, "batchId must not be null");
+        Object body = request == null
+            ? new Wave8MigrationExchangeDtos.ExecuteSpreadsheetBatchRequest("POST", false, null)
+            : request;
+        UUID resolved = intentionId == null ? UUID.randomUUID() : intentionId;
+        String key = canonicalizer.deriveIdempotencyKey("spreadsheet.execute", resolved, body);
+        return sendMutationJson(
+            resolved, "spreadsheet.execute", "POST",
+            "/api/v1/companies/" + companyId + "/spreadsheet-imports/batches/" + batchId + "/execute",
+            body, key, null, Wave8MigrationExchangeDtos.SpreadsheetBatchDto.class
+        );
+    }
+
+    public CompletableFuture<VersionedResponse<Wave8MigrationExchangeDtos.SpreadsheetBatchDto>> resumeSpreadsheetBatch(
+        UUID companyId,
+        UUID batchId,
+        Wave8MigrationExchangeDtos.ExecuteSpreadsheetBatchRequest request,
+        UUID intentionId
+    ) {
+        Objects.requireNonNull(companyId, "companyId must not be null");
+        Objects.requireNonNull(batchId, "batchId must not be null");
+        Object body = request == null
+            ? new Wave8MigrationExchangeDtos.ExecuteSpreadsheetBatchRequest("POST", true, null)
+            : request;
+        UUID resolved = intentionId == null ? UUID.randomUUID() : intentionId;
+        String key = canonicalizer.deriveIdempotencyKey("spreadsheet.resume", resolved, body);
+        return sendMutationJson(
+            resolved, "spreadsheet.resume", "POST",
+            "/api/v1/companies/" + companyId + "/spreadsheet-imports/batches/" + batchId + "/resume",
+            body, key, null, Wave8MigrationExchangeDtos.SpreadsheetBatchDto.class
+        );
+    }
+
+    public CompletableFuture<VersionedResponse<Wave8MigrationExchangeDtos.SpreadsheetBatchDto>> cancelSpreadsheetBatch(
+        UUID companyId,
+        UUID batchId,
+        UUID intentionId
+    ) {
+        Objects.requireNonNull(companyId, "companyId must not be null");
+        Objects.requireNonNull(batchId, "batchId must not be null");
+        UUID resolved = intentionId == null ? UUID.randomUUID() : intentionId;
+        String key = canonicalizer.deriveIdempotencyKey("spreadsheet.cancel", resolved, batchId.toString());
+        return sendMutationJson(
+            resolved, "spreadsheet.cancel", "POST",
+            "/api/v1/companies/" + companyId + "/spreadsheet-imports/batches/" + batchId + "/cancel",
+            Map.of(), key, null, Wave8MigrationExchangeDtos.SpreadsheetBatchDto.class
+        );
+    }
+
+    public CompletableFuture<List<Wave8MigrationExchangeDtos.SpreadsheetTemplateDto>> listSpreadsheetTemplatesTyped(
+        UUID companyId
+    ) {
+        Objects.requireNonNull(companyId, "companyId must not be null");
+        return sendGetJsonListLenient(
+            "/api/v1/companies/" + companyId + "/spreadsheet-imports/templates",
+            Wave8MigrationExchangeDtos.SpreadsheetTemplateDto.class
+        );
+    }
+
+    public CompletableFuture<VersionedResponse<Wave8MigrationExchangeDtos.SpreadsheetTemplateDto>> saveSpreadsheetTemplate(
+        UUID companyId,
+        Wave8MigrationExchangeDtos.SaveSpreadsheetTemplateRequest request,
+        UUID intentionId
+    ) {
+        Objects.requireNonNull(companyId, "companyId must not be null");
+        Objects.requireNonNull(request, "request must not be null");
+        UUID resolved = intentionId == null ? UUID.randomUUID() : intentionId;
+        String key = canonicalizer.deriveIdempotencyKey("spreadsheet.template.save", resolved, request);
+        return sendMutationJson(
+            resolved, "spreadsheet.template.save", "POST",
+            "/api/v1/companies/" + companyId + "/spreadsheet-imports/templates",
+            request, key, null, Wave8MigrationExchangeDtos.SpreadsheetTemplateDto.class
+        );
+    }
+
+    public CompletableFuture<Void> deleteSpreadsheetTemplate(UUID companyId, UUID templateId) {
+        Objects.requireNonNull(companyId, "companyId must not be null");
+        Objects.requireNonNull(templateId, "templateId must not be null");
+        return sendDelete("/api/v1/companies/" + companyId + "/spreadsheet-imports/templates/" + templateId);
+    }
+
+    public CompletableFuture<byte[]> downloadSpreadsheetErrorsCsv(UUID companyId, UUID batchId) {
+        Objects.requireNonNull(companyId, "companyId must not be null");
+        Objects.requireNonNull(batchId, "batchId must not be null");
+        return streamBinaryGet(
+            "/api/v1/companies/" + companyId + "/spreadsheet-imports/batches/" + batchId + "/errors.csv",
+            "text/csv, application/problem+json"
+        );
+    }
+
+    public CompletableFuture<byte[]> downloadSpreadsheetReconciliationCsv(UUID companyId, UUID batchId) {
+        Objects.requireNonNull(companyId, "companyId must not be null");
+        Objects.requireNonNull(batchId, "batchId must not be null");
+        return streamBinaryGet(
+            "/api/v1/companies/" + companyId + "/spreadsheet-imports/batches/" + batchId + "/reconciliation.csv",
+            "text/csv, application/problem+json"
+        );
+    }
+
+    public CompletableFuture<VersionedResponse<Wave8MigrationExchangeDtos.ExportDataResultDto>> exportXml(
+        UUID companyId,
+        Wave8MigrationExchangeDtos.ExportDataRequest request,
+        UUID intentionId
+    ) {
+        Objects.requireNonNull(companyId, "companyId must not be null");
+        Object body = request == null ? Map.of() : request;
+        UUID resolved = intentionId == null ? UUID.randomUUID() : intentionId;
+        String key = canonicalizer.deriveIdempotencyKey("exchange.exportXml", resolved, body);
+        return sendMutationJson(
+            resolved, "exchange.exportXml", "POST",
+            "/api/v1/companies/" + companyId + "/exports/xml",
+            body, key, null, Wave8MigrationExchangeDtos.ExportDataResultDto.class
+        );
+    }
+
+    public CompletableFuture<VersionedResponse<Wave8MigrationExchangeDtos.ImportDataResultDto>> importXml(
+        UUID companyId,
+        Wave8MigrationExchangeDtos.ImportDataRequest request,
+        UUID intentionId
+    ) {
+        Objects.requireNonNull(companyId, "companyId must not be null");
+        Objects.requireNonNull(request, "request must not be null");
+        UUID resolved = intentionId == null ? UUID.randomUUID() : intentionId;
+        String key = canonicalizer.deriveIdempotencyKey("exchange.importXml", resolved, request);
+        return sendMutationJson(
+            resolved, "exchange.importXml", "POST",
+            "/api/v1/companies/" + companyId + "/imports/xml",
+            request, key, null, Wave8MigrationExchangeDtos.ImportDataResultDto.class
+        );
+    }
+
+    public CompletableFuture<VersionedResponse<Wave8MigrationExchangeDtos.JsonExExportResponseDto>> exportJsonExTyped(
+        UUID companyId,
+        Wave8MigrationExchangeDtos.ExportDataRequest request,
+        UUID intentionId
+    ) {
+        Objects.requireNonNull(companyId, "companyId must not be null");
+        Object body = request == null ? Map.of() : request;
+        UUID resolved = intentionId == null ? UUID.randomUUID() : intentionId;
+        String key = canonicalizer.deriveIdempotencyKey("exchange.exportJsonEx", resolved, body);
+        return sendMutationJson(
+            resolved, "exchange.exportJsonEx", "POST",
+            "/api/v1/companies/" + companyId + "/exports/jsonex",
+            body, key, null, Wave8MigrationExchangeDtos.JsonExExportResponseDto.class
+        );
+    }
+
+    public CompletableFuture<VersionedResponse<Wave8MigrationExchangeDtos.ImportDataResultDto>> importJsonExTyped(
+        UUID companyId,
+        Wave8MigrationExchangeDtos.ImportDataRequest request,
+        UUID intentionId
+    ) {
+        Objects.requireNonNull(companyId, "companyId must not be null");
+        Objects.requireNonNull(request, "request must not be null");
+        UUID resolved = intentionId == null ? UUID.randomUUID() : intentionId;
+        String key = canonicalizer.deriveIdempotencyKey("exchange.importJsonEx", resolved, request);
+        return sendMutationJson(
+            resolved, "exchange.importJsonEx", "POST",
+            "/api/v1/companies/" + companyId + "/imports/jsonex",
+            request, key, null, Wave8MigrationExchangeDtos.ImportDataResultDto.class
+        );
+    }
+
+    public CompletableFuture<byte[]> exportExcel(
+        UUID companyId,
+        Wave8MigrationExchangeDtos.ExportDataRequest request,
+        UUID intentionId
+    ) {
+        Objects.requireNonNull(companyId, "companyId must not be null");
+        Object body = request == null ? Map.of() : request;
+        UUID resolved = intentionId == null ? UUID.randomUUID() : intentionId;
+        String key = canonicalizer.deriveIdempotencyKey("exchange.exportExcel", resolved, body);
+        return sendMutationBytes(
+            "POST",
+            "/api/v1/companies/" + companyId + "/exports/excel",
+            body,
+            key,
+            "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet, application/problem+json"
+        );
+    }
+
+    public CompletableFuture<VersionedResponse<Wave8MigrationExchangeDtos.ImportDataResultDto>> importExcel(
+        UUID companyId,
+        Wave8MigrationExchangeDtos.ImportDataRequest request,
+        UUID intentionId
+    ) {
+        Objects.requireNonNull(companyId, "companyId must not be null");
+        Objects.requireNonNull(request, "request must not be null");
+        UUID resolved = intentionId == null ? UUID.randomUUID() : intentionId;
+        String key = canonicalizer.deriveIdempotencyKey("exchange.importExcel", resolved, request);
+        return sendMutationJson(
+            resolved, "exchange.importExcel", "POST",
+            "/api/v1/companies/" + companyId + "/imports/excel",
+            request, key, null, Wave8MigrationExchangeDtos.ImportDataResultDto.class
+        );
+    }
+
+    public CompletableFuture<byte[]> downloadSampleExcel(UUID companyId, String sampleType) {
+        Objects.requireNonNull(companyId, "companyId must not be null");
+        Map<String, String> params = new LinkedHashMap<>();
+        params.put("type", sampleType == null || sampleType.isBlank() ? "ALL" : sampleType.trim());
+        return streamBinaryGet(
+            buildPathWithQuery("/api/v1/companies/" + companyId + "/exchange/sample-excel", params),
+            "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet, application/problem+json"
+        );
+    }
+
+    public CompletableFuture<List<Wave8MigrationExchangeDtos.ImportExceptionItemDto>> listImportExceptions(
+        UUID companyId
+    ) {
+        Objects.requireNonNull(companyId, "companyId must not be null");
+        return sendGetJsonListLenient(
+            "/api/v1/companies/" + companyId + "/exchange/import-exceptions",
+            Wave8MigrationExchangeDtos.ImportExceptionItemDto.class
+        );
+    }
+
+    public CompletableFuture<VersionedResponse<Wave8MigrationExchangeDtos.ImportExceptionItemDto>> resolveImportException(
+        UUID companyId,
+        String exceptionId,
+        Wave8MigrationExchangeDtos.ResolveImportExceptionRequest request,
+        UUID intentionId
+    ) {
+        Objects.requireNonNull(companyId, "companyId must not be null");
+        Objects.requireNonNull(exceptionId, "exceptionId must not be null");
+        Objects.requireNonNull(request, "request must not be null");
+        UUID resolved = intentionId == null ? UUID.randomUUID() : intentionId;
+        String key = canonicalizer.deriveIdempotencyKey("exchange.exception.resolve", resolved, request);
+        return sendMutationJson(
+            resolved, "exchange.exception.resolve", "POST",
+            "/api/v1/companies/" + companyId + "/exchange/import-exceptions/"
+                + URLEncoder.encode(exceptionId.trim(), StandardCharsets.UTF_8) + "/resolve",
+            request, key, null, Wave8MigrationExchangeDtos.ImportExceptionItemDto.class
+        );
+    }
+
+    public CompletableFuture<List<Wave8MigrationExchangeDtos.SyncRuleDto>> listSyncRules(UUID companyId) {
+        Objects.requireNonNull(companyId, "companyId must not be null");
+        return sendGetJsonListLenient(
+            "/api/v1/companies/" + companyId + "/exchange/sync-rules",
+            Wave8MigrationExchangeDtos.SyncRuleDto.class
+        );
+    }
+
+    public CompletableFuture<VersionedResponse<Wave8MigrationExchangeDtos.SyncRuleDto>> createSyncRule(
+        UUID companyId,
+        Wave8MigrationExchangeDtos.SyncRuleRequest request,
+        UUID intentionId
+    ) {
+        Objects.requireNonNull(companyId, "companyId must not be null");
+        Objects.requireNonNull(request, "request must not be null");
+        UUID resolved = intentionId == null ? UUID.randomUUID() : intentionId;
+        String key = canonicalizer.deriveIdempotencyKey("exchange.syncRule.create", resolved, request);
+        return sendMutationJson(
+            resolved, "exchange.syncRule.create", "POST",
+            "/api/v1/companies/" + companyId + "/exchange/sync-rules",
+            request, key, null, Wave8MigrationExchangeDtos.SyncRuleDto.class
+        );
+    }
+
+    public CompletableFuture<VersionedResponse<Wave8MigrationExchangeDtos.SyncSessionResultDto>> executeSyncRule(
+        UUID companyId,
+        UUID ruleId,
+        UUID intentionId
+    ) {
+        Objects.requireNonNull(companyId, "companyId must not be null");
+        Objects.requireNonNull(ruleId, "ruleId must not be null");
+        UUID resolved = intentionId == null ? UUID.randomUUID() : intentionId;
+        String key = canonicalizer.deriveIdempotencyKey("exchange.syncRule.execute", resolved, ruleId.toString());
+        return sendMutationJson(
+            resolved, "exchange.syncRule.execute", "POST",
+            "/api/v1/companies/" + companyId + "/exchange/sync-rules/" + ruleId + "/execute",
+            Map.of(), key, null, Wave8MigrationExchangeDtos.SyncSessionResultDto.class
+        );
+    }
+
+    public CompletableFuture<VersionedResponse<Wave8MigrationExchangeDtos.DataVerificationReportDto>> verifyCompanyData(
+        UUID companyId,
+        UUID intentionId
+    ) {
+        Objects.requireNonNull(companyId, "companyId must not be null");
+        UUID resolved = intentionId == null ? UUID.randomUUID() : intentionId;
+        String key = canonicalizer.deriveIdempotencyKey("exchange.verifyData", resolved, companyId.toString());
+        return sendMutationJson(
+            resolved, "exchange.verifyData", "POST",
+            "/api/v1/companies/" + companyId + "/exchange/verify-data",
+            Map.of(), key, null, Wave8MigrationExchangeDtos.DataVerificationReportDto.class
+        );
+    }
+
+    // --- Extensions & Static .tdl ---
+
+    public CompletableFuture<List<Wave8MigrationExchangeDtos.CustomFieldDefDto>> listCustomFieldsTyped(
+        UUID companyId,
+        String ownerEntityType
+    ) {
+        Objects.requireNonNull(companyId, "companyId must not be null");
+        Map<String, String> params = new LinkedHashMap<>();
+        if (ownerEntityType != null && !ownerEntityType.isBlank() && !"ALL".equalsIgnoreCase(ownerEntityType)) {
+            params.put("ownerEntityType", ownerEntityType.trim());
+        }
+        return sendGetJsonListLenient(
+            buildPathWithQuery("/api/v1/companies/" + companyId + "/extensions/custom-fields", params),
+            Wave8MigrationExchangeDtos.CustomFieldDefDto.class
+        );
+    }
+
+    public CompletableFuture<VersionedResponse<Wave8MigrationExchangeDtos.CustomFieldDefDto>> createCustomField(
+        UUID companyId,
+        Wave8MigrationExchangeDtos.UpsertCustomFieldDefRequest request,
+        UUID intentionId
+    ) {
+        Objects.requireNonNull(companyId, "companyId must not be null");
+        Objects.requireNonNull(request, "request must not be null");
+        UUID resolved = intentionId == null ? UUID.randomUUID() : intentionId;
+        String key = canonicalizer.deriveIdempotencyKey("extension.customField.create", resolved, request);
+        return sendMutationJson(
+            resolved, "extension.customField.create", "POST",
+            "/api/v1/companies/" + companyId + "/extensions/custom-fields",
+            request, key, null, Wave8MigrationExchangeDtos.CustomFieldDefDto.class
+        );
+    }
+
+    public CompletableFuture<VersionedResponse<Wave8MigrationExchangeDtos.CustomFieldDefDto>> updateCustomField(
+        UUID companyId,
+        UUID fieldId,
+        Wave8MigrationExchangeDtos.UpdateCustomFieldDefRequest request,
+        String ifMatchEtag,
+        UUID intentionId
+    ) {
+        Objects.requireNonNull(companyId, "companyId must not be null");
+        Objects.requireNonNull(fieldId, "fieldId must not be null");
+        Objects.requireNonNull(request, "request must not be null");
+        UUID resolved = intentionId == null ? UUID.randomUUID() : intentionId;
+        String key = canonicalizer.deriveIdempotencyKey("extension.customField.update", resolved, request);
+        return sendMutationJson(
+            resolved, "extension.customField.update", "PUT",
+            "/api/v1/companies/" + companyId + "/extensions/custom-fields/" + fieldId,
+            request, key, ifMatchEtag, Wave8MigrationExchangeDtos.CustomFieldDefDto.class
+        );
+    }
+
+    public CompletableFuture<Void> deleteCustomField(UUID companyId, UUID fieldId) {
+        Objects.requireNonNull(companyId, "companyId must not be null");
+        Objects.requireNonNull(fieldId, "fieldId must not be null");
+        return sendDelete("/api/v1/companies/" + companyId + "/extensions/custom-fields/" + fieldId);
+    }
+
+    public CompletableFuture<List<Wave8MigrationExchangeDtos.ExtensionPackageDto>> listExtensionPackagesTyped(
+        UUID companyId
+    ) {
+        Objects.requireNonNull(companyId, "companyId must not be null");
+        return sendGetJsonListLenient(
+            "/api/v1/companies/" + companyId + "/extensions/packages",
+            Wave8MigrationExchangeDtos.ExtensionPackageDto.class
+        );
+    }
+
+    public CompletableFuture<List<Wave8MigrationExchangeDtos.ExtensionBindingDto>> listExtensionBindingsTyped(
+        UUID companyId
+    ) {
+        Objects.requireNonNull(companyId, "companyId must not be null");
+        return sendGetJsonListLenient(
+            "/api/v1/companies/" + companyId + "/extensions/bindings",
+            Wave8MigrationExchangeDtos.ExtensionBindingDto.class
+        );
+    }
+
+    public CompletableFuture<VersionedResponse<Wave8MigrationExchangeDtos.ExtensionPackageDto>> createExtensionPackage(
+        UUID companyId,
+        Wave8MigrationExchangeDtos.CreateExtensionPackageRequest request,
+        UUID intentionId
+    ) {
+        Objects.requireNonNull(companyId, "companyId must not be null");
+        Objects.requireNonNull(request, "request must not be null");
+        UUID resolved = intentionId == null ? UUID.randomUUID() : intentionId;
+        String key = canonicalizer.deriveIdempotencyKey("extension.package.create", resolved, request);
+        return sendMutationJson(
+            resolved, "extension.package.create", "POST",
+            "/api/v1/companies/" + companyId + "/extensions/packages",
+            request, key, null, Wave8MigrationExchangeDtos.ExtensionPackageDto.class
+        );
+    }
+
+    public CompletableFuture<VersionedResponse<Wave8MigrationExchangeDtos.ExtensionPackageDto>> validateExtensionPackage(
+        UUID companyId,
+        UUID packageId,
+        UUID intentionId
+    ) {
+        Objects.requireNonNull(companyId, "companyId must not be null");
+        Objects.requireNonNull(packageId, "packageId must not be null");
+        UUID resolved = intentionId == null ? UUID.randomUUID() : intentionId;
+        String key = canonicalizer.deriveIdempotencyKey("extension.package.validate", resolved, packageId.toString());
+        return sendMutationJson(
+            resolved, "extension.package.validate", "POST",
+            "/api/v1/companies/" + companyId + "/extensions/packages/" + packageId + "/validate",
+            Map.of(), key, null, Wave8MigrationExchangeDtos.ExtensionPackageDto.class
+        );
+    }
+
+    public CompletableFuture<VersionedResponse<Wave8MigrationExchangeDtos.ExtensionBindingDto>> activateExtensionPackage(
+        UUID companyId,
+        UUID packageId,
+        String ifMatchEtag,
+        UUID intentionId
+    ) {
+        Objects.requireNonNull(companyId, "companyId must not be null");
+        Objects.requireNonNull(packageId, "packageId must not be null");
+        UUID resolved = intentionId == null ? UUID.randomUUID() : intentionId;
+        String key = canonicalizer.deriveIdempotencyKey("extension.package.activate", resolved, packageId.toString());
+        return sendMutationJson(
+            resolved, "extension.package.activate", "POST",
+            "/api/v1/companies/" + companyId + "/extensions/packages/" + packageId + "/activate",
+            Map.of(), key, ifMatchEtag, Wave8MigrationExchangeDtos.ExtensionBindingDto.class
+        );
+    }
+
+    public CompletableFuture<VersionedResponse<Wave8MigrationExchangeDtos.ExtensionBindingDto>> suspendExtensionPackage(
+        UUID companyId,
+        UUID packageId,
+        String ifMatchEtag,
+        UUID intentionId
+    ) {
+        Objects.requireNonNull(companyId, "companyId must not be null");
+        Objects.requireNonNull(packageId, "packageId must not be null");
+        UUID resolved = intentionId == null ? UUID.randomUUID() : intentionId;
+        String key = canonicalizer.deriveIdempotencyKey("extension.package.suspend", resolved, packageId.toString());
+        return sendMutationJson(
+            resolved, "extension.package.suspend", "POST",
+            "/api/v1/companies/" + companyId + "/extensions/packages/" + packageId + "/suspend",
+            Map.of(), key, ifMatchEtag, Wave8MigrationExchangeDtos.ExtensionBindingDto.class
+        );
+    }
+
+    public CompletableFuture<VersionedResponse<Wave8MigrationExchangeDtos.ExtensionPackageDto>> retireExtensionPackage(
+        UUID companyId,
+        UUID packageId,
+        String ifMatchEtag,
+        UUID intentionId
+    ) {
+        Objects.requireNonNull(companyId, "companyId must not be null");
+        Objects.requireNonNull(packageId, "packageId must not be null");
+        UUID resolved = intentionId == null ? UUID.randomUUID() : intentionId;
+        String key = canonicalizer.deriveIdempotencyKey("extension.package.retire", resolved, packageId.toString());
+        return sendMutationJson(
+            resolved, "extension.package.retire", "POST",
+            "/api/v1/companies/" + companyId + "/extensions/packages/" + packageId + "/retire",
+            Map.of(), key, ifMatchEtag, Wave8MigrationExchangeDtos.ExtensionPackageDto.class
+        );
+    }
+
+    public CompletableFuture<VersionedResponse<Wave8MigrationExchangeDtos.EvaluatePreviewResponse>> evaluateExtensionPreviewTyped(
+        UUID companyId,
+        Wave8MigrationExchangeDtos.EvaluatePreviewRequest request,
+        UUID intentionId
+    ) {
+        Objects.requireNonNull(companyId, "companyId must not be null");
+        Objects.requireNonNull(request, "request must not be null");
+        UUID resolved = intentionId == null ? UUID.randomUUID() : intentionId;
+        String key = canonicalizer.deriveIdempotencyKey("extension.evaluatePreviewTyped", resolved, request);
+        return sendMutationJson(
+            resolved, "extension.evaluatePreviewTyped", "POST",
+            "/api/v1/companies/" + companyId + "/extensions/evaluate-preview",
+            request, key, null, Wave8MigrationExchangeDtos.EvaluatePreviewResponse.class
+        );
+    }
+
+    public CompletableFuture<List<Wave8MigrationExchangeDtos.TdlImportProjectDto>> listTdlImportsTyped(UUID companyId) {
+        Objects.requireNonNull(companyId, "companyId must not be null");
+        return sendGetJsonListLenient(
+            "/api/v1/companies/" + companyId + "/extensions/tdl-imports",
+            Wave8MigrationExchangeDtos.TdlImportProjectDto.class
+        );
+    }
+
+    public CompletableFuture<VersionedResponse<Wave8MigrationExchangeDtos.TdlImportProjectDto>> analyzeTdlImport(
+        UUID companyId,
+        Wave8MigrationExchangeDtos.ImportTdlProjectRequest request,
+        UUID intentionId
+    ) {
+        Objects.requireNonNull(companyId, "companyId must not be null");
+        Objects.requireNonNull(request, "request must not be null");
+        UUID resolved = intentionId == null ? UUID.randomUUID() : intentionId;
+        String key = canonicalizer.deriveIdempotencyKey("extension.tdl.analyze", resolved, request);
+        return sendMutationJson(
+            resolved, "extension.tdl.analyze", "POST",
+            "/api/v1/companies/" + companyId + "/extensions/tdl-imports",
+            request, key, null, Wave8MigrationExchangeDtos.TdlImportProjectDto.class
+        );
+    }
+
+    public CompletableFuture<byte[]> exportTdlParityMatrix(UUID companyId, UUID projectId, String format) {
+        Objects.requireNonNull(companyId, "companyId must not be null");
+        Objects.requireNonNull(projectId, "projectId must not be null");
+        String fmt = "JSON".equalsIgnoreCase(format) ? "JSON" : "CSV";
+        String accept = "JSON".equals(fmt) ? "application/json, application/problem+json" : "text/csv, application/problem+json";
+        return streamBinaryGet(
+            "/api/v1/companies/" + companyId + "/extensions/tdl-imports/" + projectId + "/export?format=" + fmt,
+            accept
+        );
+    }
+
+    public CompletableFuture<VersionedResponse<Wave8MigrationExchangeDtos.OdbcProjectionQueryResponse>> runOdbcProjectionQuery(
+        UUID companyId,
+        Wave8MigrationExchangeDtos.OdbcProjectionQueryRequest request,
+        UUID intentionId
+    ) {
+        Objects.requireNonNull(companyId, "companyId must not be null");
+        Objects.requireNonNull(request, "request must not be null");
+        UUID resolved = intentionId == null ? UUID.randomUUID() : intentionId;
+        String key = canonicalizer.deriveIdempotencyKey("extension.odbc.queryTyped", resolved, request);
+        return sendMutationJson(
+            resolved, "extension.odbc.queryTyped", "POST",
+            "/api/v1/companies/" + companyId + "/extensions/odbc/query",
+            request, key, null, Wave8MigrationExchangeDtos.OdbcProjectionQueryResponse.class
+        );
+    }
+
+    // --- Admin, RBAC, Service API Keys, Passkeys, OIDC, TOTP, Step-Up & Period Locks ---
+
+    public CompletableFuture<VersionedResponse<Wave8AdminDataOpsDtos.Wave8StepUpResponse>> issueStepUpProof(
+        Wave8AdminDataOpsDtos.Wave8StepUpRequest request
+    ) {
+        Objects.requireNonNull(request, "request must not be null");
+        return CompletableFuture.supplyAsync(() -> {
+            recordOffEdtExecution();
+            URI uri = resolvePath("/api/v1/auth/step-up/password");
+            String wireJson = canonicalizer.writeWireJson(request);
+            HttpRequest httpRequest = baseRequest(uri, true)
+                .header("Content-Type", "application/json")
+                .POST(HttpRequest.BodyPublishers.ofString(wireJson, StandardCharsets.UTF_8))
+                .build();
+            return executeJsonVersioned(httpRequest, Wave8AdminDataOpsDtos.Wave8StepUpResponse.class);
+        }, ioExecutor);
+    }
+
+    public CompletableFuture<List<Wave8AdminDataOpsDtos.AdminPrincipalRecordDto>> listAdminPrincipals() {
+        return sendGetJsonListLenient("/api/v1/admin/principals", Wave8AdminDataOpsDtos.AdminPrincipalRecordDto.class);
+    }
+
+    public CompletableFuture<VersionedResponse<Wave8AdminDataOpsDtos.AdminPrincipalRecordDto>> createAdminPrincipal(
+        Wave8AdminDataOpsDtos.CreatePrincipalRequest request,
+        UUID intentionId
+    ) {
+        Objects.requireNonNull(request, "request must not be null");
+        UUID resolved = intentionId == null ? UUID.randomUUID() : intentionId;
+        String key = canonicalizer.deriveIdempotencyKey("admin.principal.create", resolved, request.username());
+        return sendMutationJson(
+            resolved, "admin.principal.create", "POST",
+            "/api/v1/admin/principals",
+            request, key, null, Wave8AdminDataOpsDtos.AdminPrincipalRecordDto.class
+        );
+    }
+
+    public CompletableFuture<VersionedResponse<Wave8AdminDataOpsDtos.AdminPrincipalRecordDto>> updatePrincipalStatus(
+        String principalRef,
+        Wave8AdminDataOpsDtos.UpdatePrincipalStatusRequest request,
+        String stepUpProof,
+        UUID intentionId
+    ) {
+        Objects.requireNonNull(principalRef, "principalRef must not be null");
+        Objects.requireNonNull(request, "request must not be null");
+        UUID resolved = intentionId == null ? UUID.randomUUID() : intentionId;
+        String encodedRef = URLEncoder.encode(principalRef.trim(), StandardCharsets.UTF_8);
+        return sendVaultMutationJson(
+            "PATCH",
+            "/api/v1/admin/principals/" + encodedRef + "/status",
+            request,
+            resolved.toString(),
+            null,
+            stepUpProof,
+            Wave8AdminDataOpsDtos.AdminPrincipalRecordDto.class
+        );
+    }
+
+    public CompletableFuture<List<Wave8AdminDataOpsDtos.CompanyGrantSummaryDto>> listPrincipalGrants(
+        String principalRef
+    ) {
+        Objects.requireNonNull(principalRef, "principalRef must not be null");
+        String encodedRef = URLEncoder.encode(principalRef.trim(), StandardCharsets.UTF_8);
+        return sendGetJsonListLenient(
+            "/api/v1/admin/principals/" + encodedRef + "/grants",
+            Wave8AdminDataOpsDtos.CompanyGrantSummaryDto.class
+        );
+    }
+
+    public CompletableFuture<VersionedResponse<Wave8AdminDataOpsDtos.CompanyGrantSummaryDto>> upsertPrincipalGrant(
+        String principalRef,
+        Wave8AdminDataOpsDtos.AssignCompanyGrantRequest request,
+        UUID intentionId
+    ) {
+        Objects.requireNonNull(principalRef, "principalRef must not be null");
+        Objects.requireNonNull(request, "request must not be null");
+        UUID resolved = intentionId == null ? UUID.randomUUID() : intentionId;
+        String encodedRef = URLEncoder.encode(principalRef.trim(), StandardCharsets.UTF_8);
+        String key = canonicalizer.deriveIdempotencyKey("admin.principal.grant", resolved, request);
+        return sendMutationJson(
+            resolved, "admin.principal.grant", "PUT",
+            "/api/v1/admin/principals/" + encodedRef + "/grants",
+            request, key, null, Wave8AdminDataOpsDtos.CompanyGrantSummaryDto.class
+        );
+    }
+
+    public CompletableFuture<Void> revokePrincipalGrant(String principalRef, UUID companyId) {
+        Objects.requireNonNull(principalRef, "principalRef must not be null");
+        Objects.requireNonNull(companyId, "companyId must not be null");
+        String encodedRef = URLEncoder.encode(principalRef.trim(), StandardCharsets.UTF_8);
+        return sendDelete("/api/v1/admin/principals/" + encodedRef + "/grants/" + companyId);
+    }
+
+    public CompletableFuture<VersionedResponse<Wave8AdminDataOpsDtos.PasswordResetResultDto>> resetPrincipalPassword(
+        String principalRef,
+        Wave8AdminDataOpsDtos.ResetPrincipalPasswordRequest request,
+        String stepUpProof,
+        UUID intentionId
+    ) {
+        Objects.requireNonNull(principalRef, "principalRef must not be null");
+        Objects.requireNonNull(request, "request must not be null");
+        UUID resolved = intentionId == null ? UUID.randomUUID() : intentionId;
+        String encodedRef = URLEncoder.encode(principalRef.trim(), StandardCharsets.UTF_8);
+        return sendVaultMutationJson(
+            "POST",
+            "/api/v1/admin/principals/" + encodedRef + "/reset-password",
+            request,
+            resolved.toString(),
+            null,
+            stepUpProof,
+            Wave8AdminDataOpsDtos.PasswordResetResultDto.class
+        );
+    }
+
+    public CompletableFuture<VersionedResponse<Wave8AdminDataOpsDtos.SuperAdminDesignationDto>> designateSuperAdmin(
+        UUID principalId,
+        String reason,
+        UUID intentionId
+    ) {
+        Objects.requireNonNull(principalId, "principalId must not be null");
+        UUID resolved = intentionId == null ? UUID.randomUUID() : intentionId;
+        Wave8AdminDataOpsDtos.SuperAdminDesignationRequest body =
+            new Wave8AdminDataOpsDtos.SuperAdminDesignationRequest(reason);
+        return sendVaultMutationJson(
+            "PUT",
+            "/api/v1/admin/super-admin-designations/" + principalId,
+            body,
+            resolved.toString(),
+            null,
+            null,
+            Wave8AdminDataOpsDtos.SuperAdminDesignationDto.class
+        );
+    }
+
+    public CompletableFuture<VersionedResponse<Wave8AdminDataOpsDtos.SuperAdminDesignationDto>> revokeSuperAdmin(
+        UUID principalId,
+        String reason,
+        UUID intentionId
+    ) {
+        Objects.requireNonNull(principalId, "principalId must not be null");
+        UUID resolved = intentionId == null ? UUID.randomUUID() : intentionId;
+        Wave8AdminDataOpsDtos.SuperAdminDesignationRequest body =
+            new Wave8AdminDataOpsDtos.SuperAdminDesignationRequest(reason);
+        return sendVaultMutationJson(
+            "DELETE",
+            "/api/v1/admin/super-admin-designations/" + principalId,
+            body,
+            resolved.toString(),
+            null,
+            null,
+            Wave8AdminDataOpsDtos.SuperAdminDesignationDto.class
+        );
+    }
+
+    public CompletableFuture<List<Wave8AdminDataOpsDtos.ServiceKeySummaryDto>> listServiceKeys() {
+        return sendGetJsonListLenient("/api/v1/admin/service-keys", Wave8AdminDataOpsDtos.ServiceKeySummaryDto.class);
+    }
+
+    public CompletableFuture<VersionedResponse<Wave8AdminDataOpsDtos.CreatedServiceKeyResponse>> issueServiceKey(
+        Wave8AdminDataOpsDtos.CreateServiceKeyRequest request,
+        String stepUpProof,
+        UUID intentionId
+    ) {
+        Objects.requireNonNull(request, "request must not be null");
+        UUID resolved = intentionId == null ? UUID.randomUUID() : intentionId;
+        return sendVaultMutationJson(
+            "POST",
+            "/api/v1/admin/service-keys",
+            request,
+            resolved.toString(),
+            null,
+            stepUpProof,
+            Wave8AdminDataOpsDtos.CreatedServiceKeyResponse.class
+        );
+    }
+
+    public CompletableFuture<VersionedResponse<Wave8AdminDataOpsDtos.ServiceKeySummaryDto>> revokeServiceKey(
+        UUID keyId,
+        String stepUpProof,
+        UUID intentionId
+    ) {
+        Objects.requireNonNull(keyId, "keyId must not be null");
+        UUID resolved = intentionId == null ? UUID.randomUUID() : intentionId;
+        return sendVaultMutationJson(
+            "POST",
+            "/api/v1/admin/service-keys/" + keyId + "/revoke",
+            Map.of(),
+            resolved.toString(),
+            null,
+            stepUpProof,
+            Wave8AdminDataOpsDtos.ServiceKeySummaryDto.class
+        );
+    }
+
+    public CompletableFuture<List<Wave8AdminDataOpsDtos.PasskeySummaryDto>> listPasskeys() {
+        return sendGetJsonListLenient("/api/v1/auth/passkeys", Wave8AdminDataOpsDtos.PasskeySummaryDto.class);
+    }
+
+    public CompletableFuture<Void> revokePasskey(UUID passkeyId) {
+        Objects.requireNonNull(passkeyId, "passkeyId must not be null");
+        return sendDelete("/api/v1/auth/passkeys/" + passkeyId);
+    }
+
+    public CompletableFuture<List<Wave8AdminDataOpsDtos.OidcIssuerDto>> listOidcIssuers(boolean includeDisabled) {
+        return sendGetJsonListLenient(
+            "/api/v1/admin/oidc/issuers?includeDisabled=" + includeDisabled,
+            Wave8AdminDataOpsDtos.OidcIssuerDto.class
+        );
+    }
+
+    public CompletableFuture<VersionedResponse<Wave8AdminDataOpsDtos.OidcIssuerDto>> updateOidcIssuer(
+        UUID issuerId,
+        Wave8AdminDataOpsDtos.UpdateOidcIssuerRequest request,
+        UUID intentionId
+    ) {
+        Objects.requireNonNull(issuerId, "issuerId must not be null");
+        Objects.requireNonNull(request, "request must not be null");
+        UUID resolved = intentionId == null ? UUID.randomUUID() : intentionId;
+        String key = canonicalizer.deriveIdempotencyKey("admin.oidc.updateIssuer", resolved, request);
+        return sendMutationJson(
+            resolved, "admin.oidc.updateIssuer", "PATCH",
+            "/api/v1/admin/oidc/issuers/" + issuerId,
+            request, key, null, Wave8AdminDataOpsDtos.OidcIssuerDto.class
+        );
+    }
+
+    public CompletableFuture<List<Wave8AdminDataOpsDtos.OidcLinkDto>> listOidcLinks() {
+        return sendGetJsonListLenient("/api/v1/admin/oidc/links", Wave8AdminDataOpsDtos.OidcLinkDto.class);
+    }
+
+    public CompletableFuture<VersionedResponse<Wave8AdminDataOpsDtos.OidcLinkDto>> createOidcLink(
+        Wave8AdminDataOpsDtos.CreateOidcLinkRequest request,
+        UUID intentionId
+    ) {
+        Objects.requireNonNull(request, "request must not be null");
+        UUID resolved = intentionId == null ? UUID.randomUUID() : intentionId;
+        String key = canonicalizer.deriveIdempotencyKey("admin.oidc.createLink", resolved, request);
+        return sendMutationJson(
+            resolved, "admin.oidc.createLink", "POST",
+            "/api/v1/admin/oidc/links",
+            request, key, null, Wave8AdminDataOpsDtos.OidcLinkDto.class
+        );
+    }
+
+    public CompletableFuture<Void> deleteOidcLink(UUID linkId) {
+        Objects.requireNonNull(linkId, "linkId must not be null");
+        return sendDelete("/api/v1/admin/oidc/links/" + linkId);
+    }
+
+    public CompletableFuture<Wave8AdminDataOpsDtos.TotpStatusDto> getTotpStatus() {
+        return sendGetJson("/api/v1/auth/mfa/totp", true, new TypeReference<>() {
+        });
+    }
+
+    public CompletableFuture<VersionedResponse<Wave8AdminDataOpsDtos.TotpEnrollResponse>> enrollTotp(
+        String label,
+        UUID intentionId
+    ) {
+        Wave8AdminDataOpsDtos.TotpEnrollRequest body = new Wave8AdminDataOpsDtos.TotpEnrollRequest(label);
+        UUID resolved = intentionId == null ? UUID.randomUUID() : intentionId;
+        String key = canonicalizer.deriveIdempotencyKey("auth.mfa.totpEnroll", resolved, body);
+        return sendMutationJson(
+            resolved, "auth.mfa.totpEnroll", "POST",
+            "/api/v1/auth/mfa/totp/enroll",
+            body, key, null, Wave8AdminDataOpsDtos.TotpEnrollResponse.class
+        );
+    }
+
+    public CompletableFuture<VersionedResponse<Wave8AdminDataOpsDtos.TotpStatusDto>> verifyTotp(
+        UUID factorId,
+        String code,
+        UUID intentionId
+    ) {
+        Wave8AdminDataOpsDtos.TotpVerifyRequest body = new Wave8AdminDataOpsDtos.TotpVerifyRequest(factorId, code);
+        UUID resolved = intentionId == null ? UUID.randomUUID() : intentionId;
+        String key = canonicalizer.deriveIdempotencyKey("auth.mfa.totpVerify", resolved, body);
+        return sendMutationJson(
+            resolved, "auth.mfa.totpVerify", "POST",
+            "/api/v1/auth/mfa/totp/verify",
+            body, key, null, Wave8AdminDataOpsDtos.TotpStatusDto.class
+        );
+    }
+
+    public CompletableFuture<Void> disableTotp(String password, String stepUpProof, UUID intentionId) {
+        UUID resolved = intentionId == null ? UUID.randomUUID() : intentionId;
+        Wave8AdminDataOpsDtos.TotpDisableRequest body = new Wave8AdminDataOpsDtos.TotpDisableRequest(password);
+        return CompletableFuture.supplyAsync(() -> {
+            recordOffEdtExecution();
+            URI uri = resolvePath("/api/v1/auth/mfa/totp");
+            String wireJson = canonicalizer.writeWireJson(body);
+            HttpRequest.Builder reqBuilder = baseRequest(uri, true)
+                .header("Content-Type", "application/json")
+                .header("Idempotency-Key", resolved.toString());
+            if (stepUpProof != null && !stepUpProof.isBlank()) {
+                reqBuilder.header("X-Step-Up-Proof", stepUpProof.trim());
+                reqBuilder.header("X-MoneyCraft-StepUp-Token", stepUpProof.trim());
+                reqBuilder.header("X-Step-Up-Intent", stepUpProof.trim());
+            }
+            HttpRequest request = reqBuilder.method(
+                "DELETE",
+                HttpRequest.BodyPublishers.ofString(wireJson, StandardCharsets.UTF_8)
+            ).build();
+            try {
+                HttpResponse<String> response = httpClient.send(
+                    request,
+                    HttpResponse.BodyHandlers.ofString(StandardCharsets.UTF_8)
+                );
+                if (response.statusCode() >= 400) {
+                    throw parseProblemException(
+                        response.statusCode(),
+                        response.body(),
+                        response.headers().firstValue("ETag").orElse(null)
+                    );
+                }
+                return null;
+            } catch (InterruptedException ex) {
+                Thread.currentThread().interrupt();
+                throw new IllegalStateException("Interrupted disabling TOTP MFA.", ex);
+            } catch (IOException ex) {
+                throw new IllegalStateException("Network failure disabling TOTP MFA: " + ex.getMessage(), ex);
+            }
+        }, ioExecutor);
+    }
+
+    public CompletableFuture<VersionedResponse<SystemStatusDto>> recoverQuarantineWithStepUp(
+        String recoveryReceipt,
+        String stepUpProof,
+        UUID intentionId
+    ) {
+        StatutoryDtos.RecoverQuarantineRequest req = new StatutoryDtos.RecoverQuarantineRequest(
+            recoveryReceipt, recoveryReceipt
+        );
+        UUID resolved = intentionId == null ? UUID.randomUUID() : intentionId;
+        return sendVaultMutationJson(
+            "POST",
+            "/api/v1/admin/quarantine/recover",
+            req,
+            resolved.toString(),
+            null,
+            stepUpProof,
+            SystemStatusDto.class
+        );
+    }
+
+    public CompletableFuture<List<Wave8AdminDataOpsDtos.FiscalYearLockDto>> listFiscalYearsForLocks(UUID companyId) {
+        Objects.requireNonNull(companyId, "companyId must not be null");
+        return sendGetJsonListLenient(
+            "/api/v1/companies/" + companyId + "/fiscal-years",
+            Wave8AdminDataOpsDtos.FiscalYearLockDto.class
+        );
+    }
+
+    public CompletableFuture<List<Wave8AdminDataOpsDtos.AccountingPeriodDto>> listFiscalPeriods(UUID companyId) {
+        Objects.requireNonNull(companyId, "companyId must not be null");
+        return sendGetJsonListLenient(
+            "/api/v1/companies/" + companyId + "/periods",
+            Wave8AdminDataOpsDtos.AccountingPeriodDto.class
+        );
+    }
+
+    public CompletableFuture<VersionedResponse<Wave8AdminDataOpsDtos.AccountingPeriodDto>> lockFiscalPeriod(
+        UUID companyId,
+        UUID periodId,
+        Wave8AdminDataOpsDtos.PatchPeriodStateRequest request,
+        String ifMatchEtag,
+        UUID intentionId
+    ) {
+        Objects.requireNonNull(companyId, "companyId must not be null");
+        Objects.requireNonNull(periodId, "periodId must not be null");
+        Objects.requireNonNull(request, "request must not be null");
+        UUID resolved = intentionId == null ? UUID.randomUUID() : intentionId;
+        String key = canonicalizer.deriveIdempotencyKey("admin.period.lock", resolved, request);
+        return sendMutationJson(
+            resolved, "admin.period.lock", "PATCH",
+            "/api/v1/companies/" + companyId + "/periods/" + periodId,
+            request, key, ifMatchEtag, Wave8AdminDataOpsDtos.AccountingPeriodDto.class
+        );
+    }
+
+    public CompletableFuture<VersionedResponse<Wave8AdminDataOpsDtos.FiscalYearLockDto>> lockFiscalYear(
+        UUID companyId,
+        UUID fyId,
+        Wave8AdminDataOpsDtos.LockFiscalYearRequest request,
+        String ifMatchEtag,
+        UUID intentionId
+    ) {
+        Objects.requireNonNull(companyId, "companyId must not be null");
+        Objects.requireNonNull(fyId, "fyId must not be null");
+        Objects.requireNonNull(request, "request must not be null");
+        UUID resolved = intentionId == null ? UUID.randomUUID() : intentionId;
+        String key = canonicalizer.deriveIdempotencyKey("admin.fy.lock", resolved, request);
+        return sendMutationJson(
+            resolved, "admin.fy.lock", "POST",
+            "/api/v1/companies/" + companyId + "/fiscal-years/" + fyId + "/lock",
+            request, key, ifMatchEtag, Wave8AdminDataOpsDtos.FiscalYearLockDto.class
+        );
+    }
+
+    // --- Alt+Y Company Data Operations (Backup / Restore / Split / Repair) ---
+
+    public CompletableFuture<List<Wave8AdminDataOpsDtos.BackupSnapshotDto>> listCompanyBackups(UUID companyId) {
+        Objects.requireNonNull(companyId, "companyId must not be null");
+        return sendGetJsonListLenient(
+            "/api/v1/companies/" + companyId + "/data/backups",
+            Wave8AdminDataOpsDtos.BackupSnapshotDto.class
+        );
+    }
+
+    public CompletableFuture<VersionedResponse<Wave8AdminDataOpsDtos.BackupSnapshotDto>> createCompanyBackup(
+        UUID companyId,
+        Wave8AdminDataOpsDtos.CreateBackupRequest request,
+        UUID intentionId
+    ) {
+        Objects.requireNonNull(companyId, "companyId must not be null");
+        Object body = request == null
+            ? new Wave8AdminDataOpsDtos.CreateBackupRequest("Manual Backup", true, null)
+            : request;
+        UUID resolved = intentionId == null ? UUID.randomUUID() : intentionId;
+        String key = canonicalizer.deriveIdempotencyKey("data.backup.create", resolved, body);
+        return sendMutationJson(
+            resolved, "data.backup.create", "POST",
+            "/api/v1/companies/" + companyId + "/data/backups",
+            body, key, null, Wave8AdminDataOpsDtos.BackupSnapshotDto.class
+        );
+    }
+
+    public CompletableFuture<byte[]> downloadCompanyBackup(UUID companyId, UUID backupId) {
+        Objects.requireNonNull(companyId, "companyId must not be null");
+        Objects.requireNonNull(backupId, "backupId must not be null");
+        return streamBinaryGet(
+            "/api/v1/companies/" + companyId + "/data/backups/" + backupId + "/download",
+            "application/zip, application/octet-stream, application/problem+json"
+        );
+    }
+
+    public CompletableFuture<VersionedResponse<Wave8AdminDataOpsDtos.RestoreCompanyResultDto>> restoreCompanyBackup(
+        UUID companyId,
+        Wave8AdminDataOpsDtos.RestoreCompanyRequest request,
+        String stepUpProof,
+        UUID intentionId
+    ) {
+        Objects.requireNonNull(companyId, "companyId must not be null");
+        Objects.requireNonNull(request, "request must not be null");
+        UUID resolved = intentionId == null ? UUID.randomUUID() : intentionId;
+        return sendVaultMutationJson(
+            "POST",
+            "/api/v1/companies/" + companyId + "/data/restore",
+            request,
+            resolved.toString(),
+            null,
+            stepUpProof,
+            Wave8AdminDataOpsDtos.RestoreCompanyResultDto.class
+        );
+    }
+
+    public CompletableFuture<VersionedResponse<Wave8AdminDataOpsDtos.SplitJobDto>> previewSplitFiscalYear(
+        UUID companyId,
+        Wave8AdminDataOpsDtos.SplitPreviewRequest request,
+        UUID intentionId
+    ) {
+        Objects.requireNonNull(companyId, "companyId must not be null");
+        Objects.requireNonNull(request, "request must not be null");
+        UUID resolved = intentionId == null ? UUID.randomUUID() : intentionId;
+        String key = canonicalizer.deriveIdempotencyKey("data.split.preview", resolved, request);
+        return sendMutationJson(
+            resolved, "data.split.preview", "POST",
+            "/api/v1/companies/" + companyId + "/data/split/preview",
+            request, key, null, Wave8AdminDataOpsDtos.SplitJobDto.class
+        );
+    }
+
+    public CompletableFuture<VersionedResponse<Wave8AdminDataOpsDtos.SplitJobDto>> executeSplitFiscalYear(
+        UUID companyId,
+        Wave8AdminDataOpsDtos.SplitExecuteRequest request,
+        String stepUpProof,
+        UUID intentionId
+    ) {
+        Objects.requireNonNull(companyId, "companyId must not be null");
+        Objects.requireNonNull(request, "request must not be null");
+        UUID resolved = intentionId == null ? UUID.randomUUID() : intentionId;
+        return sendVaultMutationJson(
+            "POST",
+            "/api/v1/companies/" + companyId + "/data/split",
+            request,
+            resolved.toString(),
+            null,
+            stepUpProof,
+            Wave8AdminDataOpsDtos.SplitJobDto.class
+        );
+    }
+
+    public CompletableFuture<List<Wave8AdminDataOpsDtos.SplitJobDto>> listSplitJobs(UUID companyId) {
+        Objects.requireNonNull(companyId, "companyId must not be null");
+        return sendGetJsonListLenient(
+            "/api/v1/companies/" + companyId + "/data/splits",
+            Wave8AdminDataOpsDtos.SplitJobDto.class
+        );
+    }
+
+    public CompletableFuture<VersionedResponse<Wave8AdminDataOpsDtos.DataRepairRunDto>> runDataRepair(
+        UUID companyId,
+        Wave8AdminDataOpsDtos.DataRepairRequest request,
+        UUID intentionId
+    ) {
+        Objects.requireNonNull(companyId, "companyId must not be null");
+        Object body = request == null ? new Wave8AdminDataOpsDtos.DataRepairRequest("SAFE_REPAIR") : request;
+        UUID resolved = intentionId == null ? UUID.randomUUID() : intentionId;
+        String key = canonicalizer.deriveIdempotencyKey("data.repair.run", resolved, body);
+        return sendMutationJson(
+            resolved, "data.repair.run", "POST",
+            "/api/v1/companies/" + companyId + "/data/repair",
+            body, key, null, Wave8AdminDataOpsDtos.DataRepairRunDto.class
+        );
+    }
+
+    public CompletableFuture<List<Wave8AdminDataOpsDtos.DataRepairRunDto>> listDataRepairRuns(UUID companyId) {
+        Objects.requireNonNull(companyId, "companyId must not be null");
+        return sendGetJsonListLenient(
+            "/api/v1/companies/" + companyId + "/data/repairs",
+            Wave8AdminDataOpsDtos.DataRepairRunDto.class
+        );
+    }
+
+    private <T> CompletableFuture<List<T>> sendGetJsonListLenient(String pathAndQuery, Class<T> elementType) {
+        return CompletableFuture.supplyAsync(() -> {
+            recordOffEdtExecution();
+            URI uri = resolvePath(pathAndQuery);
+            HttpRequest request = baseRequest(uri, true).GET().build();
+            try {
+                HttpResponse<String> response = httpClient.send(
+                    request,
+                    HttpResponse.BodyHandlers.ofString(StandardCharsets.UTF_8)
+                );
+                if (response.statusCode() >= 400) {
+                    throw parseProblemException(
+                        response.statusCode(),
+                        response.body(),
+                        response.headers().firstValue("ETag").orElse(null)
+                    );
+                }
+                JsonNode root = canonicalizer.wireMapper().readTree(response.body());
+                if (root == null || !root.isArray()) {
+                    return List.of();
+                }
+                List<T> items = new ArrayList<>(root.size());
+                for (int i = 0; i < root.size(); i++) {
+                    items.add(canonicalizer.wireMapper().treeToValue(root.get(i), elementType));
+                }
+                return List.copyOf(items);
+            } catch (InterruptedException ex) {
+                Thread.currentThread().interrupt();
+                throw new IllegalStateException("Interrupted during API list read.", ex);
+            } catch (JacksonException ex) {
+                throw new IllegalStateException("Failed to deserialize server JSON list response.", ex);
+            } catch (IOException ex) {
+                throw new IllegalStateException("Network list read failure: " + ex.getMessage(), ex);
+            }
+        }, ioExecutor);
+    }
+
+    private <T> CompletableFuture<VersionedResponse<T>> sendMultipartUploadJson(
+        String path,
+        String fileFieldName,
+        String fileName,
+        String fileContentType,
+        byte[] fileBytes,
+        Map<String, String> formFields,
+        String idempotencyKey,
+        String stepUpProof,
+        Class<T> responseType
+    ) {
+        return CompletableFuture.supplyAsync(() -> {
+            recordOffEdtExecution();
+            URI uri = resolvePath(path);
+            String boundary = "----MoneyCraftBoundary" + UUID.randomUUID().toString().replace("-", "");
+            ByteArrayOutputStream out = new ByteArrayOutputStream();
+            try {
+                if (formFields != null) {
+                    for (Map.Entry<String, String> entry : formFields.entrySet()) {
+                        if (entry.getKey() == null || entry.getValue() == null) {
+                            continue;
+                        }
+                        out.write(("--" + boundary + "\r\n").getBytes(StandardCharsets.UTF_8));
+                        out.write(("Content-Disposition: form-data; name=\"" + entry.getKey() + "\"\r\n\r\n")
+                            .getBytes(StandardCharsets.UTF_8));
+                        out.write(entry.getValue().getBytes(StandardCharsets.UTF_8));
+                        out.write("\r\n".getBytes(StandardCharsets.UTF_8));
+                    }
+                }
+                String safeName = fileName.replace("\"", "_");
+                out.write(("--" + boundary + "\r\n").getBytes(StandardCharsets.UTF_8));
+                out.write(("Content-Disposition: form-data; name=\"" + fileFieldName
+                    + "\"; filename=\"" + safeName + "\"\r\n").getBytes(StandardCharsets.UTF_8));
+                out.write(("Content-Type: " + fileContentType + "\r\n\r\n").getBytes(StandardCharsets.UTF_8));
+                out.write(fileBytes);
+                out.write(("\r\n--" + boundary + "--\r\n").getBytes(StandardCharsets.UTF_8));
+            } catch (IOException ex) {
+                throw new IllegalStateException("Failed building multipart upload payload.", ex);
+            }
+            HttpRequest.Builder reqBuilder = baseRequest(uri, true)
+                .header("Content-Type", "multipart/form-data; boundary=" + boundary);
+            if (idempotencyKey != null && !idempotencyKey.isBlank()) {
+                reqBuilder.header("Idempotency-Key", idempotencyKey);
+            }
+            if (stepUpProof != null && !stepUpProof.isBlank()) {
+                reqBuilder.header("X-Step-Up-Proof", stepUpProof.trim());
+                reqBuilder.header("X-MoneyCraft-StepUp-Token", stepUpProof.trim());
+                reqBuilder.header("X-Step-Up-Intent", stepUpProof.trim());
+            }
+            HttpRequest request = reqBuilder
+                .POST(HttpRequest.BodyPublishers.ofByteArray(out.toByteArray()))
+                .build();
             return executeJsonVersioned(request, responseType);
         }, ioExecutor);
     }

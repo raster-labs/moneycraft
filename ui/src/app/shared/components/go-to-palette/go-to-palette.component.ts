@@ -27,10 +27,19 @@ import { SemanticIconComponent } from '../semantic-icon/semantic-icon.component'
 
 export interface GoToDestination {
   readonly id: string;
-  readonly group: 'Quick Actions' | 'Financial Reports' | 'Registers & Books' | 'Statutory & Admin';
+  readonly group:
+    | 'Quick Actions'
+    | 'Financial Reports'
+    | 'Registers & Books'
+    | 'Statutory & Admin'
+    | 'Data Exchange'
+    | 'Extensions'
+    | 'Admin & Security'
+    | 'Data Operations';
   readonly title: string;
   readonly route: string;
   readonly params?: Readonly<Record<string, string>>;
+  readonly keywords?: string;
   readonly superAdminOnly?: boolean;
 }
 
@@ -107,11 +116,98 @@ export const GOTO_DESTINATIONS: readonly GoToDestination[] = [
   { id: 'stat-tds-natures', group: 'Statutory & Admin', title: 'TDS / TCS Nature of Payment Masters', route: '/app/statutory/tds-natures' },
   { id: 'stat-gst-reg', group: 'Statutory & Admin', title: 'GST Registrations (Multi-GSTIN)', route: '/app/statutory/gst-registrations' },
   { id: 'stat-edit-log', group: 'Statutory & Admin', title: 'MCA Edit Log Explorer (18 Entities)', route: '/app/statutory/edit-log' },
-  { id: 'exg-migrate-1800', group: 'Statutory & Admin', title: 'Migrate Legacy .1800 Snapshot (Parity Proof)', route: '/app/exchange/migrate-1800' },
-  { id: 'exg-spreadsheet', group: 'Statutory & Admin', title: 'Guided Columnar Spreadsheet Import Wizard', route: '/app/exchange/spreadsheet-import' },
-  { id: 'exg-import-export', group: 'Statutory & Admin', title: 'Import / Export (Legacy XML, JSONEx, Spreadsheet)', route: '/app/exchange/import-export' },
-  { id: 'ext-workbench', group: 'Statutory & Admin', title: 'Extension Workbench & TDL Importer', route: '/app/extensions' },
-  { id: 'adm-security', group: 'Statutory & Admin', title: 'Administration, RBAC & Audit Chain', route: '/app/admin' },
+  // Wave 8 Canonical 12 Alt+G Go To Destinations (SHORTCUT_SPEC §4)
+  {
+    id: 'goto.migration.1800',
+    group: 'Data Exchange',
+    title: 'Native .1800 Company Migration',
+    keywords: '1800 migrate legacy proof zip stage commit reconciliation',
+    route: '/app/exchange/migrate-1800',
+  },
+  {
+    id: 'goto.exchange.spreadsheet',
+    group: 'Data Exchange',
+    title: '7-Step Guided Spreadsheet Importer',
+    keywords: 'excel xlsx csv ods template map columnar spreadsheet',
+    route: '/app/exchange/spreadsheet-import',
+  },
+  {
+    id: 'goto.exchange.xmlJson',
+    group: 'Data Exchange',
+    title: 'XML <ENVELOPE> & JSONEx Exchange',
+    keywords: 'xml jsonex envelope export import excel ascii html',
+    route: '/app/exchange/import-export',
+  },
+  {
+    id: 'goto.exchange.exceptions',
+    group: 'Data Exchange',
+    title: 'Import Exceptions & Sync Rules',
+    keywords: 'exception sync retry resolve watermark alterid',
+    route: '/app/exchange/audit',
+  },
+  {
+    id: 'goto.extension.workbench',
+    group: 'Extensions',
+    title: 'Extensions & FEEL / DMN Workbench',
+    keywords: 'custom field dmn feel package odbc extension',
+    route: '/app/extensions',
+  },
+  {
+    id: 'goto.extension.tdl',
+    group: 'Extensions',
+    title: 'Static .tdl Importer & Parity Matrix',
+    keywords: 'tdl parity matrix static analyze dispositions',
+    route: '/app/extensions',
+    params: { tab: 'TDL_IMPORTER' },
+  },
+  {
+    id: 'goto.admin.users',
+    group: 'Admin & Security',
+    title: 'Users, Roles & Security Console',
+    keywords: 'principal rbac grant user password suspend unlock admin',
+    route: '/app/admin',
+    params: { tab: 'users' },
+  },
+  {
+    id: 'goto.admin.serviceKeys',
+    group: 'Admin & Security',
+    title: 'Service API Keys, Passkeys & OIDC',
+    keywords: 'api key passkey webauthn oidc totp mfa token secret',
+    route: '/app/admin',
+    params: { tab: 'security' },
+  },
+  {
+    id: 'goto.admin.periodLocks',
+    group: 'Admin & Security',
+    title: 'Fiscal Years & Period Locks',
+    keywords: 'lock period soft closed fy reopen etag reason',
+    route: '/app/companies',
+    params: { mode: 'periods' },
+  },
+  {
+    id: 'goto.data.backup',
+    group: 'Data Operations',
+    title: 'Company Backup & Restore',
+    keywords: 'backup restore mcbak sha256 encrypt zip',
+    route: '/app/admin',
+    params: { tab: 'backup' },
+  },
+  {
+    id: 'goto.data.split',
+    group: 'Data Operations',
+    title: 'Split Financial Year',
+    keywords: 'split fy carry forward opening closing',
+    route: '/app/admin',
+    params: { tab: 'split' },
+  },
+  {
+    id: 'goto.data.verify',
+    group: 'Data Operations',
+    title: 'Verify & Repair Company Data',
+    keywords: 'verify repair rewrite integrity audit certificate',
+    route: '/app/admin',
+    params: { tab: 'verify' },
+  },
   { id: 'adm-quarantine-forensics', group: 'Statutory & Admin', title: 'Quarantine & Forensic Audit Events', route: '/app/admin', params: { tab: 'quarantine' } },
   {
     id: 'adm-gov-vault',
@@ -306,7 +402,11 @@ export class GoToPaletteComponent {
       return visible;
     }
     return visible.filter(
-      (d) => d.title.toLowerCase().includes(q) || d.group.toLowerCase().includes(q),
+      (d) =>
+        d.title.toLowerCase().includes(q) ||
+        d.group.toLowerCase().includes(q) ||
+        d.id.toLowerCase().includes(q) ||
+        (d.keywords?.toLowerCase().includes(q) ?? false),
     );
   });
 

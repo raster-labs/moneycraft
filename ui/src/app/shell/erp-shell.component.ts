@@ -156,44 +156,52 @@ const TOP_BAR_MENUS: Record<TopBarMenuKind, readonly TopBarMenuEntry[]> = {
     { id: 'company.select', mnemonic: 'S', label: 'Select Company', shortcutHint: 'Alt+F3' },
     { id: 'company.shut', mnemonic: 'H', label: 'Shut Company', shortcutHint: 'Ctrl+F3' },
     { id: 'company.features', mnemonic: 'F', label: 'Features', shortcutHint: 'F11' },
+    { id: 'company.periods', mnemonic: 'P', label: 'Fiscal Years & Period Locks' },
     { id: 'company.editLog', mnemonic: 'Q', label: 'MCA Edit Log Explorer', shortcutHint: 'Alt+Q' },
-    { id: 'company.security', mnemonic: 'U', label: 'Security & Administration' },
+    { id: 'company.security', mnemonic: 'U', label: 'Users, Roles & Security Console' },
+    { id: 'company.serviceKeys', mnemonic: 'K', label: 'Service API Keys, Passkeys & OIDC' },
   ],
   DATA: [
     { id: 'data.backup', mnemonic: 'B', label: 'Backup & Recovery Status' },
-    { id: 'data.restore', mnemonic: 'R', label: 'Restore / PITR Snapshot' },
-    { id: 'data.split', mnemonic: 'S', label: 'Split / Fiscal Year Rollover' },
+    { id: 'data.restore', mnemonic: 'R', label: 'Restore Company Data' },
+    { id: 'data.split', mnemonic: 'S', label: 'Split Financial Year' },
+    { id: 'data.verify', mnemonic: 'V', label: 'Verify Company Data' },
+    { id: 'data.repair', mnemonic: 'D', label: 'Repair / Rewrite Company Data' },
+    { id: 'data.periodLocks', mnemonic: 'L', label: 'Fiscal Periods' },
     { id: 'data.audit', mnemonic: 'A', label: 'Audit Chain Verification' },
     { id: 'data.quarantine', mnemonic: 'Q', label: 'Quarantine Console' },
-    { id: 'data.periods', mnemonic: 'P', label: 'Fiscal Periods', shortcutHint: 'Alt+F2' },
-    { id: 'data.path', mnemonic: 'D', label: 'Data Path & System Status' },
   ],
   EXCHANGE: [
-    { id: 'exchange.govProfiles', mnemonic: 'G', label: 'Government Portal Profiles' },
+    { id: 'exchange.govProfiles', mnemonic: 'V', label: 'Connected Portals & Banking Vault' },
+    { id: 'exchange.syncRules', mnemonic: 'S', label: 'Synchronization Rules & Sync Log' },
+    { id: 'exchange.exceptions', mnemonic: 'X', label: 'Import Exceptions Queue' },
+    { id: 'exchange.extensions', mnemonic: 'K', label: 'Extension Workbench (FEEL / DMN)' },
+    { id: 'exchange.odbc', mnemonic: 'O', label: 'Read-Only ODBC Projection Query' },
     { id: 'exchange.einvoice', mnemonic: 'E', label: 'e-Invoice & e-Way Bill Exchange' },
     { id: 'exchange.ims', mnemonic: 'I', label: 'IMS Inward Invoice Sync' },
     { id: 'exchange.gstinLookup', mnemonic: 'L', label: 'GSTIN / UIN Party Lookup (SPI)' },
     { id: 'exchange.brs', mnemonic: 'B', label: 'Bank Reconciliation / Statement Sync' },
     { id: 'exchange.migrate', mnemonic: 'M', label: 'Migrate Legacy .1800 Snapshot' },
-    { id: 'exchange.xml', mnemonic: 'X', label: 'Data Synchronization (XML / JSONEx)' },
     { id: 'exchange.apiServer', mnemonic: 'A', label: 'Backend API Server (IP & Port)' },
   ],
   IMPORT: [
-    { id: 'import.spreadsheet', mnemonic: 'S', label: 'Guided Spreadsheet Wizard (.xlsx/.ods/.csv)' },
-    { id: 'import.xml', mnemonic: 'M', label: 'Masters & Transactions (XML / JSONEx)' },
-    { id: 'import.gstr2bIms', mnemonic: 'G', label: 'Import GSTR-2B / IMS JSON' },
-    { id: 'import.einvoiceOffline', mnemonic: 'E', label: 'Import Offline NIC e-Invoice / EWB JSON' },
-    { id: 'import.migrate', mnemonic: 'I', label: 'Migrate Legacy .1800 Snapshot' },
+    { id: 'import.xml', mnemonic: 'M', label: 'Import Masters (XML / JSONEx)' },
+    { id: 'import.transactions', mnemonic: 'T', label: 'Import Transactions (XML / JSONEx)' },
+    { id: 'import.spreadsheet', mnemonic: 'S', label: '7-Step Guided Spreadsheet Importer (.xlsx/.ods/.csv)' },
+    { id: 'import.migrate', mnemonic: 'N', label: 'Native .1800 Company Migration' },
     { id: 'import.bank', mnemonic: 'B', label: 'Import Bank Statement (CSV / MT940 / CAMT.053 / Excel)' },
     { id: 'import.ocr', mnemonic: 'O', label: 'Stage Document for OCR Review' },
-    { id: 'import.tdl', mnemonic: 'T', label: 'TDL / Extension Package (.tdl)' },
+    { id: 'import.gstr2bIms', mnemonic: 'G', label: 'Import GSTR-2B / IMS JSON' },
+    { id: 'import.einvoiceOffline', mnemonic: 'E', label: 'Import Offline NIC e-Invoice / EWB JSON' },
+    { id: 'import.tdl', mnemonic: 'L', label: 'Static .tdl Importer & Parity Matrix' },
   ],
   EXPORT: [
     { id: 'export.current', mnemonic: 'C', label: 'Current Report / Voucher (PDF)' },
-    { id: 'export.spreadsheet', mnemonic: 'X', label: 'Spreadsheet Export (Excel / CSV)' },
-    { id: 'export.xml', mnemonic: 'M', label: 'Masters & Transactions (XML / JSONEx)' },
+    { id: 'export.xml', mnemonic: 'M', label: 'Export Masters (XML / JSONEx)' },
+    { id: 'export.transactions', mnemonic: 'T', label: 'Export Transactions (XML / JSONEx)' },
+    { id: 'export.spreadsheet', mnemonic: 'X', label: 'Export Spreadsheet (.xlsx / CSV / HTML)' },
     { id: 'export.gst', mnemonic: 'G', label: 'GST Statutory Returns (GSTR-1 / 3B / 9)' },
-    { id: 'export.tds', mnemonic: 'T', label: 'TDS Protean FVU 1.2 (Form 26Q / 27EQ)' },
+    { id: 'export.tds', mnemonic: 'R', label: 'TDS Protean FVU 1.2 (Form 26Q / 27EQ)' },
   ],
   SHARE: [
     { id: 'share.pdf', mnemonic: 'P', label: 'Generate Printable PDF Document' },
@@ -1227,10 +1235,22 @@ const COMMANDS_MENU_ROWS: readonly CommandsMenuRowView[] = INITIAL_BROWSER_MODAL
                   @case ('/exchange/migrate-1800') {
                     <mc-migration-and-exchange [embeddedOverlay]="true" initialTab="MIGRATE_1800" />
                   }
+                  @case ('/app/exchange/migration') {
+                    <mc-migration-and-exchange [embeddedOverlay]="true" initialTab="MIGRATE_1800" />
+                  }
+                  @case ('/exchange/migration') {
+                    <mc-migration-and-exchange [embeddedOverlay]="true" initialTab="MIGRATE_1800" />
+                  }
                   @case ('/app/exchange/spreadsheet-import') {
                     <mc-migration-and-exchange [embeddedOverlay]="true" initialTab="SPREADSHEET_WIZARD" />
                   }
                   @case ('/exchange/spreadsheet-import') {
+                    <mc-migration-and-exchange [embeddedOverlay]="true" initialTab="SPREADSHEET_WIZARD" />
+                  }
+                  @case ('/app/exchange/spreadsheet') {
+                    <mc-migration-and-exchange [embeddedOverlay]="true" initialTab="SPREADSHEET_WIZARD" />
+                  }
+                  @case ('/exchange/spreadsheet') {
                     <mc-migration-and-exchange [embeddedOverlay]="true" initialTab="SPREADSHEET_WIZARD" />
                   }
                   @case ('/app/exchange/import-export') {
@@ -1239,11 +1259,17 @@ const COMMANDS_MENU_ROWS: readonly CommandsMenuRowView[] = INITIAL_BROWSER_MODAL
                   @case ('/exchange/import-export') {
                     <mc-migration-and-exchange [embeddedOverlay]="true" initialTab="IMPORT_EXPORT" />
                   }
+                  @case ('/app/exchange/audit') {
+                    <mc-migration-and-exchange [embeddedOverlay]="true" initialTab="IMPORT_EXPORT" />
+                  }
+                  @case ('/exchange/audit') {
+                    <mc-migration-and-exchange [embeddedOverlay]="true" initialTab="IMPORT_EXPORT" />
+                  }
                   @case ('/app/extensions') {
-                    <mc-extension-workbench [embeddedOverlay]="true" />
+                    <mc-extension-workbench [embeddedOverlay]="true" [initialTab]="frame.params['tab'] ?? null" />
                   }
                   @case ('/extensions') {
-                    <mc-extension-workbench [embeddedOverlay]="true" />
+                    <mc-extension-workbench [embeddedOverlay]="true" [initialTab]="frame.params['tab'] ?? null" />
                   }
                   @case ('/app/approvals') {
                     <mc-approval-queue [embeddedOverlay]="true" />
@@ -3975,8 +4001,8 @@ export class ErpShellComponent implements OnInit {
             ...TOP_BAR_MENUS.COMPANY,
             {
               id: 'company.govIntegrations',
-              mnemonic: 'G',
-              label: 'Government & Banking Integrations (SUPER_ADMIN)',
+              mnemonic: 'V',
+              label: 'Connected Portals & Banking Vault (SUPER_ADMIN)',
             },
           ]
         : active === 'EXCHANGE' && !isSuperAdmin
@@ -3989,8 +4015,14 @@ export class ErpShellComponent implements OnInit {
         (entry.id === 'company.alter' ||
           entry.id === 'company.shut' ||
           entry.id === 'company.features' ||
+          entry.id === 'company.periods' ||
           entry.id === 'company.editLog' ||
+          entry.id === 'data.backup' ||
+          entry.id === 'data.restore' ||
           entry.id === 'data.split' ||
+          entry.id === 'data.verify' ||
+          entry.id === 'data.repair' ||
+          entry.id === 'data.periodLocks' ||
           entry.id === 'data.periods' ||
           entry.id === 'export.current' ||
           entry.id === 'print.current' ||
@@ -5284,10 +5316,19 @@ export class ErpShellComponent implements OnInit {
       case 'company.features':
         this.openF11Modal();
         break;
+      case 'company.periods':
+      case 'data.periodLocks':
+        this.navigateToCompanyHub('periods');
+        break;
       case 'company.editLog':
         void this.router.navigateByUrl('/app/statutory/edit-log');
         break;
       case 'company.security':
+        void this.router.navigate(['/app/admin'], { queryParams: { tab: 'users' } });
+        break;
+      case 'company.serviceKeys':
+        void this.router.navigate(['/app/admin'], { queryParams: { tab: 'security' } });
+        break;
       case 'help.audit':
       case 'data.path':
         void this.router.navigateByUrl('/app/admin');
@@ -5305,7 +5346,13 @@ export class ErpShellComponent implements OnInit {
         void this.router.navigate(['/app/admin'], { queryParams: { tab: 'restore' } });
         break;
       case 'data.split':
-        this.navigateToCompanyHub('periods');
+        void this.router.navigate(['/app/admin'], { queryParams: { tab: 'split' } });
+        break;
+      case 'data.verify':
+        void this.router.navigate(['/app/admin'], { queryParams: { tab: 'verify' } });
+        break;
+      case 'data.repair':
+        void this.router.navigate(['/app/admin'], { queryParams: { tab: 'repair' } });
         break;
       case 'data.audit':
         void this.router.navigate(['/app/admin'], { queryParams: { tab: 'audit' } });
@@ -5319,6 +5366,20 @@ export class ErpShellComponent implements OnInit {
       case 'exchange.migrate':
       case 'import.migrate':
         this.navigateToExchange('MIGRATE_1800');
+        break;
+      case 'exchange.syncRules':
+        void this.router.navigate(['/app/exchange/audit'], { queryParams: { section: 'sync' } });
+        break;
+      case 'exchange.exceptions':
+        void this.router.navigate(['/app/exchange/audit'], {
+          queryParams: { section: 'exceptions' },
+        });
+        break;
+      case 'exchange.extensions':
+        void this.router.navigateByUrl('/app/extensions');
+        break;
+      case 'exchange.odbc':
+        void this.router.navigate(['/app/extensions'], { queryParams: { tab: 'LIFECYCLE_ODBC' } });
         break;
       case 'exchange.einvoice':
         void this.router.navigateByUrl('/app/statutory/einvoice');
@@ -5344,9 +5405,32 @@ export class ErpShellComponent implements OnInit {
       case 'exchange.brs':
         void this.router.navigateByUrl('/app/banking/brs');
         break;
-      case 'exchange.xml':
       case 'import.xml':
+        void this.router.navigate(['/app/exchange/import-export'], {
+          queryParams: { mode: 'import', scope: 'MASTERS' },
+        });
+        break;
+      case 'import.transactions':
+        void this.router.navigate(['/app/exchange/import-export'], {
+          queryParams: { mode: 'import', scope: 'VOUCHERS' },
+        });
+        break;
       case 'export.xml':
+        void this.router.navigate(['/app/exchange/import-export'], {
+          queryParams: { mode: 'export', scope: 'MASTERS' },
+        });
+        break;
+      case 'export.transactions':
+        void this.router.navigate(['/app/exchange/import-export'], {
+          queryParams: { mode: 'export', scope: 'VOUCHERS' },
+        });
+        break;
+      case 'export.spreadsheet':
+        void this.router.navigate(['/app/exchange/import-export'], {
+          queryParams: { mode: 'export', format: 'EXCEL' },
+        });
+        break;
+      case 'exchange.xml':
       case 'share.package':
         this.navigateToExchange('IMPORT_EXPORT');
         break;
@@ -5354,7 +5438,6 @@ export class ErpShellComponent implements OnInit {
         this.openApiServerModal();
         break;
       case 'import.spreadsheet':
-      case 'export.spreadsheet':
         this.navigateToExchange('SPREADSHEET_WIZARD');
         break;
       case 'import.bank':
@@ -5364,7 +5447,7 @@ export class ErpShellComponent implements OnInit {
         void this.router.navigate(['/app/banking/ocr-queue'], { queryParams: { action: 'stage' } });
         break;
       case 'import.tdl':
-        void this.router.navigateByUrl('/app/extensions');
+        void this.router.navigate(['/app/extensions'], { queryParams: { tab: 'TDL_IMPORTER' } });
         break;
       case 'export.current':
       case 'share.pdf':
@@ -6045,6 +6128,21 @@ export class ErpShellComponent implements OnInit {
     if (activeModal === 'gov.profile' || activeModal === 'government.profileEditor' || activeModal === 'government.bankLedgerLink') return 'HELP-110-018';
     if (activeModal === 'gov.credential' || activeModal === 'government.credentialStage' || activeModal === 'government.stepUp') return 'HELP-110-019';
     if (activeModal === 'gov.activate' || activeModal === 'government.disableConfirm') return 'HELP-110-021';
+    if (activeModal === 'migration.stage1800') return 'HELP-W8-001';
+    if (activeModal === 'spreadsheet.wizard') return 'HELP-W8-002';
+    if (activeModal === 'exchange.importExport') return 'HELP-W8-003';
+    if (activeModal === 'extension.workbench' || activeModal === 'extension.tdlImport') {
+      return 'HELP-W8-004';
+    }
+    if (
+      activeModal === 'admin.principals' ||
+      activeModal === 'admin.serviceKeys' ||
+      activeModal === 'admin.periodLocks' ||
+      activeModal === 'data.backupRestore' ||
+      activeModal === 'data.splitVerifyRepair'
+    ) {
+      return 'HELP-W8-005';
+    }
     if (this.commandsMenuOpen() || activeModal === 'commands.menu') {
       return 'HELP-110-026';
     }
@@ -6056,6 +6154,26 @@ export class ErpShellComponent implements OnInit {
     ).split('?')[0];
 
     if (activeRoute.includes('/admin/government-integrations')) return 'HELP-110-018';
+    if (
+      activeRoute.includes('/exchange/migrate-1800') ||
+      activeRoute.includes('/exchange/migration')
+    ) {
+      return 'HELP-W8-001';
+    }
+    if (
+      activeRoute.includes('/exchange/spreadsheet-import') ||
+      activeRoute.includes('/exchange/spreadsheet')
+    ) {
+      return 'HELP-W8-002';
+    }
+    if (
+      activeRoute.includes('/exchange/import-export') ||
+      activeRoute.includes('/exchange/audit') ||
+      activeRoute.includes('/exchange')
+    ) {
+      return 'HELP-W8-003';
+    }
+    if (activeRoute.includes('/extensions')) return 'HELP-W8-004';
     if (activeRoute.includes('/banking')) return 'HELP-110-016';
     if (activeRoute.includes('/companies')) return 'HELP-110-007';
     if (activeRoute.includes('/masters/ledgers') || activeRoute.includes('/coa')) {
@@ -6067,7 +6185,7 @@ export class ErpShellComponent implements OnInit {
       return 'HELP-110-016';
     }
     if (activeRoute.includes('/statutory')) return 'HELP-110-022';
-    if (activeRoute.includes('/admin')) return 'HELP-110-015';
+    if (activeRoute.includes('/admin')) return 'HELP-W8-005';
     if (!this.companyContext.activeCompany()) return 'HELP-110-007';
     return 'HELP-110-026';
   }

@@ -321,8 +321,44 @@ public final class ExchangeDtos {
         JsonExDataDto data,
         String masterDuplicateRule,
         Boolean overwriteVoucherByGuid,
-        String exceptionBehavior
+        String exceptionBehavior,
+        Boolean cachedFormulaConsent
     ) {
+        public ImportDataRequest(
+            String fileName,
+            String content,
+            String rawXml,
+            String rawJson,
+            String base64Content,
+            String excelBase64,
+            UUID templateId,
+            String targetType,
+            Boolean dryRun,
+            JsonExHeaderDto header,
+            JsonExDataDto data,
+            String masterDuplicateRule,
+            Boolean overwriteVoucherByGuid,
+            String exceptionBehavior
+        ) {
+            this(
+                fileName,
+                content,
+                rawXml,
+                rawJson,
+                base64Content,
+                excelBase64,
+                templateId,
+                targetType,
+                dryRun,
+                header,
+                data,
+                masterDuplicateRule,
+                overwriteVoucherByGuid,
+                exceptionBehavior,
+                false
+            );
+        }
+
         public ImportDataRequest(
             String fileName,
             String content,
@@ -350,7 +386,8 @@ public final class ExchangeDtos {
                 data,
                 "MODIFY_WITH_NEW_DATA",
                 false,
-                "STOP_AT_FIRST_EXCEPTION"
+                "STOP_AT_FIRST_EXCEPTION",
+                false
             );
         }
     }

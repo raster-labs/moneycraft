@@ -62,6 +62,24 @@ public final class DesktopCommandRegistry {
         "government.bankLedgerLink"
     );
 
+    /**
+     * Exact 10 Wave 8 Native .1800 Migration, Data Exchange, Spreadsheet Wizard, Extensions/TDL,
+     * Admin Console, Service Keys, Period Locks &amp; Alt+Y Data Ops modal/screen context IDs
+     * synchronized 1:1 with server {@code UiPreferencesService} ({@code W8-SWG-006}, {@code SHORTCUT_SPEC §6.1}).
+     */
+    public static final Set<String> ADMITTED_WAVE8_CONTEXTS = Set.of(
+        "migration.stage1800",
+        "exchange.importExport",
+        "spreadsheet.wizard",
+        "extension.workbench",
+        "extension.tdlImport",
+        "admin.principals",
+        "admin.serviceKeys",
+        "admin.periodLocks",
+        "data.backupRestore",
+        "data.splitVerifyRepair"
+    );
+
     private final Map<String, DesktopCommandDefinition> definitions = new LinkedHashMap<>();
     private final Map<String, NativeKeyBindingProfile> admittedProfiles = new LinkedHashMap<>();
     private final Deque<ActiveModalContext> modalStack = new ArrayDeque<>();
@@ -1750,6 +1768,148 @@ public final class DesktopCommandRegistry {
             "government.stagePayoutInstruction", "Connected Banking: Stage Air-Gap-Safe Payout Instruction", "admin.super",
             StateTokenRole.ACTION_SECONDARY, "mc.icon.save-document", false, null,
             null, "Vault > Stage Payout Instruction", List.of("KEY-VAULT-008")
+        ));
+
+        // Wave 8 Native .1800 Migration, Data Exchange, Spreadsheet, Extensions/TDL, Admin & Alt+Y Data Ops (+28 commands, W8-SWG-006)
+        registerCommand(new DesktopCommandDefinition(
+            "migration.stage1800", "Stage Legacy .1800 Snapshot (Server Path or .zip)", "company.admin",
+            StateTokenRole.ACTION_PRIMARY, "mc.icon.import", false, null,
+            null, "Import > Native .1800 Company Migration", List.of("KEY-W8-001")
+        ));
+        registerCommand(new DesktopCommandDefinition(
+            "migration.inspectProof", "Inspect .1800 6-Metric Proof & Staged Records", "company.admin",
+            StateTokenRole.ACTION_SECONDARY, "mc.icon.details", false, null,
+            null, "Migration > Inspect Proof & Records", List.of("KEY-W8-002")
+        ));
+        registerCommand(new DesktopCommandDefinition(
+            "migration.commit", "Atomic Commit Staged .1800 Batch (Zero-Variance Gated)", "company.admin",
+            StateTokenRole.ACTION_PRIMARY, "mc.icon.post-ledger", false, null,
+            null, "Migration > Commit Batch", List.of("KEY-W8-003")
+        ));
+        registerCommand(new DesktopCommandDefinition(
+            "migration.cancel", "Cancel / Discard Staged .1800 Batch", "company.admin",
+            StateTokenRole.ACTION_DANGER, "mc.icon.close", false, null,
+            null, "Migration > Cancel Batch", List.of("KEY-W8-004")
+        ));
+        registerCommand(new DesktopCommandDefinition(
+            "exchange.exportXmlJson", "Export Canonical XML / JSONEx / Excel", "export",
+            StateTokenRole.ACTION_PRIMARY, "mc.icon.export", false, null,
+            null, "Export > XML / JSONEx / Excel", List.of("KEY-W8-006")
+        ));
+        registerCommand(new DesktopCommandDefinition(
+            "exchange.importXmlJson", "Import Canonical XML / JSONEx / Excel", "voucher.create",
+            StateTokenRole.ACTION_PRIMARY, "mc.icon.import", false, null,
+            null, "Import > XML / JSONEx / Excel", List.of("KEY-W8-007")
+        ));
+        registerCommand(new DesktopCommandDefinition(
+            "exchange.resolveException", "Resolve Import Exception / Execute Sync Rule", "voucher.create",
+            StateTokenRole.ACTION_SECONDARY, "mc.icon.refresh", false, null,
+            null, "Exchange > Exceptions & Sync Rules", List.of("KEY-W8-008")
+        ));
+        registerCommand(new DesktopCommandDefinition(
+            "spreadsheet.prepare", "Upload & Prepare 7-Step Spreadsheet Batch", "voucher.create",
+            StateTokenRole.ACTION_PRIMARY, "mc.icon.import", false, null,
+            null, "Import > 7-Step Guided Spreadsheet Wizard", List.of("KEY-W8-009")
+        ));
+        registerCommand(new DesktopCommandDefinition(
+            "spreadsheet.saveTemplate", "Save / Manage Spreadsheet Mapping Template", "master.create",
+            StateTokenRole.ACTION_SECONDARY, "mc.icon.save-document", false, null,
+            null, "Spreadsheet > Mapping Templates", List.of("KEY-W8-010")
+        ));
+        registerCommand(new DesktopCommandDefinition(
+            "spreadsheet.execute", "Execute / Resume Staged Spreadsheet Batch", "voucher.create",
+            StateTokenRole.ACTION_PRIMARY, "mc.icon.post-ledger", false, null,
+            null, "Spreadsheet > Execute Batch", List.of("KEY-W8-011")
+        ));
+        registerCommand(new DesktopCommandDefinition(
+            "spreadsheet.downloadErrors", "Download OWASP-Safe Errors / Reconciliation CSV", "export",
+            StateTokenRole.ACTION_SECONDARY, "mc.icon.export", false, null,
+            null, "Spreadsheet > Download Errors / Recon CSV", List.of("KEY-W8-012")
+        ));
+        registerCommand(new DesktopCommandDefinition(
+            "extension.createField", "Create / Edit Custom Field Definition", "company.admin",
+            StateTokenRole.ACTION_PRIMARY, "mc.icon.save-document", false, null,
+            null, "Extensions > Custom Fields", List.of("KEY-W8-013")
+        ));
+        registerCommand(new DesktopCommandDefinition(
+            "extension.createPackage", "Create / Upload MC-EXTENSION-PACKAGE-1 Package", "company.admin",
+            StateTokenRole.ACTION_PRIMARY, "mc.icon.save-document", false, null,
+            null, "Extensions > Packages", List.of("KEY-W8-014")
+        ));
+        registerCommand(new DesktopCommandDefinition(
+            "extension.evaluateFeelDmn", "Evaluate Pure-BigDecimal FEEL / DMN / ODBC Preview", "report.read",
+            StateTokenRole.ACTION_SECONDARY, "mc.icon.search", false, null,
+            null, "Extensions > FEEL / DMN / ODBC Sandbox", List.of("KEY-W8-015")
+        ));
+        registerCommand(new DesktopCommandDefinition(
+            "extension.toggleBinding", "Validate / Activate / Suspend Extension Binding", "company.admin",
+            StateTokenRole.ACTION_PRIMARY, "mc.icon.post-ledger", false, null,
+            null, "Extensions > Toggle Package Binding", List.of("KEY-W8-016")
+        ));
+        registerCommand(new DesktopCommandDefinition(
+            "extension.retirePackage", "Retire Extension Package", "company.admin",
+            StateTokenRole.ACTION_DANGER, "mc.icon.close", false, null,
+            null, "Extensions > Retire Package", List.of("KEY-W8-017")
+        ));
+        registerCommand(new DesktopCommandDefinition(
+            "extension.importTdl", "Analyze Static .tdl & Export 5-Disposition Matrix", "company.admin",
+            StateTokenRole.ACTION_PRIMARY, "mc.icon.import", false, null,
+            null, "Import > Static .tdl Importer & Parity Matrix", List.of("KEY-W8-018")
+        ));
+        registerCommand(new DesktopCommandDefinition(
+            "admin.openConsole", "Open Users, Roles & Security Console", "company.admin",
+            StateTokenRole.ACTION_PRIMARY, "mc.icon.details", false, null,
+            null, "Company > Users, Roles & Security Console", List.of("KEY-W8-019")
+        ));
+        registerCommand(new DesktopCommandDefinition(
+            "admin.createPrincipal", "Create Local Operator Principal", "admin.owner",
+            StateTokenRole.ACTION_PRIMARY, "mc.icon.save-document", false, null,
+            null, "Admin > Create Principal", List.of("KEY-W8-020")
+        ));
+        registerCommand(new DesktopCommandDefinition(
+            "admin.manageGrants", "Manage Company RBAC Grants / Status / Super Admin", "admin.owner",
+            StateTokenRole.ACTION_SECONDARY, "mc.icon.details", false, null,
+            null, "Admin > Manage Grants & Status", List.of("KEY-W8-021")
+        ));
+        registerCommand(new DesktopCommandDefinition(
+            "admin.issueServiceKey", "Issue / Revoke Scoped Service API Key", "admin.owner",
+            StateTokenRole.ACTION_PRIMARY, "mc.icon.save-document", false, null,
+            null, "Admin > Service API Keys", List.of("KEY-W8-022")
+        ));
+        registerCommand(new DesktopCommandDefinition(
+            "admin.managePasskeys", "Manage WebAuthn Passkeys, OIDC Links & TOTP MFA", "company.admin",
+            StateTokenRole.ACTION_SECONDARY, "mc.icon.details", false, null,
+            null, "Admin > Passkeys, OIDC & TOTP", List.of("KEY-W8-023")
+        ));
+        registerCommand(new DesktopCommandDefinition(
+            "admin.lockPeriod", "Lock / Soft-Lock / Reopen Fiscal Period or FY", "company.admin",
+            StateTokenRole.ACTION_PRIMARY, "mc.icon.details", false, null,
+            null, "Data > Fiscal Period Locks", List.of("KEY-W8-024")
+        ));
+        registerCommand(new DesktopCommandDefinition(
+            "data.backup", "Create & Download Company Backup (.mcbak.zip)", "company.admin",
+            StateTokenRole.ACTION_PRIMARY, "mc.icon.save-document", false, null,
+            null, "Data > Backup Company Data", List.of("KEY-W8-025")
+        ));
+        registerCommand(new DesktopCommandDefinition(
+            "data.restore", "Restore Company Backup (Step-Up Guarded)", "company.admin",
+            StateTokenRole.ACTION_DANGER, "mc.icon.import", false, null,
+            null, "Data > Restore Company Data", List.of("KEY-W8-026")
+        ));
+        registerCommand(new DesktopCommandDefinition(
+            "data.splitFiscalYear", "Preview & Split Financial Year (Step-Up Guarded)", "company.admin",
+            StateTokenRole.ACTION_PRIMARY, "mc.icon.details", false, null,
+            null, "Data > Split Financial Year", List.of("KEY-W8-027")
+        ));
+        registerCommand(new DesktopCommandDefinition(
+            "data.verifyCompany", "Verify Company Data Integrity & MC-AUDIT-2", "company.admin",
+            StateTokenRole.ACTION_SECONDARY, "mc.icon.refresh", false, null,
+            null, "Data > Verify Company Data", List.of("KEY-W8-028")
+        ));
+        registerCommand(new DesktopCommandDefinition(
+            "data.repairCompany", "Repair / Rewrite Company Data (Non-Destructive)", "company.admin",
+            StateTokenRole.ACTION_SECONDARY, "mc.icon.refresh", false, null,
+            null, "Data > Repair Company Data", List.of("KEY-W8-029")
         ));
     }
 

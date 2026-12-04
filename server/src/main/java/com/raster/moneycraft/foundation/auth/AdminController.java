@@ -21,10 +21,12 @@ import org.springframework.http.HttpStatus;
 import org.springframework.http.ResponseEntity;
 import org.springframework.web.bind.annotation.DeleteMapping;
 import org.springframework.web.bind.annotation.GetMapping;
+import org.springframework.web.bind.annotation.PatchMapping;
 import org.springframework.web.bind.annotation.PathVariable;
 import org.springframework.web.bind.annotation.PostMapping;
 import org.springframework.web.bind.annotation.PutMapping;
 import org.springframework.web.bind.annotation.RequestBody;
+import org.springframework.web.bind.annotation.RequestHeader;
 import org.springframework.web.bind.annotation.RequestMapping;
 import org.springframework.web.bind.annotation.RequestParam;
 import org.springframework.web.bind.annotation.RestController;
@@ -40,6 +42,7 @@ public class AdminController {
 
     private final MoneyCraftProperties moneyCraftProperties;
     private final AuthService moneyCraftAuthService;
+    private final StepUpAuthService stepUpAuthService;
     private final SuperAdminService superAdminService;
     private final OidcPkceService enterpriseOidcService;
     private final AuditChainService mcAuditChainService;
@@ -49,6 +52,7 @@ public class AdminController {
     public AdminController(
         MoneyCraftProperties moneyCraftProperties,
         AuthService moneyCraftAuthService,
+        StepUpAuthService stepUpAuthService,
         SuperAdminService superAdminService,
         OidcPkceService enterpriseOidcService,
         AuditChainService mcAuditChainService,
@@ -57,6 +61,7 @@ public class AdminController {
     ) {
         this.moneyCraftProperties = moneyCraftProperties;
         this.moneyCraftAuthService = moneyCraftAuthService;
+        this.stepUpAuthService = stepUpAuthService;
         this.superAdminService = superAdminService;
         this.enterpriseOidcService = enterpriseOidcService;
         this.mcAuditChainService = mcAuditChainService;
@@ -79,6 +84,27 @@ public class AdminController {
         return moneyCraftAuthService.listPrincipals();
     }
 
+    @PatchMapping("/principals/{principalRef}/status")
+    public AuthDtos.AdminPrincipalRecordDto updateOperatorPrincipalStatus(
+        @PathVariable("principalRef") String principalRef,
+        @RequestHeader(value = "X-Step-Up-Proof", required = false) String stepUpProof,
+        @RequestHeader(value = "X-MoneyCraft-StepUp-Token", required = false) String stepUpToken,
+        @RequestHeader(value = "X-Step-Up-Intent", required = false) String stepUpIntent,
+        @RequestBody AuthDtos.UpdatePrincipalStatusRequest payload
+    ) {
+        MoneyCraftPrincipal owner = rbacGuard.requireInstallationOwner();
+        UUID stepUpId = StepUpAuthService.resolveStepUpIntentId(stepUpProof, stepUpToken, stepUpIntent);
+        return moneyCraftAuthService.updatePrincipalStatus(owner, principalRef, payload, stepUpId);
+    }
+
+    @GetMapping("/principals/{principalRef}/grants")
+    public List<AuthDtos.CompanyGrantSummaryDto> listPrincipalCompanyGrants(
+        @PathVariable("principalRef") String principalRef
+    ) {
+        rbacGuard.requireAdminOrAuditorRead();
+        return moneyCraftAuthService.listPrincipalGrants(principalRef);
+    }
+
     @PutMapping("/principals/{principalRef}/grants")
     public AuthDtos.CompanyGrantSummaryDto upsertPrincipalCompanyGrant(
         @PathVariable("principalRef") String principalRef,
@@ -86,6 +112,38 @@ public class AdminController {
     ) {
         MoneyCraftPrincipal owner = rbacGuard.requireInstallationOwner();
         return moneyCraftAuthService.assignCompanyGrant(owner, principalRef, payload);
+    }
+
+    @PostMapping("/principals/{principalRef}/grants")
+    public AuthDtos.CompanyGrantSummaryDto createPrincipalCompanyGrant(
+        @PathVariable("principalRef") String principalRef,
+        @RequestBody AuthDtos.AssignCompanyGrantRequest payload
+    ) {
+        MoneyCraftPrincipal owner = rbacGuard.requireInstallationOwner();
+        return moneyCraftAuthService.assignCompanyGrant(owner, principalRef, payload);
+    }
+
+    @DeleteMapping("/principals/{principalRef}/grants/{companyId}")
+    public ResponseEntity<Void> revokePrincipalCompanyGrant(
+        @PathVariable("principalRef") String principalRef,
+        @PathVariable("companyId") UUID companyId
+    ) {
+        MoneyCraftPrincipal owner = rbacGuard.requireInstallationOwner();
+        moneyCraftAuthService.revokeCompanyGrant(owner, principalRef, companyId);
+        return ResponseEntity.noContent().build();
+    }
+
+    @PostMapping("/principals/{principalRef}/reset-password")
+    public AuthDtos.PasswordResetResultDto resetOperatorPrincipalPassword(
+        @PathVariable("principalRef") String principalRef,
+        @RequestHeader(value = "X-Step-Up-Proof", required = false) String stepUpProof,
+        @RequestHeader(value = "X-MoneyCraft-StepUp-Token", required = false) String stepUpToken,
+        @RequestHeader(value = "X-Step-Up-Intent", required = false) String stepUpIntent,
+        @RequestBody AuthDtos.ResetPrincipalPasswordRequest payload
+    ) {
+        MoneyCraftPrincipal owner = rbacGuard.requireInstallationOwner();
+        UUID stepUpId = StepUpAuthService.resolveStepUpIntentId(stepUpProof, stepUpToken, stepUpIntent);
+        return moneyCraftAuthService.resetPrincipalPassword(owner, principalRef, payload, stepUpId);
     }
 
     @PutMapping("/super-admin-designations/{principalId}")
@@ -108,16 +166,38 @@ public class AdminController {
         return superAdminService.revokeSuperAdmin(owner, principalId, reason);
     }
 
+    @GetMapping("/service-keys")
+    public List<AuthDtos.ServiceKeySummaryDto> listScopedServiceApiKeys() {
+        rbacGuard.requireAdminOrAuditorRead();
+        return moneyCraftAuthService.listServiceKeys();
+    }
+
     @PostMapping("/service-keys")
     public ResponseEntity<AuthDtos.CreatedServiceKeyResponse> issueScopedServiceApiKey(
+        @RequestHeader(value = "X-Step-Up-Proof", required = false) String stepUpProof,
+        @RequestHeader(value = "X-MoneyCraft-StepUp-Token", required = false) String stepUpToken,
+        @RequestHeader(value = "X-Step-Up-Intent", required = false) String stepUpIntent,
         @RequestBody AuthDtos.CreateServiceKeyRequest payload
     ) {
         MoneyCraftPrincipal owner = rbacGuard.requireInstallationOwner();
-        AuthDtos.CreatedServiceKeyResponse issued = moneyCraftAuthService.issueServiceKey(owner, payload);
+        UUID stepUpId = StepUpAuthService.resolveStepUpIntentId(stepUpProof, stepUpToken, stepUpIntent);
+        AuthDtos.CreatedServiceKeyResponse issued = moneyCraftAuthService.issueServiceKey(owner, payload, stepUpId);
         return ResponseEntity.status(HttpStatus.CREATED).body(issued);
     }
 
-    @PostMapping("/oidc-issuers")
+    @PostMapping("/service-keys/{keyId}/revoke")
+    public AuthDtos.ServiceKeySummaryDto revokeScopedServiceApiKey(
+        @PathVariable("keyId") UUID keyId,
+        @RequestHeader(value = "X-Step-Up-Proof", required = false) String stepUpProof,
+        @RequestHeader(value = "X-MoneyCraft-StepUp-Token", required = false) String stepUpToken,
+        @RequestHeader(value = "X-Step-Up-Intent", required = false) String stepUpIntent
+    ) {
+        MoneyCraftPrincipal owner = rbacGuard.requireInstallationOwner();
+        UUID stepUpId = StepUpAuthService.resolveStepUpIntentId(stepUpProof, stepUpToken, stepUpIntent);
+        return moneyCraftAuthService.revokeServiceKey(owner, keyId, stepUpId);
+    }
+
+    @PostMapping({"/oidc-issuers", "/oidc/issuers"})
     public ResponseEntity<AuthDtos.OidcIssuerDto> registerEnterpriseOidcIssuer(
         @RequestBody AuthDtos.CreateOidcIssuerRequest payload
     ) {
@@ -126,10 +206,45 @@ public class AdminController {
         return ResponseEntity.status(HttpStatus.CREATED).body(registered);
     }
 
-    @GetMapping("/oidc-issuers")
-    public List<AuthDtos.OidcIssuerDto> listEnterpriseOidcIssuers() {
+    @GetMapping({"/oidc-issuers", "/oidc/issuers"})
+    public List<AuthDtos.OidcIssuerDto> listEnterpriseOidcIssuers(
+        @RequestParam(name = "includeDisabled", defaultValue = "false") boolean includeDisabled
+    ) {
         rbacGuard.requireAdminOrAuditorRead();
-        return enterpriseOidcService.listIssuers();
+        return enterpriseOidcService.listIssuers(includeDisabled);
+    }
+
+    @PatchMapping({"/oidc-issuers/{issuerId}", "/oidc/issuers/{issuerId}"})
+    public AuthDtos.OidcIssuerDto updateEnterpriseOidcIssuer(
+        @PathVariable("issuerId") UUID issuerId,
+        @RequestBody AuthDtos.UpdateOidcIssuerRequest payload
+    ) {
+        MoneyCraftPrincipal owner = rbacGuard.requireInstallationOwner();
+        return enterpriseOidcService.updateIssuer(owner, issuerId, payload);
+    }
+
+    @GetMapping("/oidc/links")
+    public List<AuthDtos.OidcLinkDto> listEnterpriseOidcLinks() {
+        rbacGuard.requireAdminOrAuditorRead();
+        return enterpriseOidcService.listOidcLinks();
+    }
+
+    @PostMapping("/oidc/links")
+    public ResponseEntity<AuthDtos.OidcLinkDto> createEnterpriseOidcLink(
+        @RequestBody AuthDtos.CreateOidcLinkRequest payload
+    ) {
+        MoneyCraftPrincipal owner = rbacGuard.requireInstallationOwner();
+        AuthDtos.OidcLinkDto created = enterpriseOidcService.createOidcLink(owner, payload);
+        return ResponseEntity.status(HttpStatus.CREATED).body(created);
+    }
+
+    @DeleteMapping("/oidc/links/{linkId}")
+    public ResponseEntity<Void> revokeEnterpriseOidcLink(
+        @PathVariable("linkId") UUID linkId
+    ) {
+        MoneyCraftPrincipal owner = rbacGuard.requireInstallationOwner();
+        enterpriseOidcService.revokeOidcLink(owner, linkId);
+        return ResponseEntity.noContent().build();
     }
 
     @GetMapping("/audit/verify")
@@ -240,9 +355,22 @@ public class AdminController {
 
     @PostMapping("/quarantine/recover")
     public AuthDtos.SystemStatusResponse recoverFromQuarantineCeremony(
+        @RequestHeader(value = "X-Step-Up-Proof", required = false) String stepUpProof,
+        @RequestHeader(value = "X-MoneyCraft-StepUp-Token", required = false) String stepUpToken,
+        @RequestHeader(value = "X-Step-Up-Intent", required = false) String stepUpIntent,
         @RequestBody AuthDtos.RecoverQuarantineRequest payload
     ) {
         MoneyCraftPrincipal owner = rbacGuard.requireInstallationOwner();
+        UUID stepUpId = StepUpAuthService.resolveStepUpIntentId(stepUpProof, stepUpToken, stepUpIntent);
+        if (stepUpId != null || moneyCraftProperties.getSecurity().isEnforceAdminStepUp()) {
+            stepUpAuthService.verifyAndConsumeResourceStepUpIntent(
+                stepUpId,
+                owner.principalId(),
+                Set.of("QUARANTINE_RECOVER"),
+                null,
+                true
+            );
+        }
         String receipt = payload == null ? "" : payload.resolvedReceipt();
         AuthorityGuard.GuardSnapshot snap = authorityGuard.recoverFromQuarantine(owner.principalId(), receipt);
         return new AuthDtos.SystemStatusResponse(

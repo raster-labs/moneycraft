@@ -1,6 +1,7 @@
 import { HttpClient } from '@angular/common/http';
 import {
   ChangeDetectionStrategy,
+  ChangeDetectorRef,
   Component,
   DestroyRef,
   ElementRef,
@@ -3831,6 +3832,7 @@ export class ErpShellComponent implements OnInit {
   private readonly sseStream = inject(SseStreamService);
   private readonly router = inject(Router);
   private readonly destroyRef = inject(DestroyRef);
+  private readonly cdr = inject(ChangeDetectorRef);
 
   readonly commandsMenuRows = COMMANDS_MENU_ROWS;
   readonly currentRouteUrl = signal<string>(this.router.url || '/app/gateway');
@@ -5688,7 +5690,21 @@ export class ErpShellComponent implements OnInit {
       this.f12ActiveTab.set('VOUCHER');
     }
     this.f12Draft = { ...this.companyContext.f12Config() };
+    const initialDraftSnapshot = JSON.stringify(this.f12Draft);
     this.shellConfigureOpen.set(true);
+    const activeCid = this.companyContext.activeCompany()?.id;
+    if (activeCid) {
+      void this.companyContext.loadF12Config(activeCid).then((fresh) => {
+        if (
+          this.shellConfigureOpen() &&
+          this.companyContext.activeCompany()?.id === activeCid &&
+          JSON.stringify(this.f12Draft) === initialDraftSnapshot
+        ) {
+          this.f12Draft = { ...fresh };
+          this.cdr.markForCheck();
+        }
+      });
+    }
     this.f12ContextHandle?.close();
     this.f12ContextHandle = this.shortcutRegistry.openModalContext([
       {

@@ -1708,7 +1708,8 @@ public class TdsAndEditLogService {
                                ORDER BY v.version_no DESC, v.occurred_at DESC
                            ) AS rn
                       FROM mc_edit_log_version v
-                     WHERE """ + innerWhere + """
+                     WHERE
+                """ + innerWhere + "\n" + """
                 ),
                 latest AS (
                     SELECT * FROM ranked WHERE rn = 1
@@ -2261,7 +2262,8 @@ public class TdsAndEditLogService {
                    COALESCE((SELECT SUM(d.total_tax_deducted) FROM mc_tds_deduction d
                      WHERE d.company_id = c.company_id AND d.challan_id = c.id), 0::numeric) AS allocated_amt
               FROM mc_tds_challan c
-             WHERE """ + whereClause + " ORDER BY c.tender_date ASC, c.challan_serial_no ASC, c.id ASC",
+             WHERE
+            """ + whereClause + " ORDER BY c.tender_date ASC, c.challan_serial_no ASC, c.id ASC",
             (rs, rowNum) -> {
                 UUID id = rs.getObject("id", UUID.class);
                 LocalDate tenderDate = rs.getObject("tender_date", LocalDate.class);

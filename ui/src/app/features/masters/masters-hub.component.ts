@@ -690,7 +690,10 @@ export class MastersHubComponent implements OnInit {
   private readonly router = inject(Router);
 
   readonly initialMode = input<'create' | 'alter' | null>(null);
-  readonly initialSection = input<'all' | 'inventory'>('all');
+  readonly initialSection = input<'all' | 'inventory', 'all' | 'inventory' | null | undefined>(
+    'all',
+    { transform: (val) => val ?? 'all' },
+  );
 
   private readonly filterInputRef = viewChild<ElementRef<HTMLInputElement>>('filterInput');
 

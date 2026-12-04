@@ -102,8 +102,8 @@ public class VoucherService {
 
     private static final String NATURAL_VOUCHER_NUMBER_SQL =
         "regexp_replace("
-            + "regexp_replace(COALESCE(j.voucher_number, ''), '([0-9]+)', '00000000000000000000000000000000\\\\1', 'g'), "
-            + "'0*([0-9]{32})', '\\\\1', 'g')";
+            + "regexp_replace(COALESCE(j.voucher_number, ''), '([0-9]+)', '00000000000000000000000000000000\\1', 'g'), "
+            + "'0*([0-9]{32})', '\\1', 'g')";
 
     private static final Set<String> VALID_EXPORT_TYPES = Set.of(
         "WPAY", "WOPAY", "SEZ_WPAY", "SEZ_WOPAY", "DEEMED_EXPORT"

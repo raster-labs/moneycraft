@@ -440,7 +440,8 @@ public class AuditChainService {
                        outcome, error_code, redacted_payload::text AS payload_text,
                        prev_hash, event_hash, occurred_at
                   FROM mc_audit_event
-                 WHERE """ + where + orderClause,
+                 WHERE
+                """ + where + orderClause,
                 (rs, rowNum) -> {
                     Timestamp ts = rs.getTimestamp("occurred_at");
                     return new ForensicRow(

@@ -30,6 +30,7 @@ import {
 } from './inventory.models';
 import { InventoryStore } from './inventory.store';
 import { GodownWorkbenchComponent } from './godown-workbench.component';
+import { MigrationAndExchangeComponent } from '../exchange/migration-and-exchange.component';
 import { StockGroupWorkbenchComponent } from './stock-group-workbench.component';
 import { StockItemWorkbenchComponent } from './stock-item-workbench.component';
 import { StockSummaryComponent } from './stock-summary.component';
@@ -1374,6 +1375,48 @@ describe('Phase 4 Supply Chain Masters, ITEM_INVOICE & Stock Journal Grid, Batch
     fixture.destroy();
     sgFixture.destroy();
     gdFixture.destroy();
+    httpMock.verify();
+  });
+
+  it('guards withComponentInputBinding() undefined initialParams/initialTab on StockSummaryComponent and MigrationAndExchangeComponent', async () => {
+    const ssFixture = TestBed.createComponent(StockSummaryComponent);
+    ssFixture.componentRef.setInput('initialParams', undefined);
+    ssFixture.componentRef.setInput('initialTab', undefined);
+    expect(() => ssFixture.detectChanges()).not.toThrow();
+
+    expect(ssFixture.componentInstance.initialParams()).toEqual({});
+    expect(ssFixture.componentInstance.initialTab()).toBe('STOCK_SUMMARY');
+    expect(ssFixture.componentInstance.activeTab()).toBe('STOCK_SUMMARY');
+
+    const summaryReq = httpMock.expectOne((req) =>
+      req.url.includes(`/companies/${TEST_COMPANY_ID}/reports/stock-summary`),
+    );
+    summaryReq.flush({
+      fromDate: '2025-04-01',
+      toDate: '2026-03-31',
+      valuationMethodOverride: null,
+      groups: [],
+      items: [],
+      totalOpeningValue: '0.00',
+      totalInwardValue: '0.00',
+      totalOutwardValue: '0.00',
+      totalClosingQty: '0',
+      totalClosingValue: '0.00',
+      includeOptional: false,
+      includeZero: true,
+    } satisfies StockSummaryReportDto);
+    await flushAsyncTicks();
+    ssFixture.destroy();
+
+    const exgFixture = TestBed.createComponent(MigrationAndExchangeComponent);
+    exgFixture.componentRef.setInput('initialTab', undefined);
+    expect(() => exgFixture.detectChanges()).not.toThrow();
+    expect(exgFixture.componentInstance.initialTab()).toBe('MIGRATE_1800');
+    expect(exgFixture.componentInstance.activeTab()).toBe('MIGRATE_1800');
+    for (const req of httpMock.match(() => true)) {
+      req.flush([]);
+    }
+    exgFixture.destroy();
     httpMock.verify();
   });
 });

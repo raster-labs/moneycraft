@@ -3111,7 +3111,8 @@ public class DataExchangeService {
                            ORDER BY v.version_no DESC, v.occurred_at DESC
                        ) AS rn
                   FROM mc_edit_log_version v
-                 WHERE """ + innerWhere + """
+                 WHERE
+            """ + innerWhere + "\n" + """
             )
             SELECT entity_type, entity_id, display_label, voucher_number_snapshot,
                    operation, version_no, version_count, alter_id, actor_username, occurred_at

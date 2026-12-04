@@ -544,10 +544,23 @@ class LiveV110ShortcutsMenusAndWindowsParityE2ETest {
         page.locator("[data-testid='daybook-duplicate-btn']").click();
         page.waitForURL("**/vouchers/**");
 
-        // Trial Balance comparative / auto-columnar (Alt+N / Alt+C) & F5 Ledger-wise toggle
+        // Trial Balance comparative / auto-columnar (Alt+N), Basis of Values (Ctrl+B), & F5 Ledger-wise toggle
         navigateSpa("/app/reports/trial-balance");
         page.locator("[data-testid='tb-table']").waitFor();
         page.locator("[data-testid='tb-auto-column-btn']").click();
+        Locator autoColModal = page.locator("[data-testid='auto-column-modal']");
+        autoColModal.waitFor();
+        page.locator("[data-testid='auto-col-quarterly-btn']").click();
+        autoColModal.waitFor(new Locator.WaitForOptions().setState(WaitForSelectorState.HIDDEN));
+        PlaywrightAssertions.assertThat(page.locator("[data-testid='tb-delete-column-btn']")).isVisible();
+
+        page.locator("[data-testid='tb-basis-btn']").click();
+        Locator basisModal = page.locator("[data-testid='basis-of-values-modal']");
+        basisModal.waitFor();
+        page.locator("[data-testid='basis-show-opening-cb']").check();
+        page.locator("[data-testid='basis-show-transactions-cb']").check();
+        page.locator("[data-testid='basis-apply-btn']").click();
+        basisModal.waitFor(new Locator.WaitForOptions().setState(WaitForSelectorState.HIDDEN));
         PlaywrightAssertions.assertThat(page.locator("[data-testid='tb-table']")).containsText("Opening Dr");
         PlaywrightAssertions.assertThat(page.locator("[data-testid='tb-table']")).containsText("Transactions Dr");
         page.locator("[data-testid='tb-toggle-view-btn']").click();

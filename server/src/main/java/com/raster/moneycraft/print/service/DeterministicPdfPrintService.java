@@ -899,16 +899,30 @@ public class DeterministicPdfPrintService {
                 summarySeed = r.workingCapital() + "|" + r.currentRatio() + "|" + r.netProfitPct();
             }
             case "day-book" -> {
-                CursorPage<VoucherDtos.VoucherSummaryDto> page = voucherService.listVouchers(
-                    principal, companyId, req.fromDate(), req.toDate(),
-                    null, null, null, null, includeOpt, true, 500, null
-                );
+                final int dayBookPageSize = 200;
+                final int dayBookMaxRows = 1000;
+                List<VoucherDtos.VoucherSummaryDto> vouchers = new ArrayList<>();
+                String nextCursor = null;
+                boolean hasMore = true;
+                while (hasMore && vouchers.size() < dayBookMaxRows) {
+                    int pageLimit = Math.min(dayBookPageSize, dayBookMaxRows - vouchers.size());
+                    CursorPage<VoucherDtos.VoucherSummaryDto> page = voucherService.listVouchers(
+                        principal, companyId, req.fromDate(), req.toDate(),
+                        null, null, null, null, includeOpt, true, pageLimit, nextCursor
+                    );
+                    vouchers.addAll(page.items());
+                    hasMore = page.hasMore()
+                        && !page.items().isEmpty()
+                        && page.nextCursor() != null
+                        && !page.nextCursor().isBlank();
+                    nextCursor = page.nextCursor();
+                }
                 title = "DAY BOOK REGISTER";
                 codeLabel = "RPT-DAYBOOK";
                 dateBanner = (req.fromDate() != null ? req.fromDate().toString() : "Start")
                     + " to " + (req.toDate() != null ? req.toDate().toString() : "Current");
                 rows.add(PrintSectionRow.sectionHeader("PARTICULARS & TYPE", "VCH NO / DATE", "STATUS", "DEBIT AMOUNT"));
-                for (VoucherDtos.VoucherSummaryDto v : page.items()) {
+                for (VoucherDtos.VoucherSummaryDto v : vouchers) {
                     rows.add(PrintSectionRow.itemLine(
                         (v.primaryParticulars() != null ? v.primaryParticulars() : v.voucherTypeName())
                             + " [" + v.voucherTypeName() + "]",
@@ -917,13 +931,13 @@ public class DeterministicPdfPrintService {
                         "\u20B9 " + formatSignedDisplay(v.totalDebit())
                     ));
                 }
-                String exactTotalDebit = sumDayBookDebit(page.items(), header.currencyScale());
+                String exactTotalDebit = sumDayBookDebit(vouchers, header.currencyScale());
                 rows.add(PrintSectionRow.totalLine(
                     "Total Day Book Vouchers",
-                    "COUNT=" + page.items().size(),
+                    "COUNT=" + vouchers.size(),
                     "\u20B9 " + formatSignedDisplay(exactTotalDebit)
                 ));
-                summarySeed = "DAYBOOK|" + page.items().size() + "|" + exactTotalDebit;
+                summarySeed = "DAYBOOK|" + vouchers.size() + "|" + exactTotalDebit;
             }
             case "ledger", "ledger-statement", "group-summary", "account-books", "account-book" -> {
                 String resolvedBookType = req.bookType();

@@ -3077,7 +3077,9 @@ export class MigrationAndExchangeComponent implements OnInit {
   readonly Math = Math;
 
   readonly embeddedOverlay = input<boolean>(false);
-  readonly initialTab = input<ExchangeTab>('MIGRATE_1800');
+  readonly initialTab = input<ExchangeTab, ExchangeTab | null | undefined>('MIGRATE_1800', {
+    transform: (val) => val ?? 'MIGRATE_1800',
+  });
 
   readonly activeTab = signal<ExchangeTab>('MIGRATE_1800');
   readonly busy = signal<boolean>(false);
@@ -3285,7 +3287,7 @@ export class MigrationAndExchangeComponent implements OnInit {
     if (routeTab) {
       this.activeTab.set(routeTab);
     } else {
-      this.activeTab.set(this.initialTab());
+      this.activeTab.set(this.initialTab() ?? 'MIGRATE_1800');
     }
 
     if (this.route?.queryParamMap) {

@@ -349,6 +349,18 @@ function removeSessionValue(key: string): void {
   }
 }
 
+function parseVersionFromEtag(etag: string | null | undefined): number | null {
+  if (!etag) {
+    return null;
+  }
+  const match = /^(?:W\/)?"?v?(\d+)"?$/i.exec(etag.trim());
+  if (!match) {
+    return null;
+  }
+  const parsed = Number.parseInt(match[1], 10);
+  return Number.isInteger(parsed) && parsed > 0 ? parsed : null;
+}
+
 function clearCompanySessionStorage(): void {
   try {
     if (typeof sessionStorage === 'undefined') {
@@ -745,6 +757,27 @@ export class CompanyContextStore {
     return normalizedCreated;
   }
 
+  private syncCompanyVersionFromEtag(
+    companyId: string,
+    etag: string | null | undefined,
+    fallbackIncrement = false,
+  ): void {
+    const parsedVersion = parseVersionFromEtag(etag);
+    const existing = this.authorizedCompaniesSignal().find((c) => c.id === companyId);
+    if (!existing) {
+      return;
+    }
+    const nextVersionNo = parsedVersion ?? (fallbackIncrement ? existing.versionNo + 1 : null);
+    if (nextVersionNo === null || nextVersionNo === existing.versionNo) {
+      return;
+    }
+    this.authorizedCompaniesSignal.set(
+      this.authorizedCompaniesSignal().map((c) =>
+        c.id === companyId ? { ...c, versionNo: nextVersionNo } : c,
+      ),
+    );
+  }
+
   async updateCompany(
     companyId: string,
     payload: CreateOrUpdateCompanyPayload,
@@ -756,18 +789,33 @@ export class CompanyContextStore {
     const body: CreateOrUpdateCompanyPayload =
       versionNo !== undefined ? { ...payload, versionNo } : payload;
 
-    const updatedCompany = await firstValueFrom(
+    const response: HttpResponse<CompanySummary> = await firstValueFrom(
       this.http.put<CompanySummary>(
         this.runtimeConfig.url(`/companies/${encodeURIComponent(companyId)}`),
         body,
-        { headers, withCredentials: true },
+        { headers, observe: 'response', withCredentials: true },
       ),
     );
-    const normalizedUpdated = normalizeCompanySummary(updatedCompany);
+    const updatedCompany = response.body;
+    if (!updatedCompany) {
+      throw new Error('Company update returned an empty response.');
+    }
+    const responseEtag = response.headers?.get('ETag')?.trim() ?? '';
+    const parsedEtagVersion = parseVersionFromEtag(responseEtag);
+    const normalizedBase = normalizeCompanySummary(updatedCompany);
+    const normalizedUpdated: CompanySummary =
+      parsedEtagVersion !== null && parsedEtagVersion > normalizedBase.versionNo
+        ? { ...normalizedBase, versionNo: parsedEtagVersion }
+        : normalizedBase;
     const updatedList = this.authorizedCompaniesSignal().map((c) =>
       c.id === companyId ? normalizedUpdated : c,
     );
     this.authorizedCompaniesSignal.set(updatedList);
+    if (companyId === this.activeCompanyIdSignal()) {
+      const nextEtag =
+        responseEtag.length > 0 ? responseEtag : `"v${normalizedUpdated.versionNo}"`;
+      this.f12EtagSignal.set(nextEtag);
+    }
     return normalizedUpdated;
   }
 
@@ -783,14 +831,17 @@ export class CompanyContextStore {
           { observe: 'response', withCredentials: true },
         ),
       );
-      const etag = response.headers?.get('ETag');
+      const etag = response.headers?.get('ETag')?.trim() ?? '';
       const merged: CompanyF12Config = {
         ...DEFAULT_COMPANY_F12_CONFIG,
         ...(response.body ?? {}),
       };
+      if (etag.length > 0) {
+        this.syncCompanyVersionFromEtag(cid, etag, false);
+      }
       if (this.activeCompanyIdSignal() === cid || !companyId) {
-        if (etag && etag.trim().length > 0) {
-          this.f12EtagSignal.set(etag.trim());
+        if (etag.length > 0) {
+          this.f12EtagSignal.set(etag);
         }
         this.f12ConfigSignal.set(merged);
       }
@@ -808,11 +859,14 @@ export class CompanyContextStore {
     const previous = this.f12ConfigSignal();
     const merged: CompanyF12Config = { ...previous, ...patch };
     this.f12ConfigSignal.set(merged);
-    const cid = this.activeCompany()?.id;
+    const activeCompany = this.activeCompany();
+    const cid = activeCompany?.id;
     if (cid) {
       writeSessionValue(SESSION_F12_PREFIX + cid, JSON.stringify(merged));
       if (options?.forceHttp || isBrowserStorageAvailable()) {
-        const etag = this.f12EtagSignal();
+        const etag =
+          this.f12EtagSignal() ??
+          (activeCompany?.versionNo !== undefined ? `"v${activeCompany.versionNo}"` : null);
         const headers: Record<string, string> = etag ? { 'If-Match': etag } : {};
         try {
           const response: HttpResponse<Partial<CompanyF12Config>> = await firstValueFrom(
@@ -822,9 +876,15 @@ export class CompanyContextStore {
               { headers, observe: 'response', withCredentials: true },
             ),
           );
-          const nextEtag = response.headers?.get('ETag');
-          if (nextEtag && nextEtag.trim().length > 0) {
-            this.f12EtagSignal.set(nextEtag.trim());
+          const nextEtag = response.headers?.get('ETag')?.trim() ?? '';
+          this.syncCompanyVersionFromEtag(cid, nextEtag, true);
+          if (nextEtag.length > 0) {
+            this.f12EtagSignal.set(nextEtag);
+          } else {
+            const refreshedCompany = this.authorizedCompaniesSignal().find((c) => c.id === cid);
+            if (refreshedCompany) {
+              this.f12EtagSignal.set(`"v${refreshedCompany.versionNo}"`);
+            }
           }
           const synced: CompanyF12Config = {
             ...DEFAULT_COMPANY_F12_CONFIG,

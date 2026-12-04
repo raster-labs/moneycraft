@@ -184,7 +184,8 @@ public class EInvoiceAndEWayBillService {
                 ON pl.company_id = j.company_id AND pl.id = j.party_ledger_id
               LEFT JOIN mc_einvoice_irn e
                 ON e.company_id = j.company_id AND e.journal_id = j.id
-             WHERE """ + where + " ORDER BY j.voucher_date DESC, j.voucher_number DESC";
+             WHERE
+            """ + where + " ORDER BY j.voucher_date DESC, j.voucher_number DESC";
 
         List<StatutoryDtos.EinvoiceRegisterRowDto> rows = businessJdbcTemplate.query(
             sql,
@@ -730,7 +731,8 @@ public class EInvoiceAndEWayBillService {
                 ON pl.company_id = j.company_id AND pl.id = j.party_ledger_id
               LEFT JOIN mc_eway_bill ewb
                 ON ewb.company_id = j.company_id AND ewb.journal_id = j.id
-             WHERE """ + where + " ORDER BY j.voucher_date DESC, j.voucher_number DESC";
+             WHERE
+            """ + where + " ORDER BY j.voucher_date DESC, j.voucher_number DESC";
 
         List<StatutoryDtos.EwayBillRegisterRowDto> rows = businessJdbcTemplate.query(
             sql,

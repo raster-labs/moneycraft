@@ -1032,7 +1032,8 @@ public class GstReturnsAndImsService {
                    e.match_status, e.matched_journal_id, e.mismatch_reason,
                    e.manual_override, e.version_no
               FROM mc_gstr2b_entry e
-             WHERE """ + where + " ORDER BY e.invoice_date ASC, e.invoice_number ASC",
+             WHERE
+            """ + where + " ORDER BY e.invoice_date ASC, e.invoice_number ASC",
             params.toArray()
         );
 
@@ -4039,7 +4040,8 @@ public class GstReturnsAndImsService {
                    COALESCE(SUM(portal_sgst), 0::numeric) AS sgst,
                    COALESCE(SUM(portal_cess), 0::numeric) AS cess
               FROM mc_ims_inward_invoice
-             WHERE """ + imsWhere,
+             WHERE
+            """ + imsWhere,
             rs -> {
                 acc.add(
                     rs.getBigDecimal("tx"),

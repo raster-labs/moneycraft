@@ -2710,8 +2710,14 @@ export class StockSummaryComponent implements OnInit {
   private readonly destroyRef = inject(DestroyRef);
 
   readonly embeddedOverlay = input<boolean>(false);
-  readonly initialTab = input<InventoryReportTab>('STOCK_SUMMARY');
-  readonly initialParams = input<Readonly<Record<string, string>>>({});
+  readonly initialTab = input<InventoryReportTab, InventoryReportTab | null | undefined>(
+    'STOCK_SUMMARY',
+    { transform: (val) => val ?? 'STOCK_SUMMARY' },
+  );
+  readonly initialParams = input<
+    Readonly<Record<string, string>>,
+    Readonly<Record<string, string>> | null | undefined
+  >({}, { transform: (val) => val ?? {} });
 
   readonly costingMethodOptions = STOCK_COSTING_METHOD_OPTIONS;
   readonly valuationOverrideOptions = STOCK_VALUATION_OVERRIDE_OPTIONS;
@@ -3381,7 +3387,7 @@ export class StockSummaryComponent implements OnInit {
   }
 
   private readParam(key: string): string | null {
-    const overlayVal = this.initialParams()[key];
+    const overlayVal = this.initialParams()?.[key];
     if (overlayVal !== undefined && overlayVal !== null && overlayVal !== '') {
       return overlayVal;
     }
@@ -3460,7 +3466,7 @@ export class StockSummaryComponent implements OnInit {
     } else if (routeDataTab) {
       this.activeTab.set(routeDataTab);
     } else {
-      this.activeTab.set(this.initialTab());
+      this.activeTab.set(this.initialTab() ?? 'STOCK_SUMMARY');
     }
 
     const canHandleReport = () => !this.anyModalOpen();

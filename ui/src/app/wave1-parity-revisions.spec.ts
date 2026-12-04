@@ -1072,4 +1072,110 @@ describe('Wave 1 Parity Revisions — GAP-W1-WEB-001 through GAP-W1-WEB-014', ()
     loginFixture.componentInstance.closeLoginCommandsModal();
     expect(registry.topModalContextId()).toBeNull();
   });
+
+  it('Bug 3 regression: syncs f12Etag and company versionNo bidirectionally across F11 updateCompany and F12 updateF12Config and refreshes F12 ETag on modal open', async () => {
+    await TestBed.configureTestingModule({
+      imports: [ErpShellComponent],
+      providers: [provideRouter(APP_ROUTES), provideHttpClient(), provideHttpClientTesting()],
+    }).compileComponents();
+
+    const httpMock = TestBed.inject(HttpTestingController);
+    const companyContext = TestBed.inject(CompanyContextStore);
+    companyContext.setCompanies([COMPANY_A], COMPANY_A.id);
+
+    // 1. Initial F12 load sets f12Etag to "v1"
+    const initLoad = companyContext.loadF12Config(COMPANY_A.id);
+    const initReq = httpMock.expectOne((r) => r.url.includes('/f12-config') && r.method === 'GET');
+    initReq.flush(DEFAULT_COMPANY_F12_CONFIG, { headers: { ETag: '"v1"' } });
+    await initLoad;
+    expect(companyContext.f12Etag()).toBe('"v1"');
+
+    // 2. F11 updateCompany bumps version_no 1 -> 3 => f12Etag immediately syncs to "v3"
+    const f11Promise = companyContext.updateCompany(COMPANY_A.id, {
+      code: COMPANY_A.code,
+      legalName: COMPANY_A.legalName,
+      mailingName: COMPANY_A.mailingName,
+      countryCode: COMPANY_A.countryCode,
+      stateCode: COMPANY_A.stateCode,
+      pinCode: COMPANY_A.pinCode,
+      baseCurrencyCode: COMPANY_A.baseCurrencyCode,
+      currencySymbol: COMPANY_A.currencySymbol,
+      currencyScale: COMPANY_A.currencyScale,
+      financialYearFrom: COMPANY_A.financialYearFrom,
+      booksBeginningFrom: COMPANY_A.booksBeginningFrom,
+      features: { ...COMPANY_A.features, costCentresEnabled: true },
+    });
+    const f11Req = httpMock.expectOne(
+      (r) => r.url.endsWith(`/companies/${COMPANY_A.id}`) && r.method === 'PUT',
+    );
+    expect(f11Req.request.headers.get('If-Match')).toBe('"v1"');
+    f11Req.flush(
+      { ...COMPANY_A, versionNo: 3, features: { ...COMPANY_A.features, costCentresEnabled: true } },
+      { headers: { ETag: '"v3"' } },
+    );
+    await f11Promise;
+    expect(companyContext.activeCompany()?.versionNo).toBe(3);
+    expect(companyContext.f12Etag()).toBe('"v3"');
+
+    // 3. Subsequent F12 save sends If-Match: "v3" (no 412!) and syncs company versionNo -> 4
+    const f12Promise = companyContext.updateF12Config(
+      { showPercentages: true },
+      { forceHttp: true },
+    );
+    const f12Req = httpMock.expectOne((r) => r.url.includes('/f12-config') && r.method === 'PUT');
+    expect(f12Req.request.headers.get('If-Match')).toBe('"v3"');
+    f12Req.flush(
+      { ...DEFAULT_COMPANY_F12_CONFIG, showPercentages: true },
+      { headers: { ETag: '"v4"' } },
+    );
+    await f12Promise;
+    expect(companyContext.f12Etag()).toBe('"v4"');
+    expect(companyContext.activeCompany()?.versionNo).toBe(4);
+
+    // 4. Subsequent F11 save sends If-Match: "v4" (symmetric sync prevents 412 in reverse direction)
+    const f11NextPromise = companyContext.updateCompany(COMPANY_A.id, {
+      code: COMPANY_A.code,
+      legalName: COMPANY_A.legalName,
+      mailingName: COMPANY_A.mailingName,
+      countryCode: COMPANY_A.countryCode,
+      stateCode: COMPANY_A.stateCode,
+      pinCode: COMPANY_A.pinCode,
+      baseCurrencyCode: COMPANY_A.baseCurrencyCode,
+      currencySymbol: COMPANY_A.currencySymbol,
+      currencyScale: COMPANY_A.currencyScale,
+      financialYearFrom: COMPANY_A.financialYearFrom,
+      booksBeginningFrom: COMPANY_A.booksBeginningFrom,
+      features: { ...COMPANY_A.features, costCentresEnabled: true, tcsEnabled: true },
+    });
+    const f11NextReq = httpMock.expectOne(
+      (r) => r.url.endsWith(`/companies/${COMPANY_A.id}`) && r.method === 'PUT',
+    );
+    expect(f11NextReq.request.headers.get('If-Match')).toBe('"v4"');
+    f11NextReq.flush({ ...COMPANY_A, versionNo: 5 });
+    await f11NextPromise;
+    expect(companyContext.activeCompany()?.versionNo).toBe(5);
+    expect(companyContext.f12Etag()).toBe('"v5"');
+
+    // 5. Opening ErpShell F12 modal refreshes GET /f12-config for fresh ETag & toggles
+    const shellFixture = TestBed.createComponent(ErpShellComponent);
+    shellFixture.detectChanges();
+    for (const req of httpMock.match(() => true)) {
+      req.flush([]);
+    }
+    const shell = shellFixture.componentInstance;
+    shell.openShellConfigureModal();
+    const refreshReq = httpMock.expectOne(
+      (r) => r.url.endsWith(`/companies/${COMPANY_A.id}/f12-config`) && r.method === 'GET',
+    );
+    refreshReq.flush(
+      { ...DEFAULT_COMPANY_F12_CONFIG, showPercentages: true, provideLineNarration: true },
+      { headers: { ETag: '"v6"' } },
+    );
+    await flushMicrotasks();
+    expect(companyContext.f12Etag()).toBe('"v6"');
+    expect(companyContext.activeCompany()?.versionNo).toBe(6);
+    expect(shell.f12Draft.provideLineNarration).toBe(true);
+    shell.closeShellConfigureModal();
+    shellFixture.destroy();
+  });
 });

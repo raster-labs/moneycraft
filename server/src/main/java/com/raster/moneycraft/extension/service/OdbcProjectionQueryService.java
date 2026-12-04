@@ -242,7 +242,8 @@ public class OdbcProjectionQueryService {
               FROM mc_journal j
               JOIN mc_voucher_type vt
                 ON vt.company_id = j.company_id AND vt.id = j.voucher_type_id
-             WHERE """ + where + " ORDER BY j.voucher_date ASC, j.master_seq_id ASC LIMIT ?",
+             WHERE
+            """ + where + " ORDER BY j.voucher_date ASC, j.master_seq_id ASC LIMIT ?",
             (rs, rowNum) -> {
                 Map<String, String> m = new LinkedHashMap<>();
                 m.put("id", rs.getObject("id", UUID.class).toString());

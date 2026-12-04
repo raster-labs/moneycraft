@@ -3735,6 +3735,7 @@ export class VoucherGridComponent implements OnInit {
   readonly activeVoucherTypeId = signal<string | null>(null);
   readonly activeVoucherTypeName = signal<string>('Payment');
   readonly voucherNumber = signal<string>('1');
+  private autoAssignedVoucherNumber = '1';
   readonly voucherDate = signal<string>('2025-04-01');
   readonly reversingApplicableUpto = signal<string>('');
   readonly isPostDated = signal<boolean>(false);
@@ -4836,7 +4837,122 @@ export class VoucherGridComponent implements OnInit {
     return row.rowId;
   }
 
+  private isNonZeroDecimal(raw: string | null | undefined): boolean {
+    const trimmed = raw?.trim() ?? '';
+    if (trimmed.length === 0) {
+      return false;
+    }
+    const parsed = ExactDecimal.tryParse(trimmed, 6, 'HALF_UP');
+    if (parsed === null) {
+      return true;
+    }
+    return parsed.unscaled !== 0n;
+  }
+
+  hasMeaningfulDraftContent(): boolean {
+    if (this.narration().trim().length > 0) {
+      return true;
+    }
+    const vNo = this.voucherNumber().trim();
+    if (vNo.length > 0 && vNo !== this.autoAssignedVoucherNumber.trim()) {
+      return true;
+    }
+    if (this.supplierInvoiceNo().trim().length > 0) {
+      return true;
+    }
+    if (
+      this.supplierInvoiceDate().trim().length > 0 &&
+      this.supplierInvoiceDate().trim() !== this.voucherDate().trim()
+    ) {
+      return true;
+    }
+    if (
+      this.activeCategory() === 'REVERSING_JOURNAL' &&
+      this.reversingApplicableUpto().trim().length > 0
+    ) {
+      return true;
+    }
+    if (
+      this.headerAccountLedgerId() ||
+      this.partyLedgerId() ||
+      this.accountingLedgerId() ||
+      this.partyGstin()?.trim() ||
+      this.partyMailingName()?.trim() ||
+      this.partyStateCode()?.trim() ||
+      this.isReverseCharge() ||
+      this.overrideCreditLimit() ||
+      this.isPostDated() ||
+      this.headerBankAllocations().length > 0 ||
+      this.partyBillAllocations().length > 0
+    ) {
+      return true;
+    }
+    if (
+      this.bomManufacturingMode() &&
+      (Boolean(this.manufacturingFinishedItemId()) ||
+        Boolean(this.selectedBomId()) ||
+        this.manufacturingAdditionalCosts().length > 0)
+    ) {
+      return true;
+    }
+
+    for (const line of this.gridLines()) {
+      if (
+        line.ledgerId ||
+        line.ledgerName.trim().length > 0 ||
+        this.isNonZeroDecimal(line.amount) ||
+        this.isNonZeroDecimal(line.ratePct) ||
+        line.lineNarration.trim().length > 0 ||
+        line.billAllocations.length > 0 ||
+        line.costAllocations.length > 0 ||
+        line.bankAllocations.length > 0
+      ) {
+        return true;
+      }
+    }
+
+    const hasPopulatedInventoryRow = (rows: readonly VoucherInventoryItemHookDto[]): boolean =>
+      rows.some((row) => {
+        if (
+          row.stockItemId ||
+          row.stockItemName.trim().length > 0 ||
+          row.accountingLedgerId ||
+          this.isNonZeroDecimal(row.rate) ||
+          this.isNonZeroDecimal(row.amount) ||
+          this.isNonZeroDecimal(row.discountPct) ||
+          this.isNonZeroDecimal(row.discountAmount) ||
+          (row.batchAllocations?.length ?? 0) > 0 ||
+          Boolean(row.orderRefNo?.trim()) ||
+          Boolean(row.trackingNo?.trim())
+        ) {
+          return true;
+        }
+        const qty = row.quantity.trim();
+        if (qty.length > 0 && qty !== '1' && this.isNonZeroDecimal(qty)) {
+          return true;
+        }
+        const actualQty = row.actualQty?.trim() ?? '';
+        if (actualQty.length > 0 && actualQty !== '1' && this.isNonZeroDecimal(actualQty)) {
+          return true;
+        }
+        return false;
+      });
+
+    if (
+      hasPopulatedInventoryRow(this.itemHookRows()) ||
+      hasPopulatedInventoryRow(this.stockJournalDestRows())
+    ) {
+      return true;
+    }
+
+    return false;
+  }
+
   markDirty(): void {
+    if (this.editingVoucherId() === null && !this.hasMeaningfulDraftContent()) {
+      this.companyContext.setHasUnsavedDraft(false);
+      return;
+    }
     this.companyContext.setHasUnsavedDraft(true);
   }
 
@@ -4957,6 +5073,7 @@ export class VoucherGridComponent implements OnInit {
       category === 'STOCK_JOURNAL' ? [this.makeBlankInventoryRow(zeroWire)] : [],
     );
 
+    this.autoAssignedVoucherNumber = this.voucherNumber();
     this.companyContext.setHasUnsavedDraft(false);
     void this.refreshNextVoucherNumber();
     this.focusPrimaryVoucherEntryField();
@@ -5396,6 +5513,7 @@ export class VoucherGridComponent implements OnInit {
         this.companyGstinId(),
       );
       if (nextNo) {
+        this.autoAssignedVoucherNumber = nextNo;
         this.voucherNumber.set(nextNo);
       }
     } catch {
@@ -8255,6 +8373,9 @@ export class VoucherGridComponent implements OnInit {
   }
 
   async navigateAdjacentVoucher(direction: 'PREV' | 'NEXT'): Promise<void> {
+    if (this.editingVoucherId() === null && !this.hasMeaningfulDraftContent()) {
+      this.companyContext.setHasUnsavedDraft(false);
+    }
     if (this.companyContext.hasUnsavedDraft()) {
       if (this.draftCoordinator.hasDirtyGuardPromptHandler()) {
         this.draftCoordinator.requestGuardedNavigation(() => {
@@ -8790,6 +8911,7 @@ export class VoucherGridComponent implements OnInit {
     this.activeVoucherTypeId.set(detail.voucherTypeId || vt?.id || null);
     this.activeVoucherTypeName.set(detail.voucherTypeName || vt?.name || 'Voucher');
     this.voucherNumber.set(asDuplicateNew ? '' : detail.voucherNumber);
+    this.autoAssignedVoucherNumber = asDuplicateNew ? '' : detail.voucherNumber;
     this.voucherDate.set(detail.voucherDate);
     this.reversingApplicableUpto.set(detail.reversingApplicableUpto ?? '');
     this.persistedView.set(detail.persistedView);

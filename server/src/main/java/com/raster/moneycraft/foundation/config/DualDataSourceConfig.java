@@ -65,6 +65,7 @@ public class DualDataSourceConfig {
             .table("flyway_schema_history")
             .placeholderReplacement(false)
             .validateMigrationNaming(true)
+            .configuration(Map.of("flyway.postgresql.transactional.lock", "false"))
             .load();
     }
 
@@ -79,6 +80,7 @@ public class DualDataSourceConfig {
             .table("flyway_schema_history")
             .placeholderReplacement(false)
             .validateMigrationNaming(true)
+            .configuration(Map.of("flyway.postgresql.transactional.lock", "false"))
             .load();
     }
 

@@ -1402,13 +1402,41 @@ class CompleteErpWorkflowAndStatutoryIT {
         Assertions.assertThat(new BigDecimal(tds26q.get("totalTdsDeducted").asString()))
             .isEqualByComparingTo("4500.00");
 
+        // Wave 6 fail-closed Protean FVU 1.2 gate: export MUST reject 422 before ITNS 281 challan is deposited
+        HttpResponse<byte[]> blockedFvuRes = postBinary(
+            "/api/v1/companies/" + workflowCompanyId + "/tds/export-fvu?quarter=Q1",
+            "{}",
+            "qa-tds-fvu-unlinked-blocked"
+        );
+        Assertions.assertThat(blockedFvuRes.statusCode()).isEqualTo(422);
+
+        HttpResponse<String> challanRes = postMutate(
+            "/api/v1/companies/" + workflowCompanyId + "/tds/challans",
+            """
+            {
+              "quarter": "Q1",
+              "sectionCode": "194J",
+              "bsrCode": "0510308",
+              "challanSerialNo": "45109",
+              "depositDate": "2025-05-07",
+              "tdsAmount": "4500.00"
+            }
+            """,
+            "qa-tds-challan-194j"
+        );
+        Assertions.assertThat(challanRes.statusCode()).isEqualTo(201);
+
         HttpResponse<byte[]> fvuRes = postBinary(
             "/api/v1/companies/" + workflowCompanyId + "/tds/export-fvu?quarter=Q1",
             "{}",
             "qa-tds-fvu"
         );
         Assertions.assertThat(fvuRes.statusCode()).isEqualTo(200);
-        Assertions.assertThat(new String(fvuRes.body(), StandardCharsets.UTF_8)).contains("AABFA4321K");
+        String fvuText = new String(fvuRes.body(), StandardCharsets.UTF_8);
+        Assertions.assertThat(fvuText)
+            .contains("^CHEN12345F^")
+            .contains("^0510308^")
+            .contains("AABFA4321K");
 
         // 5. Banking: Cheque Book, CSV Statement Import + Auto-BRS, and OCR Staging Review Queue
         HttpResponse<String> chqBookRes = postMutate(
@@ -1979,6 +2007,7 @@ class CompleteErpWorkflowAndStatutoryIT {
             {
               "code": "%s",
               "legalName": "%s",
+              "tan": "CHEN12345F",
               "stateCode": "33",
               "countryCode": "IN",
               "baseCurrencyCode": "INR",

@@ -1724,4 +1724,102 @@ describe('Wave 3 Angular 22 Vouchers, Day Book & Approval Parity Suite (GAP-W3-W
     expect(calcCount).toBe(1);
     dCalc();
   });
+
+  it('Bug 2 regression: clearing narration on blank new voucher clears hasUnsavedDraft so PageUp loads adjacent voucher, while non-empty draft and editing mode preserve dirty guard', async () => {
+    await TestBed.configureTestingModule({
+      imports: [VoucherGridComponent],
+      providers: [
+        provideRouter(APP_ROUTES),
+        provideHttpClient(withInterceptors([idempotencyInterceptor, etagInterceptor])),
+        provideHttpClientTesting(),
+      ],
+    }).compileComponents();
+
+    const httpMock = TestBed.inject(HttpTestingController);
+    const companyStore = TestBed.inject(CompanyContextStore);
+    const coaStore = TestBed.inject(ChartOfAccountsStore);
+    const invStore = TestBed.inject(InventoryStore);
+
+    const company = seedCompany(companyStore);
+    const masters = seedWave3Masters(company.id);
+    coaStore.setGroupsAndLedgers(masters.groups, masters.ledgers);
+    invStore.setInventoryMasters({ stockItems: masters.stockItems }, company.id);
+
+    const fixture = TestBed.createComponent(VoucherGridComponent);
+    fixture.detectChanges();
+    for (const r of httpMock.match((req) => req.url.endsWith('/voucher-types'))) {
+      r.flush(masters.voucherTypes);
+    }
+    await flushTicks();
+    flushNextNumber(httpMock, 'P-1');
+    await flushTicks();
+    fixture.detectChanges();
+
+    const grid = fixture.componentInstance;
+    expect(grid.editingVoucherId()).toBeNull();
+    expect(companyStore.hasUnsavedDraft()).toBe(false);
+
+    // 1. Ctrl+R repeatLastNarration populates narration -> sets hasUnsavedDraft = true -> PageUp guards
+    const repeatPromise = grid.repeatLastNarration();
+    const lastNarrReq = httpMock.expectOne((r) =>
+      r.url.includes(`/companies/${company.id}/vouchers/last-narration`),
+    );
+    lastNarrReq.flush({ narration: 'Being monthly office rent paid' });
+    await repeatPromise;
+    expect(grid.narration()).toBe('Being monthly office rent paid');
+    expect(grid.hasMeaningfulDraftContent()).toBe(true);
+    expect(companyStore.hasUnsavedDraft()).toBe(true);
+
+    await grid.navigateAdjacentVoucher('PREV');
+    expect(grid.dirtyNavPromptOpen()).toBe(true);
+    httpMock.expectNone((r) => r.url.includes('/vouchers/adjacent'));
+    grid.cancelDirtyNavPrompt();
+
+    // 2. Clearing narration back to empty on blank new voucher clears hasUnsavedDraft -> PageUp loads adjacent voucher
+    grid.narration.set('');
+    grid.markDirty();
+    expect(grid.hasMeaningfulDraftContent()).toBe(false);
+    expect(companyStore.hasUnsavedDraft()).toBe(false);
+
+    const navPromise = grid.navigateAdjacentVoucher('PREV');
+    expect(grid.dirtyNavPromptOpen()).toBe(false);
+    const adjReq = httpMock.expectOne(
+      (r) => r.method === 'GET' && r.url.includes(`/companies/${company.id}/vouchers/adjacent`),
+    );
+    adjReq.flush({
+      id: 'vch-prev-101',
+      companyId: company.id,
+      voucherTypeId: 'vt-payment',
+      voucherTypeName: 'Payment',
+      voucherCategory: 'PAYMENT',
+      voucherNumber: 'P-100',
+      voucherDate: '2025-05-19',
+      persistedView: 'SINGLE_ENTRY',
+      postingNature: 'NORMAL',
+      status: 'POSTED',
+      currencyCode: 'INR',
+      narration: 'Prior posted payment',
+      totalDebit: '1500.00',
+      totalCredit: '1500.00',
+      lines: [
+        { lineNo: 1, lineRole: 'ACCOUNTING', ledgerId: 'led-hdfc', side: 'CR', amount: '1500.00' },
+        { lineNo: 2, lineRole: 'LEDGER', ledgerId: 'led-rent', side: 'DR', amount: '1500.00' },
+      ],
+      versionNo: 2,
+    } satisfies VoucherDetailDto);
+    await navPromise;
+    expect(grid.editingVoucherId()).toBe('vch-prev-101');
+    expect(companyStore.hasUnsavedDraft()).toBe(false);
+
+    // 3. Clearing narration on an existing loaded voucher (editingVoucherId !== null) MUST keep dirty guard active
+    grid.narration.set('');
+    grid.markDirty();
+    expect(companyStore.hasUnsavedDraft()).toBe(true);
+    await grid.navigateAdjacentVoucher('PREV');
+    expect(grid.dirtyNavPromptOpen()).toBe(true);
+    httpMock.expectNone((r) => r.url.includes('/vouchers/adjacent'));
+
+    fixture.destroy();
+    httpMock.verify();
+  });
 });

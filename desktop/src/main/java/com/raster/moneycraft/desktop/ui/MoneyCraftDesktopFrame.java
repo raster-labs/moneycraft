@@ -7586,6 +7586,7 @@ public final class MoneyCraftDesktopFrame {
             activeReportToDate
         );
         this.activeBankingDialogPanel = panel;
+        final long[] modalGenHolder = new long[1];
         Runnable doImport = () -> {
             UUID bankLedgerId = reportsExplorerPanel.selectedBankLedgerId();
             BankingDtos.ImportBankStatementRequest req;
@@ -7596,7 +7597,7 @@ public final class MoneyCraftDesktopFrame {
                 return;
             }
             if (sessionCoordinator == null || epochGuard.activeCompanyId() == null) {
-                closeModal("banking.statementImport");
+                closeModalIfGeneration("banking.statementImport", modalGenHolder[0]);
                 statusBannerLabel.setText("Connect to MoneyCraft server to import bank statement.");
                 return;
             }
@@ -7606,7 +7607,7 @@ public final class MoneyCraftDesktopFrame {
                 epochGuard, snap,
                 sessionCoordinator.apiClient().importBankStatementTyped(cid, req, UUID.randomUUID()),
                 resp -> {
-                    closeModal("banking.statementImport");
+                    closeModalIfGeneration("banking.statementImport", modalGenHolder[0]);
                     BankingDtos.BankStatementImportResponse body = resp.body();
                     if (body != null && body.duplicateDetected()) {
                         statusBannerLabel.setText(
@@ -7637,7 +7638,10 @@ public final class MoneyCraftDesktopFrame {
                 "mc.icon.close", "authenticated", () -> true, () -> closeModal("banking.statementImport")
             )
         );
-        return openModal("banking.statementImport", "Import Bank Statement [Alt+O]", panel, specs, doImport);
+        modalGenHolder[0] = openModal(
+            "banking.statementImport", "Import Bank Statement [Alt+O]", panel, specs, doImport
+        );
+        return modalGenHolder[0];
     }
 
     public long openBrsConfigureModal() {
@@ -7645,6 +7649,7 @@ public final class MoneyCraftDesktopFrame {
             theme, reportsExplorerPanel.brsF12Config()
         );
         this.activeBankingDialogPanel = panel;
+        final long[] modalGenHolder = new long[1];
         Runnable doSave = () -> {
             CompanyF12ConfigDto.BankingBrsF12ConfigDto cfg = panel.buildConfig();
             reportsExplorerPanel.setBrsF12Config(cfg);
@@ -7652,7 +7657,7 @@ public final class MoneyCraftDesktopFrame {
             CompanyF12ConfigDto updated = base.withBankingBrs(cfg);
             if (sessionCoordinator == null || epochGuard.activeCompanyId() == null) {
                 this.activeF12Config = updated;
-                closeModal("banking.brsConfigure");
+                closeModalIfGeneration("banking.brsConfigure", modalGenHolder[0]);
                 statusBannerLabel.setText(
                     "BRS F12 applied: includeReconciled=" + cfg.includeReconciled()
                         + ", tolerance=" + cfg.defaultDateToleranceDays() + "d"
@@ -7672,7 +7677,7 @@ public final class MoneyCraftDesktopFrame {
                             reportsExplorerPanel.setBrsF12Config(resp.body().bankingBrs());
                         }
                     }
-                    closeModal("banking.brsConfigure");
+                    closeModalIfGeneration("banking.brsConfigure", modalGenHolder[0]);
                     statusBannerLabel.setText(
                         "Saved BRS F12 configuration (includeReconciled=" + cfg.includeReconciled()
                             + ", tolerance=" + cfg.defaultDateToleranceDays() + " days)"
@@ -7695,13 +7700,17 @@ public final class MoneyCraftDesktopFrame {
                 "mc.icon.close", "authenticated", () -> true, () -> closeModal("banking.brsConfigure")
             )
         );
-        return openModal("banking.brsConfigure", "F12: Configure Bank Reconciliation (BRS)", panel, specs, doSave);
+        modalGenHolder[0] = openModal(
+            "banking.brsConfigure", "F12: Configure Bank Reconciliation (BRS)", panel, specs, doSave
+        );
+        return modalGenHolder[0];
     }
 
     public long openManualReconcileModal(BankingDtos.BrsAllocationRowDto row) {
         Objects.requireNonNull(row, "row must not be null");
         BankingActionDialogs.ManualReconcilePanel panel = new BankingActionDialogs.ManualReconcilePanel(theme, row);
         this.activeBankingDialogPanel = panel;
+        final long[] modalGenHolder = new long[1];
         Runnable doReconcile = () -> {
             BankingDtos.ManualReconcileBrsRequest req;
             try {
@@ -7715,7 +7724,7 @@ public final class MoneyCraftDesktopFrame {
                 return;
             }
             if (sessionCoordinator == null || epochGuard.activeCompanyId() == null) {
-                closeModal("banking.brs");
+                closeModalIfGeneration("banking.brs", modalGenHolder[0]);
                 return;
             }
             UUID cid = epochGuard.activeCompanyId();
@@ -7724,7 +7733,7 @@ public final class MoneyCraftDesktopFrame {
                 epochGuard, snap,
                 sessionCoordinator.apiClient().manualReconcileBrsTyped(cid, req, UUID.randomUUID()),
                 resp -> {
-                    closeModal("banking.brs");
+                    closeModalIfGeneration("banking.brs", modalGenHolder[0]);
                     statusBannerLabel.setText(
                         Boolean.TRUE.equals(req.clearBankDate())
                             ? "Cleared bank date for #" + nonNull(row.voucherNumber())
@@ -7748,7 +7757,8 @@ public final class MoneyCraftDesktopFrame {
                 "mc.icon.close", "authenticated", () -> true, () -> closeModal("banking.brs")
             )
         );
-        return openModal("banking.brs", "Manual Bank Reconciliation Date", panel, specs, doReconcile);
+        modalGenHolder[0] = openModal("banking.brs", "Manual Bank Reconciliation Date", panel, specs, doReconcile);
+        return modalGenHolder[0];
     }
 
     public long openRejectBrsMatchModal(BankingDtos.BrsPotentialMatchItemDto item) {
@@ -7757,6 +7767,7 @@ public final class MoneyCraftDesktopFrame {
             theme, "Reject Suggested Match:", new String[]{"REJECTED"}, "REJECTED", 3
         );
         this.activeBankingDialogPanel = panel;
+        final long[] modalGenHolder = new long[1];
         Runnable doReject = () -> {
             String reason;
             try {
@@ -7766,7 +7777,7 @@ public final class MoneyCraftDesktopFrame {
                 return;
             }
             if (sessionCoordinator == null || epochGuard.activeCompanyId() == null) {
-                closeModal("banking.brs");
+                closeModalIfGeneration("banking.brs", modalGenHolder[0]);
                 return;
             }
             UUID cid = epochGuard.activeCompanyId();
@@ -7775,7 +7786,7 @@ public final class MoneyCraftDesktopFrame {
                 epochGuard, snap,
                 sessionCoordinator.apiClient().rejectBrsMatch(cid, item.matchId(), reason, UUID.randomUUID()),
                 resp -> {
-                    closeModal("banking.brs");
+                    closeModalIfGeneration("banking.brs", modalGenHolder[0]);
                     statusBannerLabel.setText("Rejected probable BRS match (" + reason + ")");
                     reportsExplorerPanel.loadRouteFromServerIfConnected("BANKING:BRS", null);
                 },
@@ -7795,7 +7806,10 @@ public final class MoneyCraftDesktopFrame {
                 "mc.icon.back", "authenticated", () -> true, () -> closeModal("banking.brs")
             )
         );
-        return openModal("banking.brs", "Reject Probable BRS Match [Alt+R]", panel, specs, doReject);
+        modalGenHolder[0] = openModal(
+            "banking.brs", "Reject Probable BRS Match [Alt+R]", panel, specs, doReject
+        );
+        return modalGenHolder[0];
     }
 
     public long openCreateVoucherFromBankLinesModal(List<BankingDtos.BrsStatementLineDto> lines) {
@@ -7805,6 +7819,7 @@ public final class MoneyCraftDesktopFrame {
                 theme, lines, reportsExplorerPanel.cachedAllCompanyLedgers()
             );
         this.activeBankingDialogPanel = panel;
+        final long[] modalGenHolder = new long[1];
         String cmdId = lines.size() > 1 ? "banking.brsConsolidateVoucher" : "banking.brsCreateVoucher";
         Runnable doCreate = () -> {
             BankingDtos.CreateVoucherFromBankLinesRequest req;
@@ -7815,7 +7830,7 @@ public final class MoneyCraftDesktopFrame {
                 return;
             }
             if (sessionCoordinator == null || epochGuard.activeCompanyId() == null) {
-                closeModal("banking.brsCreateVoucher");
+                closeModalIfGeneration("banking.brsCreateVoucher", modalGenHolder[0]);
                 return;
             }
             UUID cid = epochGuard.activeCompanyId();
@@ -7824,7 +7839,7 @@ public final class MoneyCraftDesktopFrame {
                 epochGuard, snap,
                 sessionCoordinator.apiClient().createVoucherFromBankLines(cid, req, UUID.randomUUID()),
                 resp -> {
-                    closeModal("banking.brsCreateVoucher");
+                    closeModalIfGeneration("banking.brsCreateVoucher", modalGenHolder[0]);
                     BankingDtos.CreateVoucherFromBankLinesResponse body = resp.body();
                     statusBannerLabel.setText(
                         "Created & reconciled " + req.voucherTypeName() + " #"
@@ -7852,7 +7867,8 @@ public final class MoneyCraftDesktopFrame {
         String title = lines.size() > 1
             ? "Create Consolidated Multi-Entry Bank Voucher (" + lines.size() + " lines) [Alt+J]"
             : "Create Bank Voucher from Unreconciled Statement Line [Alt+J]";
-        return openModal("banking.brsCreateVoucher", title, panel, specs, doCreate);
+        modalGenHolder[0] = openModal("banking.brsCreateVoucher", title, panel, specs, doCreate);
+        return modalGenHolder[0];
     }
 
     public long openChequeBookCreateModal() {
@@ -7862,6 +7878,7 @@ public final class MoneyCraftDesktopFrame {
             reportsExplorerPanel.selectedBankLedgerId()
         );
         this.activeBankingDialogPanel = panel;
+        final long[] modalGenHolder = new long[1];
         Runnable doCreate = () -> {
             BankingDtos.CreateChequeBookRequest req;
             try {
@@ -7871,7 +7888,7 @@ public final class MoneyCraftDesktopFrame {
                 return;
             }
             if (sessionCoordinator == null || epochGuard.activeCompanyId() == null) {
-                closeModal("banking.chequeBookCreate");
+                closeModalIfGeneration("banking.chequeBookCreate", modalGenHolder[0]);
                 return;
             }
             UUID cid = epochGuard.activeCompanyId();
@@ -7880,7 +7897,7 @@ public final class MoneyCraftDesktopFrame {
                 epochGuard, snap,
                 sessionCoordinator.apiClient().createChequeBookTyped(cid, req, UUID.randomUUID()),
                 resp -> {
-                    closeModal("banking.chequeBookCreate");
+                    closeModalIfGeneration("banking.chequeBookCreate", modalGenHolder[0]);
                     BankingDtos.ChequeBookDto created = resp.body();
                     statusBannerLabel.setText(
                         "Created Cheque Book '" + (created != null ? nonNull(created.bookName()) : req.bookName())
@@ -7904,7 +7921,10 @@ public final class MoneyCraftDesktopFrame {
                 "mc.icon.close", "authenticated", () -> true, () -> closeModal("banking.chequeBookCreate")
             )
         );
-        return openModal("banking.chequeBookCreate", "Create Cheque Book Range [Alt+C]", panel, specs, doCreate);
+        modalGenHolder[0] = openModal(
+            "banking.chequeBookCreate", "Create Cheque Book Range [Alt+C]", panel, specs, doCreate
+        );
+        return modalGenHolder[0];
     }
 
     public long openChequeStatusModal(BankingDtos.ChequeRegisterEntryDto entry, String targetStatus) {
@@ -7918,6 +7938,7 @@ public final class MoneyCraftDesktopFrame {
             3
         );
         this.activeBankingDialogPanel = panel;
+        final long[] modalGenHolder = new long[1];
         String cmdId = "BLANK".equals(initial) ? "banking.chequeMarkBlank" : "banking.chequeMarkCancelled";
         Runnable doUpdate = () -> {
             String reason;
@@ -7929,7 +7950,7 @@ public final class MoneyCraftDesktopFrame {
             }
             String chosenStatus = panel.selectedStatus();
             if (sessionCoordinator == null || epochGuard.activeCompanyId() == null) {
-                closeModal("banking.chequeStatus");
+                closeModalIfGeneration("banking.chequeStatus", modalGenHolder[0]);
                 return;
             }
             UUID cid = epochGuard.activeCompanyId();
@@ -7942,7 +7963,7 @@ public final class MoneyCraftDesktopFrame {
                     UUID.randomUUID()
                 ),
                 resp -> {
-                    closeModal("banking.chequeStatus");
+                    closeModalIfGeneration("banking.chequeStatus", modalGenHolder[0]);
                     statusBannerLabel.setText(
                         "Marked Cheque #" + nonNull(entry.chequeNumber()) + " as " + chosenStatus
                     );
@@ -7964,11 +7985,12 @@ public final class MoneyCraftDesktopFrame {
                 "mc.icon.close", "authenticated", () -> true, () -> closeModal("banking.chequeStatus")
             )
         );
-        return openModal(
+        modalGenHolder[0] = openModal(
             "banking.chequeStatus",
             "Mark Cheque #" + nonNull(entry.chequeNumber()) + " as " + initial,
             panel, specs, doUpdate
         );
+        return modalGenHolder[0];
     }
 
     public long openChequePrintConfigModal() {
@@ -7976,8 +7998,9 @@ public final class MoneyCraftDesktopFrame {
             theme, reportsExplorerPanel.lastChequePrintConfig()
         );
         this.activeBankingDialogPanel = panel;
-        Runnable doSave = () -> saveChequePrintConfig(panel, false);
-        Runnable doSaveAndPrint = () -> saveChequePrintConfig(panel, true);
+        final long[] modalGenHolder = new long[1];
+        Runnable doSave = () -> saveChequePrintConfig(panel, false, modalGenHolder[0]);
+        Runnable doSaveAndPrint = () -> saveChequePrintConfig(panel, true, modalGenHolder[0]);
         List<ModalActionSpec> specs = List.of(
             new ModalActionSpec(
                 "banking.chequePrintConfig", "en-GB", "banking.chequePrintConfig", "Save Config", 's', 'S',
@@ -7995,14 +8018,19 @@ public final class MoneyCraftDesktopFrame {
                 "mc.icon.close", "authenticated", () -> true, () -> closeModal("banking.chequePrintConfig")
             )
         );
-        return openModal(
+        modalGenHolder[0] = openModal(
             "banking.chequePrintConfig",
             "CTS-2010 Cheque Printing Dimensions [F12]",
             panel, specs, doSave
         );
+        return modalGenHolder[0];
     }
 
-    private void saveChequePrintConfig(BankingActionDialogs.ChequePrintConfigPanel panel, boolean printAfterSave) {
+    private void saveChequePrintConfig(
+        BankingActionDialogs.ChequePrintConfigPanel panel,
+        boolean printAfterSave,
+        long expectedModalGeneration
+    ) {
         UUID bankId = reportsExplorerPanel.selectedBankLedgerId();
         if (bankId == null) {
             statusBannerLabel.setText("Select a valid Bank Ledger before configuring CTS-2010 cheque dimensions.");
@@ -8016,7 +8044,7 @@ public final class MoneyCraftDesktopFrame {
             return;
         }
         if (sessionCoordinator == null || epochGuard.activeCompanyId() == null) {
-            closeModal("banking.chequePrintConfig");
+            closeModalIfGeneration("banking.chequePrintConfig", expectedModalGeneration);
             return;
         }
         UUID cid = epochGuard.activeCompanyId();
@@ -8027,7 +8055,7 @@ public final class MoneyCraftDesktopFrame {
             resp -> {
                 boolean omitDate = panel.omitDateCheck().isSelected();
                 boolean stampPrinted = panel.stampPrintedCheck().isSelected();
-                closeModal("banking.chequePrintConfig");
+                closeModalIfGeneration("banking.chequePrintConfig", expectedModalGeneration);
                 statusBannerLabel.setText(
                     "Saved CTS-2010 cheque config (" + req.templateCode() + ", "
                         + req.widthMm() + "x" + req.heightMm() + " mm)"
@@ -8092,6 +8120,7 @@ public final class MoneyCraftDesktopFrame {
         BankingActionDialogs.CashDenominationPanel panel =
             new BankingActionDialogs.CashDenominationPanel(theme, slip);
         this.activeBankingDialogPanel = panel;
+        final long[] modalGenHolder = new long[1];
         Runnable doSave = () -> {
             BankingDtos.UpsertCashDepositSlipRequest req;
             try {
@@ -8104,7 +8133,7 @@ public final class MoneyCraftDesktopFrame {
                 return;
             }
             if (sessionCoordinator == null || epochGuard.activeCompanyId() == null) {
-                closeModal("banking.depositSlip");
+                closeModalIfGeneration("banking.depositSlip", modalGenHolder[0]);
                 return;
             }
             UUID cid = epochGuard.activeCompanyId();
@@ -8113,7 +8142,7 @@ public final class MoneyCraftDesktopFrame {
                 epochGuard, snap,
                 sessionCoordinator.apiClient().upsertCashDepositSlip(cid, slip.journalId(), req, UUID.randomUUID()),
                 resp -> {
-                    closeModal("banking.depositSlip");
+                    closeModalIfGeneration("banking.depositSlip", modalGenHolder[0]);
                     statusBannerLabel.setText(
                         "Saved cash denominations for #" + nonNull(slip.voucherNumber())
                             + " (Total \u20B9 " + panel.computedDenominationTotal().toPlainString() + ")"
@@ -8136,17 +8165,19 @@ public final class MoneyCraftDesktopFrame {
                 "mc.icon.close", "authenticated", () -> true, () -> closeModal("banking.depositSlip")
             )
         );
-        return openModal(
+        modalGenHolder[0] = openModal(
             "banking.depositSlip",
             "Cash Deposit Slip Denomination Breakdown (\u20B9 2000..1) [Alt+S]",
             panel, specs, doSave
         );
+        return modalGenHolder[0];
     }
 
     public long openPdcRegularizeModal(BankingDtos.PostDatedVoucherRowDto pdc) {
         Objects.requireNonNull(pdc, "pdc must not be null");
         BankingActionDialogs.RegularizePdcPanel panel = new BankingActionDialogs.RegularizePdcPanel(theme, pdc);
         this.activeBankingDialogPanel = panel;
+        final long[] modalGenHolder = new long[1];
         Runnable doRegularize = () -> {
             BankingDtos.RegularizePdcRequest req;
             try {
@@ -8156,7 +8187,7 @@ public final class MoneyCraftDesktopFrame {
                 return;
             }
             if (sessionCoordinator == null || epochGuard.activeCompanyId() == null) {
-                closeModal("banking.pdcRegularize");
+                closeModalIfGeneration("banking.pdcRegularize", modalGenHolder[0]);
                 return;
             }
             UUID cid = epochGuard.activeCompanyId();
@@ -8165,7 +8196,7 @@ public final class MoneyCraftDesktopFrame {
                 epochGuard, snap,
                 sessionCoordinator.apiClient().regularizePostDatedVoucher(cid, pdc.voucherId(), req, UUID.randomUUID()),
                 resp -> {
-                    closeModal("banking.pdcRegularize");
+                    closeModalIfGeneration("banking.pdcRegularize", modalGenHolder[0]);
                     BankingDtos.RegularizePdcResponse body = resp.body();
                     statusBannerLabel.setText(
                         "Regularized PDC #" + (body != null ? nonNull(body.voucherNumber()) : nonNull(pdc.voucherNumber()))
@@ -8190,7 +8221,10 @@ public final class MoneyCraftDesktopFrame {
                 "mc.icon.close", "authenticated", () -> true, () -> closeModal("banking.pdcRegularize")
             )
         );
-        return openModal("banking.pdcRegularize", "Regularize Post-Dated Voucher [Alt+R]", panel, specs, doRegularize);
+        modalGenHolder[0] = openModal(
+            "banking.pdcRegularize", "Regularize Post-Dated Voucher [Alt+R]", panel, specs, doRegularize
+        );
+        return modalGenHolder[0];
     }
 
     public long openPdcCancelModal(BankingDtos.PostDatedVoucherRowDto pdc) {
@@ -8203,6 +8237,7 @@ public final class MoneyCraftDesktopFrame {
             3
         );
         this.activeBankingDialogPanel = panel;
+        final long[] modalGenHolder = new long[1];
         Runnable doCancel = () -> {
             String reason;
             try {
@@ -8212,7 +8247,7 @@ public final class MoneyCraftDesktopFrame {
                 return;
             }
             if (sessionCoordinator == null || epochGuard.activeCompanyId() == null) {
-                closeModal("banking.postDated");
+                closeModalIfGeneration("banking.postDated", modalGenHolder[0]);
                 return;
             }
             UUID cid = epochGuard.activeCompanyId();
@@ -8221,7 +8256,7 @@ public final class MoneyCraftDesktopFrame {
                 epochGuard, snap,
                 sessionCoordinator.apiClient().cancelVoucher(cid, pdc.voucherId(), reason, null, UUID.randomUUID()),
                 resp -> {
-                    closeModal("banking.postDated");
+                    closeModalIfGeneration("banking.postDated", modalGenHolder[0]);
                     statusBannerLabel.setText("Cancelled Post-Dated Voucher #" + nonNull(pdc.voucherNumber()));
                     reportsExplorerPanel.loadRouteFromServerIfConnected("BANKING:POST_DATED", null);
                 },
@@ -8241,12 +8276,16 @@ public final class MoneyCraftDesktopFrame {
                 "mc.icon.close", "authenticated", () -> true, () -> closeModal("banking.postDated")
             )
         );
-        return openModal("banking.postDated", "Cancel Post-Dated Voucher [Alt+X]", panel, specs, doCancel);
+        modalGenHolder[0] = openModal(
+            "banking.postDated", "Cancel Post-Dated Voucher [Alt+X]", panel, specs, doCancel
+        );
+        return modalGenHolder[0];
     }
 
     public long openOcrStageDocumentModal() {
         BankingActionDialogs.OcrStageDocumentPanel panel = new BankingActionDialogs.OcrStageDocumentPanel(theme);
         this.activeBankingDialogPanel = panel;
+        final long[] modalGenHolder = new long[1];
         Runnable doStage = () -> {
             BankingDtos.CreateOcrStagedDocRequest req;
             try {
@@ -8256,7 +8295,7 @@ public final class MoneyCraftDesktopFrame {
                 return;
             }
             if (sessionCoordinator == null || epochGuard.activeCompanyId() == null) {
-                closeModal("banking.ocrStaging");
+                closeModalIfGeneration("banking.ocrStaging", modalGenHolder[0]);
                 return;
             }
             UUID cid = epochGuard.activeCompanyId();
@@ -8265,7 +8304,7 @@ public final class MoneyCraftDesktopFrame {
                 epochGuard, snap,
                 sessionCoordinator.apiClient().stageOcrDocument(cid, req, UUID.randomUUID()),
                 resp -> {
-                    closeModal("banking.ocrStaging");
+                    closeModalIfGeneration("banking.ocrStaging", modalGenHolder[0]);
                     BankingDtos.OcrStagedDocumentDto staged = resp.body();
                     String dupWarn = staged != null && staged.duplicateWarning() ? " [DUPLICATE WARNING!]" : "";
                     statusBannerLabel.setText(
@@ -8291,7 +8330,10 @@ public final class MoneyCraftDesktopFrame {
                 "mc.icon.close", "authenticated", () -> true, () -> closeModal("banking.ocrStaging")
             )
         );
-        return openModal("banking.ocrStaging", "Stage Invoice / Receipt for OCR Review [Alt+O]", panel, specs, doStage);
+        modalGenHolder[0] = openModal(
+            "banking.ocrStaging", "Stage Invoice / Receipt for OCR Review [Alt+O]", panel, specs, doStage
+        );
+        return modalGenHolder[0];
     }
 
     public long openOcrReviewAndConvertModal(BankingDtos.OcrStagedDocumentDto doc) {
@@ -8300,6 +8342,7 @@ public final class MoneyCraftDesktopFrame {
             theme, doc, reportsExplorerPanel.cachedAllCompanyLedgers()
         );
         this.activeBankingDialogPanel = panel;
+        final long[] modalGenHolder = new long[1];
 
         Runnable doSaveOverrides = () -> {
             BankingDtos.UpdateOcrStagedDocRequest req;
@@ -8310,7 +8353,7 @@ public final class MoneyCraftDesktopFrame {
                 return;
             }
             if (sessionCoordinator == null || epochGuard.activeCompanyId() == null) {
-                closeModal("banking.ocrReview");
+                closeModalIfGeneration("banking.ocrReview", modalGenHolder[0]);
                 return;
             }
             UUID cid = epochGuard.activeCompanyId();
@@ -8319,7 +8362,7 @@ public final class MoneyCraftDesktopFrame {
                 epochGuard, snap,
                 sessionCoordinator.apiClient().updateOcrDocument(cid, doc.id(), req, UUID.randomUUID()),
                 resp -> {
-                    closeModal("banking.ocrReview");
+                    closeModalIfGeneration("banking.ocrReview", modalGenHolder[0]);
                     BankingDtos.OcrStagedDocumentDto updated = resp.body();
                     statusBannerLabel.setText(
                         "Saved OCR field overrides (Confidence "
@@ -8341,7 +8384,7 @@ public final class MoneyCraftDesktopFrame {
                 return;
             }
             if (sessionCoordinator == null || epochGuard.activeCompanyId() == null) {
-                closeModal("banking.ocrReview");
+                closeModalIfGeneration("banking.ocrReview", modalGenHolder[0]);
                 return;
             }
             UUID cid = epochGuard.activeCompanyId();
@@ -8350,7 +8393,7 @@ public final class MoneyCraftDesktopFrame {
                 epochGuard, snap,
                 sessionCoordinator.apiClient().approveConvertOcrDocument(cid, doc.id(), req, UUID.randomUUID()),
                 resp -> {
-                    closeModal("banking.ocrReview");
+                    closeModalIfGeneration("banking.ocrReview", modalGenHolder[0]);
                     BankingDtos.ApproveConvertOcrResponse body = resp.body();
                     statusBannerLabel.setText(
                         "Converted OCR document to " + req.voucherTypeName() + " #"
@@ -8381,11 +8424,12 @@ public final class MoneyCraftDesktopFrame {
                 "mc.icon.close", "authenticated", () -> true, () -> closeModal("banking.ocrReview")
             )
         );
-        return openModal(
+        modalGenHolder[0] = openModal(
             "banking.ocrReview",
             "Review & Convert OCR Document (DRAFT / POSTED) [Alt+V]",
             panel, specs, doApproveConvert
         );
+        return modalGenHolder[0];
     }
 
     public long openOcrRejectModal(BankingDtos.OcrStagedDocumentDto doc) {
@@ -8398,6 +8442,7 @@ public final class MoneyCraftDesktopFrame {
             5
         );
         this.activeBankingDialogPanel = panel;
+        final long[] modalGenHolder = new long[1];
         Runnable doReject = () -> {
             String reason;
             try {
@@ -8407,7 +8452,7 @@ public final class MoneyCraftDesktopFrame {
                 return;
             }
             if (sessionCoordinator == null || epochGuard.activeCompanyId() == null) {
-                closeModal("banking.ocrReject");
+                closeModalIfGeneration("banking.ocrReject", modalGenHolder[0]);
                 return;
             }
             UUID cid = epochGuard.activeCompanyId();
@@ -8418,7 +8463,7 @@ public final class MoneyCraftDesktopFrame {
                     cid, doc.id(), new BankingDtos.RejectOcrDocumentRequest("REJECTED", reason), UUID.randomUUID()
                 ),
                 resp -> {
-                    closeModal("banking.ocrReject");
+                    closeModalIfGeneration("banking.ocrReject", modalGenHolder[0]);
                     statusBannerLabel.setText("Rejected OCR document '" + nonNull(doc.fileName()) + "'");
                     reportsExplorerPanel.loadRouteFromServerIfConnected("BANKING:OCR_STAGING", null);
                 },
@@ -8438,7 +8483,8 @@ public final class MoneyCraftDesktopFrame {
                 "mc.icon.close", "authenticated", () -> true, () -> closeModal("banking.ocrReject")
             )
         );
-        return openModal("banking.ocrReject", "Reject OCR Document [Alt+R]", panel, specs, doReject);
+        modalGenHolder[0] = openModal("banking.ocrReject", "Reject OCR Document [Alt+R]", panel, specs, doReject);
+        return modalGenHolder[0];
     }
 
     public long openVaultStepUpAndRun(

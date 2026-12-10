@@ -47,6 +47,7 @@ import java.util.Optional;
 import java.util.Set;
 import java.util.UUID;
 import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.atomic.AtomicLong;
 import java.util.function.BiConsumer;
 import java.util.function.Consumer;
 import java.util.function.Supplier;
@@ -303,6 +304,8 @@ public final class ReportsWorkbenchPanel extends JPanel {
     private final Timer stepUpCountdownTimer;
 
     private boolean syncingBankingPickers;
+    private final AtomicLong approvalQueueReloadEpoch = new AtomicLong(0L);
+    private final AtomicLong bankingRouteLoadSeq = new AtomicLong(0L);
     private final List<BankingDtos.BankLedgerBrsOverviewDto> cachedBankOverviews = new ArrayList<>();
     private final List<LedgerDto> cachedBankLedgers = new ArrayList<>();
     private final List<LedgerDto> cachedAllCompanyLedgers = new ArrayList<>();
@@ -4402,6 +4405,7 @@ public final class ReportsWorkbenchPanel extends JPanel {
                 "Approval Queue (" + activeTab + ") | " + approvalQueueVisibleVouchers.size() + " voucher(s)"
             );
             updateApprovalButtonsForSelection();
+            approvalQueueReloadEpoch.incrementAndGet();
         });
     }
 
@@ -4596,6 +4600,10 @@ public final class ReportsWorkbenchPanel extends JPanel {
             err -> statusBannerLabel.setText("Failed loading Approval Queue: " + err.getMessage()),
             null
         );
+    }
+
+    public long approvalQueueReloadEpoch() {
+        return approvalQueueReloadEpoch.get();
     }
 
     public String currentRoute() {
@@ -6602,11 +6610,15 @@ public final class ReportsWorkbenchPanel extends JPanel {
         ContextEpochGuard.EpochSnapshot snap,
         boolean thenLoadDetail
     ) {
+        long loadSeq = bankingRouteLoadSeq.incrementAndGet();
         DesktopApiClient.deliverOnEdtIfCurrent(
             epochGuard,
             snap,
             api.listAllBanksBrsSummary(companyId, asOfDate),
             list -> {
+                if (loadSeq != bankingRouteLoadSeq.get()) {
+                    return;
+                }
                 cachedBankOverviews.clear();
                 if (list != null) {
                     cachedBankOverviews.addAll(list);
@@ -6621,19 +6633,22 @@ public final class ReportsWorkbenchPanel extends JPanel {
                         ? drillPeriodFrom : (coord != null ? coord.activePeriodFrom() : asOfDate);
                     LocalDate to = drillPeriodTo != null
                         ? drillPeriodTo : (coord != null ? coord.activePeriodTo() : asOfDate);
-                    loadBrsDetailForBank(api, companyId, selectedBankLedgerId, from, to, snap);
+                    loadBrsDetailForBankWithSeq(api, companyId, selectedBankLedgerId, from, to, snap, loadSeq);
                 } else {
                     applyBankingTable(BankingReportRenderer.renderBrsOverview(cachedBankOverviews));
                 }
             },
             err -> {
+                if (loadSeq != bankingRouteLoadSeq.get()) {
+                    return;
+                }
                 if (thenLoadDetail && selectedBankLedgerId != null) {
                     DesktopSessionCoordinator coord = coordinatorSupplier.get();
                     LocalDate from = drillPeriodFrom != null
                         ? drillPeriodFrom : (coord != null ? coord.activePeriodFrom() : asOfDate);
                     LocalDate to = drillPeriodTo != null
                         ? drillPeriodTo : (coord != null ? coord.activePeriodTo() : asOfDate);
-                    loadBrsDetailForBank(api, companyId, selectedBankLedgerId, from, to, snap);
+                    loadBrsDetailForBankWithSeq(api, companyId, selectedBankLedgerId, from, to, snap, loadSeq);
                 } else {
                     statusBannerLabel.setText("Failed loading BRS summary: " + err.getMessage());
                 }
@@ -6664,6 +6679,20 @@ public final class ReportsWorkbenchPanel extends JPanel {
         LocalDate to,
         ContextEpochGuard.EpochSnapshot snap
     ) {
+        loadBrsDetailForBankWithSeq(
+            api, companyId, bankLedgerId, from, to, snap, bankingRouteLoadSeq.incrementAndGet()
+        );
+    }
+
+    private void loadBrsDetailForBankWithSeq(
+        DesktopApiClient api,
+        UUID companyId,
+        UUID bankLedgerId,
+        LocalDate from,
+        LocalDate to,
+        ContextEpochGuard.EpochSnapshot snap,
+        long loadSeq
+    ) {
         DesktopApiClient.deliverOnEdtIfCurrent(
             epochGuard,
             snap,
@@ -6674,6 +6703,9 @@ public final class ReportsWorkbenchPanel extends JPanel {
                 brsF12Config.showFavouringName()
             ),
             summary -> {
+                if (loadSeq != bankingRouteLoadSeq.get() || !currentRoute.startsWith("BANKING:")) {
+                    return;
+                }
                 this.lastBrsSummary = summary;
                 applyBankingTable(BankingReportRenderer.renderBrsDetail(
                     lastBrsSummary, lastBrsPotentialMatches, activeBrsBucket(), selectedRowKeys
@@ -6683,6 +6715,9 @@ public final class ReportsWorkbenchPanel extends JPanel {
                     snap,
                     api.getBrsPotentialMatches(companyId, bankLedgerId, to),
                     pot -> {
+                        if (loadSeq != bankingRouteLoadSeq.get() || !currentRoute.startsWith("BANKING:")) {
+                            return;
+                        }
                         this.lastBrsPotentialMatches = pot;
                         applyBankingTable(BankingReportRenderer.renderBrsDetail(
                             lastBrsSummary, lastBrsPotentialMatches, activeBrsBucket(), selectedRowKeys
@@ -6704,11 +6739,15 @@ public final class ReportsWorkbenchPanel extends JPanel {
         LocalDate to,
         ContextEpochGuard.EpochSnapshot snap
     ) {
+        long loadSeq = bankingRouteLoadSeq.incrementAndGet();
         DesktopApiClient.deliverOnEdtIfCurrent(
             epochGuard,
             snap,
             api.listChequeBooksTyped(companyId),
             books -> {
+                if (loadSeq != bankingRouteLoadSeq.get() || !"BANKING:CHEQUE_REGISTER".equals(currentRoute)) {
+                    return;
+                }
                 this.lastChequeBooks = books == null ? List.of() : List.copyOf(books);
                 if (lastChequeRegister == null) {
                     applyBankingTable(BankingReportRenderer.renderChequeRegister(
@@ -6729,6 +6768,9 @@ public final class ReportsWorkbenchPanel extends JPanel {
                 null, null, null, null, from, to
             ),
             reg -> {
+                if (loadSeq != bankingRouteLoadSeq.get() || !"BANKING:CHEQUE_REGISTER".equals(currentRoute)) {
+                    return;
+                }
                 this.lastChequeRegister = reg;
                 applyBankingTable(BankingReportRenderer.renderChequeRegister(reg, lastChequeBooks, bucket));
             },
@@ -6744,12 +6786,16 @@ public final class ReportsWorkbenchPanel extends JPanel {
         LocalDate to,
         ContextEpochGuard.EpochSnapshot snap
     ) {
+        long loadSeq = bankingRouteLoadSeq.incrementAndGet();
         if (selectedBankLedgerId != null) {
             DesktopApiClient.deliverOnEdtIfCurrent(
                 epochGuard,
                 snap,
                 api.getChequePrintConfig(companyId, selectedBankLedgerId),
                 cfg -> {
+                    if (loadSeq != bankingRouteLoadSeq.get() || !"BANKING:CHEQUE_PRINT".equals(currentRoute)) {
+                        return;
+                    }
                     this.lastChequePrintConfig = cfg;
                     applyBankingTable(BankingReportRenderer.renderChequePendingPrint(
                         lastPendingPrintCheques, lastChequePrintConfig, selectedRowKeys
@@ -6764,6 +6810,9 @@ public final class ReportsWorkbenchPanel extends JPanel {
             snap,
             api.listPendingPrintCheques(companyId, selectedBankLedgerId, "ALL", from, to),
             list -> {
+                if (loadSeq != bankingRouteLoadSeq.get() || !"BANKING:CHEQUE_PRINT".equals(currentRoute)) {
+                    return;
+                }
                 this.lastPendingPrintCheques = list == null ? List.of() : List.copyOf(list);
                 applyBankingTable(BankingReportRenderer.renderChequePendingPrint(
                     lastPendingPrintCheques, lastChequePrintConfig, selectedRowKeys
@@ -6779,6 +6828,7 @@ public final class ReportsWorkbenchPanel extends JPanel {
         UUID companyId,
         ContextEpochGuard.EpochSnapshot snap
     ) {
+        long loadSeq = bankingRouteLoadSeq.incrementAndGet();
         DesktopSessionCoordinator coord = coordinatorSupplier.get();
         LocalDate from = drillPeriodFrom != null ? drillPeriodFrom : (coord != null ? coord.activePeriodFrom() : null);
         LocalDate to = drillPeriodTo != null ? drillPeriodTo : (coord != null ? coord.activePeriodTo() : null);
@@ -6788,6 +6838,9 @@ public final class ReportsWorkbenchPanel extends JPanel {
             snap,
             api.listDepositSlips(companyId, type, selectedBankLedgerId, from, to),
             slips -> {
+                if (loadSeq != bankingRouteLoadSeq.get() || !"BANKING:DEPOSIT_SLIP".equals(currentRoute)) {
+                    return;
+                }
                 this.lastDepositSlips = slips;
                 applyBankingTable(BankingReportRenderer.renderDepositSlips(slips, selectedRowKeys));
             },
@@ -6803,12 +6856,16 @@ public final class ReportsWorkbenchPanel extends JPanel {
         LocalDate to,
         ContextEpochGuard.EpochSnapshot snap
     ) {
+        long loadSeq = bankingRouteLoadSeq.incrementAndGet();
         String status = String.valueOf(pdcStatusCombo.getSelectedItem());
         DesktopApiClient.deliverOnEdtIfCurrent(
             epochGuard,
             snap,
             api.getPostDatedSummary(companyId, selectedBankLedgerId, from, to, to, status),
             pdc -> {
+                if (loadSeq != bankingRouteLoadSeq.get() || !"BANKING:POST_DATED".equals(currentRoute)) {
+                    return;
+                }
                 this.lastPostDatedSummary = pdc;
                 applyBankingTable(BankingReportRenderer.renderPostDatedSummary(pdc));
             },
@@ -6822,11 +6879,15 @@ public final class ReportsWorkbenchPanel extends JPanel {
         UUID companyId,
         ContextEpochGuard.EpochSnapshot snap
     ) {
+        long loadSeq = bankingRouteLoadSeq.incrementAndGet();
         DesktopApiClient.deliverOnEdtIfCurrent(
             epochGuard,
             snap,
             api.listOcrDocumentsTyped(companyId),
             docs -> {
+                if (loadSeq != bankingRouteLoadSeq.get() || !"BANKING:OCR_STAGING".equals(currentRoute)) {
+                    return;
+                }
                 this.lastOcrDocuments = docs == null ? List.of() : List.copyOf(docs);
                 applyBankingTable(BankingReportRenderer.renderOcrStagingQueue(lastOcrDocuments));
             },

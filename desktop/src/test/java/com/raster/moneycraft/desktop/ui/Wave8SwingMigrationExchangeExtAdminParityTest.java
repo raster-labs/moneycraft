@@ -714,6 +714,8 @@ class Wave8SwingMigrationExchangeExtAdminParityTest {
                 "DEFECT-W8-004 TOTP_DISABLE must send authenticated principal UUID, got: " + totpStepUp.body
             );
             assertFalse(totpStepUp.body.contains("\"self\""));
+            SwingUtilities.invokeAndWait(() -> frame.closeModal("admin.serviceKeys"));
+            waitUntil(() -> frame.commandRegistry().activeModalContextId().isEmpty(), 3000);
 
             // 5. Fiscal Period & Fiscal Year Locks (reason < 5 rejected, If-Match enforced)
             SwingUtilities.invokeAndWait(() -> reports.activateRoute("ADMIN:PERIOD_LOCKS", null));

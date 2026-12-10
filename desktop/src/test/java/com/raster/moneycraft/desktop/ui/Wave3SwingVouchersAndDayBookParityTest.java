@@ -786,42 +786,56 @@ final class Wave3SwingVouchersAndDayBookParityTest {
             assertEquals("Sales #SLS-102", frame.reportsExplorerTableModel().getValueAt(1, 1));
             assertEquals("Sales #SLS-103", frame.reportsExplorerTableModel().getValueAt(2, 1));
 
-            rwp.reportTable().setRowSelectionInterval(0, 0);
-            server.requests.clear();
-            rwp.drillIntoSelectedRowVoucher();
+            SwingUtilities.invokeAndWait(() -> {
+                rwp.reportTable().setRowSelectionInterval(0, 0);
+                server.requests.clear();
+                rwp.drillIntoSelectedRowVoucher();
+            });
             awaitCondition(() -> MoneyCraftDesktopFrame.VIEW_VOUCHER_ENTRY.equals(frame.activeViewName())
                 && VCH_EXISTING_ID.equals(frame.voucherEntryPanel().loadedVoucherId()), 3000);
 
             // 2. Exception Report (EXCEPTION:OPTIONAL_VOUCHERS) renders ALL 3 rows (never collapsed to 1)
             rwp.activateRoute("EXCEPTION:OPTIONAL_VOUCHERS", () -> { });
-            frame.showView(MoneyCraftDesktopFrame.VIEW_REPORTS_EXPLORER);
+            SwingUtilities.invokeAndWait(() -> frame.showView(MoneyCraftDesktopFrame.VIEW_REPORTS_EXPLORER));
             awaitCondition(() -> frame.reportsExplorerTableModel().getRowCount() == 3, 3000);
 
             // 3. Real Approval Queue (EXCEPTION:APPROVAL_QUEUE) loads DRAFT + APPROVED from GET /vouchers
             server.requests.clear();
+            long initialReloadEpoch = rwp.approvalQueueReloadEpoch();
             rwp.activateRoute("EXCEPTION:APPROVAL_QUEUE", () -> { });
-            awaitCondition(() -> frame.reportsExplorerTableModel().getRowCount() == 4, 3000);
+            awaitCondition(() -> rwp.approvalQueueReloadEpoch() > initialReloadEpoch
+                && frame.reportsExplorerTableModel().getRowCount() == 4
+                && rwp.reportTable().getRowCount() == 4, 8000);
             assertTrue(server.findRequests("GET", "/vouchers").stream().anyMatch(r -> r.query().contains("status=DRAFT")));
             assertTrue(server.findRequests("GET", "/vouchers").stream().anyMatch(r -> r.query().contains("status=APPROVED")));
 
             // 3a. Maker == Checker SoD enforcement on VCH_APPROVAL_SELF_ID (row 0)
-            rwp.reportTable().setRowSelectionInterval(0, 0);
-            VoucherSummaryDto selfRow = rwp.selectedApprovalVoucher().orElseThrow();
-            assertEquals(VCH_APPROVAL_SELF_ID, selfRow.id());
-            assertTrue(rwp.isSelfMaker(selfRow), "Current user must be detected as Maker on self-created voucher");
-            server.requests.clear();
-            rwp.triggerApprovalAction(true);
-            assertTrue(server.findRequests("POST", "/approve").isEmpty(), "Self-approval must be blocked before HTTP");
-            assertTrue(frame.statusBannerLabel().getText().contains("SoD"));
+            SwingUtilities.invokeAndWait(() -> {
+                rwp.reportTable().setRowSelectionInterval(0, 0);
+                VoucherSummaryDto selfRow = rwp.selectedApprovalVoucher().orElseThrow();
+                assertEquals(VCH_APPROVAL_SELF_ID, selfRow.id());
+                assertTrue(rwp.isSelfMaker(selfRow), "Current user must be detected as Maker on self-created voucher");
+                server.requests.clear();
+                rwp.triggerApprovalAction(true);
+                assertTrue(server.findRequests("POST", "/approve").isEmpty(), "Self-approval must be blocked before HTTP");
+                assertTrue(frame.statusBannerLabel().getText().contains("SoD"));
+            });
 
             // 3b. Approve Only (postImmediately=false) on peer DRAFT voucher (VCH_APPROVAL_PEER_1_ID, row 1)
-            rwp.reportTable().setRowSelectionInterval(1, 1);
-            assertEquals(VCH_APPROVAL_PEER_1_ID, rwp.selectedApprovalVoucher().orElseThrow().id());
-            server.requests.clear();
-            rwp.triggerApprovalAction(false);
-            assertEquals("journal.approveConfirm", frame.commandRegistry().activeModalContextId().orElseThrow());
-            pressModalChar(frame, frame.commandRegistry().currentGeneration(), KeyEvent.VK_A, 'a');
+            long reloadBeforeApproveOnly = rwp.approvalQueueReloadEpoch();
+            SwingUtilities.invokeAndWait(() -> {
+                rwp.reportTable().setRowSelectionInterval(1, 1);
+                assertEquals(VCH_APPROVAL_PEER_1_ID, rwp.selectedApprovalVoucher().orElseThrow().id());
+                server.requests.clear();
+                rwp.triggerApprovalAction(false);
+                assertEquals("journal.approveConfirm", frame.commandRegistry().activeModalContextId().orElseThrow());
+                pressModalChar(frame, frame.commandRegistry().currentGeneration(), KeyEvent.VK_A, 'a');
+            });
             awaitCondition(() -> !server.findRequests("POST", "/vouchers/" + VCH_APPROVAL_PEER_1_ID + "/approve").isEmpty()
+                && server.findRequests("GET", "/vouchers").stream().anyMatch(r -> r.query().contains("status=DRAFT"))
+                && server.findRequests("GET", "/vouchers").stream().anyMatch(r -> r.query().contains("status=APPROVED"))
+                && rwp.approvalQueueReloadEpoch() > reloadBeforeApproveOnly
+                && rwp.reportTable().getRowCount() == 4
                 && frame.commandRegistry().activeModalContextId().isEmpty()
                 && frame.commandRegistry().inFlightMutationCommandId().isEmpty(), 8000);
             CapturedRequest approveOnlyReq = server.findRequests("POST", "/vouchers/" + VCH_APPROVAL_PEER_1_ID + "/approve").get(0);
@@ -829,31 +843,47 @@ final class Wave3SwingVouchersAndDayBookParityTest {
             assertFalse(approveOnlyReq.jsonBody().path("postImmediately").asBoolean());
 
             // 3c. Approve & Post (postImmediately=true) on peer DRAFT voucher (VCH_APPROVAL_PEER_2_ID, row 2)
-            rwp.reportTable().setRowSelectionInterval(2, 2);
-            server.requests.clear();
-            rwp.triggerApprovalAction(true);
-            assertEquals("journal.approveConfirm", frame.commandRegistry().activeModalContextId().orElseThrow());
-            pressModalChar(frame, frame.commandRegistry().currentGeneration(), KeyEvent.VK_A, 'a');
+            long reloadBeforeApprovePost = rwp.approvalQueueReloadEpoch();
+            SwingUtilities.invokeAndWait(() -> {
+                rwp.reportTable().setRowSelectionInterval(2, 2);
+                server.requests.clear();
+                rwp.triggerApprovalAction(true);
+                assertEquals("journal.approveConfirm", frame.commandRegistry().activeModalContextId().orElseThrow());
+                pressModalChar(frame, frame.commandRegistry().currentGeneration(), KeyEvent.VK_A, 'a');
+            });
             awaitCondition(() -> !server.findRequests("POST", "/vouchers/" + VCH_APPROVAL_PEER_2_ID + "/approve").isEmpty()
+                && server.findRequests("GET", "/vouchers").stream().anyMatch(r -> r.query().contains("status=DRAFT"))
+                && server.findRequests("GET", "/vouchers").stream().anyMatch(r -> r.query().contains("status=APPROVED"))
+                && rwp.approvalQueueReloadEpoch() > reloadBeforeApprovePost
+                && rwp.reportTable().getRowCount() == 4
                 && frame.commandRegistry().activeModalContextId().isEmpty()
                 && frame.commandRegistry().inFlightMutationCommandId().isEmpty(), 8000);
             assertTrue(server.findRequests("POST", "/vouchers/" + VCH_APPROVAL_PEER_2_ID + "/approve").get(0)
                 .jsonBody().path("postImmediately").asBoolean());
 
             // 3d. Reject via Alt+R modal (requires non-blank reason, posts to /vouchers/{realId}/reject with If-Match)
-            rwp.reportTable().setRowSelectionInterval(1, 1);
-            server.requests.clear();
-            fireKeyStroke(shell, KeyStroke.getKeyStroke(KeyEvent.VK_R, InputEvent.ALT_DOWN_MASK));
-            assertEquals("journal.approveConfirm", frame.commandRegistry().activeModalContextId().orElseThrow());
-            // Empty reason blocked
-            frame.activeReasonInputField().setText("");
-            pressModalChar(frame, frame.commandRegistry().currentGeneration(), KeyEvent.VK_X, 'x');
+            long reloadBeforeReject = rwp.approvalQueueReloadEpoch();
+            SwingUtilities.invokeAndWait(() -> {
+                rwp.reportTable().setRowSelectionInterval(1, 1);
+                server.requests.clear();
+                fireKeyStroke(shell, KeyStroke.getKeyStroke(KeyEvent.VK_R, InputEvent.ALT_DOWN_MASK));
+                assertEquals("journal.approveConfirm", frame.commandRegistry().activeModalContextId().orElseThrow());
+                // Empty reason blocked
+                frame.activeReasonInputField().setText("");
+                pressModalChar(frame, frame.commandRegistry().currentGeneration(), KeyEvent.VK_X, 'x');
+            });
             assertTrue(server.findRequests("POST", "/reject").isEmpty());
             assertEquals("journal.approveConfirm", frame.commandRegistry().activeModalContextId().orElseThrow());
-            // Valid reason accepted
-            frame.activeReasonInputField().setText("Missing supplier GSTIN verification");
-            pressModalChar(frame, frame.commandRegistry().currentGeneration(), KeyEvent.VK_X, 'x');
+            SwingUtilities.invokeAndWait(() -> {
+                // Valid reason accepted
+                frame.activeReasonInputField().setText("Missing supplier GSTIN verification");
+                pressModalChar(frame, frame.commandRegistry().currentGeneration(), KeyEvent.VK_X, 'x');
+            });
             awaitCondition(() -> !server.findRequests("POST", "/vouchers/" + VCH_APPROVAL_PEER_1_ID + "/reject").isEmpty()
+                && server.findRequests("GET", "/vouchers").stream().anyMatch(r -> r.query().contains("status=DRAFT"))
+                && server.findRequests("GET", "/vouchers").stream().anyMatch(r -> r.query().contains("status=APPROVED"))
+                && rwp.approvalQueueReloadEpoch() > reloadBeforeReject
+                && rwp.reportTable().getRowCount() == 4
                 && frame.commandRegistry().activeModalContextId().isEmpty()
                 && frame.commandRegistry().inFlightMutationCommandId().isEmpty(), 8000);
             CapturedRequest rejectReq = server.findRequests("POST", "/vouchers/" + VCH_APPROVAL_PEER_1_ID + "/reject").get(0);
@@ -861,11 +891,18 @@ final class Wave3SwingVouchersAndDayBookParityTest {
             assertEquals("Missing supplier GSTIN verification", rejectReq.jsonBody().path("reason").asText());
 
             // 3e. Post via Alt+P on APPROVED voucher (VCH_APPROVED_READY_ID, row 3)
-            rwp.reportTable().setRowSelectionInterval(3, 3);
-            assertEquals(VCH_APPROVED_READY_ID, rwp.selectedApprovalVoucher().orElseThrow().id());
-            server.requests.clear();
-            fireKeyStroke(shell, KeyStroke.getKeyStroke(KeyEvent.VK_P, InputEvent.ALT_DOWN_MASK));
+            long reloadBeforePost = rwp.approvalQueueReloadEpoch();
+            SwingUtilities.invokeAndWait(() -> {
+                rwp.reportTable().setRowSelectionInterval(3, 3);
+                assertEquals(VCH_APPROVED_READY_ID, rwp.selectedApprovalVoucher().orElseThrow().id());
+                server.requests.clear();
+                fireKeyStroke(shell, KeyStroke.getKeyStroke(KeyEvent.VK_P, InputEvent.ALT_DOWN_MASK));
+            });
             awaitCondition(() -> !server.findRequests("POST", "/vouchers/" + VCH_APPROVED_READY_ID + "/post").isEmpty()
+                && server.findRequests("GET", "/vouchers").stream().anyMatch(r -> r.query().contains("status=DRAFT"))
+                && server.findRequests("GET", "/vouchers").stream().anyMatch(r -> r.query().contains("status=APPROVED"))
+                && rwp.approvalQueueReloadEpoch() > reloadBeforePost
+                && rwp.reportTable().getRowCount() == 4
                 && frame.commandRegistry().inFlightMutationCommandId().isEmpty(), 8000);
             assertEquals("\"v2\"", server.findRequests("POST", "/vouchers/" + VCH_APPROVED_READY_ID + "/post").get(0).ifMatch());
         }
@@ -1144,19 +1181,27 @@ final class Wave3SwingVouchersAndDayBookParityTest {
 
             // Trigger approval.reject & approval.post directly through DesktopCommandRegistry while on Approval Queue
             ReportsWorkbenchPanel rwp = frame.reportsWorkbenchPanel();
+            long reloadBeforeGap009 = rwp.approvalQueueReloadEpoch();
             rwp.activateRoute("EXCEPTION:APPROVAL_QUEUE", () -> { });
-            frame.showView(MoneyCraftDesktopFrame.VIEW_REPORTS_EXPLORER);
-            awaitCondition(() -> frame.reportsExplorerTableModel().getRowCount() == 4, 3000);
+            SwingUtilities.invokeAndWait(() -> frame.showView(MoneyCraftDesktopFrame.VIEW_REPORTS_EXPLORER));
+            awaitCondition(() -> rwp.approvalQueueReloadEpoch() > reloadBeforeGap009
+                && frame.reportsExplorerTableModel().getRowCount() == 4
+                && rwp.reportTable().getRowCount() == 4, 8000);
 
-            rwp.reportTable().setRowSelectionInterval(1, 1); // peer DRAFT voucher
-            assertTrue(registry.triggerBoundCommand("approval.reject"));
-            assertEquals("journal.approveConfirm", registry.activeModalContextId().orElseThrow());
-            frame.closeModal("journal.approveConfirm");
+            SwingUtilities.invokeAndWait(() -> {
+                rwp.reportTable().setRowSelectionInterval(1, 1); // peer DRAFT voucher
+                assertTrue(registry.triggerBoundCommand("approval.reject"));
+                assertEquals("journal.approveConfirm", registry.activeModalContextId().orElseThrow());
+                frame.closeModal("journal.approveConfirm");
+            });
 
-            rwp.reportTable().setRowSelectionInterval(3, 3); // APPROVED ready-to-post voucher
-            server.requests.clear();
-            assertTrue(registry.triggerBoundCommand("approval.post"));
-            awaitCondition(() -> !server.findRequests("POST", "/vouchers/" + VCH_APPROVED_READY_ID + "/post").isEmpty(), 3000);
+            SwingUtilities.invokeAndWait(() -> {
+                rwp.reportTable().setRowSelectionInterval(3, 3); // APPROVED ready-to-post voucher
+                server.requests.clear();
+                assertTrue(registry.triggerBoundCommand("approval.post"));
+            });
+            awaitCondition(() -> !server.findRequests("POST", "/vouchers/" + VCH_APPROVED_READY_ID + "/post").isEmpty()
+                && frame.commandRegistry().inFlightMutationCommandId().isEmpty(), 8000);
         }
     }
 

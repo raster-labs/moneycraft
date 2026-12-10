@@ -213,7 +213,9 @@ class Wave7SwingBankingOcrAndVaultParityTest {
                 );
                 pressModalChar(frame, frame.commandRegistry().currentGeneration(), KeyEvent.VK_I, 'i');
             });
-            awaitCondition(() -> h.hasRequest("POST", "/banking/statements/import"), 3000);
+            awaitCondition(() -> h.hasRequest("POST", "/banking/statements/import")
+                && frame.commandRegistry().activeModalContextId().isEmpty()
+                && frame.commandRegistry().inFlightMutationCommandId().isEmpty(), 8000);
             RecordedHttpReq importReq = h.lastRequest("POST", "/banking/statements/import");
             assertTrue(importReq.body.contains(BANK_HDFC_ID.toString()));
             assertTrue(importReq.body.contains("\"sourceFormat\":\"CSV\""));
@@ -228,7 +230,9 @@ class Wave7SwingBankingOcrAndVaultParityTest {
                 dupPanel.rawContentArea().setText("Date,Description\n2026-04-12,Dup\n");
                 pressModalChar(frame, frame.commandRegistry().currentGeneration(), KeyEvent.VK_I, 'i');
             });
-            awaitCondition(() -> frame.statusBannerLabel().getText().contains("Duplicate bank statement detected"), 3000);
+            awaitCondition(() -> frame.statusBannerLabel().getText().contains("Duplicate bank statement detected")
+                && frame.commandRegistry().activeModalContextId().isEmpty()
+                && frame.commandRegistry().inFlightMutationCommandId().isEmpty(), 8000);
             h.duplicateStatementOnNextImport.set(false);
 
             // 3. F12 BRS Configure -> PUT /f12-config with bankingBrs (includeReconciled + toleranceDays)
@@ -244,7 +248,9 @@ class Wave7SwingBankingOcrAndVaultParityTest {
                 f12Panel.dateToleranceSpinner().setValue(5);
                 pressModalChar(frame, frame.commandRegistry().currentGeneration(), KeyEvent.VK_A, 'a');
             });
-            awaitCondition(() -> h.hasRequest("PUT", "/f12-config"), 3000);
+            awaitCondition(() -> h.hasRequest("PUT", "/f12-config")
+                && frame.commandRegistry().activeModalContextId().isEmpty()
+                && frame.commandRegistry().inFlightMutationCommandId().isEmpty(), 8000);
             RecordedHttpReq f12Req = h.lastRequest("PUT", "/f12-config");
             assertTrue(f12Req.body.contains("\"includeReconciled\":true"));
             assertTrue(f12Req.body.contains("\"defaultDateToleranceDays\":5"));
@@ -254,7 +260,9 @@ class Wave7SwingBankingOcrAndVaultParityTest {
             SwingUtilities.invokeAndWait(() ->
                 fireKeyStroke(shell, KeyStroke.getKeyStroke(KeyEvent.VK_M, InputEvent.ALT_DOWN_MASK))
             );
-            awaitCondition(() -> h.hasRequest("POST", "/banking/brs/auto-match"), 3000);
+            awaitCondition(() -> h.hasRequest("POST", "/banking/brs/auto-match")
+                && frame.commandRegistry().activeModalContextId().isEmpty()
+                && frame.commandRegistry().inFlightMutationCommandId().isEmpty(), 8000);
             RecordedHttpReq autoMatchReq = h.lastRequest("POST", "/banking/brs/auto-match");
             assertTrue(autoMatchReq.body.contains("\"stageProbableAsSuggested\":true"));
             assertTrue(autoMatchReq.body.contains(BANK_HDFC_ID.toString()));
@@ -284,7 +292,9 @@ class Wave7SwingBankingOcrAndVaultParityTest {
                 manPanel.bankDateField().setText("2026-04-14");
                 pressModalChar(frame, frame.commandRegistry().currentGeneration(), KeyEvent.VK_S, 's');
             });
-            awaitCondition(() -> h.hasRequest("PUT", "/banking/brs/reconcile"), 3000);
+            awaitCondition(() -> h.hasRequest("PUT", "/banking/brs/reconcile")
+                && frame.commandRegistry().activeModalContextId().isEmpty()
+                && frame.commandRegistry().inFlightMutationCommandId().isEmpty(), 8000);
             RecordedHttpReq recReq = h.lastRequest("PUT", "/banking/brs/reconcile");
             assertTrue(recReq.body.contains(BRS_ALLOC_1.toString()));
             assertTrue(recReq.body.contains("\"bankersDate\":\"2026-04-14\""));
@@ -301,7 +311,9 @@ class Wave7SwingBankingOcrAndVaultParityTest {
                 clearPanel.clearBankDateCheck().setSelected(true);
                 pressModalChar(frame, frame.commandRegistry().currentGeneration(), KeyEvent.VK_S, 's');
             });
-            awaitCondition(() -> h.hasRequest("PUT", "/banking/brs/reconcile"), 3000);
+            awaitCondition(() -> h.hasRequest("PUT", "/banking/brs/reconcile")
+                && frame.commandRegistry().activeModalContextId().isEmpty()
+                && frame.commandRegistry().inFlightMutationCommandId().isEmpty(), 8000);
             assertTrue(h.lastRequest("PUT", "/banking/brs/reconcile").body.contains("\"clearBankDate\":true"));
 
             // 6. Potential Matches: Accept Probable (Alt+A) & Reject Probable (Alt+R) & Unmatch Exact (Alt+U)
@@ -315,7 +327,9 @@ class Wave7SwingBankingOcrAndVaultParityTest {
                 rwp.reportTable().setRowSelectionInterval(probRow, probRow);
                 fireKeyStroke(shell, KeyStroke.getKeyStroke(KeyEvent.VK_A, InputEvent.ALT_DOWN_MASK));
             });
-            awaitCondition(() -> h.hasRequest("POST", "/banking/brs/matches/" + BRS_MATCH_PROBABLE + "/accept"), 3000);
+            awaitCondition(() -> h.hasRequest("POST", "/banking/brs/matches/" + BRS_MATCH_PROBABLE + "/accept")
+                && frame.commandRegistry().activeModalContextId().isEmpty()
+                && frame.commandRegistry().inFlightMutationCommandId().isEmpty(), 8000);
 
             // Reject Probable with reason
             h.requests.clear();
@@ -329,7 +343,9 @@ class Wave7SwingBankingOcrAndVaultParityTest {
                 rejPanel.reasonField().setText("Wrong party reference");
                 pressModalChar(frame, frame.commandRegistry().currentGeneration(), KeyEvent.VK_R, 'r');
             });
-            awaitCondition(() -> h.hasRequest("POST", "/banking/brs/matches/" + BRS_MATCH_PROBABLE + "/reject"), 3000);
+            awaitCondition(() -> h.hasRequest("POST", "/banking/brs/matches/" + BRS_MATCH_PROBABLE + "/reject")
+                && frame.commandRegistry().activeModalContextId().isEmpty()
+                && frame.commandRegistry().inFlightMutationCommandId().isEmpty(), 8000);
             assertTrue(h.lastRequest("POST", "/banking/brs/matches/" + BRS_MATCH_PROBABLE + "/reject")
                 .body.contains("Wrong party reference"));
 
@@ -343,7 +359,9 @@ class Wave7SwingBankingOcrAndVaultParityTest {
                 rwp.reportTable().setRowSelectionInterval(exactRow, exactRow);
                 rwp.triggerUnmatchConfirmedMatch();
             });
-            awaitCondition(() -> h.hasRequest("DELETE", "/banking/brs/matches/" + BRS_MATCH_EXACT), 3000);
+            awaitCondition(() -> h.hasRequest("DELETE", "/banking/brs/matches/" + BRS_MATCH_EXACT)
+                && frame.commandRegistry().activeModalContextId().isEmpty()
+                && frame.commandRegistry().inFlightMutationCommandId().isEmpty(), 8000);
 
             // 7. Consolidated Multi-Entry Bank Voucher from 2 Unreconciled Statement Lines + Bill-Wise AGST_REF
             SwingUtilities.invokeAndWait(() -> rwp.setActiveBrsBucket("UNMATCHED_BANK"));
@@ -369,7 +387,9 @@ class Wave7SwingBankingOcrAndVaultParityTest {
                 );
                 pressModalChar(frame, frame.commandRegistry().currentGeneration(), KeyEvent.VK_S, 's');
             });
-            awaitCondition(() -> h.hasRequest("POST", "/banking/brs/create-voucher"), 3000);
+            awaitCondition(() -> h.hasRequest("POST", "/banking/brs/create-voucher")
+                && frame.commandRegistry().activeModalContextId().isEmpty()
+                && frame.commandRegistry().inFlightMutationCommandId().isEmpty(), 8000);
             RecordedHttpReq createVchReq = h.lastRequest("POST", "/banking/brs/create-voucher");
             assertTrue(createVchReq.body.contains(STMT_LINE_1.toString()));
             assertTrue(createVchReq.body.contains(STMT_LINE_2.toString()));
@@ -413,7 +433,9 @@ class Wave7SwingBankingOcrAndVaultParityTest {
                 bookPanel.toNumberField().setText("200050");
                 pressModalChar(frame, frame.commandRegistry().currentGeneration(), KeyEvent.VK_S, 's');
             });
-            awaitCondition(() -> h.hasRequest("POST", "/banking/cheque-books"), 3000);
+            awaitCondition(() -> h.hasRequest("POST", "/banking/cheque-books")
+                && frame.commandRegistry().activeModalContextId().isEmpty()
+                && frame.commandRegistry().inFlightMutationCommandId().isEmpty(), 8000);
             RecordedHttpReq bookReq = h.lastRequest("POST", "/banking/cheque-books");
             assertTrue(bookReq.body.contains("\"bankLedgerId\":\"" + BANK_HDFC_ID + "\""));
             assertTrue(bookReq.body.contains("\"bookName\":\"FY26 Main Book\""));
@@ -453,7 +475,9 @@ class Wave7SwingBankingOcrAndVaultParityTest {
                 stPanel.reasonField().setText("Torn physical leaf");
                 pressModalChar(frame, frame.commandRegistry().currentGeneration(), KeyEvent.VK_U, 'u');
             });
-            awaitCondition(() -> h.hasRequest("PUT", "/banking/cheques/leaves/" + CHEQUE_LEAF_1 + "/status"), 3000);
+            awaitCondition(() -> h.hasRequest("PUT", "/banking/cheques/leaves/" + CHEQUE_LEAF_1 + "/status")
+                && frame.commandRegistry().activeModalContextId().isEmpty()
+                && frame.commandRegistry().inFlightMutationCommandId().isEmpty(), 8000);
             RecordedHttpReq cancelLeafReq = h.lastRequest("PUT", "/banking/cheques/leaves/" + CHEQUE_LEAF_1 + "/status");
             assertTrue(cancelLeafReq.body.contains("\"status\":\"CANCELLED\""));
             assertTrue(cancelLeafReq.body.contains("Torn physical leaf"));
@@ -484,7 +508,9 @@ class Wave7SwingBankingOcrAndVaultParityTest {
                 cfgPanel.heightMmField().setText("92.50");
                 pressModalChar(frame, frame.commandRegistry().currentGeneration(), KeyEvent.VK_S, 's');
             });
-            awaitCondition(() -> h.hasRequest("PUT", "/banking/cheques/print-config/" + BANK_HDFC_ID), 3000);
+            awaitCondition(() -> h.hasRequest("PUT", "/banking/cheques/print-config/" + BANK_HDFC_ID)
+                && frame.commandRegistry().activeModalContextId().isEmpty()
+                && frame.commandRegistry().inFlightMutationCommandId().isEmpty(), 8000);
             RecordedHttpReq cfgReq = h.lastRequest("PUT", "/banking/cheques/print-config/" + BANK_HDFC_ID);
             assertTrue(cfgReq.body.contains("\"templateCode\":\"HDFC_CTS_2010\""));
             assertTrue(cfgReq.body.contains("\"widthMm\":\"203.20\""));
@@ -524,13 +550,15 @@ class Wave7SwingBankingOcrAndVaultParityTest {
                 frame.showView(MoneyCraftDesktopFrame.VIEW_REPORTS_EXPLORER);
             });
             awaitCondition(() -> h.findRequests("GET", "/banking/deposit-slips").stream()
-                .anyMatch(r -> r.query.contains("type=CHEQUE")), 3000);
+                .anyMatch(r -> r.query.contains("type=CHEQUE"))
+                && rwp.selectedBankLedgerId() != null
+                && dumpTable(frame.reportsExplorerTableModel()).contains("RCT-2026-005"), 8000);
 
             h.requests.clear();
             SwingUtilities.invokeAndWait(() -> rwp.setDepositSlipType("CASH"));
             awaitCondition(() -> h.findRequests("GET", "/banking/deposit-slips").stream()
                 .anyMatch(r -> r.query.contains("type=CASH"))
-                && dumpTable(frame.reportsExplorerTableModel()).contains("CNT-2026-004"), 3000);
+                && dumpTable(frame.reportsExplorerTableModel()).contains("CNT-2026-004"), 8000);
 
             int cashRow = findRowContaining(frame.reportsExplorerTableModel(), "CNT-2026-004");
             assertTrue(cashRow >= 0, "Expected Cash Deposit Slip row CNT-2026-004");
@@ -567,7 +595,9 @@ class Wave7SwingBankingOcrAndVaultParityTest {
             });
             awaitCondition(() -> h.hasRequest(
                 "PUT", "/banking/deposit-slips/cash/" + CASH_SLIP_JOURNAL_1 + "/denominations"
-            ), 3000);
+            )
+                && frame.commandRegistry().activeModalContextId().isEmpty()
+                && frame.commandRegistry().inFlightMutationCommandId().isEmpty(), 8000);
             RecordedHttpReq denomReq = h.lastRequest(
                 "PUT", "/banking/deposit-slips/cash/" + CASH_SLIP_JOURNAL_1 + "/denominations"
             );
@@ -600,7 +630,9 @@ class Wave7SwingBankingOcrAndVaultParityTest {
                 regPanel.narrationField().setText("Cleared PDC on maturity");
                 pressModalChar(frame, frame.commandRegistry().currentGeneration(), KeyEvent.VK_R, 'r');
             });
-            awaitCondition(() -> h.hasRequest("POST", "/banking/post-dated/" + PDC_VOUCHER_1 + "/regularize"), 3000);
+            awaitCondition(() -> h.hasRequest("POST", "/banking/post-dated/" + PDC_VOUCHER_1 + "/regularize")
+                && frame.commandRegistry().activeModalContextId().isEmpty()
+                && frame.commandRegistry().inFlightMutationCommandId().isEmpty(), 8000);
             RecordedHttpReq regReq = h.lastRequest("POST", "/banking/post-dated/" + PDC_VOUCHER_1 + "/regularize");
             assertTrue(regReq.body.contains("\"effectivePostingDate\":\"2026-05-05\""));
             assertTrue(regReq.body.contains("Cleared PDC on maturity"));
@@ -647,7 +679,9 @@ class Wave7SwingBankingOcrAndVaultParityTest {
                 stagePanel.totalField().setText("11800.00");
                 pressModalChar(frame, frame.commandRegistry().currentGeneration(), KeyEvent.VK_S, 's');
             });
-            awaitCondition(() -> h.hasRequest("POST", "/banking/ocr-staging/documents"), 3000);
+            awaitCondition(() -> h.hasRequest("POST", "/banking/ocr-staging/documents")
+                && frame.commandRegistry().activeModalContextId().isEmpty()
+                && frame.commandRegistry().inFlightMutationCommandId().isEmpty(), 8000);
             assertFalse(h.hasRequest("POST", "/banking/statements/import"));
             assertTrue(h.lastRequest("POST", "/banking/ocr-staging/documents").body.contains("\"invoiceNumber\":\"SUP-404\""));
 
@@ -666,7 +700,9 @@ class Wave7SwingBankingOcrAndVaultParityTest {
                 revPanel.invoiceNumberField().setText("SUP-INV-001-REV");
                 pressModalChar(frame, frame.commandRegistry().currentGeneration(), KeyEvent.VK_S, 's');
             });
-            awaitCondition(() -> h.hasRequest("PUT", "/banking/ocr-staging/documents/" + OCR_DOC_1), 3000);
+            awaitCondition(() -> h.hasRequest("PUT", "/banking/ocr-staging/documents/" + OCR_DOC_1)
+                && frame.commandRegistry().activeModalContextId().isEmpty()
+                && frame.commandRegistry().inFlightMutationCommandId().isEmpty(), 8000);
             assertTrue(h.lastRequest("PUT", "/banking/ocr-staging/documents/" + OCR_DOC_1)
                 .body.contains("SUP-INV-001-REV"));
 
@@ -682,7 +718,9 @@ class Wave7SwingBankingOcrAndVaultParityTest {
                 draftPanel.conversionModeCombo().setSelectedItem("DRAFT");
                 pressModalChar(frame, frame.commandRegistry().currentGeneration(), KeyEvent.VK_V, 'v');
             });
-            awaitCondition(() -> h.hasRequest("POST", "/banking/ocr-staging/documents/" + OCR_DOC_1 + "/approve-convert"), 3000);
+            awaitCondition(() -> h.hasRequest("POST", "/banking/ocr-staging/documents/" + OCR_DOC_1 + "/approve-convert")
+                && frame.commandRegistry().activeModalContextId().isEmpty()
+                && frame.commandRegistry().inFlightMutationCommandId().isEmpty(), 8000);
             assertTrue(h.lastRequest("POST", "/banking/ocr-staging/documents/" + OCR_DOC_1 + "/approve-convert")
                 .body.contains("\"conversionMode\":\"DRAFT\""));
 
@@ -698,7 +736,9 @@ class Wave7SwingBankingOcrAndVaultParityTest {
                 postedPanel.allowDuplicateOverrideCheck().setSelected(true);
                 pressModalChar(frame, frame.commandRegistry().currentGeneration(), KeyEvent.VK_V, 'v');
             });
-            awaitCondition(() -> h.hasRequest("POST", "/banking/ocr-staging/documents/" + OCR_DOC_1 + "/approve-convert"), 3000);
+            awaitCondition(() -> h.hasRequest("POST", "/banking/ocr-staging/documents/" + OCR_DOC_1 + "/approve-convert")
+                && frame.commandRegistry().activeModalContextId().isEmpty()
+                && frame.commandRegistry().inFlightMutationCommandId().isEmpty(), 8000);
             RecordedHttpReq postedReq =
                 h.lastRequest("POST", "/banking/ocr-staging/documents/" + OCR_DOC_1 + "/approve-convert");
             assertTrue(postedReq.body.contains("\"conversionMode\":\"POSTED\""));
@@ -723,7 +763,9 @@ class Wave7SwingBankingOcrAndVaultParityTest {
                 ocrRejPanel.reasonField().setText("Blurry duplicate scan");
                 pressModalChar(frame, frame.commandRegistry().currentGeneration(), KeyEvent.VK_R, 'r');
             });
-            awaitCondition(() -> h.hasRequest("POST", "/banking/ocr-staging/documents/" + OCR_DOC_1 + "/reject"), 3000);
+            awaitCondition(() -> h.hasRequest("POST", "/banking/ocr-staging/documents/" + OCR_DOC_1 + "/reject")
+                && frame.commandRegistry().activeModalContextId().isEmpty()
+                && frame.commandRegistry().inFlightMutationCommandId().isEmpty(), 8000);
             assertTrue(h.lastRequest("POST", "/banking/ocr-staging/documents/" + OCR_DOC_1 + "/reject")
                 .body.contains("Blurry duplicate scan"));
         } finally {
@@ -819,7 +861,7 @@ class Wave7SwingBankingOcrAndVaultParityTest {
             });
             awaitCondition(() -> h.hasRequest(
                 "POST", "/admin/government-integration-profiles/" + VAULT_PROFILE_1 + "/credential-versions"
-            ), 3000);
+            ) && frame.commandRegistry().activeModalContextId().isEmpty(), 8000);
             RecordedHttpReq rotReq = h.lastRequest(
                 "POST", "/admin/government-integration-profiles/" + VAULT_PROFILE_1 + "/credential-versions"
             );
@@ -853,7 +895,7 @@ class Wave7SwingBankingOcrAndVaultParityTest {
                 "POST", "/admin/government-integration-profiles/" + VAULT_PROFILE_1 + "/validations"
             ) && h.hasRequest(
                 "GET", "/admin/government-integration-profiles/" + VAULT_PROFILE_1 + "/validations/" + VALIDATION_1
-            ), 3000);
+            ) && frame.commandRegistry().activeModalContextId().isEmpty(), 8000);
 
             // 6. Connected Banking Statement Pull (F8) & Payout Staging (F9)
             h.requests.clear();

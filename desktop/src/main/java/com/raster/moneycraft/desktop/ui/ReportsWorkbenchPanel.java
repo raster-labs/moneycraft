@@ -306,6 +306,7 @@ public final class ReportsWorkbenchPanel extends JPanel {
     private boolean syncingBankingPickers;
     private final AtomicLong approvalQueueReloadEpoch = new AtomicLong(0L);
     private final AtomicLong bankingRouteLoadSeq = new AtomicLong(0L);
+    private final AtomicLong routeLoadSeq = new AtomicLong(0L);
     private final List<BankingDtos.BankLedgerBrsOverviewDto> cachedBankOverviews = new ArrayList<>();
     private final List<LedgerDto> cachedBankLedgers = new ArrayList<>();
     private final List<LedgerDto> cachedAllCompanyLedgers = new ArrayList<>();
@@ -5213,12 +5214,17 @@ public final class ReportsWorkbenchPanel extends JPanel {
         }
     }
 
+    private boolean isCurrentRouteLoad(long loadSeq, String route) {
+        return routeLoadSeq.get() == loadSeq && Objects.equals(this.currentRoute, route);
+    }
+
     public void loadRouteFromServerIfConnected(String route, Runnable reloadTrialBalanceCallback) {
         DesktopSessionCoordinator coordinator = coordinatorSupplier.get();
         UUID companyId = epochGuard.activeCompanyId();
         if (coordinator == null || companyId == null) {
             return;
         }
+        final long loadSeq = routeLoadSeq.incrementAndGet();
         ContextEpochGuard.EpochSnapshot snap = epochGuard.captureSnapshot();
         DesktopApiClient api = coordinator.apiClient();
         LocalDate from = drillPeriodFrom != null ? drillPeriodFrom : coordinator.activePeriodFrom();
@@ -5262,9 +5268,13 @@ public final class ReportsWorkbenchPanel extends JPanel {
                 api.getMovementAnalysisTyped(
                     companyId, pivot, scopedStockItemId, scopedStockGroupId, null, from, to
                 ),
-                dto -> applyRenderedTable(InventoryReportRenderer.renderMovementAnalysis(
-                    dto, columnHeadersForRoute(route)
-                )),
+                dto -> {
+                    if (isCurrentRouteLoad(loadSeq, route)) {
+                        applyRenderedTable(InventoryReportRenderer.renderMovementAnalysis(
+                            dto, columnHeadersForRoute(route)
+                        ));
+                    }
+                },
                 err -> handleInventoryLoadError("Movement Analysis", route, err),
                 null
             );
@@ -5277,9 +5287,13 @@ public final class ReportsWorkbenchPanel extends JPanel {
                 api.getMovementAnalysisTyped(
                     companyId, "ITEM", scopedStockItemId, null, null, effFrom, effTo
                 ),
-                dto -> applyRenderedTable(InventoryReportRenderer.renderMovementAnalysis(
-                    dto, columnHeadersForRoute("INV_BOOK:MOVEMENT_ANALYSIS")
-                )),
+                dto -> {
+                    if (isCurrentRouteLoad(loadSeq, route)) {
+                        applyRenderedTable(InventoryReportRenderer.renderMovementAnalysis(
+                            dto, columnHeadersForRoute("INV_BOOK:MOVEMENT_ANALYSIS")
+                        ));
+                    }
+                },
                 err -> handleInventoryLoadError("Stock Item Vouchers", route, err),
                 null
             );
@@ -5293,6 +5307,9 @@ public final class ReportsWorkbenchPanel extends JPanel {
                     snap,
                     api.listStockItemsTyped(companyId, null, null, false),
                     items -> {
+                        if (!isCurrentRouteLoad(loadSeq, route)) {
+                            return;
+                        }
                         setCachedStockItems(items);
                         if (!cachedStockItems.isEmpty()) {
                             this.scopedStockItemId = cachedStockItems.get(0).id();
@@ -5314,7 +5331,11 @@ public final class ReportsWorkbenchPanel extends JPanel {
                     companyId, targetItemId, from, to, scopedGodownId,
                     basisConfig.valuationMethodOverride(), basisConfig.includeOptional()
                 ),
-                dto -> applyRenderedTable(InventoryReportRenderer.renderStockItemMonthly(dto)),
+                dto -> {
+                    if (isCurrentRouteLoad(loadSeq, route)) {
+                        applyRenderedTable(InventoryReportRenderer.renderStockItemMonthly(dto));
+                    }
+                },
                 err -> handleInventoryLoadError("Stock Item Monthly", route, err),
                 null
             );
@@ -5390,6 +5411,9 @@ public final class ReportsWorkbenchPanel extends JPanel {
                     groupBy
                 ),
                 dto -> {
+                    if (!isCurrentRouteLoad(loadSeq, route)) {
+                        return;
+                    }
                     this.lastStockSummary = dto;
                     applyRenderedTable(InventoryReportRenderer.renderStockSummary(
                         dto,

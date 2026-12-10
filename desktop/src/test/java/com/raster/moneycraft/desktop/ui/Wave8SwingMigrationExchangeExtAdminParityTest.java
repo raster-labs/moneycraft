@@ -196,7 +196,8 @@ class Wave8SwingMigrationExchangeExtAdminParityTest {
                 stagePanel.labelField().setText("FY26 Cutover Batch");
                 triggerAcceptModal(frame);
             });
-            waitUntil(() -> h.findLast("POST", "/imports/legacy-1800/stage") != null, 3000);
+            waitUntil(() -> h.findLast("POST", "/imports/legacy-1800/stage") != null
+                && frame.commandRegistry().activeModalContextId().isEmpty(), 8000);
             RecordedRequest pathReq = h.findLast("POST", "/imports/legacy-1800/stage");
             assertTrue(pathReq.body.contains("/srv/moneycraft/imports/company-900123"));
             assertFalse(pathReq.body.contains("\"snapshotCompanyCode\":\"100000\""));
@@ -212,7 +213,8 @@ class Wave8SwingMigrationExchangeExtAdminParityTest {
                 zipPanel.setLoadedZipPayload("fy26-900123.zip", "PK\u0003\u0004FAKE1800".getBytes(StandardCharsets.UTF_8));
                 triggerAcceptModal(frame);
             });
-            waitUntil(() -> h.findLast("POST", "/imports/legacy-1800/stage-upload") != null, 3000);
+            waitUntil(() -> h.findLast("POST", "/imports/legacy-1800/stage-upload") != null
+                && frame.commandRegistry().activeModalContextId().isEmpty(), 8000);
             RecordedRequest zipReq = h.findLast("POST", "/imports/legacy-1800/stage-upload");
             assertTrue(zipReq.contentType.startsWith("multipart/form-data"));
             assertTrue(zipReq.body.contains("filename=\"fy26-900123.zip\""));
@@ -687,8 +689,15 @@ class Wave8SwingMigrationExchangeExtAdminParityTest {
             waitUntil(() -> h.findLast("POST", "/admin/service-keys/" + SERVICE_KEY_1 + "/revoke") != null, 3000);
 
             // 4. Passkeys, OIDC & TOTP MFA
+            h.requests.clear();
             SwingUtilities.invokeAndWait(() -> reports.w8AdminTabCombo().setSelectedItem("PASSKEYS_OIDC_TOTP"));
-            waitForEdt(100);
+            waitUntil(
+                () -> h.findLast("GET", "/auth/passkeys") != null
+                    && h.findLast("GET", "/admin/oidc/issuers") != null
+                    && tableText(reports.reportTable().getModel()).contains("MacBook Touch ID")
+                    && tableText(reports.reportTable().getModel()).contains("Corporate Keycloak"),
+                8000
+            );
             SwingUtilities.invokeAndWait(() -> {
                 reports.triggerRevokeSelectedPasskey();
                 reports.triggerToggleOidcOrDeleteLink();

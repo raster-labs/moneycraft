@@ -813,7 +813,8 @@ class DesktopScreenByScreenWorkflowParityProofTest {
             long inlineLedgerGen = frame.commandRegistry().currentGeneration();
             pressModalChar(frame, inlineLedgerGen, KeyEvent.VK_S, 's');
             awaitCondition(
-                () -> recordedApiPaths.stream().anyMatch(p -> p.equals("POST /api/v1/companies/" + companyId + "/ledgers")),
+                () -> frame.commandRegistry().activeModalContextId().isEmpty()
+                    && recordedApiPaths.stream().anyMatch(p -> p.equals("POST /api/v1/companies/" + companyId + "/ledgers")),
                 8000
             );
             assertTrue(recordedApiPaths.stream().anyMatch(p -> p.equals("POST /api/v1/companies/" + companyId + "/ledgers")));
@@ -821,7 +822,7 @@ class DesktopScreenByScreenWorkflowParityProofTest {
             assertTrue(frame.isVoucherDraftDirty());
 
             // Verify context-sensitive Ctrl+A on VIEW_COMPANY_CREATE, VIEW_MASTERS, and VIEW_VOUCHER_ENTRY
-            frame.showView(MoneyCraftDesktopFrame.VIEW_COMPANY_CREATE);
+            SwingUtilities.invokeAndWait(() -> frame.showView(MoneyCraftDesktopFrame.VIEW_COMPANY_CREATE));
             recordedApiPaths.clear();
             fireKeyStroke(shell, KeyStroke.getKeyStroke(KeyEvent.VK_A, InputEvent.CTRL_DOWN_MASK));
             awaitCondition(
@@ -1569,12 +1570,23 @@ class DesktopScreenByScreenWorkflowParityProofTest {
     }
 
     private static void fireKeyStroke(JComponent scopedContainer, KeyStroke keyStroke) {
-        InputMap map = scopedContainer.getInputMap(JComponent.WHEN_ANCESTOR_OF_FOCUSED_COMPONENT);
-        Object actionKey = map.get(keyStroke);
-        assertNotNull(actionKey, "Expected bound action for KeyStroke: " + keyStroke);
-        Action action = scopedContainer.getActionMap().get(actionKey);
-        assertNotNull(action, "Expected Action in ActionMap for commandId: " + actionKey);
-        action.actionPerformed(new ActionEvent(scopedContainer, ActionEvent.ACTION_PERFORMED, String.valueOf(actionKey)));
+        Runnable task = () -> {
+            InputMap map = scopedContainer.getInputMap(JComponent.WHEN_ANCESTOR_OF_FOCUSED_COMPONENT);
+            Object actionKey = map.get(keyStroke);
+            assertNotNull(actionKey, "Expected bound action for KeyStroke: " + keyStroke);
+            Action action = scopedContainer.getActionMap().get(actionKey);
+            assertNotNull(action, "Expected Action in ActionMap for commandId: " + actionKey);
+            action.actionPerformed(new ActionEvent(scopedContainer, ActionEvent.ACTION_PERFORMED, String.valueOf(actionKey)));
+        };
+        if (SwingUtilities.isEventDispatchThread()) {
+            task.run();
+            return;
+        }
+        try {
+            SwingUtilities.invokeAndWait(task);
+        } catch (Exception ex) {
+            throw new AssertionError("Failed dispatching KeyStroke on EDT: " + keyStroke, ex);
+        }
     }
 
     private static Path resolveWorkspaceFile(String relativeFromRoot) {

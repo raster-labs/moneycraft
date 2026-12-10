@@ -550,25 +550,35 @@ final class Wave4SwingInventorySupplyChainParityTest {
             assertEquals(3, reports.drillStackDepth());
 
             // Esc Layer 4 unwinds Level 4 -> Level 3 -> Level 2 -> Level 1 cleanly!
-            frame.handleEscapeKey();
+            SwingUtilities.invokeAndWait(frame::handleEscapeKey);
             assertEquals("INV_BOOK:ITEM_MONTHLY", reports.currentRoute());
-            frame.handleEscapeKey();
+            SwingUtilities.invokeAndWait(frame::handleEscapeKey);
             assertEquals("INV_BOOK:GROUP_SUMMARY", reports.currentRoute());
-            frame.handleEscapeKey();
+            server.requests.clear();
+            SwingUtilities.invokeAndWait(frame::handleEscapeKey);
             assertEquals("REPORT:STOCK_SUMMARY", reports.currentRoute());
             assertEquals(0, reports.drillStackDepth());
 
             // 6. Alt+S jumps directly to 360° Stock Query for highlighted item and Esc restores Stock Summary!
-            awaitCondition(() -> frame.reportsExplorerTableModel().getRowCount() >= 2, 3000);
-            reports.reportTable().setRowSelectionInterval(1, 1); // Widget-FIFO
+            awaitCondition(
+                () -> !server.findRequests("GET", "/reports/stock-summary").isEmpty()
+                    && frame.reportsExplorerTableModel().getRowCount() >= 2
+                    && reports.reportTable().getRowCount() >= 2,
+                8000
+            );
+            SwingUtilities.invokeAndWait(() -> reports.reportTable().setRowSelectionInterval(1, 1)); // Widget-FIFO
             server.requests.clear();
             fireKeyStroke(shell, KeyStroke.getKeyStroke("alt S"));
             awaitCondition(() -> "INV_STMT:STOCK_QUERY".equals(reports.currentRoute()), 3000);
             awaitCondition(() -> !server.findRequests("GET", "/reports/stock-query").isEmpty(), 3000);
             assertTrue(server.findFirst("GET", "/reports/stock-query").query().contains("stockItemId=" + ITEM_WIDGET_FIFO_ID));
-            frame.handleEscapeKey();
+            SwingUtilities.invokeAndWait(frame::handleEscapeKey);
             assertEquals("REPORT:STOCK_SUMMARY", reports.currentRoute());
-            awaitCondition(() -> !server.findRequests("GET", "/reports/stock-summary").isEmpty(), 3000);
+            awaitCondition(
+                () -> !server.findRequests("GET", "/reports/stock-summary").isEmpty()
+                    && reports.reportTable().getRowCount() >= 2,
+                8000
+            );
 
             // 7. F5 (Item-wise flat), Alt+F1 (Detailed), and F6 (12-Month Summary shortcut) on Stock Summary
             server.requests.clear();

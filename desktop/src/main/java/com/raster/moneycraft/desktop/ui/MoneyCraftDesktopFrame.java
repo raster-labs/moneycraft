@@ -278,6 +278,9 @@ public final class MoneyCraftDesktopFrame {
 
     private CompanyF12ConfigDto activeF12Config = CompanyF12ConfigDto.defaults();
     private String activeF12ConfigEtag;
+    private boolean hydratingF12Controls;
+    private boolean f12UserEditedInOpenModal;
+    private boolean f12ComboListenersAttached;
     private final Map<String, JCheckBox> f12CheckBoxes = new LinkedHashMap<>();
     private final JComboBox<String> f12ReportFormatBox = new JComboBox<>(new String[]{"CONDENSED", "DETAILED"});
     private final JComboBox<String> f12ScaleFactorBox = new JComboBox<>(
@@ -2216,6 +2219,7 @@ public final class MoneyCraftDesktopFrame {
             }
         }
         f12ErrorLabel.setText(" ");
+        this.f12UserEditedInOpenModal = false;
         hydrateF12ControlsFromConfig(activeF12Config);
         if (sessionCoordinator != null && epochGuard.activeCompanyId() != null) {
             loadCompanyF12ConfigIfConnected(epochGuard.activeCompanyId());
@@ -2279,7 +2283,9 @@ public final class MoneyCraftDesktopFrame {
     private void hydrateF12ControlsFromConfig(CompanyF12ConfigDto cfg) {
         CompanyF12ConfigDto c = cfg != null ? cfg : CompanyF12ConfigDto.defaults();
         ensureF12CheckBoxesInitialized();
-        f12CheckBoxes.get("useCrDrInsteadOfToBy").setSelected(c.useCrDrInsteadOfToBy());
+        this.hydratingF12Controls = true;
+        try {
+            f12CheckBoxes.get("useCrDrInsteadOfToBy").setSelected(c.useCrDrInsteadOfToBy());
         f12CheckBoxes.get("provideReferenceNoAndDate").setSelected(c.provideReferenceNoAndDate());
         f12CheckBoxes.get("provideDispatchOrderExportDetails").setSelected(c.provideDispatchOrderExportDetails());
         f12CheckBoxes.get("warnOnNegativeCash").setSelected(c.warnOnNegativeCash());
@@ -2307,12 +2313,26 @@ public final class MoneyCraftDesktopFrame {
         f12CheckBoxes.get("showNettTransactionsOnly").setSelected(c.showNettTransactionsOnly());
         f12CheckBoxes.get("showClosingBalances").setSelected(c.showClosingBalances());
         f12CheckBoxes.get("showPercentages").setSelected(c.showPercentages());
-        f12ReportFormatBox.setSelectedItem(c.reportFormat());
-        f12ScaleFactorBox.setSelectedItem(c.scaleFactor());
-        f12SortingMethodBox.setSelectedItem(c.sortingMethod());
+            f12ReportFormatBox.setSelectedItem(c.reportFormat());
+            f12ScaleFactorBox.setSelectedItem(c.scaleFactor());
+            f12SortingMethodBox.setSelectedItem(c.sortingMethod());
+        } finally {
+            this.hydratingF12Controls = false;
+        }
     }
 
     private void ensureF12CheckBoxesInitialized() {
+        if (!f12ComboListenersAttached) {
+            this.f12ComboListenersAttached = true;
+            java.awt.event.ItemListener editTracker = ev -> {
+                if (!hydratingF12Controls) {
+                    this.f12UserEditedInOpenModal = true;
+                }
+            };
+            f12ReportFormatBox.addItemListener(editTracker);
+            f12ScaleFactorBox.addItemListener(editTracker);
+            f12SortingMethodBox.addItemListener(editTracker);
+        }
         if (!f12CheckBoxes.isEmpty()) {
             return;
         }
@@ -2349,6 +2369,11 @@ public final class MoneyCraftDesktopFrame {
     private void registerF12Box(String key, String label) {
         JCheckBox box = new JCheckBox(label);
         box.setBackground(BrandSwingTheme.WHITE);
+        box.addItemListener(ev -> {
+            if (!hydratingF12Controls) {
+                this.f12UserEditedInOpenModal = true;
+            }
+        });
         f12CheckBoxes.put(key, box);
     }
 
@@ -2449,7 +2474,8 @@ public final class MoneyCraftDesktopFrame {
                         reportsExplorerPanel.setBrsF12Config(resp.body().bankingBrs());
                     }
                     applyF12EffectsToActiveScreen(resp.body());
-                    if ("company.configure".equals(commandRegistry.activeModalContextId().orElse(null))) {
+                    if ("company.configure".equals(commandRegistry.activeModalContextId().orElse(null))
+                        && !f12UserEditedInOpenModal) {
                         hydrateF12ControlsFromConfig(resp.body());
                     }
                 }
@@ -9069,10 +9095,11 @@ public final class MoneyCraftDesktopFrame {
         Wave8MigrationExchangeDialogs.StageLegacy1800Panel panel =
             new Wave8MigrationExchangeDialogs.StageLegacy1800Panel(theme);
         this.activeWave8DialogPanel = panel;
+        final long[] stageModalGenHolder = new long[1];
         Runnable doStage = () -> {
             UUID cid = epochGuard.activeCompanyId();
             if (sessionCoordinator == null || cid == null) {
-                closeModal("migration.stage1800");
+                closeModalIfGeneration("migration.stage1800", stageModalGenHolder[0]);
                 return;
             }
             ContextEpochGuard.EpochSnapshot snap = epochGuard.captureSnapshot();
@@ -9087,7 +9114,7 @@ public final class MoneyCraftDesktopFrame {
                 DesktopApiClient.deliverOnEdtIfCurrent(
                     epochGuard, snap, fut,
                     resp -> {
-                        closeModal("migration.stage1800");
+                        closeModalIfGeneration("migration.stage1800", stageModalGenHolder[0]);
                         if (resp != null && resp.body() != null) {
                             reportsExplorerPanel.setActiveMigrationProof(resp.body());
                             reportsExplorerPanel.loadMigrationProofAndRecords(resp.body().effectiveJobId());
@@ -9111,10 +9138,18 @@ public final class MoneyCraftDesktopFrame {
             new ModalActionSpec(
                 "migration.stage1800", "en-GB", "editor.close", "Cancel", 'c', 'C',
                 KeyStroke.getKeyStroke("ctrl shift C"), StateTokenRole.ACTION_SECONDARY,
-                "mc.icon.close", "authenticated", () -> true, () -> closeModal("migration.stage1800")
+                "mc.icon.close", "authenticated", () -> true,
+                () -> closeModalIfGeneration("migration.stage1800", stageModalGenHolder[0])
             )
         );
-        return openModal("migration.stage1800", "Stage Legacy .1800 Company Snapshot (Read-Only)", panel, specs, doStage);
+        stageModalGenHolder[0] = openModal(
+            "migration.stage1800",
+            "Stage Legacy .1800 Company Snapshot (Read-Only)",
+            panel,
+            specs,
+            doStage
+        );
+        return stageModalGenHolder[0];
     }
 
     public long openGuidedSpreadsheetWizardModal() {

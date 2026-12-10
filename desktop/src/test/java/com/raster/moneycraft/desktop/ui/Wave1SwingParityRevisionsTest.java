@@ -467,21 +467,27 @@ class Wave1SwingParityRevisionsTest {
                 companyId, "C-F12", "F12 Corp", "F12 Corp",
                 "IN", "33", "INR", "\u20B9", 2, LocalDate.of(2026, 4, 1), LocalDate.of(2026, 4, 1), 1L
             );
-            frame.activateSelectedCompany(comp);
+            SwingUtilities.invokeAndWait(() -> frame.activateSelectedCompany(comp));
             awaitCondition(() -> "\"v2\"".equals(frame.activeF12ConfigEtag()), 8000);
 
             // Pressing F12 opens real company.configure modal (NOT preferences screen!)
-            KeyEvent f12 = new KeyEvent(frame.rootPane(), KeyEvent.KEY_PRESSED, 40L, 0, KeyEvent.VK_F12, KeyEvent.CHAR_UNDEFINED);
-            assertTrue(frame.dispatchPhysicalKeyEvent(f12, frame.rootPane(), false));
-            assertEquals("company.configure", frame.commandRegistry().activeModalContextId().orElseThrow());
-            assertNotEquals(MoneyCraftDesktopFrame.VIEW_PREFERENCES_AND_HELP, frame.activeViewName());
+            SwingUtilities.invokeAndWait(() -> {
+                KeyEvent f12 = new KeyEvent(
+                    frame.rootPane(), KeyEvent.KEY_PRESSED, 40L, 0, KeyEvent.VK_F12, KeyEvent.CHAR_UNDEFINED
+                );
+                assertTrue(frame.dispatchPhysicalKeyEvent(f12, frame.rootPane(), false));
+                assertEquals("company.configure", frame.commandRegistry().activeModalContextId().orElseThrow());
+                assertNotEquals(MoneyCraftDesktopFrame.VIEW_PREFERENCES_AND_HELP, frame.activeViewName());
 
-            frame.f12CheckBoxes().get("provideLineNarration").setSelected(true);
-            frame.f12ReportFormatBox().setSelectedItem("DETAILED");
-            frame.f12ScaleFactorBox().setSelectedItem("LAKHS");
+                frame.f12CheckBoxes().get("provideLineNarration").setSelected(true);
+                frame.f12ReportFormatBox().setSelectedItem("DETAILED");
+                frame.f12ScaleFactorBox().setSelectedItem("LAKHS");
 
-            KeyEvent ctrlA = new KeyEvent(frame.rootPane(), KeyEvent.KEY_PRESSED, 41L, InputEvent.CTRL_DOWN_MASK, KeyEvent.VK_A, 'a');
-            assertTrue(frame.dispatchPhysicalKeyEvent(ctrlA, frame.rootPane(), false));
+                KeyEvent ctrlA = new KeyEvent(
+                    frame.rootPane(), KeyEvent.KEY_PRESSED, 41L, InputEvent.CTRL_DOWN_MASK, KeyEvent.VK_A, 'a'
+                );
+                assertTrue(frame.dispatchPhysicalKeyEvent(ctrlA, frame.rootPane(), false));
+            });
             awaitCondition(
                 () -> frame.commandRegistry().activeModalContextId().isEmpty()
                     && receivedBody.get() != null
@@ -498,9 +504,13 @@ class Wave1SwingParityRevisionsTest {
 
             // 403 RBAC failure surfaces inline error cleanly
             enforceForbidden.set(true);
-            frame.openF12ConfigureModal();
-            KeyEvent ctrlAFail = new KeyEvent(frame.rootPane(), KeyEvent.KEY_PRESSED, 42L, InputEvent.CTRL_DOWN_MASK, KeyEvent.VK_A, 'a');
-            assertTrue(frame.dispatchPhysicalKeyEvent(ctrlAFail, frame.rootPane(), false));
+            SwingUtilities.invokeAndWait(() -> {
+                frame.openF12ConfigureModal();
+                KeyEvent ctrlAFail = new KeyEvent(
+                    frame.rootPane(), KeyEvent.KEY_PRESSED, 42L, InputEvent.CTRL_DOWN_MASK, KeyEvent.VK_A, 'a'
+                );
+                assertTrue(frame.dispatchPhysicalKeyEvent(ctrlAFail, frame.rootPane(), false));
+            });
             awaitCondition(() -> frame.f12ErrorLabel().getText().contains("MC-RBAC-403"), 8000);
             assertEquals("company.configure", frame.commandRegistry().activeModalContextId().orElseThrow());
             assertTrue(frame.f12ErrorLabel().getText().contains("MC-RBAC-403"));

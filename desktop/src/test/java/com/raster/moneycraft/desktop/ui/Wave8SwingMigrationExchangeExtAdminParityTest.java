@@ -175,7 +175,11 @@ class Wave8SwingMigrationExchangeExtAdminParityTest {
                 reports.activateRoute("EXCHANGE:LEGACY_1800", null);
                 frame.showView(MoneyCraftDesktopFrame.VIEW_REPORTS_EXPLORER);
             });
-            waitUntil(() -> reports.activeMigrationProof() != null, 3000);
+            waitUntil(
+                () -> reports.activeMigrationProof() != null
+                    && tableText(reports.reportTable().getModel()).contains("COMMIT BLOCKED"),
+                8000
+            );
             assertFalse(reports.activeMigrationProof().isZeroVariance());
             assertFalse(
                 reports.w8MigrationCommitButton().isEnabled(),
@@ -221,7 +225,13 @@ class Wave8SwingMigrationExchangeExtAdminParityTest {
 
             // Inspect proof -> Zero Variance Verified -> Commit enabled -> Filter records by LEDGER
             SwingUtilities.invokeAndWait(reports::triggerInspectSelectedMigrationJob);
-            waitUntil(() -> reports.activeMigrationProof() != null && reports.activeMigrationProof().isZeroVariance(), 3000);
+            waitUntil(
+                () -> reports.activeMigrationProof() != null
+                    && reports.activeMigrationProof().isZeroVariance()
+                    && reports.w8MigrationCommitButton().isEnabled()
+                    && tableText(reports.reportTable().getModel()).contains("ZERO VARIANCE VERIFIED"),
+                8000
+            );
             assertTrue(
                 reports.w8MigrationCommitButton().isEnabled(),
                 "Commit button MUST be enabled when isZeroVariance == true & variance == 0.00"
@@ -1138,14 +1148,23 @@ class Wave8SwingMigrationExchangeExtAdminParityTest {
     }
 
     private static String tableText(TableModel model) {
-        StringBuilder sb = new StringBuilder();
-        for (int r = 0; r < model.getRowCount(); r++) {
-            for (int c = 0; c < model.getColumnCount(); c++) {
-                sb.append(model.getValueAt(r, c)).append(" | ");
+        if (SwingUtilities.isEventDispatchThread()) {
+            StringBuilder sb = new StringBuilder();
+            for (int r = 0; r < model.getRowCount(); r++) {
+                for (int c = 0; c < model.getColumnCount(); c++) {
+                    sb.append(model.getValueAt(r, c)).append(" | ");
+                }
+                sb.append('\n');
             }
-            sb.append('\n');
+            return sb.toString();
         }
-        return sb.toString();
+        String[] ref = new String[]{""};
+        try {
+            SwingUtilities.invokeAndWait(() -> ref[0] = tableText(model));
+        } catch (Exception ex) {
+            throw new AssertionError("Failed reading Swing TableModel text on EDT", ex);
+        }
+        return ref[0];
     }
 
     private static void waitForEdt(long millis) throws Exception {

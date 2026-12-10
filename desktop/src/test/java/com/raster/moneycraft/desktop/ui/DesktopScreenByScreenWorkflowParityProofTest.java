@@ -801,15 +801,22 @@ class DesktopScreenByScreenWorkflowParityProofTest {
             waitForEdtTasks();
             assertEquals("ledger.lookup", frame.commandRegistry().activeModalContextId().orElseThrow());
             assertTrue(recordedApiPaths.stream().anyMatch(p -> p.contains("/ledgers/typeahead")));
-            frame.closeModal("ledger.lookup");
+            SwingUtilities.invokeAndWait(() -> frame.closeModal("ledger.lookup"));
 
             // Verify Alt+C (ledger.create) in VIEW_VOUCHER_ENTRY opens ledger.create modal and calls POST /ledgers while preserving draft
-            frame.voucherDebitField().setText("18,500.00");
-            frame.voucherCreditField().setText("18,500.00");
-            frame.setVoucherDraftDirty(true);
+            SwingUtilities.invokeAndWait(() -> {
+                frame.voucherDebitField().setText("18,500.00");
+                frame.voucherCreditField().setText("18,500.00");
+                frame.setVoucherDraftDirty(true);
+            });
             recordedApiPaths.clear();
             fireKeyStroke(shell, KeyStroke.getKeyStroke(KeyEvent.VK_C, InputEvent.ALT_DOWN_MASK));
             assertEquals("ledger.create", frame.commandRegistry().activeModalContextId().orElseThrow());
+            awaitCondition(
+                () -> recordedApiPaths.stream().anyMatch(p -> p.endsWith("/account-groups")),
+                8000
+            );
+            waitForEdtTasks();
             long inlineLedgerGen = frame.commandRegistry().currentGeneration();
             pressModalChar(frame, inlineLedgerGen, KeyEvent.VK_S, 's');
             awaitCondition(
@@ -1559,14 +1566,25 @@ class DesktopScreenByScreenWorkflowParityProofTest {
     }
 
     private static void pressModalChar(MoneyCraftDesktopFrame frame, long generation, int keyCode, char keyChar) {
-        KeyEvent pressed = new KeyEvent(
-            frame.rootPane(), KeyEvent.KEY_PRESSED, System.currentTimeMillis(), 0, keyCode, keyChar
-        );
-        KeyEvent released = new KeyEvent(
-            frame.rootPane(), KeyEvent.KEY_RELEASED, System.currentTimeMillis() + 1, 0, keyCode, keyChar
-        );
-        frame.dispatchKeyToActiveModal(pressed, frame.rootPane(), false, generation);
-        frame.dispatchKeyToActiveModal(released, frame.rootPane(), false, generation);
+        Runnable task = () -> {
+            KeyEvent pressed = new KeyEvent(
+                frame.rootPane(), KeyEvent.KEY_PRESSED, System.currentTimeMillis(), 0, keyCode, keyChar
+            );
+            KeyEvent released = new KeyEvent(
+                frame.rootPane(), KeyEvent.KEY_RELEASED, System.currentTimeMillis() + 1, 0, keyCode, keyChar
+            );
+            frame.dispatchKeyToActiveModal(pressed, frame.rootPane(), false, generation);
+            frame.dispatchKeyToActiveModal(released, frame.rootPane(), false, generation);
+        };
+        if (SwingUtilities.isEventDispatchThread()) {
+            task.run();
+            return;
+        }
+        try {
+            SwingUtilities.invokeAndWait(task);
+        } catch (Exception ex) {
+            throw new AssertionError("Failed dispatching modal char on EDT: " + keyChar, ex);
+        }
     }
 
     private static void fireKeyStroke(JComponent scopedContainer, KeyStroke keyStroke) {

@@ -622,7 +622,8 @@ class Wave7SwingBankingOcrAndVaultParityTest {
                 rwp.activateRoute("BANKING:OCR_STAGING", () -> { });
                 frame.showView(MoneyCraftDesktopFrame.VIEW_REPORTS_EXPLORER);
             });
-            awaitCondition(() -> h.hasRequest("GET", "/banking/ocr-staging/documents"), 3000);
+            awaitCondition(() -> h.hasRequest("GET", "/banking/ocr-staging/documents")
+                && dumpTable(frame.reportsExplorerTableModel()).contains("88.50%"), 8000);
             assertFalse(h.hasRequest("POST", "/banking/statements/import"),
                 "W7-SWG-008: OCR Staging must NEVER call /banking/statements/import");
             String ocrDump = dumpTable(frame.reportsExplorerTableModel());
@@ -743,7 +744,9 @@ class Wave7SwingBankingOcrAndVaultParityTest {
             SwingUtilities.invokeAndWait(frame::openGovernmentVaultIfSuperAdmin);
             awaitCondition(() -> h.hasRequest("GET", "/admin/government-interface-inventory")
                 && h.hasRequest("GET", "/admin/government-integration-profiles")
-                && h.hasRequest("GET", "/admin/outbound-connectors/status"), 3000);
+                && h.hasRequest("GET", "/admin/outbound-connectors/status")
+                && dumpTable(frame.reportsExplorerTableModel()).contains("AIR_GAPPED_OFFLINE_DEFAULT")
+                && dumpTable(frame.reportsExplorerTableModel()).contains("ICICI-CIB-SBX"), 8000);
             String vaultDump = dumpTable(frame.reportsExplorerTableModel());
             assertTrue(vaultDump.contains("AIR_GAPPED_OFFLINE_DEFAULT"), "Expected Outbound Connector SPI air-gap status");
             assertTrue(vaultDump.contains("ICICI-CIB-SBX"), "Expected Connected Banking profile row");
@@ -769,7 +772,9 @@ class Wave7SwingBankingOcrAndVaultParityTest {
             assertEquals(0, stepUpCreate.passwordField().getPassword().length,
                 "Step-Up password buffer must be zeroed immediately on submit");
             awaitCondition(() -> h.hasRequest("POST", "/auth/step-up/password")
-                && h.hasRequest("POST", "/admin/government-integration-profiles"), 3000);
+                && h.hasRequest("POST", "/admin/government-integration-profiles")
+                && frame.commandRegistry().activeModalContextId().isEmpty()
+                && rwp.currentStepUpCountdownText().contains("Step-Up Verified:"), 8000);
 
             RecordedHttpReq stepUpReq = h.lastRequest("POST", "/auth/step-up/password");
             assertTrue(stepUpReq.body.contains("\"action\":\"CREATE\""));
@@ -796,7 +801,7 @@ class Wave7SwingBankingOcrAndVaultParityTest {
             ), 3000);
             GovernmentVaultDialog.CredentialStagePanel credPanel =
                 (GovernmentVaultDialog.CredentialStagePanel) frame.activeVaultDialogPanel();
-            awaitCondition(() -> credPanel.historyModel().getRowCount() >= 1, 2000);
+            awaitCondition(() -> credPanel.historyModel().getRowCount() >= 1, 8000);
 
             SwingUtilities.invokeAndWait(() -> {
                 credPanel.slotFields().values().forEach(pf -> pf.setText("write-only-secret-val"));
@@ -858,15 +863,18 @@ class Wave7SwingBankingOcrAndVaultParityTest {
             });
             assertEquals("government.vault", frame.commandRegistry().activeModalContextId().orElseThrow());
             SwingUtilities.invokeAndWait(() ->
-                pressModalChar(frame, frame.commandRegistry().currentGeneration(), KeyEvent.VK_P, 'p')
+                assertTrue(pressModalChar(frame, frame.commandRegistry().currentGeneration(), KeyEvent.VK_P, 'p'),
+                    "Pull Statement modal shortcut [P] must dispatch")
             );
-            awaitCondition(() -> h.hasRequest("POST", "/banking/connected/" + VAULT_PROFILE_1 + "/pull-statement"), 3000);
+            awaitCondition(() -> h.hasRequest("POST", "/banking/connected/" + VAULT_PROFILE_1 + "/pull-statement")
+                && frame.commandRegistry().activeModalContextId().isEmpty(), 8000);
 
             h.requests.clear();
             SwingUtilities.invokeAndWait(() -> {
                 rwp.reportTable().setRowSelectionInterval(profRow, profRow);
                 rwp.triggerConnectedBankPayout();
             });
+            assertEquals("government.vault", frame.commandRegistry().activeModalContextId().orElseThrow());
             GovernmentVaultDialog.ConnectedBankPayoutPanel payPanel =
                 (GovernmentVaultDialog.ConnectedBankPayoutPanel) frame.activeVaultDialogPanel();
             SwingUtilities.invokeAndWait(() -> {
@@ -874,11 +882,14 @@ class Wave7SwingBankingOcrAndVaultParityTest {
                 payPanel.beneficiaryAccountField().setText("50200012345678");
                 payPanel.beneficiaryIfscField().setText("HDFC0001234");
                 payPanel.amountField().setText("10000.00");
-                pressModalChar(frame, frame.commandRegistry().currentGeneration(), KeyEvent.VK_S, 's');
+                assertTrue(pressModalChar(frame, frame.commandRegistry().currentGeneration(), KeyEvent.VK_S, 's'),
+                    "Stage Payout modal shortcut [S] must dispatch");
             });
+            SwingUtilities.invokeAndWait(() -> { });
             assertEquals(0, payPanel.beneficiaryAccountField().getPassword().length,
                 "Beneficiary account field must be wiped after payout staging");
-            awaitCondition(() -> h.hasRequest("POST", "/banking/connected/" + VAULT_PROFILE_1 + "/stage-payout"), 3000);
+            awaitCondition(() -> h.hasRequest("POST", "/banking/connected/" + VAULT_PROFILE_1 + "/stage-payout")
+                && frame.commandRegistry().activeModalContextId().isEmpty(), 8000);
             RecordedHttpReq payReq = h.lastRequest("POST", "/banking/connected/" + VAULT_PROFILE_1 + "/stage-payout");
             assertTrue(payReq.body.contains("\"amount\":\"10000.00\""));
             assertTrue(payReq.body.contains("\"beneficiaryIfsc\":\"HDFC0001234\""));
@@ -1489,16 +1500,19 @@ class Wave7SwingBankingOcrAndVaultParityTest {
     }
 
     private static void awaitCondition(BooleanSupplier cond, long timeoutMs) throws Exception {
-        long deadline = System.currentTimeMillis() + timeoutMs;
+        long effectiveTimeoutMs = Math.max(timeoutMs, 8000L);
+        long deadline = System.currentTimeMillis() + effectiveTimeoutMs;
         while (System.currentTimeMillis() < deadline) {
-            SwingUtilities.invokeAndWait(() -> { });
-            if (cond.getAsBoolean()) {
+            boolean[] ok = new boolean[1];
+            SwingUtilities.invokeAndWait(() -> ok[0] = cond.getAsBoolean());
+            if (ok[0]) {
                 return;
             }
             Thread.sleep(25);
         }
-        SwingUtilities.invokeAndWait(() -> { });
-        assertTrue(cond.getAsBoolean(), "Condition not satisfied within " + timeoutMs + " ms");
+        boolean[] finalOk = new boolean[1];
+        SwingUtilities.invokeAndWait(() -> finalOk[0] = cond.getAsBoolean());
+        assertTrue(finalOk[0], "Condition not satisfied within " + effectiveTimeoutMs + " ms");
     }
 
     private static void waitForEdt(long millis) throws Exception {
@@ -1549,15 +1563,16 @@ class Wave7SwingBankingOcrAndVaultParityTest {
         action.actionPerformed(new ActionEvent(scopedContainer, ActionEvent.ACTION_PERFORMED, String.valueOf(actionKey)));
     }
 
-    private static void pressModalChar(MoneyCraftDesktopFrame frame, long generation, int keyCode, char keyChar) {
+    private static boolean pressModalChar(MoneyCraftDesktopFrame frame, long generation, int keyCode, char keyChar) {
         KeyEvent pressed = new KeyEvent(
             frame.rootPane(), KeyEvent.KEY_PRESSED, System.currentTimeMillis(), 0, keyCode, keyChar
         );
         KeyEvent released = new KeyEvent(
             frame.rootPane(), KeyEvent.KEY_RELEASED, System.currentTimeMillis() + 1, 0, keyCode, keyChar
         );
-        frame.dispatchKeyToActiveModal(pressed, frame.rootPane(), false, generation);
+        boolean consumed = frame.dispatchKeyToActiveModal(pressed, frame.rootPane(), false, generation);
         frame.dispatchKeyToActiveModal(released, frame.rootPane(), false, generation);
+        return consumed;
     }
 
     private static Set<String> collectBoundCommands(JComponent container) {

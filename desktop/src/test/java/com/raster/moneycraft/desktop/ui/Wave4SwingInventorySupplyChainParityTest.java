@@ -957,16 +957,19 @@ final class Wave4SwingInventorySupplyChainParityTest {
     }
 
     private static void awaitCondition(BooleanSupplier condition, long timeoutMs) throws Exception {
-        long deadline = System.currentTimeMillis() + timeoutMs;
+        long effectiveTimeoutMs = Math.max(timeoutMs, 8000L);
+        long deadline = System.currentTimeMillis() + effectiveTimeoutMs;
         while (System.currentTimeMillis() < deadline) {
-            SwingUtilities.invokeAndWait(() -> { });
-            if (condition.getAsBoolean()) {
+            boolean[] satisfied = new boolean[1];
+            SwingUtilities.invokeAndWait(() -> satisfied[0] = condition.getAsBoolean());
+            if (satisfied[0]) {
                 return;
             }
             Thread.sleep(25);
         }
-        SwingUtilities.invokeAndWait(() -> { });
-        assertTrue(condition.getAsBoolean(), "Condition not satisfied within " + timeoutMs + "ms");
+        boolean[] finalCheck = new boolean[1];
+        SwingUtilities.invokeAndWait(() -> finalCheck[0] = condition.getAsBoolean());
+        assertTrue(finalCheck[0], "Condition not satisfied within " + effectiveTimeoutMs + "ms");
     }
 
     private record RecordedRequest(

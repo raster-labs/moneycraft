@@ -734,7 +734,8 @@ class Wave8SwingMigrationExchangeExtAdminParityTest {
                 pLockPanel.reasonField().setText("Monthly GSTR-3B filed and signed off");
                 triggerAcceptModal(frame);
             });
-            waitUntil(() -> h.findLast("PATCH", "/periods/" + PERIOD_ID_1) != null, 3000);
+            waitUntil(() -> h.findLast("PATCH", "/periods/" + PERIOD_ID_1) != null
+                && frame.commandRegistry().activeModalContextId().isEmpty(), 8000);
             assertEquals("\"v1\"", h.findLast("PATCH", "/periods/" + PERIOD_ID_1).ifMatch);
 
             SwingUtilities.invokeAndWait(reports::triggerLockSelectedFiscalYear);
@@ -745,7 +746,8 @@ class Wave8SwingMigrationExchangeExtAdminParityTest {
                 fyLockPanel.reasonField().setText("FY 2026-27 statutory audit complete");
                 triggerAcceptModal(frame);
             });
-            waitUntil(() -> h.findLast("POST", "/fiscal-years/" + FY_ID_1 + "/lock") != null, 3000);
+            waitUntil(() -> h.findLast("POST", "/fiscal-years/" + FY_ID_1 + "/lock") != null
+                && frame.commandRegistry().activeModalContextId().isEmpty(), 8000);
 
             // 6. Alt+Y Data Ops: Backup -> Download -> Restore (Step-Up) -> Split Preview & Execute (Step-Up) -> Verify -> Repair
             JMenu dataMenu = frame.topMenuByKey("DATA");
@@ -753,12 +755,13 @@ class Wave8SwingMigrationExchangeExtAdminParityTest {
             assertNotNull(backupItem);
             assertEquals(KeyEvent.VK_B, backupItem.getMnemonic());
             SwingUtilities.invokeAndWait(backupItem::doClick);
-            waitUntil(() -> "DATA:BACKUP".equals(reports.currentRoute()), 3000);
+            waitUntil(() -> "DATA:BACKUP".equals(reports.currentRoute()), 8000);
 
             SwingUtilities.invokeAndWait(reports::triggerCreateBackup);
             waitForEdt(60);
             SwingUtilities.invokeAndWait(() -> triggerAcceptModal(frame));
-            waitUntil(() -> h.findLast("POST", "/data/backups") != null, 3000);
+            waitUntil(() -> h.findLast("POST", "/data/backups") != null
+                && frame.commandRegistry().activeModalContextId().isEmpty(), 8000);
 
             SwingUtilities.invokeAndWait(reports::triggerDownloadSelectedBackup);
             waitUntil(() -> savedFiles.stream().anyMatch(p -> p.getFileName().toString().endsWith(".mcbak.zip")), 3000);
@@ -1140,16 +1143,19 @@ class Wave8SwingMigrationExchangeExtAdminParityTest {
         long timeoutMs,
         java.util.function.Supplier<String> diag
     ) throws Exception {
-        long deadline = System.currentTimeMillis() + timeoutMs;
+        long effectiveTimeoutMs = Math.max(timeoutMs, 8000L);
+        long deadline = System.currentTimeMillis() + effectiveTimeoutMs;
         while (System.currentTimeMillis() < deadline) {
-            SwingUtilities.invokeAndWait(() -> { });
-            if (condition.getAsBoolean()) {
+            boolean[] ok = new boolean[1];
+            SwingUtilities.invokeAndWait(() -> ok[0] = condition.getAsBoolean());
+            if (ok[0]) {
                 return;
             }
             Thread.sleep(25);
         }
-        SwingUtilities.invokeAndWait(() -> { });
-        assertTrue(condition.getAsBoolean(), diag.get());
+        boolean[] finalOk = new boolean[1];
+        SwingUtilities.invokeAndWait(() -> finalOk[0] = condition.getAsBoolean());
+        assertTrue(finalOk[0], diag.get());
     }
 
     private TestHarness startHarness() throws Exception {

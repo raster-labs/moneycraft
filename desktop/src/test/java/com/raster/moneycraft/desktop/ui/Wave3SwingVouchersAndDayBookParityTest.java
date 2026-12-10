@@ -202,7 +202,8 @@ final class Wave3SwingVouchersAndDayBookParityTest {
 
             server.requests.clear();
             fireKeyStroke(shell, KeyStroke.getKeyStroke(KeyEvent.VK_S, InputEvent.CTRL_DOWN_MASK));
-            awaitCondition(() -> !server.findRequests("POST", "/vouchers").isEmpty(), 3000);
+            awaitCondition(() -> !server.findRequests("POST", "/vouchers").isEmpty()
+                && frame.commandRegistry().inFlightMutationCommandId().isEmpty(), 8000);
 
             CapturedRequest draftPost = server.findRequests("POST", "/vouchers").get(0);
             JsonNode draftBody = draftPost.jsonBody();
@@ -225,7 +226,8 @@ final class Wave3SwingVouchersAndDayBookParityTest {
             vep.doubleEntryTableModel().addRow(new Object[]{"CR", "Cash", "", "8000.00", "", ""});
             server.requests.clear();
             fireKeyStroke(shell, KeyStroke.getKeyStroke(KeyEvent.VK_A, InputEvent.CTRL_DOWN_MASK));
-            awaitCondition(() -> !server.findRequests("POST", "/vouchers").isEmpty(), 3000);
+            awaitCondition(() -> !server.findRequests("POST", "/vouchers").isEmpty()
+                && frame.commandRegistry().inFlightMutationCommandId().isEmpty(), 8000);
             assertEquals("POST", server.findRequests("POST", "/vouchers").get(0).jsonBody().path("action").asText());
             assertEquals("NORMAL", server.findRequests("POST", "/vouchers").get(0).jsonBody().path("postingNature").asText());
 
@@ -237,7 +239,8 @@ final class Wave3SwingVouchersAndDayBookParityTest {
             frame.voucherNarrationField().setText("Amended sales invoice narration");
             server.requests.clear();
             fireKeyStroke(shell, KeyStroke.getKeyStroke(KeyEvent.VK_A, InputEvent.CTRL_DOWN_MASK));
-            awaitCondition(() -> !server.findRequests("PUT", "/vouchers/" + VCH_EXISTING_ID).isEmpty(), 3000);
+            awaitCondition(() -> !server.findRequests("PUT", "/vouchers/" + VCH_EXISTING_ID).isEmpty()
+                && frame.commandRegistry().inFlightMutationCommandId().isEmpty(), 8000);
             CapturedRequest alterPut = server.findRequests("PUT", "/vouchers/" + VCH_EXISTING_ID).get(0);
             assertEquals("\"v3\"", alterPut.ifMatch());
             assertEquals("POST", alterPut.jsonBody().path("action").asText());
@@ -604,7 +607,8 @@ final class Wave3SwingVouchersAndDayBookParityTest {
             assertTrue(vep.postDatedBadgeLabel().isVisible());
             server.requests.clear();
             fireKeyStroke(shell, KeyStroke.getKeyStroke(KeyEvent.VK_A, InputEvent.CTRL_DOWN_MASK));
-            awaitCondition(() -> !server.findRequests("POST", "/vouchers").isEmpty(), 3000);
+            awaitCondition(() -> !server.findRequests("POST", "/vouchers").isEmpty()
+                && frame.commandRegistry().inFlightMutationCommandId().isEmpty(), 8000);
             assertTrue(server.findRequests("POST", "/vouchers").get(0).jsonBody().path("isPostDated").asBoolean());
 
             // 5. Ctrl+Alt+U loads GET /vouchers/unused-numbers & reuses selected unused number
@@ -817,7 +821,9 @@ final class Wave3SwingVouchersAndDayBookParityTest {
             rwp.triggerApprovalAction(false);
             assertEquals("journal.approveConfirm", frame.commandRegistry().activeModalContextId().orElseThrow());
             pressModalChar(frame, frame.commandRegistry().currentGeneration(), KeyEvent.VK_A, 'a');
-            awaitCondition(() -> !server.findRequests("POST", "/vouchers/" + VCH_APPROVAL_PEER_1_ID + "/approve").isEmpty(), 3000);
+            awaitCondition(() -> !server.findRequests("POST", "/vouchers/" + VCH_APPROVAL_PEER_1_ID + "/approve").isEmpty()
+                && frame.commandRegistry().activeModalContextId().isEmpty()
+                && frame.commandRegistry().inFlightMutationCommandId().isEmpty(), 8000);
             CapturedRequest approveOnlyReq = server.findRequests("POST", "/vouchers/" + VCH_APPROVAL_PEER_1_ID + "/approve").get(0);
             assertEquals("\"v1\"", approveOnlyReq.ifMatch());
             assertFalse(approveOnlyReq.jsonBody().path("postImmediately").asBoolean());
@@ -828,7 +834,9 @@ final class Wave3SwingVouchersAndDayBookParityTest {
             rwp.triggerApprovalAction(true);
             assertEquals("journal.approveConfirm", frame.commandRegistry().activeModalContextId().orElseThrow());
             pressModalChar(frame, frame.commandRegistry().currentGeneration(), KeyEvent.VK_A, 'a');
-            awaitCondition(() -> !server.findRequests("POST", "/vouchers/" + VCH_APPROVAL_PEER_2_ID + "/approve").isEmpty(), 3000);
+            awaitCondition(() -> !server.findRequests("POST", "/vouchers/" + VCH_APPROVAL_PEER_2_ID + "/approve").isEmpty()
+                && frame.commandRegistry().activeModalContextId().isEmpty()
+                && frame.commandRegistry().inFlightMutationCommandId().isEmpty(), 8000);
             assertTrue(server.findRequests("POST", "/vouchers/" + VCH_APPROVAL_PEER_2_ID + "/approve").get(0)
                 .jsonBody().path("postImmediately").asBoolean());
 
@@ -845,7 +853,9 @@ final class Wave3SwingVouchersAndDayBookParityTest {
             // Valid reason accepted
             frame.activeReasonInputField().setText("Missing supplier GSTIN verification");
             pressModalChar(frame, frame.commandRegistry().currentGeneration(), KeyEvent.VK_X, 'x');
-            awaitCondition(() -> !server.findRequests("POST", "/vouchers/" + VCH_APPROVAL_PEER_1_ID + "/reject").isEmpty(), 3000);
+            awaitCondition(() -> !server.findRequests("POST", "/vouchers/" + VCH_APPROVAL_PEER_1_ID + "/reject").isEmpty()
+                && frame.commandRegistry().activeModalContextId().isEmpty()
+                && frame.commandRegistry().inFlightMutationCommandId().isEmpty(), 8000);
             CapturedRequest rejectReq = server.findRequests("POST", "/vouchers/" + VCH_APPROVAL_PEER_1_ID + "/reject").get(0);
             assertEquals("\"v1\"", rejectReq.ifMatch());
             assertEquals("Missing supplier GSTIN verification", rejectReq.jsonBody().path("reason").asText());
@@ -855,7 +865,8 @@ final class Wave3SwingVouchersAndDayBookParityTest {
             assertEquals(VCH_APPROVED_READY_ID, rwp.selectedApprovalVoucher().orElseThrow().id());
             server.requests.clear();
             fireKeyStroke(shell, KeyStroke.getKeyStroke(KeyEvent.VK_P, InputEvent.ALT_DOWN_MASK));
-            awaitCondition(() -> !server.findRequests("POST", "/vouchers/" + VCH_APPROVED_READY_ID + "/post").isEmpty(), 3000);
+            awaitCondition(() -> !server.findRequests("POST", "/vouchers/" + VCH_APPROVED_READY_ID + "/post").isEmpty()
+                && frame.commandRegistry().inFlightMutationCommandId().isEmpty(), 8000);
             assertEquals("\"v2\"", server.findRequests("POST", "/vouchers/" + VCH_APPROVED_READY_ID + "/post").get(0).ifMatch());
         }
     }
@@ -1239,16 +1250,19 @@ final class Wave3SwingVouchersAndDayBookParityTest {
     }
 
     private static void awaitCondition(BooleanSupplier condition, long timeoutMs) throws Exception {
-        long deadline = System.currentTimeMillis() + timeoutMs;
+        long effectiveTimeoutMs = Math.max(timeoutMs, 8000L);
+        long deadline = System.currentTimeMillis() + effectiveTimeoutMs;
         while (System.currentTimeMillis() < deadline) {
-            SwingUtilities.invokeAndWait(() -> { });
-            if (condition.getAsBoolean()) {
+            boolean[] satisfied = new boolean[1];
+            SwingUtilities.invokeAndWait(() -> satisfied[0] = condition.getAsBoolean());
+            if (satisfied[0]) {
                 return;
             }
             Thread.sleep(20);
         }
-        SwingUtilities.invokeAndWait(() -> { });
-        assertTrue(condition.getAsBoolean(), "Condition not satisfied within " + timeoutMs + "ms");
+        boolean[] finalCheck = new boolean[1];
+        SwingUtilities.invokeAndWait(() -> finalCheck[0] = condition.getAsBoolean());
+        assertTrue(finalCheck[0], "Condition not satisfied within " + effectiveTimeoutMs + "ms");
     }
 
     private record CapturedRequest(

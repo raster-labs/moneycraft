@@ -77,6 +77,7 @@ import java.awt.event.WindowAdapter;
 import java.awt.event.WindowEvent;
 import java.awt.image.BufferedImage;
 import java.io.IOException;
+import java.lang.reflect.InvocationTargetException;
 import java.math.BigDecimal;
 import java.math.RoundingMode;
 import java.net.URI;
@@ -340,6 +341,7 @@ public final class MoneyCraftDesktopFrame {
     private boolean printIncludeBankDetails = true;
     private FinancialReportDtos.PrintConfigDto cachedPrintConfig = FinancialReportDtos.PrintConfigDto.defaults(null);
     private String cachedPrintConfigEtag = "\"v1\"";
+    private volatile boolean printConfigLoadedFromServer;
     private JComboBox<String> printConfigPaperBox;
     private JComboBox<String> printConfigOrientBox;
     private JTextField printConfigCopiesField;
@@ -1074,6 +1076,10 @@ public final class MoneyCraftDesktopFrame {
 
     public JTextField printConfigFooterField() {
         return printConfigFooterField;
+    }
+
+    public boolean isPrintConfigLoadedFromServer() {
+        return printConfigLoadedFromServer;
     }
 
     public JComboBox<DesktopPrintCoordinator.OutputProfileKind> deviceProfileComboBox() {
@@ -3649,58 +3655,60 @@ public final class MoneyCraftDesktopFrame {
     }
 
     public void populateTrialBalanceRows(List<TrialBalanceRowDto> rows) {
-        this.trialBalanceRenderedHeaders = new String[]{"Account", "Opening Dr", "Opening Cr", "Closing Dr", "Closing Cr"};
-        trialBalanceTableModel.setColumnIdentifiers(trialBalanceRenderedHeaders);
-        trialBalanceTableModel.setRowCount(0);
-        fullTrialBalanceRows.clear();
-        visibleTrialBalanceRows.clear();
-        trialBalanceHasGrandTotalFooter = false;
-        int idx = 0;
-        for (TrialBalanceRowDto row : rows) {
-            Object[] cells = new Object[]{
-                row.displayName(),
-                safeAmountText(row.openingDebit()),
-                safeAmountText(row.openingCredit()),
-                safeAmountText(row.closingDebit()),
-                safeAmountText(row.closingCredit())
-            };
-            trialBalanceTableModel.addRow(cells);
-            UUID grpId = row.effectiveGroupId();
-            UUID ldgId = row.effectiveLedgerId();
-            String key = (ldgId != null ? "LDG:" + ldgId : (grpId != null ? "GRP:" + grpId : "ROW:" + idx));
-            FinancialReportRenderer.FinancialRow finRow = new FinancialReportRenderer.FinancialRow(
-                key,
-                ldgId != null ? FinancialReportRenderer.RowKind.LEDGER : FinancialReportRenderer.RowKind.GROUP,
-                row.depthLevel(),
-                null,
-                cells,
-                grpId,
-                ldgId,
-                null,
-                null,
-                null,
-                null,
-                null,
-                null,
-                null,
-                ldgId != null ? "LEDGER" : "GROUP",
-                row.code(),
-                null,
-                null,
-                false,
-                FinancialReportRenderer.safe(row.openingDebit()),
-                FinancialReportRenderer.safe(row.openingCredit()),
-                FinancialReportRenderer.safe(row.periodDebit()),
-                FinancialReportRenderer.safe(row.periodCredit()),
-                FinancialReportRenderer.safe(row.closingDebit()),
-                FinancialReportRenderer.safe(row.closingCredit()),
-                List.of()
-            );
-            fullTrialBalanceRows.add(finRow);
-            visibleTrialBalanceRows.add(finRow);
-            idx++;
-        }
-        trialBalanceEmptyStateLabel.setVisible(rows.isEmpty());
+        runOnEdtNow(() -> {
+            this.trialBalanceRenderedHeaders = new String[]{"Account", "Opening Dr", "Opening Cr", "Closing Dr", "Closing Cr"};
+            trialBalanceTableModel.setColumnIdentifiers(trialBalanceRenderedHeaders);
+            trialBalanceTableModel.setRowCount(0);
+            fullTrialBalanceRows.clear();
+            visibleTrialBalanceRows.clear();
+            trialBalanceHasGrandTotalFooter = false;
+            int idx = 0;
+            for (TrialBalanceRowDto row : rows) {
+                Object[] cells = new Object[]{
+                    row.displayName(),
+                    safeAmountText(row.openingDebit()),
+                    safeAmountText(row.openingCredit()),
+                    safeAmountText(row.closingDebit()),
+                    safeAmountText(row.closingCredit())
+                };
+                trialBalanceTableModel.addRow(cells);
+                UUID grpId = row.effectiveGroupId();
+                UUID ldgId = row.effectiveLedgerId();
+                String key = (ldgId != null ? "LDG:" + ldgId : (grpId != null ? "GRP:" + grpId : "ROW:" + idx));
+                FinancialReportRenderer.FinancialRow finRow = new FinancialReportRenderer.FinancialRow(
+                    key,
+                    ldgId != null ? FinancialReportRenderer.RowKind.LEDGER : FinancialReportRenderer.RowKind.GROUP,
+                    row.depthLevel(),
+                    null,
+                    cells,
+                    grpId,
+                    ldgId,
+                    null,
+                    null,
+                    null,
+                    null,
+                    null,
+                    null,
+                    null,
+                    ldgId != null ? "LEDGER" : "GROUP",
+                    row.code(),
+                    null,
+                    null,
+                    false,
+                    FinancialReportRenderer.safe(row.openingDebit()),
+                    FinancialReportRenderer.safe(row.openingCredit()),
+                    FinancialReportRenderer.safe(row.periodDebit()),
+                    FinancialReportRenderer.safe(row.periodCredit()),
+                    FinancialReportRenderer.safe(row.closingDebit()),
+                    FinancialReportRenderer.safe(row.closingCredit()),
+                    List.of()
+                );
+                fullTrialBalanceRows.add(finRow);
+                visibleTrialBalanceRows.add(finRow);
+                idx++;
+            }
+            trialBalanceEmptyStateLabel.setVisible(rows.isEmpty());
+        });
     }
 
     /**
@@ -3709,77 +3717,81 @@ public final class MoneyCraftDesktopFrame {
      * Balances, comparative columns, and exact {@link BigDecimal} Grand Totals ({@code GAP-W5-SWG-003}).
      */
     public void populateTrialBalanceReport(TrialBalanceReportDto tb) {
-        this.lastTrialBalanceReport = tb;
-        if (tb == null) {
-            trialBalanceTableModel.setRowCount(0);
+        runOnEdtNow(() -> {
+            this.lastTrialBalanceReport = tb;
+            if (tb == null) {
+                trialBalanceTableModel.setRowCount(0);
+                fullTrialBalanceRows.clear();
+                visibleTrialBalanceRows.clear();
+                trialBalanceEmptyStateLabel.setVisible(true);
+                return;
+            }
+            FinancialReportRenderer.FinancialTable rendered = FinancialReportRenderer.renderTrialBalance(
+                tb,
+                reportDetailedMode,
+                trialBalanceLedgerWiseMode,
+                trialBalanceBasisConfig.showOpeningBalances(),
+                trialBalanceBasisConfig.showTransactions(),
+                tbScopedGroupId,
+                tbExplodedRowKeys,
+                trialBalanceComparativeColumns,
+                trialBalanceComparativeData
+            );
+            this.trialBalanceRenderedHeaders = rendered.headers();
+            trialBalanceTableModel.setColumnIdentifiers(rendered.headers());
             fullTrialBalanceRows.clear();
-            visibleTrialBalanceRows.clear();
-            trialBalanceEmptyStateLabel.setVisible(true);
-            return;
-        }
-        FinancialReportRenderer.FinancialTable rendered = FinancialReportRenderer.renderTrialBalance(
-            tb,
-            reportDetailedMode,
-            trialBalanceLedgerWiseMode,
-            trialBalanceBasisConfig.showOpeningBalances(),
-            trialBalanceBasisConfig.showTransactions(),
-            tbScopedGroupId,
-            tbExplodedRowKeys,
-            trialBalanceComparativeColumns,
-            trialBalanceComparativeData
-        );
-        this.trialBalanceRenderedHeaders = rendered.headers();
-        trialBalanceTableModel.setColumnIdentifiers(rendered.headers());
-        fullTrialBalanceRows.clear();
-        fullTrialBalanceRows.addAll(rendered.rows());
-        trialBalanceHasGrandTotalFooter = rendered.hasGrandTotalFooter();
-        trialBalanceSummaryLabel.setText(rendered.summaryText());
-        updateTrialBalanceDrillBreadcrumb();
-        rebuildVisibleTrialBalanceRows();
+            fullTrialBalanceRows.addAll(rendered.rows());
+            trialBalanceHasGrandTotalFooter = rendered.hasGrandTotalFooter();
+            trialBalanceSummaryLabel.setText(rendered.summaryText());
+            updateTrialBalanceDrillBreadcrumb();
+            rebuildVisibleTrialBalanceRows();
+        });
     }
 
     private void rebuildVisibleTrialBalanceRows() {
-        Set<String> hidden = new LinkedHashSet<>();
-        for (Set<String> batch : tbHiddenRowBatches) {
-            hidden.addAll(batch);
-        }
-        visibleTrialBalanceRows.clear();
-        trialBalanceTableModel.setRowCount(0);
-        for (FinancialReportRenderer.FinancialRow row : fullTrialBalanceRows) {
-            if (row.kind() == FinancialReportRenderer.RowKind.TOTAL) {
-                continue;
+        runOnEdtNow(() -> {
+            Set<String> hidden = new LinkedHashSet<>();
+            for (Set<String> batch : tbHiddenRowBatches) {
+                hidden.addAll(batch);
             }
-            if (!hidden.contains(row.rowKey())) {
-                visibleTrialBalanceRows.add(row);
-                Object[] cells = row.cells().clone();
-                if (cells.length > 0 && tbSelectedRowKeys.contains(row.rowKey())) {
-                    cells[0] = "[*] " + cells[0];
+            visibleTrialBalanceRows.clear();
+            trialBalanceTableModel.setRowCount(0);
+            for (FinancialReportRenderer.FinancialRow row : fullTrialBalanceRows) {
+                if (row.kind() == FinancialReportRenderer.RowKind.TOTAL) {
+                    continue;
                 }
-                trialBalanceTableModel.addRow(cells);
+                if (!hidden.contains(row.rowKey())) {
+                    visibleTrialBalanceRows.add(row);
+                    Object[] cells = row.cells().clone();
+                    if (cells.length > 0 && tbSelectedRowKeys.contains(row.rowKey())) {
+                        cells[0] = "[*] " + cells[0];
+                    }
+                    trialBalanceTableModel.addRow(cells);
+                }
             }
-        }
-        if (trialBalanceHasGrandTotalFooter && !visibleTrialBalanceRows.isEmpty()) {
-            Object[] grandTotal = FinancialReportRenderer.buildGrandTotalRowForVisible(
-                trialBalanceRenderedHeaders,
-                visibleTrialBalanceRows,
-                "TRIAL_BALANCE"
-            );
-            if (hidden.isEmpty()) {
-                grandTotal[0] = "Grand Total";
+            if (trialBalanceHasGrandTotalFooter && !visibleTrialBalanceRows.isEmpty()) {
+                Object[] grandTotal = FinancialReportRenderer.buildGrandTotalRowForVisible(
+                    trialBalanceRenderedHeaders,
+                    visibleTrialBalanceRows,
+                    "TRIAL_BALANCE"
+                );
+                if (hidden.isEmpty()) {
+                    grandTotal[0] = "Grand Total";
+                }
+                trialBalanceTableModel.addRow(grandTotal);
             }
-            trialBalanceTableModel.addRow(grandTotal);
-        }
-        trialBalanceEmptyStateLabel.setVisible(visibleTrialBalanceRows.isEmpty());
-        if (trialBalanceTable != null && trialBalanceTableModel.getRowCount() > 0 && trialBalanceTable.getSelectedRow() < 0) {
-            trialBalanceTable.setRowSelectionInterval(0, 0);
-        }
-        if (!tbSelectedRowKeys.isEmpty()) {
-            BigDecimal selTotal = FinancialReportRenderer.computeSelectedRowsTotal(visibleTrialBalanceRows, tbSelectedRowKeys);
-            statusBannerLabel.setText(
-                "Selected " + tbSelectedRowKeys.size() + " TB row(s) | Total: \u20B9 "
-                    + FinancialReportRenderer.fmt(selTotal)
-            );
-        }
+            trialBalanceEmptyStateLabel.setVisible(visibleTrialBalanceRows.isEmpty());
+            if (trialBalanceTable != null && trialBalanceTableModel.getRowCount() > 0 && trialBalanceTable.getSelectedRow() < 0) {
+                trialBalanceTable.setRowSelectionInterval(0, 0);
+            }
+            if (!tbSelectedRowKeys.isEmpty()) {
+                BigDecimal selTotal = FinancialReportRenderer.computeSelectedRowsTotal(visibleTrialBalanceRows, tbSelectedRowKeys);
+                statusBannerLabel.setText(
+                    "Selected " + tbSelectedRowKeys.size() + " TB row(s) | Total: \u20B9 "
+                        + FinancialReportRenderer.fmt(selTotal)
+                );
+            }
+        });
     }
 
     private void updateTrialBalanceDrillBreadcrumb() {
@@ -4193,6 +4205,7 @@ public final class MoneyCraftDesktopFrame {
             spellEvt = null;
         }
         ModalUiSnapshot snapshot = new ModalUiSnapshot(
+            generation,
             contextId,
             title,
             bodyOrNull,
@@ -4276,6 +4289,13 @@ public final class MoneyCraftDesktopFrame {
             safeBtn.requestFocusInWindow();
         } else {
             this.lastInitialFocusedModalButton = currentModalButtons.get(0);
+        }
+    }
+
+    public void closeModalIfGeneration(String contextId, long expectedGeneration) {
+        if (commandRegistry.activeModalGeneration() == expectedGeneration
+            && contextId.equals(commandRegistry.activeModalContextId().orElse(null))) {
+            closeModal(contextId);
         }
     }
 
@@ -4774,6 +4794,7 @@ public final class MoneyCraftDesktopFrame {
         JScrollPane bodyScroll = new JScrollPane(fieldsGrid);
         bodyScroll.setPreferredSize(new Dimension(560, 420));
 
+        this.printConfigLoadedFromServer = false;
         // Live GET /api/v1/companies/{cid}/print-config hydration when connected
         if (sessionCoordinator != null && epochGuard.activeCompanyId() != null) {
             UUID cid = epochGuard.activeCompanyId();
@@ -4782,10 +4803,15 @@ public final class MoneyCraftDesktopFrame {
                 epochGuard,
                 snap,
                 sessionCoordinator.apiClient().getPrintConfig(cid),
-                resp -> hydratePrintConfigModalFromResponse(resp),
-                err -> { },
+                resp -> {
+                    hydratePrintConfigModalFromResponse(resp);
+                    this.printConfigLoadedFromServer = true;
+                },
+                err -> this.printConfigLoadedFromServer = true,
                 null
             );
+        } else {
+            this.printConfigLoadedFromServer = true;
         }
 
         Runnable resetPrint = () -> hydratePrintConfigWidgets(
@@ -8430,6 +8456,7 @@ public final class MoneyCraftDesktopFrame {
             theme, action, targetProfileId, expectedRevision, summaryDescription
         );
         this.activeVaultDialogPanel = panel;
+        final long[] modalGenHolder = new long[1];
         Runnable doVerify = () -> {
             GovernmentVaultDtos.PasswordStepUpRequest req;
             try {
@@ -8439,7 +8466,7 @@ public final class MoneyCraftDesktopFrame {
                 return;
             }
             if (sessionCoordinator == null) {
-                closeModal("government.stepUp");
+                closeModalIfGeneration("government.stepUp", modalGenHolder[0]);
                 return;
             }
             ContextEpochGuard.EpochSnapshot snap = epochGuard.captureSnapshot();
@@ -8448,7 +8475,7 @@ public final class MoneyCraftDesktopFrame {
                 sessionCoordinator.apiClient().createPasswordStepUpIntent(req),
                 resp -> {
                     GovernmentVaultDtos.PasswordStepUpResponse body = resp.body();
-                    closeModal("government.stepUp");
+                    closeModalIfGeneration("government.stepUp", modalGenHolder[0]);
                     if (body == null || body.stepUpIntentId() == null) {
                         statusBannerLabel.setText("Step-Up verification returned no proof token.");
                         return;
@@ -8475,11 +8502,12 @@ public final class MoneyCraftDesktopFrame {
                 "mc.icon.close", "authenticated", () -> true, () -> closeModal("government.stepUp")
             )
         );
-        return openModal(
+        modalGenHolder[0] = openModal(
             "government.stepUp",
             "SUPER_ADMIN Step-Up Verification (5-Min Proof) — " + action,
             panel, specs, doVerify
         );
+        return modalGenHolder[0];
     }
 
     public long openVaultProfileEditorModal(GovernmentVaultDtos.GovernmentIntegrationProfileDto existing) {
@@ -8792,6 +8820,7 @@ public final class MoneyCraftDesktopFrame {
                 theme, profile, activeReportFromDate, activeReportToDate
             );
         this.activeVaultDialogPanel = panel;
+        final long[] modalGenHolder = new long[1];
         Runnable doPull = () -> {
             BankingDtos.ConnectedBankStatementPullRequest req;
             try {
@@ -8801,7 +8830,7 @@ public final class MoneyCraftDesktopFrame {
                 return;
             }
             if (sessionCoordinator == null || epochGuard.activeCompanyId() == null) {
-                closeModal("government.vault");
+                closeModalIfGeneration("government.vault", modalGenHolder[0]);
                 return;
             }
             UUID cid = epochGuard.activeCompanyId();
@@ -8810,7 +8839,7 @@ public final class MoneyCraftDesktopFrame {
                 epochGuard, snap,
                 sessionCoordinator.apiClient().pullConnectedBankStatement(cid, profile.id(), req, UUID.randomUUID()),
                 resp -> {
-                    closeModal("government.vault");
+                    closeModalIfGeneration("government.vault", modalGenHolder[0]);
                     BankingDtos.ConnectedBankStatementPullResponse body = resp.body();
                     int pulledCount = body != null && body.statementImport() != null
                         ? body.statementImport().importedLinesCount() : 0;
@@ -8837,11 +8866,12 @@ public final class MoneyCraftDesktopFrame {
                 "mc.icon.close", "authenticated", () -> true, () -> closeModal("government.vault")
             )
         );
-        return openModal(
+        modalGenHolder[0] = openModal(
             "government.vault",
             "Connected Banking Statement Pull [F8] — " + nonNull(profile.providerCode()),
             panel, specs, doPull
         );
+        return modalGenHolder[0];
     }
 
     public long openConnectedBankPayoutModal(GovernmentVaultDtos.GovernmentIntegrationProfileDto profile) {
@@ -8853,6 +8883,7 @@ public final class MoneyCraftDesktopFrame {
         GovernmentVaultDialog.ConnectedBankPayoutPanel panel =
             new GovernmentVaultDialog.ConnectedBankPayoutPanel(theme, profile);
         this.activeVaultDialogPanel = panel;
+        final long[] modalGenHolder = new long[1];
         Runnable doStagePayout = () -> {
             BankingDtos.StageConnectedBankPayoutRequest req;
             try {
@@ -8862,7 +8893,7 @@ public final class MoneyCraftDesktopFrame {
                 return;
             }
             if (sessionCoordinator == null || epochGuard.activeCompanyId() == null) {
-                closeModal("government.vault");
+                closeModalIfGeneration("government.vault", modalGenHolder[0]);
                 return;
             }
             UUID cid = epochGuard.activeCompanyId();
@@ -8871,7 +8902,7 @@ public final class MoneyCraftDesktopFrame {
                 epochGuard, snap,
                 sessionCoordinator.apiClient().stageConnectedBankPayout(cid, profile.id(), req, UUID.randomUUID()),
                 resp -> {
-                    closeModal("government.vault");
+                    closeModalIfGeneration("government.vault", modalGenHolder[0]);
                     BankingDtos.ConnectedBankStagingDto staged = resp.body();
                     statusBannerLabel.setText(
                         "Staged Connected Bank Payout (" + (staged != null ? nonNull(staged.status()) : "STAGED")
@@ -8895,11 +8926,12 @@ public final class MoneyCraftDesktopFrame {
                 "mc.icon.close", "authenticated", () -> true, () -> closeModal("government.vault")
             )
         );
-        return openModal(
+        modalGenHolder[0] = openModal(
             "government.vault",
             "Stage Connected Banking Payout Instruction [F9] — " + nonNull(profile.providerCode()),
             panel, specs, doStagePayout
         );
+        return modalGenHolder[0];
     }
 
     // =========================================================================
@@ -8933,6 +8965,7 @@ public final class MoneyCraftDesktopFrame {
             theme, action, targetResourceRef, summaryDescription
         );
         this.activeWave8DialogPanel = panel;
+        final long[] modalGenHolder = new long[1];
         Runnable doVerify = () -> {
             Wave8AdminDataOpsDtos.Wave8StepUpRequest req;
             try {
@@ -8942,7 +8975,7 @@ public final class MoneyCraftDesktopFrame {
                 return;
             }
             if (sessionCoordinator == null) {
-                closeModal("government.stepUp");
+                closeModalIfGeneration("government.stepUp", modalGenHolder[0]);
                 return;
             }
             ContextEpochGuard.EpochSnapshot snap = epochGuard.captureSnapshot();
@@ -8951,7 +8984,7 @@ public final class MoneyCraftDesktopFrame {
                 sessionCoordinator.apiClient().issueStepUpProof(req),
                 resp -> {
                     Wave8AdminDataOpsDtos.Wave8StepUpResponse body = resp.body();
-                    closeModal("government.stepUp");
+                    closeModalIfGeneration("government.stepUp", modalGenHolder[0]);
                     if (body == null || body.stepUpIntentId() == null) {
                         statusBannerLabel.setText("Step-Up verification returned no proof token.");
                         return;
@@ -8978,11 +9011,12 @@ public final class MoneyCraftDesktopFrame {
                 "mc.icon.close", "authenticated", () -> true, () -> closeModal("government.stepUp")
             )
         );
-        return openModal(
+        modalGenHolder[0] = openModal(
             "government.stepUp",
             "Password Step-Up Verification (5-Min Proof) — " + action,
             panel, specs, doVerify
         );
+        return modalGenHolder[0];
     }
 
     public long openStageLegacy1800Modal() {
@@ -9994,10 +10028,11 @@ public final class MoneyCraftDesktopFrame {
             period.state(), period.resolvedIfMatchEtag(), false
         );
         this.activeWave8DialogPanel = panel;
+        final long[] modalGenHolder = new long[1];
         Runnable doLock = () -> {
             UUID cid = epochGuard.activeCompanyId();
             if (sessionCoordinator == null || cid == null) {
-                closeModal("admin.periodLocks");
+                closeModalIfGeneration("admin.periodLocks", modalGenHolder[0]);
                 return;
             }
             Wave8AdminDataOpsDtos.PatchPeriodStateRequest req;
@@ -10014,7 +10049,7 @@ public final class MoneyCraftDesktopFrame {
                     cid, period.id(), req, panel.ifMatchEtag(), UUID.randomUUID()
                 ),
                 resp -> {
-                    closeModal("admin.periodLocks");
+                    closeModalIfGeneration("admin.periodLocks", modalGenHolder[0]);
                     statusBannerLabel.setText("Period " + period.effectiveCode() + " transitioned -> " + req.state());
                     reportsExplorerPanel.loadRouteFromServerIfConnected("ADMIN:PERIOD_LOCKS", null);
                 },
@@ -10034,7 +10069,10 @@ public final class MoneyCraftDesktopFrame {
                 "mc.icon.close", "authenticated", () -> true, () -> closeModal("admin.periodLocks")
             )
         );
-        return openModal("admin.periodLocks", "Lock / Soft-Lock / Reopen Period — " + period.effectiveCode(), panel, specs, doLock);
+        modalGenHolder[0] = openModal(
+            "admin.periodLocks", "Lock / Soft-Lock / Reopen Period — " + period.effectiveCode(), panel, specs, doLock
+        );
+        return modalGenHolder[0];
     }
 
     public long openLockFiscalYearModal(Wave8AdminDataOpsDtos.FiscalYearLockDto fy) {
@@ -10043,10 +10081,11 @@ public final class MoneyCraftDesktopFrame {
             fy.closed() ? "CLOSED" : fy.state(), fy.resolvedIfMatchEtag(), true
         );
         this.activeWave8DialogPanel = panel;
+        final long[] modalGenHolder = new long[1];
         Runnable doLock = () -> {
             UUID cid = epochGuard.activeCompanyId();
             if (sessionCoordinator == null || cid == null) {
-                closeModal("admin.periodLocks");
+                closeModalIfGeneration("admin.periodLocks", modalGenHolder[0]);
                 return;
             }
             Wave8AdminDataOpsDtos.LockFiscalYearRequest req;
@@ -10063,7 +10102,7 @@ public final class MoneyCraftDesktopFrame {
                     cid, fy.effectiveId(), req, panel.ifMatchEtag(), UUID.randomUUID()
                 ),
                 resp -> {
-                    closeModal("admin.periodLocks");
+                    closeModalIfGeneration("admin.periodLocks", modalGenHolder[0]);
                     statusBannerLabel.setText("Fiscal Year " + nonNull(fy.code()) + " -> " + req.state());
                     reportsExplorerPanel.loadRouteFromServerIfConnected("ADMIN:PERIOD_LOCKS", null);
                 },
@@ -10083,16 +10122,20 @@ public final class MoneyCraftDesktopFrame {
                 "mc.icon.close", "authenticated", () -> true, () -> closeModal("admin.periodLocks")
             )
         );
-        return openModal("admin.periodLocks", "Lock / Reopen Fiscal Year — " + nonNull(fy.code()), panel, specs, doLock);
+        modalGenHolder[0] = openModal(
+            "admin.periodLocks", "Lock / Reopen Fiscal Year — " + nonNull(fy.code()), panel, specs, doLock
+        );
+        return modalGenHolder[0];
     }
 
     public long openCompanyBackupModal() {
         Wave8AdminDataOpsDialogs.CompanyBackupPanel panel = new Wave8AdminDataOpsDialogs.CompanyBackupPanel(theme);
         this.activeWave8DialogPanel = panel;
+        final long[] modalGenHolder = new long[1];
         Runnable doBackup = () -> {
             UUID cid = epochGuard.activeCompanyId();
             if (sessionCoordinator == null || cid == null) {
-                closeModal("data.backupRestore");
+                closeModalIfGeneration("data.backupRestore", modalGenHolder[0]);
                 return;
             }
             Wave8AdminDataOpsDtos.CreateBackupRequest req;
@@ -10107,7 +10150,7 @@ public final class MoneyCraftDesktopFrame {
                 epochGuard, snap,
                 sessionCoordinator.apiClient().createCompanyBackup(cid, req, UUID.randomUUID()),
                 resp -> {
-                    closeModal("data.backupRestore");
+                    closeModalIfGeneration("data.backupRestore", modalGenHolder[0]);
                     statusBannerLabel.setText("Created verified company backup snapshot '" + req.label() + "'");
                     reportsExplorerPanel.loadRouteFromServerIfConnected("DATA:BACKUP", null);
                 },
@@ -10127,7 +10170,10 @@ public final class MoneyCraftDesktopFrame {
                 "mc.icon.close", "authenticated", () -> true, () -> closeModal("data.backupRestore")
             )
         );
-        return openModal("data.backupRestore", "Create Air-Gapped Company Backup (.mcbak.zip)", panel, specs, doBackup);
+        modalGenHolder[0] = openModal(
+            "data.backupRestore", "Create Air-Gapped Company Backup (.mcbak.zip)", panel, specs, doBackup
+        );
+        return modalGenHolder[0];
     }
 
     public long openCompanyRestoreModal(Wave8AdminDataOpsDtos.BackupSnapshotDto selectedBackup) {
@@ -14903,7 +14949,27 @@ public final class MoneyCraftDesktopFrame {
         }
     }
 
+    private static void runOnEdtNow(Runnable task) {
+        if (SwingUtilities.isEventDispatchThread()) {
+            task.run();
+            return;
+        }
+        try {
+            SwingUtilities.invokeAndWait(task);
+        } catch (InterruptedException ex) {
+            Thread.currentThread().interrupt();
+            throw new IllegalStateException("Interrupted waiting for Swing EDT", ex);
+        } catch (InvocationTargetException ex) {
+            Throwable cause = ex.getCause();
+            if (cause instanceof RuntimeException rt) {
+                throw rt;
+            }
+            throw new IllegalStateException("Swing EDT task failed", cause);
+        }
+    }
+
     private record ModalUiSnapshot(
+        long generation,
         String contextId,
         String title,
         Component bodyOrNull,

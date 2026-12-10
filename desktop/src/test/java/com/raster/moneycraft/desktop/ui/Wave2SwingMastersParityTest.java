@@ -1460,11 +1460,16 @@ final class Wave2SwingMastersParityTest {
             assertNotNull(alterModal);
             assertTrue(alterModal.isAlterMode());
             assertEquals(LEDGER_ACME_ID, alterModal.targetId());
-            awaitCondition(() -> !alterModal.primaryParentCombo().options().isEmpty(), 3000);
-            alterModal.nameField().setText("Acme Pharma Enterprise");
+            awaitCondition(() -> !alterModal.primaryParentCombo().options().isEmpty()
+                && alterModal.primaryParentCombo().selectedId() != null
+                && "Acme Pharma".equals(alterModal.nameField().getText()), 8000);
+            SwingUtilities.invokeAndWait(() -> alterModal.nameField().setText("Acme Pharma Enterprise"));
             server.requests.clear();
-            pressModalChar(frame, frame.commandRegistry().currentGeneration(), KeyEvent.VK_S, 's');
-            awaitCondition(() -> frame.commandRegistry().activeModalContextId().isEmpty(), 3000);
+            SwingUtilities.invokeAndWait(() ->
+                pressModalChar(frame, frame.commandRegistry().currentGeneration(), KeyEvent.VK_S, 's')
+            );
+            awaitCondition(() -> frame.commandRegistry().activeModalContextId().isEmpty()
+                && frame.commandRegistry().inFlightMutationCommandId().isEmpty(), 8000);
             List<CapturedRequest> putReqs = server.findRequests("PUT", "/ledgers/" + LEDGER_ACME_ID);
             assertEquals(1, putReqs.size());
             assertEquals("\"v1\"", putReqs.get(0).ifMatch());
@@ -1479,12 +1484,17 @@ final class Wave2SwingMastersParityTest {
             SecondaryMasterModalPanel grpModal = frame.activeSecondaryMasterPanel();
             assertNotNull(grpModal);
             assertEquals(SecondaryMasterModalPanel.MasterKind.ACCOUNT_GROUP, grpModal.kind());
-            awaitCondition(() -> !grpModal.primaryParentCombo().options().isEmpty(), 3000);
-            grpModal.nameField().setText("Export Debtors");
-            grpModal.primaryParentCombo().setSelectedById(GROUP_CURRENT_ASSETS);
+            awaitCondition(() -> !grpModal.primaryParentCombo().options().isEmpty(), 8000);
+            SwingUtilities.invokeAndWait(() -> {
+                grpModal.nameField().setText("Export Debtors");
+                grpModal.primaryParentCombo().setSelectedById(GROUP_CURRENT_ASSETS);
+            });
             server.requests.clear();
-            pressModalChar(frame, frame.commandRegistry().currentGeneration(), KeyEvent.VK_S, 's');
-            awaitCondition(() -> frame.commandRegistry().activeModalContextId().isEmpty(), 3000);
+            SwingUtilities.invokeAndWait(() ->
+                pressModalChar(frame, frame.commandRegistry().currentGeneration(), KeyEvent.VK_S, 's')
+            );
+            awaitCondition(() -> frame.commandRegistry().activeModalContextId().isEmpty()
+                && frame.commandRegistry().inFlightMutationCommandId().isEmpty(), 8000);
             assertEquals("Export Debtors", frame.mastersWorkbenchPanel().ledgerGroupCombo().selectedName());
             assertEquals("Acme Pharma Enterprise", frame.voucherLedgerField().getText(),
                 "Masters Alt+C must NEVER overwrite hidden voucherLedgerField");
@@ -2066,15 +2076,18 @@ final class Wave2SwingMastersParityTest {
     }
 
     private static void awaitCondition(BooleanSupplier condition, long timeoutMs) throws Exception {
-        long deadline = System.currentTimeMillis() + timeoutMs;
+        long effectiveTimeoutMs = Math.max(timeoutMs, 8000L);
+        long deadline = System.currentTimeMillis() + effectiveTimeoutMs;
         while (System.currentTimeMillis() < deadline) {
-            SwingUtilities.invokeAndWait(() -> { });
-            if (condition.getAsBoolean()) {
+            boolean[] satisfied = new boolean[1];
+            SwingUtilities.invokeAndWait(() -> satisfied[0] = condition.getAsBoolean());
+            if (satisfied[0]) {
                 return;
             }
             Thread.sleep(25L);
         }
-        SwingUtilities.invokeAndWait(() -> { });
-        assertTrue(condition.getAsBoolean(), "Condition not satisfied within " + timeoutMs + "ms");
+        boolean[] finalCheck = new boolean[1];
+        SwingUtilities.invokeAndWait(() -> finalCheck[0] = condition.getAsBoolean());
+        assertTrue(finalCheck[0], "Condition not satisfied within " + effectiveTimeoutMs + "ms");
     }
 }

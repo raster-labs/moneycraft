@@ -308,7 +308,8 @@ public final class PlatformSecretStoreCredentialVault implements CredentialVault
      * macOS Keychain Services adapter invoking {@code /usr/bin/security} for user login keychain items.
      */
     public static final class MacOsKeychainBackend implements OsSecretBackend {
-        private static final Path SECURITY_BIN = Path.of("/usr/bin/security");
+        private static final String SECURITY_BIN_POSIX_PATH = "/usr/bin/security";
+        private static final Path SECURITY_BIN = Path.of(SECURITY_BIN_POSIX_PATH);
         private static final String SERVICE_NAME = "com.raster.moneycraft.desktop.refresh";
 
         @Override
@@ -322,7 +323,7 @@ public final class PlatformSecretStoreCredentialVault implements CredentialVault
                 return false;
             }
             try {
-                Process p = new ProcessBuilder(SECURITY_BIN.toString(), "show-keychain-info")
+                Process p = new ProcessBuilder(SECURITY_BIN_POSIX_PATH, "show-keychain-info")
                     .redirectErrorStream(true)
                     .start();
                 return p.waitFor(2, TimeUnit.SECONDS) && p.exitValue() == 0;
@@ -340,7 +341,7 @@ public final class PlatformSecretStoreCredentialVault implements CredentialVault
         }
 
         public static List<String> interactiveWriteCommandArgs() {
-            return List.of(SECURITY_BIN.toString(), "-i");
+            return List.of(SECURITY_BIN_POSIX_PATH, "-i");
         }
 
         public static String formatInteractiveAddCommand(String scopedKey, String encodedSecret) {
@@ -356,7 +357,7 @@ public final class PlatformSecretStoreCredentialVault implements CredentialVault
         public Optional<String> getSecret(String scopedKey) {
             try {
                 Process p = new ProcessBuilder(
-                    SECURITY_BIN.toString(), "find-generic-password", "-a", scopedKey, "-s", SERVICE_NAME, "-w"
+                    SECURITY_BIN_POSIX_PATH, "find-generic-password", "-a", scopedKey, "-s", SERVICE_NAME, "-w"
                 ).start();
                 if (!p.waitFor(3, TimeUnit.SECONDS) || p.exitValue() != 0) {
                     return Optional.empty();
@@ -376,7 +377,7 @@ public final class PlatformSecretStoreCredentialVault implements CredentialVault
         public void deleteSecret(String scopedKey) {
             try {
                 Process p = new ProcessBuilder(
-                    SECURITY_BIN.toString(), "delete-generic-password", "-a", scopedKey, "-s", SERVICE_NAME
+                    SECURITY_BIN_POSIX_PATH, "delete-generic-password", "-a", scopedKey, "-s", SERVICE_NAME
                 ).start();
                 p.waitFor(2, TimeUnit.SECONDS);
             } catch (Exception ignored) {

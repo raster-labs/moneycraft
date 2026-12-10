@@ -162,21 +162,24 @@ final class Wave5SwingFinancialReportsAndPrintParityTest {
 
             // 1. Persistent Company Print Configuration (GET + PUT /print-config with ETag / If-Match)
             server.requests.clear();
-            long cfgGen = frame.openPrintConfigurationModal();
-            awaitCondition(() -> server.hasRequest("GET", "/print-config"), 3000);
-            awaitCondition(() -> "TAX INVOICE — ABC & CO".equals(frame.printConfigInvoiceTitleField().getText()), 3000);
-            assertEquals("\"v1\"", frame.cachedPrintConfigEtag());
+            long cfgGen = onEdtGet(frame::openPrintConfigurationModal);
+            awaitCondition(() -> server.hasRequest("GET", "/print-config")
+                && frame.isPrintConfigLoadedFromServer()
+                && "TAX INVOICE — ABC & CO".equals(frame.printConfigInvoiceTitleField().getText()), 8000);
+            assertEquals("\"v1\"", onEdtGet(frame::cachedPrintConfigEtag));
 
-            frame.printConfigPaperBox().setSelectedItem("A5");
-            frame.printConfigOrientBox().setSelectedItem("LANDSCAPE");
-            frame.printConfigCopiesField().setText("2");
-            frame.printConfigInvoiceTitleField().setText("PROFORMA TAX INVOICE");
-            frame.printConfigWatermarkField().setText("CONFIDENTIAL");
-            frame.printConfigFooterField().setText("Subject to Bengaluru Jurisdiction");
+            onEdt(() -> {
+                frame.printConfigPaperBox().setSelectedItem("A5");
+                frame.printConfigOrientBox().setSelectedItem("LANDSCAPE");
+                frame.printConfigCopiesField().setText("2");
+                frame.printConfigInvoiceTitleField().setText("PROFORMA TAX INVOICE");
+                frame.printConfigWatermarkField().setText("CONFIDENTIAL");
+                frame.printConfigFooterField().setText("Subject to Bengaluru Jurisdiction");
+            });
 
             pressModalChar(frame, cfgGen, KeyEvent.VK_A, 'a');
-            awaitCondition(() -> server.hasRequest("PUT", "/print-config"), 3000);
-            awaitCondition(() -> "\"v2\"".equals(frame.cachedPrintConfigEtag()), 3000);
+            awaitCondition(() -> server.hasRequest("PUT", "/print-config")
+                && "\"v2\"".equals(frame.cachedPrintConfigEtag()), 8000);
             MockRequest putCfg = server.lastRequest("PUT", "/print-config");
             assertEquals("\"v1\"", putCfg.ifMatch());
             assertNotNull(putCfg.idempotencyKey());
@@ -196,18 +199,19 @@ final class Wave5SwingFinancialReportsAndPrintParityTest {
             for (String[] pair : routeAndSlug) {
                 server.requests.clear();
                 submittedOsPdfs.clear();
-                reports.activateRoute(pair[0], () -> { });
-                frame.showView(MoneyCraftDesktopFrame.VIEW_REPORTS_EXPLORER);
+                onEdt(() -> {
+                    reports.activateRoute(pair[0], () -> { });
+                    frame.showView(MoneyCraftDesktopFrame.VIEW_REPORTS_EXPLORER);
+                });
                 int beforeAttempts = ledger.listAttemptsForCompany(COMPANY_ID).size();
 
-                long outGen = frame.openReportOutputModal(
+                long outGen = onEdtGet(() -> frame.openReportOutputModal(
                     frame::executeDefaultPrintDispatch,
                     frame::executeDefaultPdfExportDispatch
-                );
+                ));
                 pressModalChar(frame, outGen, KeyEvent.VK_P, 'p');
 
-                awaitCondition(() -> server.hasRequest("POST", pair[1]), 3000);
-                awaitCondition(() -> submittedOsPdfs.size() == 1, 3000);
+                awaitCondition(() -> server.hasRequest("POST", pair[1]) && submittedOsPdfs.size() == 1, 8000);
                 assertArrayEquals(REAL_SERVER_PDF_BYTES, submittedOsPdfs.get(0));
                 assertTrue(submittedOsPdfs.get(0).length > 100, "Must never dispatch 16-byte dummy PDF");
 
@@ -222,14 +226,16 @@ final class Wave5SwingFinancialReportsAndPrintParityTest {
 
             // 3. Real PDF file save (never discarding byte[])
             server.requests.clear();
-            reports.activateRoute("REPORT:BALANCE_SHEET", () -> { });
-            frame.showView(MoneyCraftDesktopFrame.VIEW_REPORTS_EXPLORER);
-            long expGen = frame.openReportOutputModal(
+            onEdt(() -> {
+                reports.activateRoute("REPORT:BALANCE_SHEET", () -> { });
+                frame.showView(MoneyCraftDesktopFrame.VIEW_REPORTS_EXPLORER);
+            });
+            long expGen = onEdtGet(() -> frame.openReportOutputModal(
                 frame::executeDefaultPrintDispatch,
                 frame::executeDefaultPdfExportDispatch
-            );
+            ));
             pressModalChar(frame, expGen, KeyEvent.VK_E, 'e');
-            awaitCondition(() -> frame.printCoordinator().lastExportedPdfPath().isPresent(), 3000);
+            awaitCondition(() -> frame.printCoordinator().lastExportedPdfPath().isPresent(), 8000);
             Path savedPdf = frame.printCoordinator().lastExportedPdfPath().orElseThrow();
             assertTrue(Files.exists(savedPdf), "Exported PDF must be written to disk");
             assertArrayEquals(REAL_SERVER_PDF_BYTES, Files.readAllBytes(savedPdf));
@@ -237,48 +243,56 @@ final class Wave5SwingFinancialReportsAndPrintParityTest {
 
             // 4. Schedule III Export Excel (.xlsx) via report.output [X]
             server.requests.clear();
-            reports.activateRoute("REPORT:SCHEDULE_III", () -> { });
-            frame.showView(MoneyCraftDesktopFrame.VIEW_REPORTS_EXPLORER);
-            long s3OutGen = frame.openReportOutputModal(
+            onEdt(() -> {
+                reports.activateRoute("REPORT:SCHEDULE_III", () -> { });
+                frame.showView(MoneyCraftDesktopFrame.VIEW_REPORTS_EXPLORER);
+            });
+            long s3OutGen = onEdtGet(() -> frame.openReportOutputModal(
                 frame::executeDefaultPrintDispatch,
                 frame::executeDefaultPdfExportDispatch
-            );
+            ));
             assertTrue(frame.commandRegistry().activeModalActions().stream()
                 .anyMatch(a -> "print.exportExcel".equals(a.commandId())));
             pressModalChar(frame, s3OutGen, KeyEvent.VK_X, 'x');
-            awaitCondition(() -> frame.printCoordinator().lastExportedExcelPath().isPresent(), 3000);
+            awaitCondition(() -> frame.printCoordinator().lastExportedExcelPath().isPresent(), 8000);
             Path savedXlsx = frame.printCoordinator().lastExportedExcelPath().orElseThrow();
             assertTrue(Files.exists(savedXlsx), "Schedule III Excel workbook must be written to disk");
             assertArrayEquals(REAL_SCHEDULE_III_XLSX_BYTES, Files.readAllBytes(savedXlsx));
 
             // 5. Real RawDevicePrintCompiler dispatch (ESC/POS + Dot-Matrix ESC/P) + PrintAttemptLedger
             submittedRawStreams.clear();
-            frame.showView(MoneyCraftDesktopFrame.VIEW_DEVICE_CONSOLE);
-            assertTrue(frame.refreshDiscoveredOsPrintersIntoCombo() >= 0);
-            frame.deviceProfileComboBox().setSelectedItem(DesktopPrintCoordinator.OutputProfileKind.EPSON_ESC_POS);
-            frame.executeDefaultPrintDispatch();
+            onEdt(() -> {
+                frame.showView(MoneyCraftDesktopFrame.VIEW_DEVICE_CONSOLE);
+                assertTrue(frame.refreshDiscoveredOsPrintersIntoCombo() >= 0);
+                frame.deviceProfileComboBox().setSelectedItem(DesktopPrintCoordinator.OutputProfileKind.EPSON_ESC_POS);
+                frame.executeDefaultPrintDispatch();
+            });
             assertEquals(1, submittedRawStreams.size());
             assertTrue(submittedRawStreams.get(0).length > 20);
             assertEquals(0x1B, submittedRawStreams.get(0)[0] & 0xFF, "ESC/POS stream must start with ESC");
 
-            frame.deviceProfileComboBox().setSelectedItem(DesktopPrintCoordinator.OutputProfileKind.DOT_MATRIX_ESC_P);
-            frame.executeDefaultPrintDispatch();
+            onEdt(() -> {
+                frame.deviceProfileComboBox().setSelectedItem(DesktopPrintCoordinator.OutputProfileKind.DOT_MATRIX_ESC_P);
+                frame.executeDefaultPrintDispatch();
+            });
             assertEquals(2, submittedRawStreams.size());
             assertEquals(0x1B, submittedRawStreams.get(1)[0] & 0xFF, "ESC/P stream must start with ESC");
 
             // 6. Real Audited Duplicate Reprint (re-fetches server PDF with duplicateWatermark=true — ZERO dummy bytes!)
-            frame.deviceProfileComboBox().setSelectedItem(DesktopPrintCoordinator.OutputProfileKind.OS_PAGE_PDF);
-            reports.activateRoute("REPORT:PROFIT_AND_LOSS", () -> { });
-            frame.showView(MoneyCraftDesktopFrame.VIEW_REPORTS_EXPLORER);
-            submittedOsPdfs.clear();
-            frame.executeDefaultPrintDispatch();
-            awaitCondition(() -> submittedOsPdfs.size() == 1, 3000);
+            onEdt(() -> {
+                frame.deviceProfileComboBox().setSelectedItem(DesktopPrintCoordinator.OutputProfileKind.OS_PAGE_PDF);
+                reports.activateRoute("REPORT:PROFIT_AND_LOSS", () -> { });
+                frame.showView(MoneyCraftDesktopFrame.VIEW_REPORTS_EXPLORER);
+                submittedOsPdfs.clear();
+                frame.executeDefaultPrintDispatch();
+            });
+            awaitCondition(() -> submittedOsPdfs.size() == 1, 8000);
 
             server.requests.clear();
             submittedOsPdfs.clear();
             int beforeReprintCount = ledger.listAttemptsForCompany(COMPANY_ID).size();
-            frame.executeAuditedReprint("Customer lost original tax copy");
-            awaitCondition(() -> submittedOsPdfs.size() == 1, 3000);
+            onEdt(() -> frame.executeAuditedReprint("Customer lost original tax copy"));
+            awaitCondition(() -> submittedOsPdfs.size() == 1, 8000);
             MockRequest dupPdfReq = server.lastRequest("POST", "/reports/profit-and-loss/pdf");
             assertNotNull(dupPdfReq);
             assertTrue(dupPdfReq.body().contains("\"duplicateWatermark\":true"));
@@ -301,22 +315,25 @@ final class Wave5SwingFinancialReportsAndPrintParityTest {
             // 1. DEFECT-W5-004: Save LEGAL paper, defaultCopies=15 (not clamped to 10), #068 3-hex accent (not clobbered!)
             //    plus populated optional fields (watermark, logo, bank override, terms, footer)
             server.requests.clear();
-            long gen1 = frame.openPrintConfigurationModal();
-            awaitCondition(() -> server.hasRequest("GET", "/print-config"), 3000);
-            awaitCondition(() -> "TAX INVOICE — ABC & CO".equals(frame.printConfigInvoiceTitleField().getText()), 3000);
+            long gen1 = onEdtGet(frame::openPrintConfigurationModal);
+            awaitCondition(() -> server.hasRequest("GET", "/print-config")
+                && frame.isPrintConfigLoadedFromServer()
+                && "TAX INVOICE — ABC & CO".equals(frame.printConfigInvoiceTitleField().getText()), 8000);
 
-            frame.printConfigPaperBox().setSelectedItem("LEGAL");
-            frame.printConfigCopiesField().setText("15");
-            frame.printConfigAccentField().setText("#068");
-            frame.printConfigWatermarkField().setText("CONFIDENTIAL");
-            frame.printConfigLogoField().setText("data:image/png;base64,iVBORw0KGgo=");
-            frame.printConfigBankOverrideField().setText("SBI Current A/c 123456");
-            frame.printConfigTermsField().setText("Net 30 Days");
-            frame.printConfigFooterField().setText("Subject to Chennai Jurisdiction");
+            onEdt(() -> {
+                frame.printConfigPaperBox().setSelectedItem("LEGAL");
+                frame.printConfigCopiesField().setText("15");
+                frame.printConfigAccentField().setText("#068");
+                frame.printConfigWatermarkField().setText("CONFIDENTIAL");
+                frame.printConfigLogoField().setText("data:image/png;base64,iVBORw0KGgo=");
+                frame.printConfigBankOverrideField().setText("SBI Current A/c 123456");
+                frame.printConfigTermsField().setText("Net 30 Days");
+                frame.printConfigFooterField().setText("Subject to Chennai Jurisdiction");
+            });
 
             pressModalChar(frame, gen1, KeyEvent.VK_A, 'a');
-            awaitCondition(() -> server.hasRequest("PUT", "/print-config"), 3000);
-            awaitCondition(() -> "\"v2\"".equals(frame.cachedPrintConfigEtag()), 3000);
+            awaitCondition(() -> server.hasRequest("PUT", "/print-config")
+                && "\"v2\"".equals(frame.cachedPrintConfigEtag()), 8000);
             MockRequest put1 = server.lastRequest("PUT", "/print-config");
             assertTrue(put1.body().contains("\"paperSize\":\"LEGAL\""), "LEGAL paper size must be preserved");
             assertTrue(put1.body().contains("\"defaultCopies\":15"), "defaultCopies=15 must not clamp to 10");
@@ -324,19 +341,22 @@ final class Wave5SwingFinancialReportsAndPrintParityTest {
 
             // 2. DEFECT-W5-002: Re-open and CLEAR all optional fields -> MUST send explicit "" (NEVER null) so server clears to NULL
             server.requests.clear();
-            long gen2 = frame.openPrintConfigurationModal();
-            awaitCondition(() -> server.hasRequest("GET", "/print-config"), 3000);
-            awaitCondition(() -> "CONFIDENTIAL".equals(frame.printConfigWatermarkField().getText()), 3000);
+            long gen2 = onEdtGet(frame::openPrintConfigurationModal);
+            awaitCondition(() -> server.hasRequest("GET", "/print-config")
+                && frame.isPrintConfigLoadedFromServer()
+                && "CONFIDENTIAL".equals(frame.printConfigWatermarkField().getText()), 8000);
 
-            frame.printConfigWatermarkField().setText("");
-            frame.printConfigLogoField().setText("");
-            frame.printConfigBankOverrideField().setText("");
-            frame.printConfigTermsField().setText("");
-            frame.printConfigFooterField().setText("");
+            onEdt(() -> {
+                frame.printConfigWatermarkField().setText("");
+                frame.printConfigLogoField().setText("");
+                frame.printConfigBankOverrideField().setText("");
+                frame.printConfigTermsField().setText("");
+                frame.printConfigFooterField().setText("");
+            });
 
             pressModalChar(frame, gen2, KeyEvent.VK_A, 'a');
-            awaitCondition(() -> server.hasRequest("PUT", "/print-config"), 3000);
-            awaitCondition(() -> "\"v3\"".equals(frame.cachedPrintConfigEtag()), 3000);
+            awaitCondition(() -> server.hasRequest("PUT", "/print-config")
+                && "\"v3\"".equals(frame.cachedPrintConfigEtag()), 8000);
             MockRequest put2 = server.lastRequest("PUT", "/print-config");
             assertTrue(put2.body().contains("\"watermarkText\":\"\""), "Cleared watermarkText must serialize as \"\"");
             assertTrue(put2.body().contains("\"companyLogoDataUri\":\"\""), "Cleared companyLogoDataUri must serialize as \"\"");
@@ -346,21 +366,26 @@ final class Wave5SwingFinancialReportsAndPrintParityTest {
 
             // Confirm server persisted NULLs and re-opening modal shows empty cleared values (never resurrected!)
             server.requests.clear();
-            long gen3 = frame.openPrintConfigurationModal();
-            awaitCondition(() -> server.hasRequest("GET", "/print-config"), 3000);
-            assertEquals("", frame.printConfigWatermarkField().getText());
-            assertEquals("", frame.printConfigLogoField().getText());
-            assertEquals("", frame.printConfigBankOverrideField().getText());
-            assertEquals("", frame.printConfigTermsField().getText());
-            assertEquals("", frame.printConfigFooterField().getText());
+            long gen3 = onEdtGet(frame::openPrintConfigurationModal);
+            awaitCondition(() -> server.hasRequest("GET", "/print-config")
+                && frame.isPrintConfigLoadedFromServer(), 8000);
+            onEdt(() -> {
+                assertEquals("", frame.printConfigWatermarkField().getText());
+                assertEquals("", frame.printConfigLogoField().getText());
+                assertEquals("", frame.printConfigBankOverrideField().getText());
+                assertEquals("", frame.printConfigTermsField().getText());
+                assertEquals("", frame.printConfigFooterField().getText());
+            });
             pressModalChar(frame, gen3, KeyEvent.VK_C, 'c');
 
             // 3. DEFECT-W5-005: INV_BOOK:PURCHASE_BILLS_PENDING PDF export MUST send type=PURCHASE_ORDER (and SALES_ORDER for sales)
             server.requests.clear();
-            reports.activateRoute("INV_BOOK:PURCHASE_BILLS_PENDING", () -> { });
-            frame.showView(MoneyCraftDesktopFrame.VIEW_REPORTS_EXPLORER);
-            frame.executeDefaultPdfExportDispatch();
-            awaitCondition(() -> server.hasRequest("POST", "/reports/bills-pending/pdf"), 3000);
+            onEdt(() -> {
+                reports.activateRoute("INV_BOOK:PURCHASE_BILLS_PENDING", () -> { });
+                frame.showView(MoneyCraftDesktopFrame.VIEW_REPORTS_EXPLORER);
+                frame.executeDefaultPdfExportDispatch();
+            });
+            awaitCondition(() -> server.hasRequest("POST", "/reports/bills-pending/pdf"), 8000);
             MockRequest poPdfReq = server.lastRequest("POST", "/reports/bills-pending/pdf");
             assertNotNull(poPdfReq);
             assertTrue(
@@ -369,10 +394,12 @@ final class Wave5SwingFinancialReportsAndPrintParityTest {
             );
 
             server.requests.clear();
-            reports.activateRoute("INV_BOOK:SALES_BILLS_PENDING", () -> { });
-            frame.showView(MoneyCraftDesktopFrame.VIEW_REPORTS_EXPLORER);
-            frame.executeDefaultPdfExportDispatch();
-            awaitCondition(() -> server.hasRequest("POST", "/reports/bills-pending/pdf"), 3000);
+            onEdt(() -> {
+                reports.activateRoute("INV_BOOK:SALES_BILLS_PENDING", () -> { });
+                frame.showView(MoneyCraftDesktopFrame.VIEW_REPORTS_EXPLORER);
+                frame.executeDefaultPdfExportDispatch();
+            });
+            awaitCondition(() -> server.hasRequest("POST", "/reports/bills-pending/pdf"), 8000);
             MockRequest soPdfReq = server.lastRequest("POST", "/reports/bills-pending/pdf");
             assertNotNull(soPdfReq);
             assertTrue(
@@ -396,38 +423,41 @@ final class Wave5SwingFinancialReportsAndPrintParityTest {
             JComponent shell = frame.shellContentPanel();
 
             // 1. Balance Sheet: Horizontal T-format multi-row (with Unadjusted Forex 700.00 + Net Profit) & Ctrl+H Vertical
-            reports.activateRoute("REPORT:BALANCE_SHEET", () -> { });
-            frame.showView(MoneyCraftDesktopFrame.VIEW_REPORTS_EXPLORER);
-            awaitCondition(() -> frame.reportsExplorerTableModel().getRowCount() >= 4, 3000);
+            onEdt(() -> {
+                reports.activateRoute("REPORT:BALANCE_SHEET", () -> { });
+                frame.showView(MoneyCraftDesktopFrame.VIEW_REPORTS_EXPLORER);
+            });
+            awaitCondition(() -> frame.reportsExplorerTableModel().getRowCount() >= 4, 8000);
             String bsTextHorizontal = dumpTableText(frame.reportsExplorerTableModel());
             assertTrue(bsTextHorizontal.contains("Capital Account"));
             assertTrue(bsTextHorizontal.contains("Current Assets"));
             assertTrue(bsTextHorizontal.contains("Unadjusted Forex"));
             assertTrue(bsTextHorizontal.contains("700.00"));
-            assertEquals("HORIZONTAL", reports.activeStatementFormat());
+            assertEquals("HORIZONTAL", onEdtGet(reports::activeStatementFormat));
 
             fireKeyStroke(shell, KeyStroke.getKeyStroke(KeyEvent.VK_H, InputEvent.CTRL_DOWN_MASK));
-            assertEquals("VERTICAL", reports.activeStatementFormat());
+            assertEquals("VERTICAL", onEdtGet(reports::activeStatementFormat));
             String bsTextVertical = dumpTableText(frame.reportsExplorerTableModel());
             assertTrue(bsTextVertical.contains("SOURCES OF FUNDS"));
             assertTrue(bsTextVertical.contains("APPLICATION OF FUNDS"));
 
             // 2. Profit & Loss: multi-row Trading + P&L + F7 % of Sales column
-            reports.activateRoute("REPORT:PROFIT_AND_LOSS", () -> { });
-            awaitCondition(() -> frame.reportsExplorerTableModel().getRowCount() >= 5, 3000);
+            onEdt(() -> reports.activateRoute("REPORT:PROFIT_AND_LOSS", () -> { }));
+            awaitCondition(() -> frame.reportsExplorerTableModel().getRowCount() >= 5, 8000);
             String pnlText = dumpTableText(frame.reportsExplorerTableModel());
             assertTrue(pnlText.contains("Sales Accounts"));
             assertTrue(pnlText.contains("Purchase Accounts"));
             assertTrue(pnlText.contains("Gross Profit"));
             assertTrue(pnlText.contains("Nett Profit") || pnlText.contains("Net Profit"));
-            int colsBeforeF7 = frame.reportsExplorerTableModel().getColumnCount();
+            int colsBeforeF7 = onEdtGet(() -> frame.reportsExplorerTableModel().getColumnCount());
             fireKeyStroke(shell, KeyStroke.getKeyStroke(KeyEvent.VK_F7, 0));
-            assertTrue(frame.reportsExplorerTableModel().getColumnCount() > colsBeforeF7, "F7 must add % of Sales column");
-            assertEquals(MoneyCraftDesktopFrame.VIEW_REPORTS_EXPLORER, frame.activeViewName());
+            assertTrue(onEdtGet(() -> frame.reportsExplorerTableModel().getColumnCount()) > colsBeforeF7,
+                "F7 must add % of Sales column");
+            assertEquals(MoneyCraftDesktopFrame.VIEW_REPORTS_EXPLORER, onEdtGet(frame::activeViewName));
 
             // 3. Schedule III: Part I BS + Part II P&L + Part III Notes + Unmapped Ledgers warning
-            reports.activateRoute("REPORT:SCHEDULE_III", () -> { });
-            awaitCondition(() -> frame.reportsExplorerTableModel().getRowCount() >= 6, 3000);
+            onEdt(() -> reports.activateRoute("REPORT:SCHEDULE_III", () -> { }));
+            awaitCondition(() -> frame.reportsExplorerTableModel().getRowCount() >= 6, 8000);
             String s3Text = dumpTableText(frame.reportsExplorerTableModel());
             assertTrue(s3Text.contains("PART I"));
             assertTrue(s3Text.contains("PART II"));
@@ -436,8 +466,8 @@ final class Wave5SwingFinancialReportsAndPrintParityTest {
             assertTrue(s3Text.contains("Suspense Unmapped A/c"));
 
             // 4. Cash Flow: Operating / Investing / Financing multi-row + F6 Monthly
-            reports.activateRoute("REPORT:CASH_FLOW", () -> { });
-            awaitCondition(() -> frame.reportsExplorerTableModel().getRowCount() >= 5, 3000);
+            onEdt(() -> reports.activateRoute("REPORT:CASH_FLOW", () -> { }));
+            awaitCondition(() -> frame.reportsExplorerTableModel().getRowCount() >= 5, 8000);
             String cfText = dumpTableText(frame.reportsExplorerTableModel());
             assertTrue(cfText.contains("OPERATING ACTIVITIES"));
             assertTrue(cfText.contains("INVESTING ACTIVITIES"));
@@ -445,17 +475,17 @@ final class Wave5SwingFinancialReportsAndPrintParityTest {
 
             // 5. Funds Flow (/reports/funds-flow)
             server.requests.clear();
-            reports.activateRoute("REPORT:FUNDS_FLOW", () -> { });
-            awaitCondition(() -> server.hasRequest("GET", "/reports/funds-flow"), 3000);
-            awaitCondition(() -> frame.reportsExplorerTableModel().getRowCount() >= 4, 3000);
+            onEdt(() -> reports.activateRoute("REPORT:FUNDS_FLOW", () -> { }));
+            awaitCondition(() -> server.hasRequest("GET", "/reports/funds-flow")
+                && frame.reportsExplorerTableModel().getRowCount() >= 4, 8000);
             String ffText = dumpTableText(frame.reportsExplorerTableModel());
             assertTrue(ffText.contains("WORKING CAPITAL"));
             assertTrue(ffText.contains("SOURCES OF FUNDS"));
             assertTrue(ffText.contains("APPLICATION OF FUNDS"));
 
             // 6. Ratio Analysis: all 6 new Wave 5 metrics present!
-            reports.activateRoute("REPORT:RATIO_ANALYSIS", () -> { });
-            awaitCondition(() -> frame.reportsExplorerTableModel().getRowCount() >= 20, 3000);
+            onEdt(() -> reports.activateRoute("REPORT:RATIO_ANALYSIS", () -> { }));
+            awaitCondition(() -> frame.reportsExplorerTableModel().getRowCount() >= 20, 8000);
             String ratioText = dumpTableText(frame.reportsExplorerTableModel());
             assertTrue(ratioText.contains("Bank OD A/c"));
             assertTrue(ratioText.contains("Debtors (Due till today)"));
@@ -465,8 +495,8 @@ final class Wave5SwingFinancialReportsAndPrintParityTest {
             assertTrue(ratioText.contains("Return on Investment %"));
 
             // 7. Bills Receivable & Ageing: dynamic buckets + onAccountRows + F6 Ageing Buckets modal
-            reports.activateRoute("STATEMENT:BILLS_RECEIVABLE", () -> { });
-            awaitCondition(() -> frame.reportsExplorerTableModel().getRowCount() >= 2, 3000);
+            onEdt(() -> reports.activateRoute("STATEMENT:BILLS_RECEIVABLE", () -> { }));
+            awaitCondition(() -> frame.reportsExplorerTableModel().getRowCount() >= 2, 8000);
             String ageText = dumpTableText(frame.reportsExplorerTableModel());
             assertTrue(ageText.contains("INV-2026-001"));
             assertTrue(ageText.contains("On-Account") || ageText.contains("ON-ACCOUNT") || ageText.contains("On Account"));
@@ -475,35 +505,39 @@ final class Wave5SwingFinancialReportsAndPrintParityTest {
             server.requests.clear();
             fireKeyStroke(shell, KeyStroke.getKeyStroke(KeyEvent.VK_F6, 0));
             assertEquals("ageing.buckets", frame.commandRegistry().activeModalContextId().orElseThrow());
-            AgeingBucketsDialog ageDlg = frame.activeAgeingBucketsDialog();
+            AgeingBucketsDialog ageDlg = onEdtGet(frame::activeAgeingBucketsDialog);
             assertNotNull(ageDlg);
-            ageDlg.ageingByCombo().setSelectedItem("BILL_DATE");
-            ageDlg.bucketsField().setText("0,15,45,90");
+            onEdt(() -> {
+                ageDlg.ageingByCombo().setSelectedItem("BILL_DATE");
+                ageDlg.bucketsField().setText("0,15,45,90");
+            });
             long ageGen = frame.commandRegistry().currentGeneration();
             pressModalChar(frame, ageGen, KeyEvent.VK_A, 'a');
             awaitCondition(() -> server.findRequests("GET", "/reports/ageing").stream()
-                .anyMatch(r -> r.query().contains("ageingBy=BILL_DATE") && r.query().contains("buckets=0,15,45,90")), 3000);
+                .anyMatch(r -> r.query().contains("ageingBy=BILL_DATE") && r.query().contains("buckets=0,15,45,90")), 8000);
 
             // 8. Cost Centres: all 4 views hit /reports/cost-centres
             for (String ccView : List.of("CATEGORY_SUMMARY", "COST_CENTRE_BREAKUP", "LEDGER_BREAKUP", "GROUP_BREAKUP")) {
                 server.requests.clear();
-                reports.activateRoute("STATEMENT:COST_CENTRES", () -> { });
-                reports.costCentreViewCombo().setSelectedItem(ccView);
+                onEdt(() -> {
+                    reports.activateRoute("STATEMENT:COST_CENTRES", () -> { });
+                    reports.costCentreViewCombo().setSelectedItem(ccView);
+                });
                 awaitCondition(() -> server.findRequests("GET", "/reports/cost-centres").stream()
-                    .anyMatch(r -> r.query().contains("view=" + ccView)), 3000);
-                awaitCondition(() -> frame.reportsExplorerTableModel().getRowCount() >= 1, 3000);
+                    .anyMatch(r -> r.query().contains("view=" + ccView))
+                    && frame.reportsExplorerTableModel().getRowCount() >= 1, 8000);
             }
 
             // 9. Statistics: real DTO keys "name" & "postDatedCount" (NEVER literal "Voucher Type" / "Master"!)
-            reports.activateRoute("STATEMENT:STATISTICS", () -> { });
-            awaitCondition(() -> frame.reportsExplorerTableModel().getRowCount() == 4, 3000);
+            onEdt(() -> reports.activateRoute("STATEMENT:STATISTICS", () -> { }));
+            awaitCondition(() -> frame.reportsExplorerTableModel().getRowCount() == 4, 8000);
             String statsText = dumpTableText(frame.reportsExplorerTableModel());
             assertTrue(statsText.contains("Sales"));
             assertTrue(statsText.contains("Payment"));
             assertTrue(statsText.contains("Ledgers"));
             assertTrue(statsText.contains("Groups"));
             assertTrue(statsText.contains("PD:1"));
-            assertTrue(reports.summaryMetricsLabel().getText().contains("Post-Dated: 2"));
+            assertTrue(onEdtGet(() -> reports.summaryMetricsLabel().getText()).contains("Post-Dated: 2"));
             assertFalse(statsText.contains("Voucher Type |"), "Must never print literal 'Voucher Type' fallback");
         }
     }
@@ -521,14 +555,16 @@ final class Wave5SwingFinancialReportsAndPrintParityTest {
             ReportsWorkbenchPanel reports = frame.reportsWorkbenchPanel();
             JComponent shell = frame.shellContentPanel();
 
-            frame.gatewayTree().resetToRoot();
-            frame.triggerGatewayMnemonic('D');
-            frame.triggerGatewayMnemonic('T');
-            assertEquals(MoneyCraftDesktopFrame.VIEW_TRIAL_BALANCE, frame.activeViewName());
-            awaitCondition(() -> frame.trialBalanceTableModel().getRowCount() >= 4, 3000);
+            onEdt(() -> {
+                frame.gatewayTree().resetToRoot();
+                frame.triggerGatewayMnemonic('D');
+                frame.triggerGatewayMnemonic('T');
+            });
+            assertEquals(MoneyCraftDesktopFrame.VIEW_TRIAL_BALANCE, onEdtGet(frame::activeViewName));
+            awaitCondition(() -> frame.trialBalanceTableModel().getRowCount() >= 4, 8000);
 
             // 1. Opening + Transactions Dr/Cr + Closing Dr/Cr + Unadjusted Forex + Balanced Grand Total
-            assertTrue(frame.trialBalanceTableModel().getColumnCount() >= 7);
+            assertTrue(onEdtGet(() -> frame.trialBalanceTableModel().getColumnCount()) >= 7);
             String tbCondensed = dumpTableText(frame.trialBalanceTableModel());
             assertTrue(tbCondensed.contains("Current Assets"));
             assertTrue(tbCondensed.contains("Capital Account"));
@@ -536,121 +572,138 @@ final class Wave5SwingFinancialReportsAndPrintParityTest {
             assertTrue(tbCondensed.contains("700.00"));
             assertTrue(tbCondensed.contains("Grand Total"));
             assertTrue(tbCondensed.contains("338580.00"));
-            assertTrue(frame.trialBalanceSummaryLabel().getText().contains("Balanced"));
+            assertTrue(onEdtGet(() -> frame.trialBalanceSummaryLabel().getText()).contains("Balanced"));
 
             // 2. Shift+Enter single-row explode in-place
-            frame.trialBalanceTable().setRowSelectionInterval(0, 0);
-            int rowsBeforeExplode = frame.trialBalanceTableModel().getRowCount();
+            onEdt(() -> frame.trialBalanceTable().setRowSelectionInterval(0, 0));
+            int rowsBeforeExplode = onEdtGet(() -> frame.trialBalanceTableModel().getRowCount());
             fireKeyStroke(shell, KeyStroke.getKeyStroke(KeyEvent.VK_ENTER, InputEvent.SHIFT_DOWN_MASK));
-            assertTrue(frame.trialBalanceTableModel().getRowCount() > rowsBeforeExplode,
+            assertTrue(onEdtGet(() -> frame.trialBalanceTableModel().getRowCount()) > rowsBeforeExplode,
                 "Shift+Enter must expand child sub-groups/ledgers in-place");
             assertTrue(dumpTableText(frame.trialBalanceTableModel()).contains("Sundry Debtors"));
             fireKeyStroke(shell, KeyStroke.getKeyStroke(KeyEvent.VK_ENTER, InputEvent.SHIFT_DOWN_MASK));
-            assertEquals(rowsBeforeExplode, frame.trialBalanceTableModel().getRowCount());
+            assertEquals(rowsBeforeExplode, onEdtGet(() -> frame.trialBalanceTableModel().getRowCount()));
 
             // 3. Space + Alt+R removes row and recalculates exact BigDecimal Grand Total; Alt+U restores!
-            int totalRowIdxBefore = frame.trialBalanceTableModel().getRowCount() - 1;
-            String grandDrBefore = String.valueOf(frame.trialBalanceTableModel().getValueAt(totalRowIdxBefore, 5));
-            frame.trialBalanceTable().setRowSelectionInterval(0, 0);
+            String grandDrBefore = onEdtGet(() -> {
+                int totalRowIdxBefore = frame.trialBalanceTableModel().getRowCount() - 1;
+                frame.trialBalanceTable().setRowSelectionInterval(0, 0);
+                return String.valueOf(frame.trialBalanceTableModel().getValueAt(totalRowIdxBefore, 5));
+            });
             fireKeyStroke(shell, KeyStroke.getKeyStroke(KeyEvent.VK_SPACE, 0));
-            assertEquals(1, frame.trialBalanceSelectedRowKeys().size());
+            assertEquals(1, onEdtGet(() -> frame.trialBalanceSelectedRowKeys().size()));
             fireKeyStroke(shell, KeyStroke.getKeyStroke(KeyEvent.VK_R, InputEvent.ALT_DOWN_MASK));
-            assertEquals(1, frame.trialBalanceHiddenRowCount());
-            int totalRowIdxAfterRemove = frame.trialBalanceTableModel().getRowCount() - 1;
-            String grandDrAfterRemove = String.valueOf(frame.trialBalanceTableModel().getValueAt(totalRowIdxAfterRemove, 5));
+            assertEquals(1, onEdtGet(frame::trialBalanceHiddenRowCount));
+            String grandDrAfterRemove = onEdtGet(() -> {
+                int totalRowIdxAfterRemove = frame.trialBalanceTableModel().getRowCount() - 1;
+                return String.valueOf(frame.trialBalanceTableModel().getValueAt(totalRowIdxAfterRemove, 5));
+            });
             assertNotEquals(grandDrBefore, grandDrAfterRemove, "Alt+R must dynamically recalculate BigDecimal Grand Total");
 
             fireKeyStroke(shell, KeyStroke.getKeyStroke(KeyEvent.VK_U, InputEvent.ALT_DOWN_MASK));
-            assertEquals(0, frame.trialBalanceHiddenRowCount());
-            int totalRowIdxRestored = frame.trialBalanceTableModel().getRowCount() - 1;
-            assertEquals(grandDrBefore, String.valueOf(frame.trialBalanceTableModel().getValueAt(totalRowIdxRestored, 5)));
+            assertEquals(0, onEdtGet(frame::trialBalanceHiddenRowCount));
+            String grandDrRestored = onEdtGet(() -> {
+                int totalRowIdxRestored = frame.trialBalanceTableModel().getRowCount() - 1;
+                return String.valueOf(frame.trialBalanceTableModel().getValueAt(totalRowIdxRestored, 5));
+            });
+            assertEquals(grandDrBefore, grandDrRestored);
 
             // 4. F5 toggles Ledger-wise flat view cleanly (never hijacks to Payment Voucher!)
             fireKeyStroke(shell, KeyStroke.getKeyStroke(KeyEvent.VK_F5, 0));
-            assertTrue(frame.isTrialBalanceLedgerWiseMode());
-            assertEquals(MoneyCraftDesktopFrame.VIEW_TRIAL_BALANCE, frame.activeViewName());
-            awaitCondition(() -> dumpTableText(frame.trialBalanceTableModel()).contains("Alpha Debtors"), 3000);
+            assertTrue(onEdtGet(frame::isTrialBalanceLedgerWiseMode));
+            assertEquals(MoneyCraftDesktopFrame.VIEW_TRIAL_BALANCE, onEdtGet(frame::activeViewName));
+            awaitCondition(() -> dumpTableTextInline(frame.trialBalanceTableModel()).contains("Alpha Debtors"), 8000);
             fireKeyStroke(shell, KeyStroke.getKeyStroke(KeyEvent.VK_F5, 0));
-            assertFalse(frame.isTrialBalanceLedgerWiseMode());
-            awaitCondition(() -> dumpTableText(frame.trialBalanceTableModel()).contains("Current Assets"), 3000);
+            assertFalse(onEdtGet(frame::isTrialBalanceLedgerWiseMode));
+            awaitCondition(() -> dumpTableTextInline(frame.trialBalanceTableModel()).contains("Current Assets"), 8000);
 
             // 5. Full 4-Level Progressive Drill-Down + Esc step-up restoring exact highlighted row!
             // Level 1 (TB Root: Current Assets @ row 0) -> Level 2 (TB Scoped: Sundry Debtors)
-            frame.trialBalanceTable().setRowSelectionInterval(0, 0);
-            assertTrue(frame.drillIntoTrialBalanceHighlightedRow());
-            assertEquals(1, frame.trialBalanceDrillStackDepth());
+            assertTrue(onEdtGet(() -> {
+                frame.trialBalanceTable().setRowSelectionInterval(0, 0);
+                return frame.drillIntoTrialBalanceHighlightedRow();
+            }));
+            assertEquals(1, onEdtGet(frame::trialBalanceDrillStackDepth));
             assertTrue(dumpTableText(frame.trialBalanceTableModel()).contains("Sundry Debtors"));
 
             // Level 2 -> Level 3 (BOOK:GROUP_SUMMARY scoped to Sundry Debtors groupId)
             server.requests.clear();
-            frame.trialBalanceTable().setRowSelectionInterval(0, 0);
-            assertTrue(frame.drillIntoTrialBalanceHighlightedRow());
-            assertEquals(MoneyCraftDesktopFrame.VIEW_REPORTS_EXPLORER, frame.activeViewName());
-            assertEquals("BOOK:GROUP_SUMMARY", reports.currentRoute());
+            assertTrue(onEdtGet(() -> {
+                frame.trialBalanceTable().setRowSelectionInterval(0, 0);
+                return frame.drillIntoTrialBalanceHighlightedRow();
+            }));
+            assertEquals(MoneyCraftDesktopFrame.VIEW_REPORTS_EXPLORER, onEdtGet(frame::activeViewName));
+            assertEquals("BOOK:GROUP_SUMMARY", onEdtGet(reports::currentRoute));
             awaitCondition(() -> server.findRequests("GET", "/reports/account-books").stream()
-                .anyMatch(r -> r.query().contains("groupId=" + GRP_SUNDRY_DEBTORS_ID)), 3000);
-            awaitCondition(() -> dumpTableText(frame.reportsExplorerTableModel()).contains("Alpha Debtors"), 3000);
+                .anyMatch(r -> r.query().contains("groupId=" + GRP_SUNDRY_DEBTORS_ID))
+                && dumpTableTextInline(frame.reportsExplorerTableModel()).contains("Alpha Debtors"), 8000);
 
             // Level 3 -> Level 3b (BOOK:LEDGER_VOUCHERS Monthly Summary for Alpha Debtors)
             server.requests.clear();
-            reports.reportTable().setRowSelectionInterval(0, 0);
-            assertTrue(reports.drillIntoSelectedRowVoucher());
-            assertEquals("BOOK:LEDGER_VOUCHERS", reports.currentRoute());
-            assertTrue(reports.isFinancialMonthlyMode());
+            assertTrue(onEdtGet(() -> {
+                reports.reportTable().setRowSelectionInterval(0, 0);
+                return reports.drillIntoSelectedRowVoucher();
+            }));
+            assertEquals("BOOK:LEDGER_VOUCHERS", onEdtGet(reports::currentRoute));
+            assertTrue(onEdtGet(reports::isFinancialMonthlyMode));
             awaitCondition(() -> server.findRequests("GET", "/reports/account-books").stream()
-                .anyMatch(r -> r.query().contains("ledgerId=" + LDG_ALPHA_DEBTOR_ID)), 3000);
-            awaitCondition(() -> dumpTableText(frame.reportsExplorerTableModel()).contains("April 2026"), 3000);
+                .anyMatch(r -> r.query().contains("ledgerId=" + LDG_ALPHA_DEBTOR_ID))
+                && dumpTableTextInline(frame.reportsExplorerTableModel()).contains("April 2026"), 8000);
 
             // Level 3b (Monthly) -> Level 4 (Month Voucher Register)
-            reports.reportTable().setRowSelectionInterval(0, 0);
-            assertTrue(reports.drillIntoSelectedRowVoucher());
-            assertFalse(reports.isFinancialMonthlyMode());
-            awaitCondition(() -> dumpTableText(frame.reportsExplorerTableModel()).contains("SLS-2026-001"), 3000);
+            assertTrue(onEdtGet(() -> {
+                reports.reportTable().setRowSelectionInterval(0, 0);
+                return reports.drillIntoSelectedRowVoucher();
+            }));
+            assertFalse(onEdtGet(reports::isFinancialMonthlyMode));
+            awaitCondition(() -> dumpTableTextInline(frame.reportsExplorerTableModel()).contains("SLS-2026-001"), 8000);
 
             // Level 4 (Voucher Register) -> Voucher Alteration
-            reports.reportTable().setRowSelectionInterval(0, 0);
-            assertTrue(reports.drillIntoSelectedRowVoucher());
+            assertTrue(onEdtGet(() -> {
+                reports.reportTable().setRowSelectionInterval(0, 0);
+                return reports.drillIntoSelectedRowVoucher();
+            }));
             awaitCondition(() -> MoneyCraftDesktopFrame.VIEW_VOUCHER_ENTRY.equals(frame.activeViewName())
-                && VCH_SALES_ID.equals(frame.voucherEntryPanel().loadedVoucherId()), 3000);
+                && VCH_SALES_ID.equals(frame.voucherEntryPanel().loadedVoucherId()), 8000);
 
             // Esc step-up: Voucher Alteration -> Ledger Register -> Monthly -> Group Summary -> TB Sub-Group -> TB Root!
-            frame.handleEscapeKey();
-            assertEquals(MoneyCraftDesktopFrame.VIEW_REPORTS_EXPLORER, frame.activeViewName());
-            assertEquals("BOOK:LEDGER_VOUCHERS", reports.currentRoute());
-            assertEquals(0, reports.reportTable().getSelectedRow());
+            onEdt(frame::handleEscapeKey);
+            assertEquals(MoneyCraftDesktopFrame.VIEW_REPORTS_EXPLORER, onEdtGet(frame::activeViewName));
+            assertEquals("BOOK:LEDGER_VOUCHERS", onEdtGet(reports::currentRoute));
+            assertEquals(0, onEdtGet(() -> reports.reportTable().getSelectedRow()));
 
-            frame.handleEscapeKey();
-            assertTrue(reports.isFinancialMonthlyMode());
+            onEdt(frame::handleEscapeKey);
+            assertTrue(onEdtGet(reports::isFinancialMonthlyMode));
 
-            frame.handleEscapeKey();
-            assertEquals("BOOK:GROUP_SUMMARY", reports.currentRoute());
+            onEdt(frame::handleEscapeKey);
+            assertEquals("BOOK:GROUP_SUMMARY", onEdtGet(reports::currentRoute));
 
-            frame.handleEscapeKey();
-            assertEquals(MoneyCraftDesktopFrame.VIEW_TRIAL_BALANCE, frame.activeViewName());
-            assertEquals(1, frame.trialBalanceDrillStackDepth());
+            onEdt(frame::handleEscapeKey);
+            assertEquals(MoneyCraftDesktopFrame.VIEW_TRIAL_BALANCE, onEdtGet(frame::activeViewName));
+            assertEquals(1, onEdtGet(frame::trialBalanceDrillStackDepth));
 
-            frame.handleEscapeKey();
-            assertEquals(MoneyCraftDesktopFrame.VIEW_TRIAL_BALANCE, frame.activeViewName());
-            assertEquals(0, frame.trialBalanceDrillStackDepth());
+            onEdt(frame::handleEscapeKey);
+            assertEquals(MoneyCraftDesktopFrame.VIEW_TRIAL_BALANCE, onEdtGet(frame::activeViewName));
+            assertEquals(0, onEdtGet(frame::trialBalanceDrillStackDepth));
 
             // 6. Live Server-Backed Comparative Columns (Alt+C -> modal -> real HTTP fetch; Alt+N -> 4 Qtrs; Alt+D -> delete)
             server.requests.clear();
-            int tbColsBeforeComp = frame.trialBalanceTableModel().getColumnCount();
+            int tbColsBeforeComp = onEdtGet(() -> frame.trialBalanceTableModel().getColumnCount());
             fireKeyStroke(shell, KeyStroke.getKeyStroke(KeyEvent.VK_C, InputEvent.ALT_DOWN_MASK));
             assertEquals("report.addColumn", frame.commandRegistry().activeModalContextId().orElseThrow());
             long addColGen = frame.commandRegistry().currentGeneration();
             pressModalChar(frame, addColGen, KeyEvent.VK_A, 'a');
-            awaitCondition(() -> server.hasRequest("GET", "/reports/trial-balance"), 3000);
-            assertEquals(2, frame.comparativeColumnCount());
-            assertEquals(tbColsBeforeComp + 1, frame.trialBalanceTableModel().getColumnCount());
+            awaitCondition(() -> server.hasRequest("GET", "/reports/trial-balance")
+                && frame.trialBalanceTableModel().getColumnCount() == tbColsBeforeComp + 1, 8000);
+            assertEquals(2, onEdtGet(frame::comparativeColumnCount));
 
             server.requests.clear();
             fireKeyStroke(shell, KeyStroke.getKeyStroke(KeyEvent.VK_N, InputEvent.ALT_DOWN_MASK));
-            assertEquals(6, frame.comparativeColumnCount());
-            awaitCondition(() -> server.findRequests("GET", "/reports/trial-balance").size() >= 4, 3000);
+            assertEquals(6, onEdtGet(frame::comparativeColumnCount));
+            awaitCondition(() -> server.findRequests("GET", "/reports/trial-balance").size() >= 4, 8000);
 
             fireKeyStroke(shell, KeyStroke.getKeyStroke(KeyEvent.VK_D, InputEvent.ALT_DOWN_MASK));
-            assertEquals(5, frame.comparativeColumnCount());
+            assertEquals(5, onEdtGet(frame::comparativeColumnCount));
         }
     }
 
@@ -676,9 +729,11 @@ final class Wave5SwingFinancialReportsAndPrintParityTest {
                 "BOOK:SALES_REGISTER",
                 "STATEMENT:BILLS_RECEIVABLE"
             )) {
-                reports.activateRoute(route, () -> { });
-                frame.showView(MoneyCraftDesktopFrame.VIEW_REPORTS_EXPLORER);
-                awaitCondition(() -> frame.reportsExplorerTableModel().getRowCount() >= 2, 3000);
+                onEdt(() -> {
+                    reports.activateRoute(route, () -> { });
+                    frame.showView(MoneyCraftDesktopFrame.VIEW_REPORTS_EXPLORER);
+                });
+                awaitCondition(() -> frame.reportsExplorerTableModel().getRowCount() >= 2, 8000);
 
                 for (KeyStroke ks : List.of(
                     KeyStroke.getKeyStroke(KeyEvent.VK_F4, 0),
@@ -692,45 +747,53 @@ final class Wave5SwingFinancialReportsAndPrintParityTest {
                     KeyStroke.getKeyStroke(KeyEvent.VK_C, InputEvent.ALT_DOWN_MASK)
                 )) {
                     // Close any modal opened by previous keystroke before firing next
-                    while (frame.commandRegistry().activeModalContextId().isPresent()) {
-                        frame.handleEscapeKey();
-                    }
+                    onEdt(() -> {
+                        while (frame.commandRegistry().activeModalContextId().isPresent()) {
+                            frame.handleEscapeKey();
+                        }
+                    });
                     fireKeyStroke(shell, ks);
                     assertEquals(
                         MoneyCraftDesktopFrame.VIEW_REPORTS_EXPLORER,
-                        frame.activeViewName(),
+                        onEdtGet(frame::activeViewName),
                         "KeyStroke " + ks + " on " + route + " MUST NOT hijack into Voucher Entry!"
                     );
                 }
-                while (frame.commandRegistry().activeModalContextId().isPresent()) {
-                    frame.handleEscapeKey();
-                }
+                onEdt(() -> {
+                    while (frame.commandRegistry().activeModalContextId().isPresent()) {
+                        frame.handleEscapeKey();
+                    }
+                });
             }
 
             // 2. Ctrl+B Basis of Values on Balance Sheet sends includePostDated=true & roundingScale=LAKHS
-            reports.activateRoute("REPORT:BALANCE_SHEET", () -> { });
-            frame.showView(MoneyCraftDesktopFrame.VIEW_REPORTS_EXPLORER);
-            awaitCondition(() -> frame.reportsExplorerTableModel().getRowCount() >= 4, 3000);
+            onEdt(() -> {
+                reports.activateRoute("REPORT:BALANCE_SHEET", () -> { });
+                frame.showView(MoneyCraftDesktopFrame.VIEW_REPORTS_EXPLORER);
+            });
+            awaitCondition(() -> frame.reportsExplorerTableModel().getRowCount() >= 4, 8000);
             server.requests.clear();
             fireKeyStroke(shell, KeyStroke.getKeyStroke(KeyEvent.VK_B, InputEvent.CTRL_DOWN_MASK));
             assertEquals("report.basisOfValues", frame.commandRegistry().activeModalContextId().orElseThrow());
-            ReportBasisOfValuesDialog basisDlg = frame.activeBasisOfValuesDialog();
+            ReportBasisOfValuesDialog basisDlg = onEdtGet(frame::activeBasisOfValuesDialog);
             assertNotNull(basisDlg);
-            basisDlg.includePostDatedCheckBox().setSelected(true);
-            basisDlg.roundingScaleCombo().setSelectedItem("LAKHS");
+            onEdt(() -> {
+                basisDlg.includePostDatedCheckBox().setSelected(true);
+                basisDlg.roundingScaleCombo().setSelectedItem("LAKHS");
+            });
             long basisGen = frame.commandRegistry().currentGeneration();
             pressModalChar(frame, basisGen, KeyEvent.VK_A, 'a');
             awaitCondition(() -> server.findRequests("GET", "/reports/balance-sheet").stream()
-                .anyMatch(r -> r.query().contains("includePostDated=true") && r.query().contains("roundingScale=LAKHS")), 3000);
+                .anyMatch(r -> r.query().contains("includePostDated=true") && r.query().contains("roundingScale=LAKHS")), 8000);
 
             // 3. Space / Alt+R / Alt+U / Ctrl+U on Balance Sheet
-            reports.reportTable().setRowSelectionInterval(0, 0);
+            onEdt(() -> reports.reportTable().setRowSelectionInterval(0, 0));
             fireKeyStroke(shell, KeyStroke.getKeyStroke(KeyEvent.VK_SPACE, 0));
-            assertEquals(1, reports.selectedRowKeys().size());
+            assertEquals(1, onEdtGet(() -> reports.selectedRowKeys().size()));
             fireKeyStroke(shell, KeyStroke.getKeyStroke(KeyEvent.VK_R, InputEvent.ALT_DOWN_MASK));
-            assertEquals(1, reports.hiddenRowCount());
+            assertEquals(1, onEdtGet(reports::hiddenRowCount));
             fireKeyStroke(shell, KeyStroke.getKeyStroke(KeyEvent.VK_U, InputEvent.ALT_DOWN_MASK));
-            assertEquals(0, reports.hiddenRowCount());
+            assertEquals(0, onEdtGet(reports::hiddenRowCount));
 
             // 4. Verify ALL Wave 5 modals strictly use UiPreferencesService admitted contextIds & commandIds
             Set<String> serverAdmittedWave5Contexts = Set.of(
@@ -744,8 +807,10 @@ final class Wave5SwingFinancialReportsAndPrintParityTest {
                 "report.alterColumn", "report.autoColumn", "report.ageingBuckets",
                 "report.switchLedgerOrGroup"
             );
-            reports.activateRoute("REPORT:SCHEDULE_III", () -> { });
-            frame.showView(MoneyCraftDesktopFrame.VIEW_REPORTS_EXPLORER);
+            onEdt(() -> {
+                reports.activateRoute("REPORT:SCHEDULE_III", () -> { });
+                frame.showView(MoneyCraftDesktopFrame.VIEW_REPORTS_EXPLORER);
+            });
             List<Runnable> wave5ModalOpeners = List.of(
                 frame::openPrintConfigurationModal,
                 () -> frame.openReportOutputModal(() -> { }, () -> { }),
@@ -757,20 +822,22 @@ final class Wave5SwingFinancialReportsAndPrintParityTest {
                 frame::openReportSwitchTargetModal
             );
             for (Runnable opener : wave5ModalOpeners) {
-                opener.run();
-                String ctx = frame.commandRegistry().activeModalContextId().orElseThrow();
-                assertTrue(serverAdmittedWave5Contexts.contains(ctx), "Unadmitted contextId: " + ctx);
-                for (ModalActionSpec spec : frame.commandRegistry().activeModalActions()) {
-                    assertTrue(
-                        serverAdmittedWave5Commands.contains(spec.commandId()),
-                        "Unadmitted commandId '" + spec.commandId() + "' in modal '" + ctx + "'"
-                    );
-                }
-                frame.closeModal(ctx);
+                onEdt(() -> {
+                    opener.run();
+                    String ctx = frame.commandRegistry().activeModalContextId().orElseThrow();
+                    assertTrue(serverAdmittedWave5Contexts.contains(ctx), "Unadmitted contextId: " + ctx);
+                    for (ModalActionSpec spec : frame.commandRegistry().activeModalActions()) {
+                        assertTrue(
+                            serverAdmittedWave5Commands.contains(spec.commandId()),
+                            "Unadmitted commandId '" + spec.commandId() + "' in modal '" + ctx + "'"
+                        );
+                    }
+                    frame.closeModal(ctx);
+                });
             }
 
             // 5. Verify ZERO shell chord collisions across all bound shell commands
-            Set<String> boundShellCommands = collectBoundCommands(shell);
+            Set<String> boundShellCommands = onEdtGet(() -> collectBoundCommands(shell));
             assertTrue(
                 frame.commandRegistry().findChordCollisionsInScope(boundShellCommands).isEmpty(),
                 "Shell InputMap must have ZERO chord collisions"
@@ -817,16 +884,18 @@ final class Wave5SwingFinancialReportsAndPrintParityTest {
 
             // 2. Account Books (BOOK:SALES_REGISTER): F8 Columnar Register + F6 Monthly + F4 Switch Target
             server.requests.clear();
-            reports.activateRoute("BOOK:SALES_REGISTER", () -> { });
-            frame.showView(MoneyCraftDesktopFrame.VIEW_REPORTS_EXPLORER);
-            awaitCondition(() -> frame.reportsExplorerTableModel().getRowCount() >= 2, 3000);
+            onEdt(() -> {
+                reports.activateRoute("BOOK:SALES_REGISTER", () -> { });
+                frame.showView(MoneyCraftDesktopFrame.VIEW_REPORTS_EXPLORER);
+            });
+            awaitCondition(() -> frame.reportsExplorerTableModel().getRowCount() >= 2, 8000);
 
             // Verify F8 & F5 ALSO work when focus is directly inside reportsExplorerPanel (never swallowed!)
             fireKeyStroke(reports, KeyStroke.getKeyStroke(KeyEvent.VK_F8, 0));
-            assertTrue(reports.isFinancialColumnarMode());
+            assertTrue(onEdtGet(reports::isFinancialColumnarMode));
             awaitCondition(() -> server.findRequests("GET", "/reports/account-books").stream()
-                .anyMatch(r -> r.query().contains("columnar=true")), 3000);
-            awaitCondition(() -> frame.reportsExplorerTableModel().getColumnCount() >= 9, 3000);
+                .anyMatch(r -> r.query().contains("columnar=true"))
+                && frame.reportsExplorerTableModel().getColumnCount() >= 9, 8000);
             String colHeaderList = dumpColumnHeaders(frame.reportsExplorerTableModel());
             assertTrue(colHeaderList.contains("Sales @ 18%"));
             assertTrue(colHeaderList.contains("Output CGST"));
@@ -834,81 +903,95 @@ final class Wave5SwingFinancialReportsAndPrintParityTest {
 
             // Toggle F8 off, toggle F6 Monthly on -> Enter drills into month vouchers
             fireKeyStroke(reports, KeyStroke.getKeyStroke(KeyEvent.VK_F8, 0));
-            assertFalse(reports.isFinancialColumnarMode());
+            assertFalse(onEdtGet(reports::isFinancialColumnarMode));
             fireKeyStroke(reports, KeyStroke.getKeyStroke(KeyEvent.VK_F6, 0));
-            assertTrue(reports.isFinancialMonthlyMode());
-            awaitCondition(() -> dumpTableText(frame.reportsExplorerTableModel()).contains("April 2026"), 3000);
+            assertTrue(onEdtGet(reports::isFinancialMonthlyMode));
+            awaitCondition(() -> dumpTableTextInline(frame.reportsExplorerTableModel()).contains("April 2026"), 8000);
 
             // F4 Switch Target modal opens report.switchTarget
             fireKeyStroke(reports, KeyStroke.getKeyStroke(KeyEvent.VK_F4, 0));
             assertEquals("report.switchTarget", frame.commandRegistry().activeModalContextId().orElseThrow());
-            frame.closeModal("report.switchTarget");
+            onEdt(() -> frame.closeModal("report.switchTarget"));
 
             // F5 on STATEMENT:BILLS_RECEIVABLE fired directly on reportsExplorerPanel toggles financial party-wise mode!
-            reports.activateRoute("STATEMENT:BILLS_RECEIVABLE", () -> { });
-            awaitCondition(() -> frame.reportsExplorerTableModel().getRowCount() >= 2, 3000);
-            boolean ledgerWiseBefore = reports.isFinancialLedgerWiseMode();
+            onEdt(() -> reports.activateRoute("STATEMENT:BILLS_RECEIVABLE", () -> { }));
+            awaitCondition(() -> frame.reportsExplorerTableModel().getRowCount() >= 2, 8000);
+            boolean ledgerWiseBefore = onEdtGet(reports::isFinancialLedgerWiseMode);
             fireKeyStroke(reports, KeyStroke.getKeyStroke(KeyEvent.VK_F5, 0));
-            assertNotEquals(ledgerWiseBefore, reports.isFinancialLedgerWiseMode(),
+            assertNotEquals(ledgerWiseBefore, onEdtGet(reports::isFinancialLedgerWiseMode),
                 "Panel-focused F5 on Bills Receivable must toggle financial party/ledger-wise view");
 
             // 3. Ledger Outstandings / Group Outstandings route to /reports/ageing with scope; Cost Centres hits /reports/cost-centres
             server.requests.clear();
-            reports.activateRoute("STATEMENT:COST_CENTRES", () -> { });
-            awaitCondition(() -> server.hasRequest("GET", "/reports/cost-centres"), 3000);
+            onEdt(() -> reports.activateRoute("STATEMENT:COST_CENTRES", () -> { }));
+            awaitCondition(() -> server.hasRequest("GET", "/reports/cost-centres"), 8000);
             assertFalse(server.hasRequest("GET", "/reports/ageing"), "Cost Centres MUST NOT route to /reports/ageing");
 
             server.requests.clear();
-            reports.activateRoute("STATEMENT:LEDGER_OUTSTANDINGS", () -> { });
-            awaitCondition(() -> server.hasRequest("GET", "/reports/ageing"), 3000);
+            onEdt(() -> reports.activateRoute("STATEMENT:LEDGER_OUTSTANDINGS", () -> { }));
+            awaitCondition(() -> server.hasRequest("GET", "/reports/ageing"), 8000);
 
             // 4. Entity-aware Exception drill-downs (STOCK_ITEM -> Stock Query, LEDGER -> Ledger Vouchers, VOUCHER -> Alter)
-            reports.activateRoute("EXCEPTION:NEGATIVE_STOCK", () -> { });
-            awaitCondition(() -> dumpTableText(frame.reportsExplorerTableModel()).contains("Widget-FIFO"), 3000);
-            reports.reportTable().setRowSelectionInterval(0, 0);
-            assertTrue(reports.drillIntoSelectedRowVoucher());
-            assertEquals("INV_STMT:STOCK_QUERY", reports.currentRoute());
-            assertEquals(ITEM_WIDGET_ID, reports.scopedStockItemId());
+            onEdt(() -> reports.activateRoute("EXCEPTION:NEGATIVE_STOCK", () -> { }));
+            awaitCondition(() -> dumpTableTextInline(frame.reportsExplorerTableModel()).contains("Widget-FIFO"), 8000);
+            assertTrue(onEdtGet(() -> {
+                reports.reportTable().setRowSelectionInterval(0, 0);
+                return reports.drillIntoSelectedRowVoucher();
+            }));
+            assertEquals("INV_STMT:STOCK_QUERY", onEdtGet(reports::currentRoute));
+            assertEquals(ITEM_WIDGET_ID, onEdtGet(reports::scopedStockItemId));
 
-            reports.activateRoute("EXCEPTION:NEGATIVE_LEDGERS", () -> { });
-            awaitCondition(() -> dumpTableText(frame.reportsExplorerTableModel()).contains("Cash in Hand"), 3000);
-            reports.reportTable().setRowSelectionInterval(0, 0);
-            assertTrue(reports.drillIntoSelectedRowVoucher());
-            assertEquals("BOOK:LEDGER_VOUCHERS", reports.currentRoute());
-            assertEquals(LDG_CASH_ID, reports.scopedLedgerId());
+            onEdt(() -> reports.activateRoute("EXCEPTION:NEGATIVE_LEDGERS", () -> { }));
+            awaitCondition(() -> dumpTableTextInline(frame.reportsExplorerTableModel()).contains("Cash in Hand"), 8000);
+            assertTrue(onEdtGet(() -> {
+                reports.reportTable().setRowSelectionInterval(0, 0);
+                return reports.drillIntoSelectedRowVoucher();
+            }));
+            assertEquals("BOOK:LEDGER_VOUCHERS", onEdtGet(reports::currentRoute));
+            assertEquals(LDG_CASH_ID, onEdtGet(reports::scopedLedgerId));
 
-            reports.activateRoute("EXCEPTION:OVERDUE_RECEIVABLES", () -> { });
-            awaitCondition(() -> dumpTableText(frame.reportsExplorerTableModel()).contains("INV-2026-001"), 3000);
-            reports.reportTable().setRowSelectionInterval(0, 0);
-            assertTrue(reports.drillIntoSelectedRowVoucher());
-            assertEquals("STATEMENT:BILLS_RECEIVABLE", reports.currentRoute());
+            onEdt(() -> reports.activateRoute("EXCEPTION:OVERDUE_RECEIVABLES", () -> { }));
+            awaitCondition(() -> dumpTableTextInline(frame.reportsExplorerTableModel()).contains("INV-2026-001"), 8000);
+            assertTrue(onEdtGet(() -> {
+                reports.reportTable().setRowSelectionInterval(0, 0);
+                return reports.drillIntoSelectedRowVoucher();
+            }));
+            assertEquals("STATEMENT:BILLS_RECEIVABLE", onEdtGet(reports::currentRoute));
 
-            reports.activateRoute("EXCEPTION:POST_DATED_VOUCHERS", () -> { });
+            onEdt(() -> reports.activateRoute("EXCEPTION:POST_DATED_VOUCHERS", () -> { }));
             awaitCondition(() -> server.findRequests("GET", "/reports/exceptions").stream()
-                .anyMatch(r -> r.query().contains("type=POST_DATED_VOUCHERS")), 3000);
-            awaitCondition(() -> dumpTableText(frame.reportsExplorerTableModel()).contains("PDC-001"), 3000);
-            reports.reportTable().setRowSelectionInterval(0, 0);
-            assertTrue(reports.drillIntoSelectedRowVoucher());
+                .anyMatch(r -> r.query().contains("type=POST_DATED_VOUCHERS"))
+                && dumpTableTextInline(frame.reportsExplorerTableModel()).contains("PDC-001"), 8000);
+            assertTrue(onEdtGet(() -> {
+                reports.reportTable().setRowSelectionInterval(0, 0);
+                return reports.drillIntoSelectedRowVoucher();
+            }));
             awaitCondition(() -> MoneyCraftDesktopFrame.VIEW_VOUCHER_ENTRY.equals(frame.activeViewName())
-                && VCH_POST_DATED_ID.equals(frame.voucherEntryPanel().loadedVoucherId()), 3000);
+                && VCH_POST_DATED_ID.equals(frame.voucherEntryPanel().loadedVoucherId()), 8000);
 
             // 5. Statistics entity-aware drill-down (Sales -> BOOK:SALES_REGISTER; Ledgers -> VIEW_MASTERS)
-            reports.activateRoute("STATEMENT:STATISTICS", () -> { });
-            frame.showView(MoneyCraftDesktopFrame.VIEW_REPORTS_EXPLORER);
-            awaitCondition(() -> frame.reportsExplorerTableModel().getRowCount() == 4, 3000);
+            onEdt(() -> {
+                reports.activateRoute("STATEMENT:STATISTICS", () -> { });
+                frame.showView(MoneyCraftDesktopFrame.VIEW_REPORTS_EXPLORER);
+            });
+            awaitCondition(() -> frame.reportsExplorerTableModel().getRowCount() == 4, 8000);
             int salesRow = findRowContaining(frame.reportsExplorerTableModel(), "Sales");
             assertTrue(salesRow >= 0);
-            reports.reportTable().setRowSelectionInterval(salesRow, salesRow);
-            assertTrue(reports.drillIntoSelectedRowVoucher());
-            assertEquals("BOOK:SALES_REGISTER", reports.currentRoute());
+            assertTrue(onEdtGet(() -> {
+                reports.reportTable().setRowSelectionInterval(salesRow, salesRow);
+                return reports.drillIntoSelectedRowVoucher();
+            }));
+            assertEquals("BOOK:SALES_REGISTER", onEdtGet(reports::currentRoute));
 
-            reports.activateRoute("STATEMENT:STATISTICS", () -> { });
-            awaitCondition(() -> frame.reportsExplorerTableModel().getRowCount() == 4, 3000);
+            onEdt(() -> reports.activateRoute("STATEMENT:STATISTICS", () -> { }));
+            awaitCondition(() -> frame.reportsExplorerTableModel().getRowCount() == 4, 8000);
             int ledgersRow = findRowContaining(frame.reportsExplorerTableModel(), "Ledgers");
             assertTrue(ledgersRow >= 0);
-            reports.reportTable().setRowSelectionInterval(ledgersRow, ledgersRow);
-            assertTrue(reports.drillIntoSelectedRowVoucher());
-            assertEquals(MoneyCraftDesktopFrame.VIEW_MASTERS, frame.activeViewName());
+            assertTrue(onEdtGet(() -> {
+                reports.reportTable().setRowSelectionInterval(ledgersRow, ledgersRow);
+                return reports.drillIntoSelectedRowVoucher();
+            }));
+            assertEquals(MoneyCraftDesktopFrame.VIEW_MASTERS, onEdtGet(frame::activeViewName));
         }
     }
 
@@ -1057,7 +1140,70 @@ final class Wave5SwingFinancialReportsAndPrintParityTest {
         assertTrue(finalCheck[0], "Condition not satisfied within " + timeoutMs + "ms");
     }
 
-    private static String dumpTableText(javax.swing.table.DefaultTableModel model) {
+    private static void onEdt(ThrowingRunnable action) throws Exception {
+        if (SwingUtilities.isEventDispatchThread()) {
+            action.run();
+            return;
+        }
+        AtomicReference<Throwable> thrown = new AtomicReference<>();
+        SwingUtilities.invokeAndWait(() -> {
+            try {
+                action.run();
+            } catch (Throwable t) {
+                thrown.set(t);
+            }
+        });
+        if (thrown.get() != null) {
+            if (thrown.get() instanceof Exception ex) {
+                throw ex;
+            }
+            if (thrown.get() instanceof Error err) {
+                throw err;
+            }
+            throw new RuntimeException(thrown.get());
+        }
+    }
+
+    private static <T> T onEdtGet(ThrowingSupplier<T> supplier) throws Exception {
+        if (SwingUtilities.isEventDispatchThread()) {
+            return supplier.get();
+        }
+        AtomicReference<T> result = new AtomicReference<>();
+        AtomicReference<Throwable> thrown = new AtomicReference<>();
+        SwingUtilities.invokeAndWait(() -> {
+            try {
+                result.set(supplier.get());
+            } catch (Throwable t) {
+                thrown.set(t);
+            }
+        });
+        if (thrown.get() != null) {
+            if (thrown.get() instanceof Exception ex) {
+                throw ex;
+            }
+            if (thrown.get() instanceof Error err) {
+                throw err;
+            }
+            throw new RuntimeException(thrown.get());
+        }
+        return result.get();
+    }
+
+    @FunctionalInterface
+    private interface ThrowingRunnable {
+        void run() throws Exception;
+    }
+
+    @FunctionalInterface
+    private interface ThrowingSupplier<T> {
+        T get() throws Exception;
+    }
+
+    private static String dumpTableText(javax.swing.table.DefaultTableModel model) throws Exception {
+        return onEdtGet(() -> dumpTableTextInline(model));
+    }
+
+    private static String dumpTableTextInline(javax.swing.table.DefaultTableModel model) {
         StringBuilder sb = new StringBuilder();
         for (int r = 0; r < model.getRowCount(); r++) {
             for (int c = 0; c < model.getColumnCount(); c++) {
@@ -1071,24 +1217,28 @@ final class Wave5SwingFinancialReportsAndPrintParityTest {
         return sb.toString();
     }
 
-    private static String dumpColumnHeaders(javax.swing.table.DefaultTableModel model) {
-        StringBuilder sb = new StringBuilder();
-        for (int c = 0; c < model.getColumnCount(); c++) {
-            if (c > 0) {
-                sb.append(" | ");
+    private static String dumpColumnHeaders(javax.swing.table.DefaultTableModel model) throws Exception {
+        return onEdtGet(() -> {
+            StringBuilder sb = new StringBuilder();
+            for (int c = 0; c < model.getColumnCount(); c++) {
+                if (c > 0) {
+                    sb.append(" | ");
+                }
+                sb.append(model.getColumnName(c));
             }
-            sb.append(model.getColumnName(c));
-        }
-        return sb.toString();
+            return sb.toString();
+        });
     }
 
-    private static int findRowContaining(javax.swing.table.DefaultTableModel model, String needle) {
-        for (int r = 0; r < model.getRowCount(); r++) {
-            if (String.valueOf(model.getValueAt(r, 0)).contains(needle)) {
-                return r;
+    private static int findRowContaining(javax.swing.table.DefaultTableModel model, String needle) throws Exception {
+        return onEdtGet(() -> {
+            for (int r = 0; r < model.getRowCount(); r++) {
+                if (String.valueOf(model.getValueAt(r, 0)).contains(needle)) {
+                    return r;
+                }
             }
-        }
-        return -1;
+            return -1;
+        });
     }
 
     private static String sha256Hex(byte[] bytes) throws Exception {

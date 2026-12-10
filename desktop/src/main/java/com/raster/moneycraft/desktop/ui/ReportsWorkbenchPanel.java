@@ -29,6 +29,7 @@ import java.awt.FlowLayout;
 import java.awt.Font;
 import java.awt.event.KeyAdapter;
 import java.awt.event.KeyEvent;
+import java.lang.reflect.InvocationTargetException;
 import java.math.BigDecimal;
 import java.time.Duration;
 import java.time.LocalDate;
@@ -59,6 +60,7 @@ import javax.swing.JScrollPane;
 import javax.swing.JTable;
 import javax.swing.JTextField;
 import javax.swing.ListSelectionModel;
+import javax.swing.SwingUtilities;
 import javax.swing.Timer;
 import javax.swing.table.DefaultTableCellRenderer;
 import javax.swing.table.DefaultTableModel;
@@ -2715,25 +2717,26 @@ public final class ReportsWorkbenchPanel extends JPanel {
         boolean monthlyMode,
         Runnable returnCallback
     ) {
-        this.onReturnToOriginatingView = returnCallback;
-        this.currentRoute = Objects.requireNonNull(targetRoute, "targetRoute must not be null");
-        this.epochGuard.onViewChanged(targetRoute);
-        this.scopedAccountGroupId = groupId;
-        this.scopedLedgerId = ledgerId;
-        this.financialMonthlyMode = monthlyMode;
-        this.financialColumnarMode = false;
-        this.drillPeriodFrom = null;
-        this.drillPeriodTo = null;
-        synchronized (tableModel) {
+        Objects.requireNonNull(targetRoute, "targetRoute must not be null");
+        runOnEdtNow(() -> {
+            this.onReturnToOriginatingView = returnCallback;
+            this.currentRoute = targetRoute;
+            this.epochGuard.onViewChanged(targetRoute);
+            this.scopedAccountGroupId = groupId;
+            this.scopedLedgerId = ledgerId;
+            this.financialMonthlyMode = monthlyMode;
+            this.financialColumnarMode = false;
+            this.drillPeriodFrom = null;
+            this.drillPeriodTo = null;
             this.financialDrillStack.clear();
             this.explodedRowKeys.clear();
             this.selectedRowKeys.clear();
             this.hiddenRowBatches.clear();
-        }
-        this.activeReportRouteLabel.setText("Report: " + targetRoute);
-        this.tableModel.setColumnIdentifiers(columnHeadersForRoute(targetRoute));
-        updateToolbarsForRoute();
-        loadRouteFromServerIfConnected(targetRoute, null);
+            this.activeReportRouteLabel.setText("Report: " + targetRoute);
+            this.tableModel.setColumnIdentifiers(columnHeadersForRoute(targetRoute));
+            updateToolbarsForRoute();
+            loadRouteFromServerIfConnected(targetRoute, null);
+        });
     }
 
     public boolean stepUpDrillDown() {
@@ -3704,7 +3707,7 @@ public final class ReportsWorkbenchPanel extends JPanel {
     }
 
     private void applyStatutoryTable(StatutoryReportRenderer.StatutoryTable rendered) {
-        synchronized (tableModel) {
+        runOnEdtNow(() -> {
             visibleStatutoryRows.clear();
             rowVoucherIds.clear();
             if (rendered.headers() != null && rendered.headers().length > 0
@@ -3724,7 +3727,7 @@ public final class ReportsWorkbenchPanel extends JPanel {
             if (tableModel.getRowCount() > 0 && reportTable.getSelectedRow() < 0) {
                 reportTable.setRowSelectionInterval(0, 0);
             }
-        }
+        });
     }
 
     private void rerenderCachedStatutoryReport() {
@@ -4096,7 +4099,7 @@ public final class ReportsWorkbenchPanel extends JPanel {
     }
 
     private void applyFinancialTable(FinancialReportRenderer.FinancialTable rendered) {
-        synchronized (tableModel) {
+        runOnEdtNow(() -> {
             this.activeFinancialHeaders = rendered.headers();
             this.activeFinancialHasFooter = rendered.hasGrandTotalFooter();
             this.activeFinancialTotalStrategy = rendered.totalStrategy();
@@ -4107,11 +4110,11 @@ public final class ReportsWorkbenchPanel extends JPanel {
             this.summaryMetricsLabel.setText(rendered.summaryText());
             rebuildVisibleFinancialTableRows();
             restorePendingRowSelection();
-        }
+        });
     }
 
     private void rebuildVisibleFinancialTableRows() {
-        synchronized (tableModel) {
+        runOnEdtNow(() -> {
             Set<String> hidden = allHiddenRowKeys();
             visibleFinancialRows.clear();
             rowVoucherIds.clear();
@@ -4144,7 +4147,7 @@ public final class ReportsWorkbenchPanel extends JPanel {
             if (tableModel.getRowCount() > 0 && reportTable.getSelectedRow() < 0) {
                 reportTable.setRowSelectionInterval(0, 0);
             }
-        }
+        });
     }
 
     private void rerenderCachedFinancialReport() {
@@ -4190,7 +4193,7 @@ public final class ReportsWorkbenchPanel extends JPanel {
     }
 
     private void applyRenderedTable(InventoryReportRenderer.RenderedTable rendered) {
-        synchronized (tableModel) {
+        runOnEdtNow(() -> {
             this.activeRenderedHeaders = rendered.headers();
             this.activeHasGrandTotalFooter = rendered.hasGrandTotalFooter();
             this.fullRenderedRows.clear();
@@ -4199,11 +4202,11 @@ public final class ReportsWorkbenchPanel extends JPanel {
             this.hiddenRowBatches.clear();
             this.summaryMetricsLabel.setText(rendered.summaryText());
             rebuildVisibleTableRowsFromRendered();
-        }
+        });
     }
 
     private void rebuildVisibleTableRowsFromRendered() {
-        synchronized (tableModel) {
+        runOnEdtNow(() -> {
             Set<String> hidden = allHiddenRowKeys();
             visibleRenderedRows.clear();
             rowVoucherIds.clear();
@@ -4236,7 +4239,7 @@ public final class ReportsWorkbenchPanel extends JPanel {
             if (tableModel.getRowCount() > 0 && reportTable.getSelectedRow() < 0) {
                 reportTable.setRowSelectionInterval(0, 0);
             }
-        }
+        });
     }
 
     private static boolean headersChanged(DefaultTableModel model, String[] desired) {
@@ -4347,57 +4350,59 @@ public final class ReportsWorkbenchPanel extends JPanel {
     }
 
     private void rebuildApprovalQueueTable() {
-        approvalQueueVisibleVouchers.clear();
-        rowVoucherIds.clear();
-        tableModel.setColumnIdentifiers(columnHeadersForRoute("EXCEPTION:APPROVAL_QUEUE"));
-        tableModel.setRowCount(0);
+        runOnEdtNow(() -> {
+            approvalQueueVisibleVouchers.clear();
+            rowVoucherIds.clear();
+            tableModel.setColumnIdentifiers(columnHeadersForRoute("EXCEPTION:APPROVAL_QUEUE"));
+            tableModel.setRowCount(0);
 
-        ApprovalQueueTab activeTab = (ApprovalQueueTab) approvalQueueTabCombo.getSelectedItem();
-        if (activeTab == null) {
-            activeTab = ApprovalQueueTab.ALL_UNPOSTED;
-        }
-
-        for (VoucherSummaryDto v : approvalQueueAllVouchers) {
-            String st = v.status() == null ? "" : v.status().toUpperCase(Locale.ROOT);
-            String policy = v.approvalPolicy() == null ? "SINGLE_STEP" : v.approvalPolicy().toUpperCase(Locale.ROOT);
-            boolean include = switch (activeTab) {
-                case ALL_UNPOSTED -> "DRAFT".equals(st) || "APPROVED".equals(st);
-                case PENDING_APPROVAL -> "DRAFT".equals(st) && "FOUR_EYES".equals(policy);
-                case APPROVED_READY_TO_POST -> "APPROVED".equals(st);
-                case SINGLE_STEP_DRAFTS -> "DRAFT".equals(st) && !"FOUR_EYES".equals(policy);
-            };
-            if (!include) {
-                continue;
+            ApprovalQueueTab activeTab = (ApprovalQueueTab) approvalQueueTabCombo.getSelectedItem();
+            if (activeTab == null) {
+                activeTab = ApprovalQueueTab.ALL_UNPOSTED;
             }
-            approvalQueueVisibleVouchers.add(v);
-            rowVoucherIds.add(v.id());
-            boolean selfMaker = "FOUR_EYES".equals(policy) && "DRAFT".equals(st) && isSelfMaker(v);
-            String makerText = v.createdByName() != null && !v.createdByName().isBlank()
-                ? v.createdByName()
-                : (v.createdBy() != null ? v.createdBy().toString() : "Unknown");
-            String statusText = st + " | " + policy + (selfMaker ? " (Maker = You — Blocked)" : "");
-            String particulars = v.primaryParticulars() != null && !v.primaryParticulars().isBlank()
-                ? v.primaryParticulars()
-                : (v.narration() != null ? v.narration() : v.voucherTypeName());
-            BigDecimal amount = v.totalDebit() != null && v.totalDebit().signum() > 0 ? v.totalDebit() : v.totalCredit();
 
-            tableModel.addRow(new Object[]{
-                v.voucherDate() != null ? v.voucherDate().toString() : "",
-                (v.voucherTypeName() != null ? v.voucherTypeName() : "") + " #"
-                    + (v.voucherNumber() != null ? v.voucherNumber() : ""),
-                particulars,
-                makerText,
-                statusText,
-                safeAmountText(amount)
-            });
-        }
-        if (tableModel.getRowCount() > 0) {
-            reportTable.setRowSelectionInterval(0, 0);
-        }
-        summaryMetricsLabel.setText(
-            "Approval Queue (" + activeTab + ") | " + approvalQueueVisibleVouchers.size() + " voucher(s)"
-        );
-        updateApprovalButtonsForSelection();
+            for (VoucherSummaryDto v : approvalQueueAllVouchers) {
+                String st = v.status() == null ? "" : v.status().toUpperCase(Locale.ROOT);
+                String policy = v.approvalPolicy() == null ? "SINGLE_STEP" : v.approvalPolicy().toUpperCase(Locale.ROOT);
+                boolean include = switch (activeTab) {
+                    case ALL_UNPOSTED -> "DRAFT".equals(st) || "APPROVED".equals(st);
+                    case PENDING_APPROVAL -> "DRAFT".equals(st) && "FOUR_EYES".equals(policy);
+                    case APPROVED_READY_TO_POST -> "APPROVED".equals(st);
+                    case SINGLE_STEP_DRAFTS -> "DRAFT".equals(st) && !"FOUR_EYES".equals(policy);
+                };
+                if (!include) {
+                    continue;
+                }
+                approvalQueueVisibleVouchers.add(v);
+                rowVoucherIds.add(v.id());
+                boolean selfMaker = "FOUR_EYES".equals(policy) && "DRAFT".equals(st) && isSelfMaker(v);
+                String makerText = v.createdByName() != null && !v.createdByName().isBlank()
+                    ? v.createdByName()
+                    : (v.createdBy() != null ? v.createdBy().toString() : "Unknown");
+                String statusText = st + " | " + policy + (selfMaker ? " (Maker = You — Blocked)" : "");
+                String particulars = v.primaryParticulars() != null && !v.primaryParticulars().isBlank()
+                    ? v.primaryParticulars()
+                    : (v.narration() != null ? v.narration() : v.voucherTypeName());
+                BigDecimal amount = v.totalDebit() != null && v.totalDebit().signum() > 0 ? v.totalDebit() : v.totalCredit();
+
+                tableModel.addRow(new Object[]{
+                    v.voucherDate() != null ? v.voucherDate().toString() : "",
+                    (v.voucherTypeName() != null ? v.voucherTypeName() : "") + " #"
+                        + (v.voucherNumber() != null ? v.voucherNumber() : ""),
+                    particulars,
+                    makerText,
+                    statusText,
+                    safeAmountText(amount)
+                });
+            }
+            if (tableModel.getRowCount() > 0) {
+                reportTable.setRowSelectionInterval(0, 0);
+            }
+            summaryMetricsLabel.setText(
+                "Approval Queue (" + activeTab + ") | " + approvalQueueVisibleVouchers.size() + " voucher(s)"
+            );
+            updateApprovalButtonsForSelection();
+        });
     }
 
     private void updateApprovalButtonsForSelection() {
@@ -4865,13 +4870,14 @@ public final class ReportsWorkbenchPanel extends JPanel {
     }
 
     public void activateRoute(String route, Runnable reloadTrialBalanceCallback) {
-        this.currentRoute = Objects.requireNonNull(route, "route must not be null");
-        this.epochGuard.onViewChanged(route);
-        this.activeReportRouteLabel.setText("Report: " + route);
-        this.tableModel.setColumnIdentifiers(columnHeadersForRoute(route));
-        this.primaryDomainActionButton.setText(domainActionButtonLabel(route));
-        this.approvalQueueToolbar.setVisible("EXCEPTION:APPROVAL_QUEUE".equals(route));
-        synchronized (tableModel) {
+        Objects.requireNonNull(route, "route must not be null");
+        runOnEdtNow(() -> {
+            this.currentRoute = route;
+            this.epochGuard.onViewChanged(route);
+            this.activeReportRouteLabel.setText("Report: " + route);
+            this.tableModel.setColumnIdentifiers(columnHeadersForRoute(route));
+            this.primaryDomainActionButton.setText(domainActionButtonLabel(route));
+            this.approvalQueueToolbar.setVisible("EXCEPTION:APPROVAL_QUEUE".equals(route));
             this.rowVoucherIds.clear();
             this.drillStack.clear();
             this.financialDrillStack.clear();
@@ -4899,58 +4905,58 @@ public final class ReportsWorkbenchPanel extends JPanel {
             this.visibleWave8Rows.clear();
             this.selectedRowKeys.clear();
             this.hiddenRowBatches.clear();
-        }
-        if ("STAT_REPORT:HSN_SUMMARY".equals(route)) {
-            syncingStatutoryPickers = true;
-            try {
-                gstr1SectionCombo.setSelectedItem("HSN");
-            } finally {
-                syncingStatutoryPickers = false;
+            if ("STAT_REPORT:HSN_SUMMARY".equals(route)) {
+                syncingStatutoryPickers = true;
+                try {
+                    gstr1SectionCombo.setSelectedItem("HSN");
+                } finally {
+                    syncingStatutoryPickers = false;
+                }
+            } else if ("STAT_REPORT:GSTR_1".equals(route)) {
+                syncingStatutoryPickers = true;
+                try {
+                    gstr1SectionCombo.setSelectedItem("ALL");
+                } finally {
+                    syncingStatutoryPickers = false;
+                }
             }
-        } else if ("STAT_REPORT:GSTR_1".equals(route)) {
-            syncingStatutoryPickers = true;
-            try {
-                gstr1SectionCombo.setSelectedItem("ALL");
-            } finally {
-                syncingStatutoryPickers = false;
+            if (!"REPORT:STOCK_SUMMARY".equals(route) && !"INV_BOOK:GROUP_SUMMARY".equals(route)
+                && !"REPORT:BALANCE_SHEET".equals(route) && !"REPORT:PROFIT_AND_LOSS".equals(route)) {
+                this.comparativeColumns.clear();
+                this.comparativeStockSummaries.clear();
+                this.comparativeBalanceSheets.clear();
+                this.comparativeProfitAndLosses.clear();
+            } else if (isFinancialReportRoute(route)) {
+                this.comparativeColumns.clear();
+                this.comparativeBalanceSheets.clear();
+                this.comparativeProfitAndLosses.clear();
             }
-        }
-        if (!"REPORT:STOCK_SUMMARY".equals(route) && !"INV_BOOK:GROUP_SUMMARY".equals(route)
-            && !"REPORT:BALANCE_SHEET".equals(route) && !"REPORT:PROFIT_AND_LOSS".equals(route)) {
-            this.comparativeColumns.clear();
-            this.comparativeStockSummaries.clear();
-            this.comparativeBalanceSheets.clear();
-            this.comparativeProfitAndLosses.clear();
-        } else if (isFinancialReportRoute(route)) {
-            this.comparativeColumns.clear();
-            this.comparativeBalanceSheets.clear();
-            this.comparativeProfitAndLosses.clear();
-        }
-        syncCostCentreComboSelection();
-        syncScheduleIiiComboSelection();
-        syncWave8TabForRoute(route);
-        updateToolbarsForRoute();
-        if ("EXCEPTION:APPROVAL_QUEUE".equals(route)) {
-            this.approvalQueueAllVouchers.clear();
-            this.approvalQueueVisibleVouchers.clear();
-            this.tableModel.setRowCount(0);
-            updateApprovalButtonsForSelection();
-        } else if (isInventoryRoute(route)) {
-            this.tableModel.setRowCount(0);
-            this.summaryMetricsLabel.setText("Loading " + route + "...");
-            ensureInventoryMastersCachedForRoute();
-        } else if (isStatutoryOrAuditRoute(route)) {
-            this.tableModel.setRowCount(0);
-            this.summaryMetricsLabel.setText("Loading " + route + "...");
-            ensureStatutoryMastersCachedForRoute();
-        } else if (isBankingOrVaultRoute(route)) {
-            this.tableModel.setRowCount(0);
-            this.summaryMetricsLabel.setText("Loading " + route + "...");
-            ensureBankingMastersCachedForRoute();
-        } else {
-            seedOfflineDefaultsForRoute(route);
-        }
-        loadRouteFromServerIfConnected(route, reloadTrialBalanceCallback);
+            syncCostCentreComboSelection();
+            syncScheduleIiiComboSelection();
+            syncWave8TabForRoute(route);
+            updateToolbarsForRoute();
+            if ("EXCEPTION:APPROVAL_QUEUE".equals(route)) {
+                this.approvalQueueAllVouchers.clear();
+                this.approvalQueueVisibleVouchers.clear();
+                this.tableModel.setRowCount(0);
+                updateApprovalButtonsForSelection();
+            } else if (isInventoryRoute(route)) {
+                this.tableModel.setRowCount(0);
+                this.summaryMetricsLabel.setText("Loading " + route + "...");
+                ensureInventoryMastersCachedForRoute();
+            } else if (isStatutoryOrAuditRoute(route)) {
+                this.tableModel.setRowCount(0);
+                this.summaryMetricsLabel.setText("Loading " + route + "...");
+                ensureStatutoryMastersCachedForRoute();
+            } else if (isBankingOrVaultRoute(route)) {
+                this.tableModel.setRowCount(0);
+                this.summaryMetricsLabel.setText("Loading " + route + "...");
+                ensureBankingMastersCachedForRoute();
+            } else {
+                seedOfflineDefaultsForRoute(route);
+            }
+            loadRouteFromServerIfConnected(route, reloadTrialBalanceCallback);
+        });
     }
 
     private void ensureStatutoryMastersCachedForRoute() {
@@ -5946,10 +5952,12 @@ public final class ReportsWorkbenchPanel extends JPanel {
     }
 
     private void handleInventoryLoadError(String label, String route, Throwable err) {
-        tableModel.setColumnIdentifiers(columnHeadersForRoute(route));
-        tableModel.setRowCount(0);
-        summaryMetricsLabel.setText("No matching records");
-        statusBannerLabel.setText("Failed loading " + label + ": " + (err != null ? err.getMessage() : "Unknown error"));
+        runOnEdtNow(() -> {
+            tableModel.setColumnIdentifiers(columnHeadersForRoute(route));
+            tableModel.setRowCount(0);
+            summaryMetricsLabel.setText("No matching records");
+            statusBannerLabel.setText("Failed loading " + label + ": " + (err != null ? err.getMessage() : "Unknown error"));
+        });
     }
 
     public void populateStockSummary360(SupplyChainDtos.StockSummaryReportDto report) {
@@ -5980,15 +5988,17 @@ public final class ReportsWorkbenchPanel extends JPanel {
         if (query == null) {
             return;
         }
-        tableModel.setColumnIdentifiers(columnHeadersForRoute("INV_STMT:STOCK_QUERY"));
-        tableModel.setRowCount(0);
-        tableModel.addRow(new Object[]{
-            query.stockItemName() != null ? query.stockItemName() : "Stock Query",
-            query.hsnSacCode() != null ? query.hsnSacCode() : "HSN",
-            query.fromDate() + " .. " + query.toDate(),
-            safeAmountText(query.closingQty()),
-            safeAmountText(query.closingRate()),
-            safeAmountText(query.closingValue())
+        runOnEdtNow(() -> {
+            tableModel.setColumnIdentifiers(columnHeadersForRoute("INV_STMT:STOCK_QUERY"));
+            tableModel.setRowCount(0);
+            tableModel.addRow(new Object[]{
+                query.stockItemName() != null ? query.stockItemName() : "Stock Query",
+                query.hsnSacCode() != null ? query.hsnSacCode() : "HSN",
+                query.fromDate() + " .. " + query.toDate(),
+                safeAmountText(query.closingQty()),
+                safeAmountText(query.closingRate()),
+                safeAmountText(query.closingValue())
+            });
         });
     }
 
@@ -6009,26 +6019,28 @@ public final class ReportsWorkbenchPanel extends JPanel {
         if (versionsNode == null) {
             return;
         }
-        tableModel.setColumnIdentifiers(columnHeadersForRoute("AUDIT:EDIT_LOG"));
-        tableModel.setRowCount(0);
-        if (versionsNode.isArray()) {
-            String previousAmount = "0.00";
-            for (int i = 0; i < versionsNode.size(); i++) {
-                JsonNode v = versionsNode.get(i);
-                String currAmount = v.path("amount").asString("0.00");
-                boolean cancelled = v.path("cancelled").asBoolean(false);
-                tableModel.addRow(new Object[]{
-                    "Vch #" + v.path("voucherNumber").asString("1"),
-                    "v" + v.path("versionNo").asInt(i + 1) + " / AlterID " + v.path("alterId").asInt(i + 1),
-                    v.path("operation").asString("ALTER"),
-                    previousAmount,
-                    currAmount,
-                    cancelled ? "CANCELLED (Number Retained)" : v.path("narration").asString("Active")
-                });
-                previousAmount = currAmount;
+        runOnEdtNow(() -> {
+            tableModel.setColumnIdentifiers(columnHeadersForRoute("AUDIT:EDIT_LOG"));
+            tableModel.setRowCount(0);
+            if (versionsNode.isArray()) {
+                String previousAmount = "0.00";
+                for (int i = 0; i < versionsNode.size(); i++) {
+                    JsonNode v = versionsNode.get(i);
+                    String currAmount = v.path("amount").asString("0.00");
+                    boolean cancelled = v.path("cancelled").asBoolean(false);
+                    tableModel.addRow(new Object[]{
+                        "Vch #" + v.path("voucherNumber").asString("1"),
+                        "v" + v.path("versionNo").asInt(i + 1) + " / AlterID " + v.path("alterId").asInt(i + 1),
+                        v.path("operation").asString("ALTER"),
+                        previousAmount,
+                        currAmount,
+                        cancelled ? "CANCELLED (Number Retained)" : v.path("narration").asString("Active")
+                    });
+                    previousAmount = currAmount;
+                }
             }
-        }
-        statusBannerLabel.setText("Loaded MCA Edit Log trajectory (" + tableModel.getRowCount() + " versions)");
+            statusBannerLabel.setText("Loaded MCA Edit Log trajectory (" + tableModel.getRowCount() + " versions)");
+        });
     }
 
     private void withFiscalYearIdResolved(
@@ -6109,59 +6121,65 @@ public final class ReportsWorkbenchPanel extends JPanel {
     }
 
     private void handleStatutoryLoadError(String label, String route, Throwable err) {
-        tableModel.setColumnIdentifiers(columnHeadersForRoute(route));
-        tableModel.setRowCount(0);
-        visibleStatutoryRows.clear();
-        summaryMetricsLabel.setText("Error loading " + label);
-        statusBannerLabel.setText("Failed loading " + label + ": " + formatProblemMessage(err));
+        runOnEdtNow(() -> {
+            tableModel.setColumnIdentifiers(columnHeadersForRoute(route));
+            tableModel.setRowCount(0);
+            visibleStatutoryRows.clear();
+            summaryMetricsLabel.setText("Error loading " + label);
+            statusBannerLabel.setText("Failed loading " + label + ": " + formatProblemMessage(err));
+        });
     }
 
     public void populateGenericReportJson(String route, String periodText, JsonNode node) {
         if (node == null) {
             return;
         }
-        tableModel.setColumnIdentifiers(columnHeadersForRoute(route));
-        tableModel.setRowCount(0);
-        if (node.isArray() && node.size() > 0) {
-            for (int i = 0; i < node.size(); i++) {
-                JsonNode item = node.get(i);
+        runOnEdtNow(() -> {
+            tableModel.setColumnIdentifiers(columnHeadersForRoute(route));
+            tableModel.setRowCount(0);
+            if (node.isArray() && node.size() > 0) {
+                for (int i = 0; i < node.size(); i++) {
+                    JsonNode item = node.get(i);
+                    tableModel.addRow(new Object[]{
+                        item.path("name").asString(item.path("title").asString(route + " #" + (i + 1))),
+                        item.path("code").asString(item.path("status").asString("OK")),
+                        periodText,
+                        item.path("totalDebit").asString(item.path("taxableValue").asString("0.00")),
+                        item.path("totalCredit").asString(item.path("totalTax").asString("0.00")),
+                        item.path("closingValue").asString(item.path("netAmount").asString("0.00"))
+                    });
+                }
+            } else {
+                String fallbackStatus = node.has("verified")
+                    ? (node.path("verified").asBoolean(false) ? "VERIFIED INTACT" : "TAMPERED / BROKEN")
+                    : "OK";
                 tableModel.addRow(new Object[]{
-                    item.path("name").asString(item.path("title").asString(route + " #" + (i + 1))),
-                    item.path("code").asString(item.path("status").asString("OK")),
+                    route,
+                    node.path("status").asString(fallbackStatus),
                     periodText,
-                    item.path("totalDebit").asString(item.path("taxableValue").asString("0.00")),
-                    item.path("totalCredit").asString(item.path("totalTax").asString("0.00")),
-                    item.path("closingValue").asString(item.path("netAmount").asString("0.00"))
+                    node.path("totalDebit").asString(node.path("taxableValue").asString("0.00")),
+                    node.path("totalCredit").asString(node.path("totalTax").asString("0.00")),
+                    node.path("closingValue").asString(node.path("netAmount").asString("0.00"))
                 });
             }
-        } else {
-            String fallbackStatus = node.has("verified")
-                ? (node.path("verified").asBoolean(false) ? "VERIFIED INTACT" : "TAMPERED / BROKEN")
-                : "OK";
-            tableModel.addRow(new Object[]{
-                route,
-                node.path("status").asString(fallbackStatus),
-                periodText,
-                node.path("totalDebit").asString(node.path("taxableValue").asString("0.00")),
-                node.path("totalCredit").asString(node.path("totalTax").asString("0.00")),
-                node.path("closingValue").asString(node.path("netAmount").asString("0.00"))
-            });
-        }
-        statusBannerLabel.setText("Loaded " + route);
+            statusBannerLabel.setText("Loaded " + route);
+        });
     }
 
     private void seedOfflineDefaultsForRoute(String route) {
-        tableModel.setRowCount(0);
-        if ("REPORT:BALANCE_SHEET".equals(route)) {
-            tableModel.addRow(new Object[]{"Capital & Liabilities", "BS-LIAB", "2026-09-01", "183099.00", "0.00", "183099.00"});
-            tableModel.addRow(new Object[]{"Current & Fixed Assets", "BS-ASSET", "2026-09-01", "0.00", "183099.00", "183099.00"});
-        } else if ("REPORT:PROFIT_AND_LOSS".equals(route)) {
-            tableModel.addRow(new Object[]{"Sales Accounts", "PNL-SALES", "2026-04-01 .. 2026-09-01", "0.00", "199900.35", "199900.35"});
-            tableModel.addRow(new Object[]{"Purchase Accounts", "PNL-PURCH", "2026-04-01 .. 2026-09-01", "119744.65", "0.00", "119744.65"});
-            tableModel.addRow(new Object[]{"Net Profit", "PNL-NET", "2026-04-01 .. 2026-09-01", "0.00", "80155.41", "80155.41"});
-        } else if (!isStatutoryOrAuditRoute(route) && !isBankingOrVaultRoute(route)) {
-            tableModel.addRow(new Object[]{route, "READY", "2026-04-01 .. 2027-03-31", "0.00", "0.00", "0.00"});
-        }
+        runOnEdtNow(() -> {
+            tableModel.setRowCount(0);
+            if ("REPORT:BALANCE_SHEET".equals(route)) {
+                tableModel.addRow(new Object[]{"Capital & Liabilities", "BS-LIAB", "2026-09-01", "183099.00", "0.00", "183099.00"});
+                tableModel.addRow(new Object[]{"Current & Fixed Assets", "BS-ASSET", "2026-09-01", "0.00", "183099.00", "183099.00"});
+            } else if ("REPORT:PROFIT_AND_LOSS".equals(route)) {
+                tableModel.addRow(new Object[]{"Sales Accounts", "PNL-SALES", "2026-04-01 .. 2026-09-01", "0.00", "199900.35", "199900.35"});
+                tableModel.addRow(new Object[]{"Purchase Accounts", "PNL-PURCH", "2026-04-01 .. 2026-09-01", "119744.65", "0.00", "119744.65"});
+                tableModel.addRow(new Object[]{"Net Profit", "PNL-NET", "2026-04-01 .. 2026-09-01", "0.00", "80155.41", "80155.41"});
+            } else if (!isStatutoryOrAuditRoute(route) && !isBankingOrVaultRoute(route)) {
+                tableModel.addRow(new Object[]{route, "READY", "2026-04-01 .. 2027-03-31", "0.00", "0.00", "0.00"});
+            }
+        });
     }
 
     // =========================================================================
@@ -7273,7 +7291,7 @@ public final class ReportsWorkbenchPanel extends JPanel {
     }
 
     private void applyBankingTable(BankingReportRenderer.BankingTable rendered) {
-        synchronized (tableModel) {
+        runOnEdtNow(() -> {
             visibleBankingRows.clear();
             rowVoucherIds.clear();
             if (rendered.headers() != null && rendered.headers().length > 0
@@ -7288,7 +7306,7 @@ public final class ReportsWorkbenchPanel extends JPanel {
             }
             this.summaryMetricsLabel.setText(rendered.summaryText());
             this.statusBannerLabel.setText(rendered.statusText());
-        }
+        });
     }
 
     private void rerenderCachedBankingView() {
@@ -7610,7 +7628,7 @@ public final class ReportsWorkbenchPanel extends JPanel {
     }
 
     private void applyWave8Table(Wave8WorkbenchRenderer.Wave8Table rendered) {
-        synchronized (tableModel) {
+        runOnEdtNow(() -> {
             visibleWave8Rows.clear();
             rowVoucherIds.clear();
             if (rendered.headers() != null && rendered.headers().length > 0
@@ -7625,6 +7643,25 @@ public final class ReportsWorkbenchPanel extends JPanel {
             }
             this.summaryMetricsLabel.setText(rendered.summaryText());
             this.statusBannerLabel.setText(rendered.statusText());
+        });
+    }
+
+    private static void runOnEdtNow(Runnable task) {
+        if (SwingUtilities.isEventDispatchThread()) {
+            task.run();
+            return;
+        }
+        try {
+            SwingUtilities.invokeAndWait(task);
+        } catch (InterruptedException ex) {
+            Thread.currentThread().interrupt();
+            throw new IllegalStateException("Interrupted waiting for Swing EDT", ex);
+        } catch (InvocationTargetException ex) {
+            Throwable cause = ex.getCause();
+            if (cause instanceof RuntimeException rt) {
+                throw rt;
+            }
+            throw new IllegalStateException("Swing EDT task failed", cause);
         }
     }
 

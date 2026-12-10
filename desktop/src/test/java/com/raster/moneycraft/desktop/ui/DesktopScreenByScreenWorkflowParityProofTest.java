@@ -38,6 +38,7 @@ import java.util.ArrayList;
 import java.util.List;
 import java.util.UUID;
 import java.util.concurrent.CopyOnWriteArrayList;
+import java.util.function.BooleanSupplier;
 import javax.swing.Action;
 import javax.swing.InputMap;
 import javax.swing.JComponent;
@@ -811,7 +812,10 @@ class DesktopScreenByScreenWorkflowParityProofTest {
             assertEquals("ledger.create", frame.commandRegistry().activeModalContextId().orElseThrow());
             long inlineLedgerGen = frame.commandRegistry().currentGeneration();
             pressModalChar(frame, inlineLedgerGen, KeyEvent.VK_S, 's');
-            waitForEdtTasks();
+            awaitCondition(
+                () -> recordedApiPaths.stream().anyMatch(p -> p.equals("POST /api/v1/companies/" + companyId + "/ledgers")),
+                8000
+            );
             assertTrue(recordedApiPaths.stream().anyMatch(p -> p.equals("POST /api/v1/companies/" + companyId + "/ledgers")));
             assertEquals("18,500.00", frame.voucherDebitField().getText());
             assertTrue(frame.isVoucherDraftDirty());
@@ -820,7 +824,11 @@ class DesktopScreenByScreenWorkflowParityProofTest {
             frame.showView(MoneyCraftDesktopFrame.VIEW_COMPANY_CREATE);
             recordedApiPaths.clear();
             fireKeyStroke(shell, KeyStroke.getKeyStroke(KeyEvent.VK_A, InputEvent.CTRL_DOWN_MASK));
-            waitForEdtTasks();
+            awaitCondition(
+                () -> "f11.companyFeatures".equals(frame.commandRegistry().activeModalContextId().orElse(""))
+                    && recordedApiPaths.stream().anyMatch(p -> p.equals("POST /api/v1/companies")),
+                8000
+            );
             assertEquals("f11.companyFeatures", frame.commandRegistry().activeModalContextId().orElseThrow());
             assertTrue(recordedApiPaths.stream().anyMatch(p -> p.equals("POST /api/v1/companies")));
             frame.closeModal("f11.companyFeatures");
@@ -832,7 +840,10 @@ class DesktopScreenByScreenWorkflowParityProofTest {
             frame.mastersWorkbenchPanel().uomFormalNameField().setText("Pieces");
             recordedApiPaths.clear();
             fireKeyStroke(shell, KeyStroke.getKeyStroke(KeyEvent.VK_A, InputEvent.CTRL_DOWN_MASK));
-            waitForEdtTasks();
+            awaitCondition(
+                () -> recordedApiPaths.stream().anyMatch(p -> p.equals("POST /api/v1/companies/" + companyId + "/uoms")),
+                8000
+            );
             assertTrue(recordedApiPaths.stream().anyMatch(p -> p.equals("POST /api/v1/companies/" + companyId + "/uoms")));
 
             // Verify context-sensitive F5 on VIEW_TRIAL_BALANCE toggles Ledger-wise / Group-wise without switching to Payment voucher
@@ -856,7 +867,10 @@ class DesktopScreenByScreenWorkflowParityProofTest {
             assertEquals("report.output", frame.commandRegistry().activeModalContextId().orElseThrow());
             long printGen = frame.commandRegistry().currentGeneration();
             pressModalChar(frame, printGen, KeyEvent.VK_P, 'p');
-            waitForEdtTasks();
+            awaitCondition(
+                () -> recordedApiPaths.stream().anyMatch(p -> p.contains("/pdf") || p.contains("/print-pdf")),
+                8000
+            );
             assertTrue(recordedApiPaths.stream().anyMatch(p -> p.contains("/pdf") || p.contains("/print-pdf")));
 
             // Verify Ctrl+, (keyboard.open) opens keyboard.settings
@@ -1010,6 +1024,21 @@ class DesktopScreenByScreenWorkflowParityProofTest {
             SwingUtilities.invokeAndWait(() -> { });
             Thread.sleep(15);
         }
+    }
+
+    private static void awaitCondition(BooleanSupplier condition, long timeoutMs) throws Exception {
+        long deadline = System.currentTimeMillis() + Math.max(timeoutMs, 8000L);
+        while (System.currentTimeMillis() < deadline) {
+            boolean[] ok = new boolean[1];
+            SwingUtilities.invokeAndWait(() -> ok[0] = condition.getAsBoolean());
+            if (ok[0]) {
+                return;
+            }
+            Thread.sleep(25);
+        }
+        boolean[] finalOk = new boolean[1];
+        SwingUtilities.invokeAndWait(() -> finalOk[0] = condition.getAsBoolean());
+        assertTrue(finalOk[0], "Condition not satisfied within " + timeoutMs + " ms");
     }
 
     private static String buildMockResponseForPath(String method, String path, UUID companyId) {

@@ -14605,6 +14605,10 @@ public final class MoneyCraftDesktopFrame {
         return activeF12Config;
     }
 
+    public String activeF12ConfigEtag() {
+        return activeF12ConfigEtag;
+    }
+
     public Map<String, JCheckBox> f12CheckBoxes() {
         return Collections.unmodifiableMap(f12CheckBoxes);
     }

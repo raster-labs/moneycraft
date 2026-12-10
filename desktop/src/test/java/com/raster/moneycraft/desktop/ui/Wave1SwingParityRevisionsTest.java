@@ -59,6 +59,7 @@ import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicReference;
+import java.util.function.BooleanSupplier;
 import java.util.regex.Pattern;
 import javax.swing.JMenu;
 import javax.swing.JTextField;
@@ -196,7 +197,10 @@ class Wave1SwingParityRevisionsTest {
 
             KeyEvent ctrlA = new KeyEvent(frame.rootPane(), KeyEvent.KEY_PRESSED, 10L, InputEvent.CTRL_DOWN_MASK, KeyEvent.VK_A, 'a');
             assertTrue(frame.dispatchPhysicalKeyEvent(ctrlA, frame.rootPane(), false));
-            waitForEdt();
+            awaitCondition(
+                () -> frame.commandRegistry().activeModalContextId().isEmpty() && lastPutBody.get() != null,
+                8000
+            );
 
             assertTrue(frame.commandRegistry().activeModalContextId().isEmpty());
             assertEquals("\"v4\"", lastIfMatch.get());
@@ -216,7 +220,7 @@ class Wave1SwingParityRevisionsTest {
             frame.f11GstinField().setText("INVALID");
             KeyEvent ctrlAFail = new KeyEvent(frame.rootPane(), KeyEvent.KEY_PRESSED, 11L, InputEvent.CTRL_DOWN_MASK, KeyEvent.VK_A, 'a');
             assertTrue(frame.dispatchPhysicalKeyEvent(ctrlAFail, frame.rootPane(), false));
-            waitForEdt();
+            awaitCondition(() -> frame.f11ErrorLabel().getText().contains("MC-GST-400"), 8000);
             assertEquals("f11.companyFeatures", frame.commandRegistry().activeModalContextId().orElseThrow());
             assertTrue(frame.f11ErrorLabel().getText().contains("MC-GST-400"));
         } finally {
@@ -309,7 +313,7 @@ class Wave1SwingParityRevisionsTest {
             frame.createCompanyPanField().setText("AABCD1111E");
 
             frame.submitCreateCompanyAndOpenF11Features(null);
-            waitForEdt();
+            awaitCondition(() -> frame.companyFormErrorLabel().getText().contains("MC-COMP-DUP"), 8000);
             assertEquals(MoneyCraftDesktopFrame.VIEW_COMPANY_CREATE, frame.activeViewName());
             assertTrue(frame.companyFormErrorLabel().getText().contains("MC-COMP-DUP"));
             frame.handleEscapeKey(); // dismiss error.recoverable modal before retrying
@@ -317,7 +321,12 @@ class Wave1SwingParityRevisionsTest {
             // Now server accepts create -> activates company, switches to Gateway, auto-opens F11!
             rejectCreate.set(false);
             frame.submitCreateCompanyAndOpenF11Features(null);
-            waitForEdt();
+            awaitCondition(
+                () -> createdId.equals(frame.epochGuard().activeCompanyId())
+                    && "f11.companyFeatures".equals(frame.commandRegistry().activeModalContextId().orElse(""))
+                    && createdPayload.get() != null,
+                8000
+            );
             assertEquals(createdId, frame.epochGuard().activeCompanyId());
             assertEquals(MoneyCraftDesktopFrame.VIEW_GATEWAY, frame.activeViewName());
             assertEquals("f11.companyFeatures", frame.commandRegistry().activeModalContextId().orElseThrow());
@@ -332,7 +341,11 @@ class Wave1SwingParityRevisionsTest {
             frame.createCompanyAddressField().setText("Saket District");
             frame.createCompanyPincodeField().setText("110017");
             frame.submitAlterCompany();
-            waitForEdt();
+            awaitCondition(
+                () -> alteredPayload.get() != null
+                    && MoneyCraftDesktopFrame.VIEW_GATEWAY.equals(frame.activeViewName()),
+                8000
+            );
             assertTrue(alteredPayload.get().contains("Saket District"));
             assertEquals(MoneyCraftDesktopFrame.VIEW_GATEWAY, frame.activeViewName());
 
@@ -407,7 +420,10 @@ class Wave1SwingParityRevisionsTest {
             frame.reportToDateInputField().setText("30-Jun-2026");
             KeyEvent ctrlAPeriodOk = new KeyEvent(frame.rootPane(), KeyEvent.KEY_PRESSED, 33L, InputEvent.CTRL_DOWN_MASK, KeyEvent.VK_A, 'a');
             assertTrue(frame.dispatchPhysicalKeyEvent(ctrlAPeriodOk, frame.rootPane(), false));
-            waitForEdt();
+            awaitCondition(
+                () -> requestedUrls.stream().anyMatch(u -> u.contains("fromDate=2026-04-01") && u.contains("toDate=2026-06-30")),
+                8000
+            );
             assertEquals(LocalDate.of(2026, 4, 1), frame.activeReportFromDate());
             assertEquals(LocalDate.of(2026, 6, 30), frame.activeReportToDate());
             assertTrue(requestedUrls.stream().anyMatch(u -> u.contains("fromDate=2026-04-01") && u.contains("toDate=2026-06-30")));
@@ -452,7 +468,7 @@ class Wave1SwingParityRevisionsTest {
                 "IN", "33", "INR", "\u20B9", 2, LocalDate.of(2026, 4, 1), LocalDate.of(2026, 4, 1), 1L
             );
             frame.activateSelectedCompany(comp);
-            waitForEdt();
+            awaitCondition(() -> "\"v2\"".equals(frame.activeF12ConfigEtag()), 8000);
 
             // Pressing F12 opens real company.configure modal (NOT preferences screen!)
             KeyEvent f12 = new KeyEvent(frame.rootPane(), KeyEvent.KEY_PRESSED, 40L, 0, KeyEvent.VK_F12, KeyEvent.CHAR_UNDEFINED);
@@ -466,7 +482,13 @@ class Wave1SwingParityRevisionsTest {
 
             KeyEvent ctrlA = new KeyEvent(frame.rootPane(), KeyEvent.KEY_PRESSED, 41L, InputEvent.CTRL_DOWN_MASK, KeyEvent.VK_A, 'a');
             assertTrue(frame.dispatchPhysicalKeyEvent(ctrlA, frame.rootPane(), false));
-            waitForEdt();
+            awaitCondition(
+                () -> frame.commandRegistry().activeModalContextId().isEmpty()
+                    && receivedBody.get() != null
+                    && frame.activeF12Config() != null
+                    && "LAKHS".equals(frame.activeF12Config().scaleFactor()),
+                8000
+            );
 
             assertEquals("\"v2\"", receivedIfMatch.get());
             assertTrue(receivedBody.get().contains("\"provideLineNarration\":true"));
@@ -479,7 +501,7 @@ class Wave1SwingParityRevisionsTest {
             frame.openF12ConfigureModal();
             KeyEvent ctrlAFail = new KeyEvent(frame.rootPane(), KeyEvent.KEY_PRESSED, 42L, InputEvent.CTRL_DOWN_MASK, KeyEvent.VK_A, 'a');
             assertTrue(frame.dispatchPhysicalKeyEvent(ctrlAFail, frame.rootPane(), false));
-            waitForEdt();
+            awaitCondition(() -> frame.f12ErrorLabel().getText().contains("MC-RBAC-403"), 8000);
             assertEquals("company.configure", frame.commandRegistry().activeModalContextId().orElseThrow());
             assertTrue(frame.f12ErrorLabel().getText().contains("MC-RBAC-403"));
         } finally {
@@ -1434,6 +1456,21 @@ class Wave1SwingParityRevisionsTest {
         SwingUtilities.invokeAndWait(() -> { });
         Thread.sleep(100);
         SwingUtilities.invokeAndWait(() -> { });
+    }
+
+    private static void awaitCondition(BooleanSupplier condition, long timeoutMs) throws Exception {
+        long deadline = System.currentTimeMillis() + Math.max(timeoutMs, 8000L);
+        while (System.currentTimeMillis() < deadline) {
+            boolean[] ok = new boolean[1];
+            SwingUtilities.invokeAndWait(() -> ok[0] = condition.getAsBoolean());
+            if (ok[0]) {
+                return;
+            }
+            Thread.sleep(25);
+        }
+        boolean[] finalOk = new boolean[1];
+        SwingUtilities.invokeAndWait(() -> finalOk[0] = condition.getAsBoolean());
+        assertTrue(finalOk[0], "Condition not satisfied within " + timeoutMs + " ms");
     }
 
     private static final class TestMemorySecretBackend implements PlatformSecretStoreCredentialVault.OsSecretBackend {

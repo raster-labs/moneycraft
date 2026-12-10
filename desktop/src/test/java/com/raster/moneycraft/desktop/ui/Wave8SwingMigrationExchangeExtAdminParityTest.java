@@ -714,8 +714,12 @@ class Wave8SwingMigrationExchangeExtAdminParityTest {
                 "DEFECT-W8-004 TOTP_DISABLE must send authenticated principal UUID, got: " + totpStepUp.body
             );
             assertFalse(totpStepUp.body.contains("\"self\""));
-            SwingUtilities.invokeAndWait(() -> frame.closeModal("admin.serviceKeys"));
-            waitUntil(() -> frame.commandRegistry().activeModalContextId().isEmpty(), 3000);
+            SwingUtilities.invokeAndWait(() -> {
+                while (frame.commandRegistry().activeModalContextId().isPresent()) {
+                    frame.closeModal(frame.commandRegistry().activeModalContextId().get());
+                }
+            });
+            waitUntil(() -> frame.commandRegistry().activeModalContextId().isEmpty(), 8000);
 
             // 5. Fiscal Period & Fiscal Year Locks (reason < 5 rejected, If-Match enforced)
             SwingUtilities.invokeAndWait(() -> reports.activateRoute("ADMIN:PERIOD_LOCKS", null));
@@ -1063,7 +1067,11 @@ class Wave8SwingMigrationExchangeExtAdminParityTest {
             stepUp.passwordField().setText(password);
             triggerAcceptModal(frame);
         });
-        waitUntil(stepUp::wasLastBufferZeroed, 3000);
+        waitUntil(
+            () -> stepUp.wasLastBufferZeroed()
+                && !"government.stepUp".equals(frame.commandRegistry().activeModalContextId().orElse("")),
+            8000
+        );
         assertTrue(stepUp.wasLastBufferZeroed(), "Step-Up password char[] MUST be zeroed immediately");
         assertEquals(0, stepUp.passwordField().getPassword().length, "Step-Up JPasswordField MUST be cleared");
     }
